@@ -338,7 +338,8 @@ marks the buffer as changed, and keeps its text.
 
 Every window that shows a reloaded buffer keeps its own cursor and its own first
 visible row. Both clamp to the new text, so a file that became shorter leaves no
-cursor and no viewport beyond its end.
+cursor and no viewport beyond its end. A reload also ends a pointer drag over the
+buffer, so a later drag event selects nothing until the next press.
 
 A reload replaces the whole buffer, so the reloaded buffer retains its stable
 `BufferId`, increases its monotonic generation, restarts its undo history, and

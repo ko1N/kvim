@@ -7,7 +7,7 @@
 
 use std::num::NonZeroU16;
 
-use kvim_core::TextBuffer;
+use kvim_core::{LineSplice, TextBuffer};
 use kvim_settings::DisplaySettings;
 
 use super::cursor::{ColumnLimit, Cursor};
@@ -123,14 +123,15 @@ impl WindowState {
 
     /// Returns the state of a window that starts to show another buffer.
     ///
-    /// The cursor and the anchor belong to the previous text, so both restart.
-    /// The window size stays, because the layout did not change.
+    /// The cursor, the anchor, and both scroll offsets belong to the previous
+    /// text, so they restart. The window size stays, because the layout did not
+    /// change.
     #[must_use]
     pub const fn showing_new_buffer(self) -> Self {
         Self {
             cursor: Cursor::ORIGIN,
             anchor: None,
-            viewport: self.viewport,
+            viewport: self.viewport.with_first_line(0).with_left_column(0),
         }
     }
 
@@ -141,6 +142,74 @@ impl WindowState {
             viewport: self.viewport.resized(height_rows, width_cells),
             ..self
         }
+    }
+
+    /// Returns the start of the Visual selection, while the window holds one.
+    #[must_use]
+    pub const fn anchor(self) -> Option<AnchorPoint> {
+        self.anchor
+    }
+
+    /// Returns the state with its selection anchor inside the current text.
+    #[must_use]
+    pub fn with_anchor_inside(self, buffer: &TextBuffer) -> Self {
+        Self {
+            anchor: self.anchor.map(|_| self.anchor_point(buffer)),
+            ..self
+        }
+    }
+
+    /// Returns the state after the text changed under this window.
+    ///
+    /// The cursor, the anchor, and the first visible line move with their lines,
+    /// as Neovim moves them in a window that did not make the change. A removed
+    /// line leaves the cursor on the line in front of it. `splices` is empty for
+    /// a replacement text, so the positions then only clamp into the text.
+    #[must_use]
+    pub fn following(
+        self,
+        buffer: &TextBuffer,
+        splices: &[LineSplice],
+        limit: ColumnLimit,
+        display: &DisplaySettings,
+    ) -> Self {
+        let cursor = self.cursor.line().get();
+        let (line, column) = match followed_line(cursor, splices) {
+            FollowedLine::Kept(line) => (line, self.cursor.column().get()),
+            FollowedLine::Removed(line) => (line, 0),
+        };
+        let cursor =
+            Cursor::clamped_with_preferred(buffer, line, column, self.cursor.preferred(), limit);
+        let anchor = self.anchor.map(|anchor| {
+            let moved = match followed_line(anchor.line.get(), splices) {
+                FollowedLine::Kept(line) | FollowedLine::Removed(line) => line,
+            };
+            AnchorPoint {
+                line: buffer
+                    .line_index(moved.min(buffer.line_count() - 1))
+                    .expect("the clamp keeps the line index inside the buffer"),
+                column: anchor.column,
+            }
+        });
+        // Lines that arrive at the first visible line show, so it stays.
+        let first_line = splices
+            .iter()
+            .fold(self.viewport.first_line(), |line, splice| {
+                if splice.removed == 0 && line == splice.first {
+                    return line;
+                }
+                match followed_line(line, std::slice::from_ref(splice)) {
+                    FollowedLine::Kept(line) | FollowedLine::Removed(line) => line,
+                }
+            })
+            .min(buffer.line_count() - 1);
+        Self {
+            cursor,
+            anchor,
+            viewport: self.viewport.with_first_line(first_line),
+        }
+        .with_anchor_inside(buffer)
+        .reconciled(buffer, display)
     }
 
     /// Moves the viewport until the cursor of this window keeps the margins.
@@ -240,4 +309,33 @@ impl WindowState {
             .expect("the clamp keeps the column inside the anchor line");
         AnchorPoint { line, column }
     }
+}
+
+/// Where one line of the old text stands in the new text.
+#[derive(Clone, Copy)]
+enum FollowedLine {
+    /// The line, or a line that replaced it, stands here.
+    Kept(usize),
+    /// The change removed the line, and this line stands in its place.
+    Removed(usize),
+}
+
+fn followed_line(line: usize, splices: &[LineSplice]) -> FollowedLine {
+    let mut followed = FollowedLine::Kept(line);
+    for splice in splices {
+        let (FollowedLine::Kept(line) | FollowedLine::Removed(line)) = followed;
+        if line < splice.first {
+            continue;
+        }
+        if line >= splice.first + splice.removed {
+            let moved = line - splice.removed + splice.inserted;
+            followed = match followed {
+                FollowedLine::Kept(_) => FollowedLine::Kept(moved),
+                FollowedLine::Removed(_) => FollowedLine::Removed(moved),
+            };
+        } else if line - splice.first >= splice.inserted {
+            followed = FollowedLine::Removed((splice.first + splice.inserted).saturating_sub(1));
+        }
+    }
+    followed
 }

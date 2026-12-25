@@ -8306,3 +8306,141 @@ fn an_abandoned_save_ends_the_write_of_every_buffer() {
         1
     );
 }
+
+/// Returns the line, the column, and the first visible line of each window that
+/// does not hold the focus.
+fn unfocused_views(session: &Session) -> Vec<(usize, usize, usize)> {
+    let windows = session.windows();
+    windows
+        .window_ids()
+        .into_iter()
+        .filter(|window| *window != windows.focused_window())
+        .filter_map(|window| windows.state(window))
+        .map(|state| {
+            (
+                state.cursor().line().get(),
+                state.cursor().column().get(),
+                state.first_line(),
+            )
+        })
+        .collect()
+}
+
+/// Returns a session with numbered lines, split into two windows of one buffer.
+fn split_session_with_lines(lines: usize) -> Session {
+    let owned: Vec<String> = (1..=lines).map(|line| format!("line{line}")).collect();
+    let borrowed: Vec<&str> = owned.iter().map(String::as_str).collect();
+    let mut session = with_text(&borrowed);
+    press_ctrl_code(&mut session, KeyCode::Enter);
+    assert_eq!(session.windows().window_count(), 2);
+    session
+}
+
+#[test]
+fn a_delete_of_every_line_keeps_the_other_window_inside_the_text() {
+    let mut session = with_text(&["one", "two", "three", "four", "five"]);
+    type_keys(&mut session, "G");
+    press_ctrl_code(&mut session, KeyCode::Enter);
+
+    type_keys(&mut session, "ggdG");
+
+    let _ = draw(&session);
+    assert_eq!(unfocused_views(&session), [(0, 0, 0)]);
+}
+
+#[test]
+fn the_cursor_of_another_window_moves_with_its_line() {
+    let mut session = split_session_with_lines(40);
+    // The other window stands on line 26, column 3, behind the focused one.
+    type_keys(&mut session, "26Glll");
+    press_ctrl(&mut session, 'h');
+    press_ctrl(&mut session, 'k');
+    type_keys(&mut session, "gg");
+    let before = unfocused_views(&session);
+    let (line, column, first) = before[0];
+    assert_eq!((line, column), (25, 3));
+
+    type_keys(&mut session, "5Gdd");
+    let _ = draw(&session);
+    assert_eq!(
+        unfocused_views(&session),
+        [(24, 3, first.saturating_sub(1))]
+    );
+
+    press(&mut session, 'u');
+    assert_eq!(unfocused_views(&session), before);
+}
+
+#[test]
+fn a_format_that_shortens_a_searched_text_renders_the_next_frame() {
+    let (_directory, _path, mut session) = opened_file(
+        "session-format-search",
+        "flake.nix",
+        "{\n\n\n\n  needle = 1;\n}\n",
+    );
+    press(&mut session, '/');
+    type_keys(&mut session, "needle");
+    press_code(&mut session, KeyCode::Enter);
+    press_ctrl(&mut session, 's');
+    refuse_language_requests(&mut session);
+    let request = session
+        .take_format_request()
+        .expect("the save queued one formatter run");
+
+    let _ = session.apply_format_result(request.publish(&clipboard_output("{ }\n")));
+
+    // No input follows the answer before the next frame.
+    let _ = draw(&session);
+    assert_eq!(session.buffer().to_string(), "{ }\n");
+    assert!(
+        session
+            .search
+            .as_ref()
+            .is_some_and(|search| search.matches.is_empty())
+    );
+    assert!(session.cursor().line().get() < session.buffer().line_count());
+}
+
+#[test]
+fn a_reload_under_a_pointer_drag_ends_the_drag() {
+    let text = "a long line of text\n".repeat(10);
+    let (directory, path, mut session) = opened_file("session-drag-reload", "a.txt", &text);
+    let area = session
+        .windows()
+        .layout()
+        .area(session.windows().focused_window())
+        .expect("the window is visible");
+    let _ = session.handle_event(click(area.x + 15, area.y + 8), NOW);
+    std::fs::write(&path, "x\n").expect("the test file is writable");
+    run_watch_reload(&mut session, &directory.path);
+
+    let _ = session.handle_event(drag(area.x + 8, area.y + 2), NOW);
+
+    let _ = draw(&session);
+    assert_eq!(session.buffer().to_string(), "x\n");
+    assert_eq!(session.mode(), Mode::Normal, "no selection starts");
+    assert_eq!(session.cursor().line().get(), 0);
+}
+
+#[test]
+fn an_unload_in_a_small_layout_closes_the_hidden_window_and_keeps_the_focused_one() {
+    let (_directory, _path, mut session) = opened_file("session-unload-hidden", "a.txt", "a\n");
+    press_ctrl_code(&mut session, KeyCode::Enter);
+    let focused = session.windows().focused_window();
+    let _ = session.handle_event(
+        TerminalEvent::Resize {
+            columns: 12,
+            rows: 6,
+        },
+        NOW,
+    );
+    assert_eq!(session.windows().layout().regions().len(), 1);
+
+    type_keys(&mut session, " x");
+
+    assert_eq!(session.windows().window_ids(), [focused]);
+    let _ = draw(&session);
+}
+
+#[path = "session_random_tests.rs"]
+mod random;

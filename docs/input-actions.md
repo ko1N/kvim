@@ -50,7 +50,9 @@ and changes no focus. The drag then moves that border with the pointer.
 intersection, and the resize primitive.
 
 Drag capture owns one target. Release, resize, non-pointer input, lost target,
-or overlay ownership change cancels it. A wheel event scrolls the window and
+or overlay ownership change cancels it. A change of the dragged buffer text,
+such as a reload or a format, cancels it too, and a selection that the drag
+already made stays inside the new text. A wheel event scrolls the window and
 does not cancel the drag. Pointer motion, drag, and wheel events
 coalesce only when they are consecutive and immediately ready. Two drags merge
 only when they hold the same button, so one gesture never reports a position

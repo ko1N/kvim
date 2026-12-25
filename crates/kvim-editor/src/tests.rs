@@ -7,7 +7,7 @@ use super::{
     Registers, SearchDirection, SearchError, SearchQuery, Selection, Viewport, ViewportAlignment,
     WindowState,
 };
-use kvim_core::TextBuffer;
+use kvim_core::{CharRange, EditTransaction, TextBuffer, TextChange};
 use kvim_input::{Command, Mode};
 use kvim_settings::{CaseSensitivity, DisplaySettings, EditorSettings, SearchSettings};
 
@@ -1368,4 +1368,76 @@ fn a_full_page_move_keeps_two_lines_of_overlap() {
     // A window too small to hold the overlap still moves.
     assert_eq!(viewport(3, 80).full_page_rows(), 1);
     assert_eq!(viewport(1, 80).full_page_rows(), 1);
+}
+
+/// The expected positions come from a second window in Neovim 0.12, which
+/// started on line 25, column 3, with line 20 at its top.
+#[test]
+fn a_window_follows_the_lines_that_another_window_changes() {
+    let original: String = (1..=60).map(|line| format!("line{line}\n")).collect();
+    // (name, first removed line, removed lines, inserted text, cursor, top)
+    let cases = [
+        ("insert above", 4, 0, "new\n", (25, 3), 20),
+        ("delete above", 4, 3, "", (21, 3), 16),
+        ("delete the cursor line", 24, 1, "", (23, 0), 19),
+        ("insert at the cursor line", 24, 0, "new\n", (25, 3), 19),
+        ("insert below the cursor", 25, 0, "new\n", (24, 3), 19),
+        ("insert at the top line", 19, 0, "new\n", (25, 3), 19),
+        ("delete the top line", 19, 1, "", (23, 3), 18),
+        ("delete around the view", 14, 20, "", (13, 0), 13),
+    ];
+    for (name, first, removed, inserted, cursor, top) in cases {
+        let mut text = buffer(&original);
+        let mut view = window(10, 80);
+        view.cursor = Cursor::clamped(&text, 24, 3, ColumnLimit::LastCharacter);
+        view.viewport = view.viewport.with_first_line(19);
+        let start = text.line_start(text.line_index(first).expect("the line exists"));
+        let end = text.line_start(
+            text.line_index(first + removed)
+                .expect("the line after the range exists"),
+        );
+        let range = CharRange::new(start, end).expect("the range ascends");
+        text.apply(EditTransaction::single(
+            start,
+            TextChange::replace(range, inserted),
+        ))
+        .expect("the range lies inside the text");
+
+        let followed = view.following(
+            &text,
+            text.line_splices(),
+            ColumnLimit::LastCharacter,
+            &DisplaySettings {
+                scrolloff_rows: 0,
+                ..DisplaySettings::default()
+            },
+        );
+        assert_eq!(
+            (position(&followed), followed.first_line()),
+            (cursor, top),
+            "{name}"
+        );
+
+        // The undo relates the lines in the other direction.
+        text.undo().expect("one change applied");
+        let restored = followed.following(
+            &text,
+            text.line_splices(),
+            ColumnLimit::LastCharacter,
+            &DisplaySettings::default(),
+        );
+        if removed == 0 || first + removed <= 24 {
+            assert_eq!(restored.cursor().line().get(), 24, "{name} undone");
+        }
+    }
+}
+
+#[test]
+fn a_window_that_shows_another_buffer_restarts_its_scroll_offsets() {
+    let mut view = window(10, 80);
+    view.viewport = view.viewport.with_first_line(19).with_left_column(3);
+
+    let shown = view.showing_new_buffer();
+
+    assert_eq!((shown.first_line(), shown.left_column()), (0, 0));
 }

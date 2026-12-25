@@ -327,6 +327,18 @@ impl Windows {
     /// the window that takes the focus after a close.
     pub fn close_focused(&mut self) -> CloseOutcome {
         let outcome = self.tree.close_focused();
+        self.forget_closed(outcome)
+    }
+
+    /// Closes the named window, also when the layout hides it.
+    ///
+    /// The focus moves only when the named window holds it.
+    pub(super) fn close(&mut self, id: WindowId) -> CloseOutcome {
+        let outcome = self.tree.close(id);
+        self.forget_closed(outcome)
+    }
+
+    fn forget_closed(&mut self, outcome: CloseOutcome) -> CloseOutcome {
         if let CloseOutcome::Closed(_) = outcome {
             // A closed window discards its view with it.
             let live = self.tree.window_ids();

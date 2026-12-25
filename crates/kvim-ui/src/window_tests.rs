@@ -1281,3 +1281,18 @@ fn a_close_of_the_first_member_focuses_the_next_neighbor_and_not_the_last() {
     assert_eq!(tree.close_focused(), CloseOutcome::Closed(top));
     assert_eq!(tree.focused_window(), middle);
 }
+
+#[test]
+fn a_named_close_removes_a_hidden_window_and_keeps_the_focus() {
+    let mut tree = windows(80, 24);
+    let first = tree.focused_window();
+    let second = split(&mut tree, Orientation::Vertical);
+    tree.set_area(Rect::new(0, 0, 12, 6));
+    assert_eq!(tree.layout().area(first), None, "the layout hides it");
+
+    assert_eq!(tree.close(first), CloseOutcome::Closed(first));
+
+    assert_eq!(tree.window_ids(), [second]);
+    assert_eq!(tree.focused_window(), second);
+    assert_eq!(tree.close(second), CloseOutcome::LastWindow);
+}

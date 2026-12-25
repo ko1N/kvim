@@ -2,7 +2,7 @@
 
 use super::{
     BufferBytesMax, CharRange, CoordinateError, EditError, EditTransaction, FinalLineEnding,
-    LineEnding, LoadError, TextBuffer, TextChange, UNDO_HISTORY_BYTES_MAX,
+    LineEnding, LineSplice, LoadError, TextBuffer, TextChange, UNDO_HISTORY_BYTES_MAX,
     UNDO_HISTORY_ENTRIES_MAX,
 };
 
@@ -529,5 +529,42 @@ fn undo_restores_the_original_text_for_generated_edit_sequences() {
             assert!(buffer.redo().is_some(), "every reversed step replays");
         }
         assert_eq!(buffer.to_string(), edited);
+    }
+}
+
+#[test]
+fn line_splices_name_the_complete_lines_that_a_change_replaced() {
+    let splice = |first, removed, inserted| LineSplice {
+        first,
+        removed,
+        inserted,
+    };
+    // (name, text, start, end, replacement, expected splices)
+    let cases: [(&str, &str, usize, usize, &str, &[LineSplice]); 6] = [
+        ("delete a line", "a\nb\nc\n", 2, 4, "", &[splice(1, 1, 0)]),
+        (
+            "open below an empty line",
+            "a\n\nc\n",
+            2,
+            2,
+            "\nx",
+            &[splice(2, 0, 1)],
+        ),
+        (
+            "delete the last line",
+            "a\n\nc\n",
+            2,
+            4,
+            "",
+            &[splice(2, 1, 0)],
+        ),
+        ("join", "a\nb\n", 1, 2, " ", &[splice(1, 1, 0)]),
+        ("type on one line", "a\nb\n", 1, 1, "x", &[]),
+        ("replace all", "a\nb\n", 0, 4, "c\n", &[splice(0, 2, 1)]),
+    ];
+    for (name, text, start, end, replacement, expected) in cases {
+        let mut text = buffer(text);
+        replace(&mut text, start, end, replacement);
+        assert_eq!(text.line_splices(), expected, "{name}");
     }
 }

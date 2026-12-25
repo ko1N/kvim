@@ -1400,6 +1400,25 @@ impl<S: Clone> WindowTree<S> {
         CloseOutcome::Closed(closed)
     }
 
+    /// Closes the named editor window, also when the layout hides it.
+    ///
+    /// The focus stays where it is unless the named window holds it. Returns
+    /// [`CloseOutcome::LastWindow`] and changes nothing when the tree cannot
+    /// close the window: it is the only window, or it names no window.
+    pub fn close(&mut self, id: WindowId) -> CloseOutcome {
+        if id == self.focused && self.focus == Focus::Window {
+            return self.close_focused();
+        }
+        let Some(next) = close_leaf(&mut self.root, id) else {
+            return CloseOutcome::LastWindow;
+        };
+        if id == self.focused {
+            self.focused = next;
+        }
+        self.recompute();
+        CloseOutcome::Closed(id)
+    }
+
     /// Moves one shared edge by `step_cells`.
     ///
     /// The command names the direction that the edge moves, not a size change.

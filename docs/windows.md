@@ -247,8 +247,27 @@ editor keeps the mode, the operator-pending state, and the repeat description
 outside the window.
 
 Moving the focus changes no cursor. Each window resumes exactly where it was.
-Showing another buffer in a window restarts the cursor and the anchor of that
-window at the first line, because both describe the previous text.
+Showing another buffer in a window restarts the cursor, the anchor, and both
+scroll offsets of that window, because all of them describe the previous text.
+
+Every change of a buffer text brings each position that refers to the buffer
+back into the text in the same step. This rule covers the cursor, the anchor,
+and the viewport of every window, also of a window that the layout hides, the
+search matches, and a pointer drag. A change by an edit, a paste, a format, an
+undo, or a redo moves the positions of every other window with their lines, as
+Neovim does (D-007):
+
+- Lines that arrive or leave in front of a position move it by their number.
+- A removed line leaves the cursor at column zero of the line in front of it.
+- A line that a replacement holds again keeps its number.
+- Lines that arrive at the first visible line show there.
+
+A reload relates no old line to a new line, so it only clamps the positions. A
+formatter that returns the whole document replaces every line, so the positions
+keep their line numbers.
+
+A delete of a buffer also closes a window that shows it while the layout hides
+that window.
 
 The viewport of every window reconciles against the cursor of that window and
 the buffer of that window. See the scroll margin in

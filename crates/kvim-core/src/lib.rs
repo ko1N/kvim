@@ -42,7 +42,7 @@ mod tests;
 
 pub use buffer::{
     BUFFER_BYTES_MAX, BufferBytesMax, BufferBytesMaxError, BufferGeneration, BufferRevision,
-    BufferVersion, EditError, FinalLineEnding, LineEnding, LoadError, TextBuffer,
+    BufferVersion, EditError, FinalLineEnding, LineEnding, LineSplice, LoadError, TextBuffer,
 };
 pub use coordinates::{
     ByteOffset, CharPosition, CoordinateError, LineIndex, SourceColumn, TerminalColumn,

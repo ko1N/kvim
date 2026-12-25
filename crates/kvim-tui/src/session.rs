@@ -4429,21 +4429,20 @@ impl Session {
             return CommandOutcome::Unhandled;
         };
         let mut editing = mem::take(&mut self.editing);
-        let outcome = self.edit_buffer(self.active, &mut editing, &mut state, change);
+        let outcome = self.edit_buffer(self.active, Some(window), &mut editing, &mut state, change);
         self.editing = editing;
-        if let Some(slot) = self.windows.state_mut(window) {
-            *slot = state;
-        }
         outcome
     }
 
     /// Runs one change against a named buffer and one view of it.
     ///
     /// The buffer can be hidden, so the caller holds the editing state and the
-    /// view, and it writes the view back to the window that owns it.
+    /// view. `owner` names the window that receives that view. Without an owner
+    /// the view is discarded.
     fn edit_buffer<F>(
         &mut self,
         buffer: BufferId,
+        owner: Option<WindowId>,
         editing: &mut EditingState,
         state: &mut WindowState,
         change: F,
@@ -4484,6 +4483,9 @@ impl Session {
         let after = context.buffer.revision();
         self.advance_syntax(buffer, &before, after, applied);
         self.synchronize_language(buffer, &before, after, applied);
+        if let Some(slot) = owner.and_then(|window| self.windows.state_mut(window)) {
+            *slot = *state;
+        }
         if after != before.revision() {
             if buffer == self.active {
                 self.source_change_emphasis = None;
@@ -4492,6 +4494,7 @@ impl Session {
                     self.source_presentation = None;
                 }
             }
+            self.text_changed(buffer, owner);
             self.queue_recovery_checkpoint(buffer);
         }
         outcome
@@ -6591,7 +6594,7 @@ impl Session {
         let Some(file) = self.buffers.get(buffer) else {
             return Redraw::Skipped;
         };
-        let cursor = self.view_of(buffer).1.cursor().position(file.text());
+        let cursor = self.view_of(buffer).cursor().position(file.text());
         let transaction = match edits.transaction(file.text(), cursor) {
             Ok(Some(transaction)) => transaction,
             // The buffer already matches the formatter.
@@ -6618,7 +6621,7 @@ impl Session {
         let Some(file) = self.buffers.get(buffer) else {
             return Redraw::Skipped;
         };
-        let cursor = self.view_of(buffer).1.cursor().position(file.text());
+        let cursor = self.view_of(buffer).cursor().position(file.text());
         let transaction = match document.transaction(file.text(), cursor) {
             Ok(transaction) => transaction,
             // The user typed while the formatter ran, so its answer describes
@@ -6635,18 +6638,16 @@ impl Session {
         self.commit_to_buffer(buffer, transaction)
     }
 
-    /// Returns a window that shows one buffer and its view.
+    /// Returns the view of a window that shows one buffer.
     ///
     /// The focused window comes first. A hidden buffer has no window, so it
     /// answers the view of the start of its text.
-    fn view_of(&self, buffer: BufferId) -> (Option<WindowId>, WindowState) {
-        let window = std::iter::once(self.windows.focused_window())
+    fn view_of(&self, buffer: BufferId) -> WindowState {
+        std::iter::once(self.windows.focused_window())
             .chain(self.windows.window_ids())
-            .find(|window| self.windows.buffer(*window) == Some(buffer));
-        let state = window
+            .find(|window| self.windows.buffer(*window) == Some(buffer))
             .and_then(|window| self.windows.state(window))
-            .unwrap_or_else(|| WindowState::new(Viewport::new(NonZeroU16::MIN, NonZeroU16::MIN)));
-        (window, state)
+            .unwrap_or_else(|| WindowState::new(Viewport::new(NonZeroU16::MIN, NonZeroU16::MIN)))
     }
 
     /// Commits one transaction to a buffer that need not be active.
@@ -6661,15 +6662,10 @@ impl Session {
             self.sync_context();
             outcome
         } else {
-            let (window, mut state) = self.view_of(buffer);
-            let outcome = self.edit_buffer(buffer, &mut EditingState::new(), &mut state, change);
-            if let Some(slot) = window.and_then(|window| self.windows.state_mut(window)) {
-                *slot = state;
-            }
-            outcome
+            // No window made this change, so each one follows its lines.
+            let mut state = self.view_of(buffer);
+            self.edit_buffer(buffer, None, &mut EditingState::new(), &mut state, change)
         };
-        // Every window that shows the buffer keeps a cursor inside the text.
-        self.clamp_windows_of(buffer);
         self.report(outcome)
     }
 
@@ -8173,13 +8169,7 @@ impl Session {
             return self.report_clipboard(notice);
         };
         let applied = self.paste_at(target, command, count, register);
-        // A clipboard answer arrives outside `handle_event`, so no `settle`
-        // transition follows it. Refresh positions before the next frame reads
-        // them against text that a Visual paste can shorten.
-        self.refresh_search();
-        let reported = self.report_clipboard(notice);
-        self.reconcile_viewports(None);
-        applied.or(reported)
+        applied.or(self.report_clipboard(notice))
     }
 
     /// Applies one paste at the place of its key.
@@ -8216,6 +8206,7 @@ impl Session {
         };
         let outcome = self.edit_buffer(
             origin.buffer,
+            window,
             &mut editing,
             &mut state,
             |editing, context, window| {
@@ -8229,14 +8220,9 @@ impl Session {
                 )
             },
         );
-        if let Some(slot) = window.and_then(|window| self.windows.state_mut(window)) {
-            *slot = state;
-        }
         if window == Some(self.windows.focused_window()) {
             self.editing = editing;
             self.sync_context();
-        } else {
-            self.clamp_windows_of(origin.buffer);
         }
         self.report(outcome)
     }
@@ -9047,11 +9033,7 @@ impl Session {
         {
             self.analysis_pending = None;
         }
-        if buffer == self.active {
-            self.refresh_search();
-        }
-        self.clamp_windows_of(buffer);
-        self.reconcile_viewports(None);
+        self.text_changed(buffer, None);
         debug_assert_ne!(before.revision(), after, "restore applies one transaction");
         self.queue_recovery_checkpoint(buffer);
         self.set_message("recovered edits were restored", MessageLevel::Warning);
@@ -9211,7 +9193,6 @@ impl Session {
             self.clear_pending_recovery(buffer);
             self.suppress_recovery_checkpoint(buffer);
         }
-        self.clamp_windows_of(buffer);
         // The reloaded buffer counts its versions from the start, so every
         // value that a buffer version guards must restart with it.
         self.language.mark_resync(buffer);
@@ -9226,10 +9207,6 @@ impl Session {
         {
             self.analysis_pending = None;
         }
-        if buffer == self.active {
-            self.refresh_search();
-        }
-        self.reconcile_viewports(None);
         if origin != ReloadOrigin::SourceChange {
             self.source_change_emphasis = None;
             self.source_change_generation.invalidate();
@@ -9247,6 +9224,7 @@ impl Session {
         if presentation_invalid {
             self.source_presentation = None;
         }
+        self.text_changed(buffer, None);
         if origin == ReloadOrigin::Command {
             self.set_message(
                 format!("\"{name}\" {lines}L, {bytes}B reloaded"),
@@ -9256,25 +9234,48 @@ impl Session {
         Redraw::Needed
     }
 
-    /// Clamps the cursor of every window that shows one buffer.
-    fn clamp_windows_of(&mut self, buffer: BufferId) {
+    /// Brings every position that refers to one buffer back into its text.
+    ///
+    /// Every change of a buffer text calls this in the same step, so no frame
+    /// and no input reads a position of the previous text. `owner` names the
+    /// window whose view made the change, so the editor already placed its
+    /// cursor. Every other window follows the changed lines.
+    fn text_changed(&mut self, buffer: BufferId, owner: Option<WindowId>) {
         let Some(file) = self.buffers.get(buffer) else {
             debug_assert!(false, "the caller names a loaded buffer");
             return;
         };
         let text = file.text();
+        let focused = self.windows.focused_window();
         for window in self.windows.window_ids() {
             if self.windows.buffer(window) != Some(buffer) {
                 continue;
             }
+            // Only the focused window is in the active mode.
+            let limit = if window == focused {
+                self.editing.column_limit()
+            } else {
+                ColumnLimit::LastCharacter
+            };
             let Some(state) = self.windows.state_mut(window) else {
                 debug_assert!(false, "the identity list names leaves of the window tree");
                 continue;
             };
-            let cursor = state.cursor();
-            self.editing
-                .move_to(text, state, cursor.line().get(), cursor.column().get());
+            *state = if owner == Some(window) {
+                state.with_anchor_inside(text)
+            } else {
+                state.following(text, text.line_splices(), limit, &self.settings.display)
+            };
         }
+        // The press named a character of the previous text, so the drag ends.
+        if matches!(
+            self.pointer_drag,
+            PointerDragState::Dragging { buffer: dragged, .. } if dragged == buffer
+        ) {
+            self.pointer_drag = PointerDragState::Idle;
+        }
+        self.refresh_search();
+        self.reconcile_viewports(None);
     }
 
     /// Records what another program did to the file of one buffer.
@@ -9800,18 +9801,15 @@ impl Session {
         if let Some(request) = closed {
             self.queue_language(request);
         }
-        let focused_region = self.windows.focused_region();
         let focused = self.windows.focused_window();
         for window in self.windows.window_ids() {
             if self.windows.buffer(window) != Some(id) {
                 continue;
             }
             if others == OtherWindows::Close && window != focused {
-                // The close reuses the focused-window close, so the layout,
-                // the views, and the focus rule stay in one place. The
-                // focused window stays in the tree, so no close ends it.
-                self.windows.focus_region(window);
-                let outcome = self.windows.close_focused();
+                // The focused window stays in the tree, so no close ends it.
+                // A window that the layout hides closes too.
+                let outcome = self.windows.close(window);
                 debug_assert!(matches!(outcome, CloseOutcome::Closed(_)));
                 continue;
             }
@@ -9819,8 +9817,6 @@ impl Session {
             // The window shows other text now, so its view restarts.
             self.restart_window_view(window);
         }
-        // The closes moved the focus, so the window that held it takes it back.
-        self.windows.focus_region(focused_region);
         let redraw = self.switch_to(next);
         self.set_message(last.note(), MessageLevel::Info);
         redraw.or(Redraw::Needed)

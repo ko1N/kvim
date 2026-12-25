@@ -101,6 +101,11 @@ impl Viewport {
         }
     }
 
+    /// Returns this viewport with a new first visible line.
+    pub(super) const fn with_first_line(self, first_line: usize) -> Self {
+        Self { first_line, ..self }
+    }
+
     /// Returns the window height, in rows.
     #[must_use]
     pub const fn height_rows(self) -> NonZeroU16 {

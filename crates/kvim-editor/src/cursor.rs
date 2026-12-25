@@ -205,6 +205,11 @@ impl Cursor {
         )
     }
 
+    /// Returns the column that vertical movement tries to reach.
+    pub(super) const fn preferred(self) -> PreferredColumn {
+        self.preferred
+    }
+
     /// Returns the line that holds the cursor.
     #[must_use]
     pub const fn line(self) -> LineIndex {

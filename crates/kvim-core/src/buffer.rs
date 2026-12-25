@@ -325,6 +325,23 @@ pub struct TextBuffer {
     generation: BufferGeneration,
     version: BufferVersion,
     history: UndoHistory,
+    /// The lines that the last transaction, undo, or redo removed and inserted.
+    /// [`TRANSACTION_CHANGES_MAX`](crate::TRANSACTION_CHANGES_MAX) bounds it.
+    line_splices: Vec<LineSplice>,
+}
+
+/// The whole lines that one change removed and inserted.
+///
+/// A caller applies the splices of one transaction in order to a line index of
+/// the old text. Each splice names lines as the earlier splices left them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LineSplice {
+    /// The first removed line, and the line in front of which the new lines go.
+    pub first: usize,
+    /// The number of removed lines.
+    pub removed: usize,
+    /// The number of inserted lines.
+    pub inserted: usize,
 }
 
 impl TextBuffer {
@@ -388,6 +405,7 @@ impl TextBuffer {
             generation: BufferGeneration::default(),
             version: BufferVersion(0),
             history: UndoHistory::new(),
+            line_splices: Vec::new(),
         })
     }
 
@@ -567,6 +585,7 @@ impl TextBuffer {
             generation: self.generation,
             version: self.version,
             history: UndoHistory::new(),
+            line_splices: Vec::new(),
         }
     }
 
@@ -842,6 +861,13 @@ impl TextBuffer {
             });
         }
 
+        self.line_splices = line_splices(
+            &staged_rope,
+            entry
+                .changes
+                .iter()
+                .map(|change| (change.new_start, &*change.removed, &*change.inserted)),
+        );
         self.rope = staged_rope;
         debug_assert_eq!(
             self.rope.len_bytes() as u64,
@@ -868,6 +894,7 @@ impl TextBuffer {
             bytes_max,
             version,
             history,
+            line_splices: splices,
             ..
         } = self;
         let entry = history.step_back()?;
@@ -876,6 +903,13 @@ impl TextBuffer {
             rope.remove(start..start + change.inserted_chars);
             rope.insert(start, &change.removed);
         }
+        *splices = line_splices(
+            rope,
+            entry
+                .changes
+                .iter()
+                .map(|change| (change.start, &*change.inserted, &*change.removed)),
+        );
         let cursor = entry.cursor_before;
         debug_assert!(
             rope.len_chars() > 0 && is_line_break(rope.char(rope.len_chars() - 1)),
@@ -900,10 +934,18 @@ impl TextBuffer {
             bytes_max,
             version,
             history,
+            line_splices: splices,
             ..
         } = self;
         let entry = history.step_forward()?;
         replay(rope, entry);
+        *splices = line_splices(
+            rope,
+            entry
+                .changes
+                .iter()
+                .map(|change| (change.new_start, &*change.removed, &*change.inserted)),
+        );
         debug_assert!(
             rope.len_chars() > 0 && is_line_break(rope.char(rope.len_chars() - 1)),
             "redo restores a state with a final rope terminator"
@@ -916,6 +958,15 @@ impl TextBuffer {
         let cursor = entry.cursor_after;
         *version = version.next();
         Some(cursor)
+    }
+
+    /// Returns the lines that the last transaction, undo, or redo changed.
+    ///
+    /// A newly loaded text and a replacement text hold no splice, because no
+    /// change relates their lines to the lines of the previous text.
+    #[must_use]
+    pub fn line_splices(&self) -> &[LineSplice] {
+        &self.line_splices
     }
 
     fn line_slice(&self, line: LineIndex) -> RopeSlice<'_> {
@@ -941,6 +992,33 @@ impl fmt::Display for TextBuffer {
         }
         Ok(())
     }
+}
+
+/// Returns the line splices of changes that `rope` already holds.
+///
+/// Each change names its start in `rope`, the old text, and the new text. The
+/// changes ascend.
+fn line_splices<'a>(
+    rope: &Rope,
+    changes: impl Iterator<Item = (usize, &'a str, &'a str)>,
+) -> Vec<LineSplice> {
+    let breaks = |text: &str| RopeSlice::from(text).len_lines() - 1;
+    let ends_a_line = |text: &str| text.chars().next_back().is_none_or(is_line_break);
+    changes
+        .map(|(start, old, new)| {
+            let line = rope.char_to_line(start);
+            // A change of complete lines starts at its own line. Every other
+            // change keeps the start of its first line, so it starts below it.
+            let whole_lines =
+                rope.line_to_char(line) == start && ends_a_line(old) && ends_a_line(new);
+            LineSplice {
+                first: line + usize::from(!whole_lines),
+                removed: breaks(old),
+                inserted: breaks(new),
+            }
+        })
+        .filter(|splice| splice.removed > 0 || splice.inserted > 0)
+        .collect()
 }
 
 /// Reports whether one character terminates a line.

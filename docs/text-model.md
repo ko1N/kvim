@@ -84,6 +84,11 @@ and the complete revision. A publication gate rejects a result that differs in
 either value. See [`responsiveness.md`](responsiveness.md) for the publication
 check.
 
+Each transaction, undo, and redo records the whole lines that it removed and
+inserted as `LineSplice` values. A loaded or replaced text holds none. The
+editor uses them to move the positions of other windows. See
+[`windows.md`](windows.md).
+
 ## Undo And Redo
 
 Undo and redo operate on transactions, not on individual keystrokes. One undo
