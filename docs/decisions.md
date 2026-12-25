@@ -69,6 +69,10 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   program. On 2026-12-25 the user chose "4,096 key presses".
 - Consequences/constraints: The paste lands at the cursor and in the buffer of the key
   press. A failed clipboard read also releases the held keys.
+- Amendment (2026-12-25, user): Input also waits, with the same bound, while a file that
+  the user opened loads and while a save that closes a window runs. A plain save makes no
+  input wait. The user chose "Yes, keys wait" and knows that a slow formatter can hold the
+  keys for up to 10 seconds after `:wq`.
 - Owning architecture section: [System Clipboard](clipboard.md)
 
 ## Files
@@ -114,6 +118,10 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   chose "Ask when it opens".
 - Consequences/constraints: No checkpoint replaces an undecided record. This rule
   also holds after the answer Later.
+- Amendment (2026-12-25, user): The texts of the dialog and its messages in
+  `docs/neovim-parity.md` are approved ("Yes, use them"). The dialog also offers Restore
+  when the file changed on disk or is gone, and it then shows a warning. `:recover` opens
+  the dialog again for the focused buffer.
 - Owning architecture section: [Open And Lifecycle](files.md#open-and-lifecycle)
 
 **D-006 - `:w!` overwrites a file that changed on disk**
@@ -160,6 +168,33 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
 - Consequences/constraints: An untrusted project can point a link at a private file.
   The visible real path is the protection.
 - Owning architecture section: [Worktree Paths](files.md#worktree-paths)
+
+**D-018 - One file can have up to eight recovery records**
+- Status: Accepted
+- Decision: Each editor session writes its own record. One file has at most 8 records. When
+  all are in use, kvim warns that new edits have no crash protection.
+- Alternatives considered: 4 records. One record, with a forced choice before the first
+  edit after Later.
+- Rationale: With one record, the answer Later leaves new edits without protection, and two
+  kvim processes replace each other's record. Neovim keeps several swap files. Ordinary use
+  needs 1 to 3 records. At 4 MiB each, 8 records need at most 32 MiB for one file. On
+  2026-12-25 the user chose "Up to 8 per file".
+- Consequences/constraints: Existing records stay valid as the first record. The record
+  format does not change. A save, `:q!`, and `:e!` delete the record of the session only.
+- Owning architecture section: [Unsaved-Edit Recovery](files.md#unsaved-edit-recovery)
+
+**D-019 - A lock file marks the recovery record of a running editor**
+- Status: Accepted
+- Decision: An editor holds an operating-system lock on a file beside its record. A locked
+  record belongs to a running editor, so kvim shows a message and no dialog.
+- Alternatives considered: The process number, the start time, and the boot identity inside
+  the record.
+- Rationale: The system releases a lock at the end of the process and at a restart, so the
+  mark cannot become stale. It needs no change of the record format. On 2026-12-25 the user
+  chose "Lock file".
+- Consequences/constraints: Restore and Discard take the lock first and refuse without it.
+  On a file system without locks, kvim asks for each record and never deletes one silently.
+- Owning architecture section: [Unsaved-Edit Recovery](files.md#unsaved-edit-recovery)
 
 ## Dependencies
 

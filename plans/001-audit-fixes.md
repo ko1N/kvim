@@ -73,7 +73,9 @@ Target workflow: agent-orchestration
 
 - [ ] Slice 6: Make crash recovery usable
   Goal: The standalone editor shows the D-005 dialog. No checkpoint replaces an undecided record. A rename keeps the record. A clean buffer deletes it.
-  Acceptance: Every finding is fixed: FLOW-3, TUI-10, TUI-11, WS-24.
+  Acceptance: Every finding is fixed: FLOW-3, TUI-10, TUI-11, WS-24. The behavior follows
+  D-005, D-018, D-019, and "Crash Recovery" in `docs/neovim-parity.md`. The report
+  `recovery-decisions.md` in the audit directory holds the reasons.
   Verification: A terminal run that kills kvim, reopens the file, and restores the text.
   Depends on: 2, 4
   Parallel: no - session.rs
@@ -371,7 +373,8 @@ Target workflow: agent-orchestration
 - Later keys can run before a file operation that the user started. After `:e b`, a fast
   key can still change the old buffer. After `:wq`, a fast key makes the save stale, and the
   window stays open. The same applies to keys before the startup file loads. Neovim blocks
-  in each case. A repair extends the hold of D-017, so the user must agree to its bound.
+  in each case. The amended D-017 decides it. Do this as its own change after the slice
+  "Make crash recovery usable".
 - Held pastes have no bound for their total size. The worst case is 4,096 pastes of 64 KiB,
   which is 256 MiB. Agree a total with the user before a slice raises `PASTE_BYTES_MAX`.
 - A host that resolves keys itself reads an old mode while kvim holds input. A held command

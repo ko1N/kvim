@@ -66,6 +66,24 @@ D-003 and D-008 own the refusal of a quit. The rows below complete them.
 | `Ctrl-Z` | It suspends kvim, except in Insert mode. The screen returns on resume. | Known |
 | New commands | `:x`, `:wa`, `:wqa`, `:xa`, and `:e #`. A missing path is a new file. | Known, in part run |
 
+## Crash Recovery
+
+D-005, D-018, and D-019 own the dialog, the number of records, and the lock.
+
+| Topic | Behavior | Basis |
+|---|---|---|
+| File changed or gone since the crash | The dialog offers the same choices and warns. Restore replaces the buffer text as one undo step. A later `:w` asks nothing. | Run, undo step chosen |
+| After Later | The record stays. New edits go to another record. `:recover` or the next open asks again. | Run |
+| `:recover` | It also works on a modified buffer, because one undo reverses it. | Chosen |
+| Undecided record | It stays through `:w`, `:q!`, and `:e!`. A rename moves it. | Run, rename chosen |
+| File open in another kvim | No dialog. One message. Each process has its own record. | Run |
+| After Restore | The buffer is modified. The record becomes the one of this session. | Run, record chosen |
+| Undo to the saved text | It deletes the record of this session. A redo writes it again. | Chosen |
+| Several records | The dialog asks for the newest first. Discard asks for the next one. Restore and Later stop. | Chosen |
+| Which buffer asks | Only the buffer of the focused window, one dialog at a time. Another buffer asks when it gets the focus. | Run, focus chosen |
+| Early keys | A key that kvim read before it drew the dialog does not answer it. | Chosen |
+| Small window | kvim asks in one line on the message row. If that does not fit, the record stays undecided. | Chosen |
+
 ## Search, Scrolling, And Prompts
 
 | Topic | Behavior | Basis |
@@ -92,6 +110,22 @@ D-003 and D-008 own the refusal of a quit. The rows below complete them.
 | Save without a name | `the buffer holds no file name; use :w <path> to name one` |
 | Save to an existing file | `cannot save b.txt: the file exists; use :w! b.txt to overwrite it` |
 | Save of a read-only file | `cannot save ro.txt: the file is read-only; use :w! to write it anyway` |
+| Recovery dialog | `Unsaved changes from an earlier session were found for a.txt` |
+| Recovery dialog, several records | `Record 1 of 2, newest first` |
+| Recovery dialog, file changed | `a.txt changed on disk after these changes were made.` and `Restore replaces the buffer text; u brings the disk text back.` |
+| Recovery dialog, file gone | `a.txt no longer exists on disk.` and `Restore keeps the text in the buffer; :w creates the file again.` |
+| Recovery question in one line | `Unsaved changes from an earlier session were found for a.txt: (r)estore, (d)iscard, (l)ater?` |
+| The same, file changed | `Unsaved changes from an earlier session were found for a.txt, which changed on disk since: (r)estore, (d)iscard, (l)ater?` |
+| The same, file gone | `Unsaved changes from an earlier session were found for a.txt, which no longer exists: (r)estore, (d)iscard, (l)ater?` |
+| After Restore | `the unsaved changes of a.txt were restored; u brings the disk text back` |
+| After Discard | `the recovery record of a.txt was discarded` |
+| After Later | `the recovery record of a.txt is kept; use :recover to decide` |
+| `:recover` without a record | `a.txt holds no recovery record` |
+| File open in another kvim | `a.txt is open in another kvim process` |
+| Decision on a record of a running kvim | `the recovery record of a.txt belongs to a running kvim process` |
+| Decision on a missing record | `the recovery record of a.txt no longer exists` |
+| All records in use | `a.txt holds 8 recovery records; new edits have no crash protection until you restore or discard one with :recover` |
+| Recovery question does not fit | `the window is too small to ask; enlarge it and use :recover` |
 | Window too small for a question | `the window is too small to ask; enlarge it and repeat` |
 
 ## Missing Keys
