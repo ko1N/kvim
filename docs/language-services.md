@@ -1452,6 +1452,12 @@ because the answer describes the document that the server read. A recorded
 position of the jump list clamps into the loaded document, because the file can
 shrink after the editor records it. See [`windows.md`](windows.md).
 
+A definition or a hover answer acts only while the window that asked holds the
+focus, shows the buffer that asked, and that buffer has the revision of the
+question. Any other answer is obsolete, and kvim drops it without a message. The
+jump target of another file belongs to the open request, so a failed open drops
+it.
+
 ## Workspace Root Markers
 
 One language server serves a workspace only when the workspace uses its tool. A
@@ -1820,6 +1826,10 @@ kvim applies the accepted answer of either formatter as one edit transaction, so
 one undo reverses a complete format. It rejects an answer whose buffer revision
 is obsolete, including an equal edit version from an older generation. It never
 applies a change that was computed against different content.
+
+A format belongs to the buffer that asked for it. kvim applies the answer to that
+buffer also when it is hidden or unfocused, and the save that waits for the answer
+writes that buffer.
 
 Formatting has an explicit deadline. A timeout leaves the buffer unchanged and
 does not block terminal input.

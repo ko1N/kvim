@@ -57,6 +57,20 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   necessary. User: "Unless there's something I need to rule fable can decide most
   of it".
 
+**D-017 - Input waits for a paste that reads the clipboard**
+- Status: Accepted
+- Decision: While a paste waits for the system clipboard, kvim holds at most 4,096 key
+  presses in order. It runs them after the paste. It ignores further keys and shows a
+  message.
+- Alternatives considered: 1,024 key presses.
+- Rationale: Neovim blocks while it reads the clipboard, so a later key always acts after
+  the paste (D-007). The Linux terminal input buffer holds 4,096 bytes. A held key gives
+  a few hundred key presses in the 10 seconds after which kvim stops the clipboard
+  program. On 2026-12-25 the user chose "4,096 key presses".
+- Consequences/constraints: The paste lands at the cursor and in the buffer of the key
+  press. A failed clipboard read also releases the held keys.
+- Owning architecture section: [System Clipboard](clipboard.md)
+
 ## Files
 
 **D-003 - A quit refuses while any open buffer holds unsaved changes**

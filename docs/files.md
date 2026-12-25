@@ -69,6 +69,16 @@ The editor runs one file operation at a time. A second command reports that one
 operation is already running. This rule keeps a result from reaching a buffer
 state that a newer operation already replaced.
 
+A background file check is the one exception. A save that the user asks for while
+the check runs waits for it, and it then writes the buffer that the user named.
+One save can wait, and a second one gets the refusal above. The waiting save
+needs no further bound, because the check ends at the deadline of its own job.
+
+Each request records where it started. A save writes the buffer that the user
+named, also when another buffer is active. A loaded file opens in the window that
+asked for it, and the focus stays where it is. A window that is gone shows
+nothing, and the file loads as a hidden buffer.
+
 A cancelled, timed out, or refused operation changes no buffer only while the
 operation has not reached its durable commit point. A filesystem boundary
 returns one typed durable outcome:
@@ -187,6 +197,15 @@ Each save binds its result to the complete buffer revision that produced the
 written content. If the live generation or edit version changes while the save
 runs, kvim records the written target and file identity but keeps the live
 buffer dirty. A stale `:wq` result keeps the window open.
+
+`:wq` closes the window that asked for it, under the `:q` rule, also when the
+focus moved while the save ran. Another focused window keeps the focus. A window
+that is gone or that shows another buffer stays as it is. A failed save closes
+nothing.
+
+A format-on-save applies to the buffer that the user asked to save, also when
+that buffer is hidden. One refused, failed, or abandoned operation of a write of
+every modified buffer ends that run.
 
 An embedded driver reserves event capacity before it accepts a save. A
 successful save publishes `FileWritten` through that reservation. If capacity

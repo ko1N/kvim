@@ -24,6 +24,7 @@ use kvim_language::{
     LanguageServerHandle, LanguageServerId, LspError, MarkupDocument, MarkupKind, MarkupText,
     ServerFormatting, SourceLocation,
 };
+use kvim_ui::WindowId;
 use kvim_workspace::BufferId;
 
 /// The requests that the session holds for the event loop.
@@ -301,8 +302,22 @@ pub enum LanguageRequestKind {
 pub(super) enum AfterSave {
     /// Keep the window open.
     Stay,
-    /// Close the focused window, like `:wq` and `<leader>w q`.
-    CloseWindow,
+    /// Close the window that asked for the save, like `:wq` and `<leader>w q`.
+    CloseWindow(WindowId),
+}
+
+/// Where one piece of background work started.
+///
+/// The answer of that work arrives later, when another buffer or window can be
+/// active. The answer therefore reads these values and never the current ones.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Origin {
+    /// The buffer that the work belongs to.
+    pub(super) buffer: BufferId,
+    /// The editor window that asked.
+    pub(super) window: WindowId,
+    /// The buffer revision at the moment of the question.
+    pub(super) revision: BufferRevision,
 }
 
 /// Why the editor asked one question.
@@ -371,10 +386,8 @@ pub(super) enum QueryState {
 /// merged answer never depends on which server answers first.
 #[derive(Debug)]
 pub(super) struct PendingQuery {
-    /// The buffer that the question asks about.
-    pub(super) buffer: BufferId,
-    /// The buffer revision that the question asks about.
-    pub(super) revision: BufferRevision,
+    /// The buffer, window, and revision that asked.
+    pub(super) origin: Origin,
     /// Why the editor asked.
     pub(super) purpose: QueryPurpose,
     /// The servers that the question reached.
@@ -383,14 +396,9 @@ pub(super) struct PendingQuery {
 
 impl PendingQuery {
     /// Creates one question that waits for its dispatch.
-    pub(super) const fn new(
-        buffer: BufferId,
-        revision: BufferRevision,
-        purpose: QueryPurpose,
-    ) -> Self {
+    pub(super) const fn new(origin: Origin, purpose: QueryPurpose) -> Self {
         Self {
-            buffer,
-            revision,
+            origin,
             purpose,
             dispatch: QueryDispatch::Queued,
         }
@@ -527,15 +535,6 @@ enum FormatStage {
     Queued(FormatterRequest),
     /// The bounded process service runs the formatter.
     Running,
-}
-
-/// The jump target that waits for its document to load.
-#[derive(Debug)]
-pub(super) struct PendingJump {
-    /// The document that holds the target.
-    pub(super) path: PathBuf,
-    /// The position of the target inside that document.
-    pub(super) position: PendingPosition,
 }
 
 /// The position that one pending jump lands on.
@@ -1042,8 +1041,6 @@ pub(super) struct LanguageState {
     diagnostics: BTreeMap<BufferId, BufferDiagnostics>,
     /// The buffers whose format-on-save state differs from the settings.
     format_on_save: BTreeMap<BufferId, FormatOnSave>,
-    /// The definition target that waits for its document to load.
-    pub(super) jump: Option<PendingJump>,
     /// The external format that a save waits for.
     format: Option<PendingFormat>,
 }

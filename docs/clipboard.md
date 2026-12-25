@@ -105,10 +105,49 @@ register already holds the value. A paste waits for the second step, because it
 needs the clipboard text. A paste that waits changes nothing, so the buffer stays
 exactly as it was until the read resolves.
 
+A paste lands where its key was pressed (D-017). It takes the buffer, the window,
+the cursor, the selection, and the mode of that moment, also when a background
+answer shows another buffer in that window before the read resolves. A reload or
+a format can change the text under a waiting paste. The paste then lands at the
+cursor that the window holds now, and kvim drops it when the window left that
+buffer. A paste that starts in the file sidebar changes no buffer.
+
+A paste whose key arrives before the startup file loads lands in the scratch
+buffer of the startup. kvim then keeps that buffer, as it keeps a scratch buffer
+that the user edited during the load.
+
+## Held Input
+
+Input that arrives while a paste waits is held in order and runs after the paste
+(D-017). `pG` therefore gives the same result as in Neovim.
+
+- The held input is a key, a terminal paste block, unsupported input, a pointer
+  press, drag, release, or wheel step, and each host input: a command, a semantic
+  decision, literal text, a paste, a command line, and a file open.
+- A resize, a pointer motion, the timers, the drawing, the background answers, a
+  cancellation of pending input, and the file sidebar operations of a host do not
+  wait.
+- A successful read, a failed read, and an abandoned read each end the wait, so
+  held input can never get stuck.
+- The held input runs one input at a time. The driver drains the outboxes between
+  two inputs, so a host must call its dispatch step after a clipboard answer.
+- A held host input answers its caller at once, as applied with no redraw. The
+  requests that it produces when it runs later do not reach that caller.
+- At most `HELD_INPUTS_MAX` (4,096) inputs wait. A further input is ignored, and
+  the message line shows `the clipboard does not answer; kvim ignores further
+  keys until the paste ends`.
+- A held host literal above `PASTE_BYTES_MAX` is ignored.
+
+A paste that runs from the held input follows the input before it at once. When a
+clipboard write is still pending, that paste takes the unnamed register and starts
+no read, because the system clipboard does not hold the value yet. A paste that
+follows a write which did not start yet does the same.
+
 The session runs one clipboard operation at a time, and one publication slot
 holds it. A newer operation cancels the command of the operation that it
 replaces and resolves that operation from internal state, so a waiting paste can
-never wait for a result that no longer arrives.
+never wait for a result that no longer arrives. A paste never replaces a write
+that did not start yet.
 
 ## Linewise Values Across The Boundary
 

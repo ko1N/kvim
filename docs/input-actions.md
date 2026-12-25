@@ -943,6 +943,9 @@ block. It resets its pending grammar instead, so a rejected chord can never run
 the binding of its unmodified key. A waiting operator lives in the editor as
 well, so the reset reports `ReturnToNormal` for it, exactly as a cancel does.
 
+Input that arrives while a paste command waits for the system clipboard is held
+in order and runs after that paste. [`clipboard.md`](clipboard.md) owns this rule.
+
 An empty paste block or a key release names no input and never reaches the
 editor. `EventSource` also skips Shift-modified pointer input, so the terminal
 can own native selection. Other pointer input reaches the addressed surface
@@ -976,6 +979,9 @@ selection, cancellation, mode change, or focus change.
 An interruption resets the count, the operator, the register, and the text
 object before its command runs. Each one belongs to the cancelled sequence, so
 none of them qualifies the command that a preceding scope binds.
+
+Opening or switching a buffer resets the mode and the key context in one step, so
+the shown mode and the key resolution always agree.
 
 A reset never changes buffer text and never cancels a running background
 request.

@@ -114,9 +114,9 @@ use super::file_sidebar::{
 use super::jumps::{JumpDirection, JumpEntry, JumpStep};
 use super::language::{
     AcceptedQuery, AfterSave, Answer, DiagnosticJump, Float, FormatOnSave, LanguageNotice,
-    LanguageQuery, LanguageRequest, LanguageRequestKind, LanguageState, PendingJump,
-    PendingPosition, PendingQuery, QueryPurpose, QueryState, Refusal as LanguageRefusal, formatter,
-    has_formatter, jump_target,
+    LanguageQuery, LanguageRequest, LanguageRequestKind, LanguageState, Origin, PendingPosition,
+    PendingQuery, QueryPurpose, QueryState, Refusal as LanguageRefusal, formatter, has_formatter,
+    jump_target,
 };
 use super::log::{EditorLog, LOG_BUFFER_NAME, LogSource};
 use super::notify::NotificationBoard;
@@ -483,7 +483,13 @@ impl LastBuffer {
 #[derive(Debug, Eq, PartialEq)]
 enum PendingFile {
     /// One ordinary file is loading.
-    Open,
+    Open {
+        /// The editor window that asked, which shows the file.
+        window: WindowId,
+        /// The cursor target inside the file, for a jump. A failed open drops
+        /// it together with the request.
+        position: Option<PendingPosition>,
+    },
     /// The standalone startup file is loading beside its construction scratch.
     InitialOpen {
         scratch: BufferId,
@@ -510,6 +516,8 @@ enum PendingFile {
         then: AfterSave,
         /// The format state that the save report names.
         format: FormatBeforeSave,
+        /// The write of every modified buffer that this save belongs to.
+        run: Option<SaveAllRun>,
     },
     /// Loaded buffers are checked against their files.
     Reload {
@@ -517,7 +525,25 @@ enum PendingFile {
         targets: Vec<PendingReload>,
         /// Who asked for the check.
         origin: ReloadOrigin,
+        /// The user save that waits for this background check.
+        ///
+        /// Only a check of [`ReloadOrigin::Watch`] holds one. One slot is the
+        /// complete bound: a second user operation is refused.
+        waiting: Option<WaitingSave>,
     },
+}
+
+/// One save that the user asked for while a background file check ran.
+#[derive(Debug, Eq, PartialEq)]
+enum WaitingSave {
+    /// The save of one buffer.
+    Buffer {
+        buffer: BufferId,
+        then: AfterSave,
+        format: FormatBeforeSave,
+    },
+    /// The write of every modified buffer.
+    All,
 }
 
 /// The write of every modified buffer, which runs one save at a time.
@@ -646,17 +672,34 @@ enum ClipboardWork {
     /// The system clipboard receives this unnamed-register value.
     Copy(RegisterValue),
     /// This paste runs after the system clipboard read resolves.
-    Paste {
-        /// The paste command that the key named.
-        command: Command,
-        /// The count that the key named.
-        count: Option<NonZeroU32>,
-        /// The register that the key named, which is always the unnamed one.
-        ///
-        /// A paste that names another register reads that register directly and
-        /// starts no clipboard work, so only `None` and `"` arrive here.
-        register: Option<char>,
-    },
+    Paste(PendingPaste),
+}
+
+/// One paste that a key named.
+#[derive(Debug)]
+struct PendingPaste {
+    /// The paste command that the key named.
+    command: Command,
+    /// The count that the key named.
+    count: Option<NonZeroU32>,
+    /// The register that the key named, which is always the unnamed one.
+    ///
+    /// A paste that names another register reads that register directly and
+    /// starts no clipboard work, so only `None` and `"` arrive here.
+    register: Option<char>,
+    /// Where the paste lands, or `None` while the file sidebar holds the keys.
+    target: Option<PasteTarget>,
+}
+
+/// The place and the editing state of one paste at the moment of its key.
+///
+/// The paste lands there, also when a background answer moved the focus or the
+/// cursor while the clipboard read ran (D-017).
+#[derive(Debug)]
+struct PasteTarget {
+    origin: Origin,
+    view: WindowState,
+    editing: EditingState,
 }
 
 /// How far the pending system clipboard operation has progressed.
@@ -1528,9 +1571,13 @@ enum HostProbe {
     Unasked,
     /// One command asked for the report, and the request waits for the event
     /// loop.
-    Queued(HostReportRequest),
+    Queued {
+        request: HostReportRequest,
+        /// The window that asked, which shows the report.
+        window: WindowId,
+    },
     /// The event loop took the request, and the buffer opens when it answers.
-    Running,
+    Running { window: WindowId },
 }
 
 impl HostProbe {
@@ -1539,11 +1586,14 @@ impl HostProbe {
     /// The recorded state outlives the request, so a second command queues no
     /// second probe.
     fn take_request(&mut self) -> Option<HostReportRequest> {
-        match mem::replace(self, Self::Running) {
-            Self::Queued(request) => Some(request),
+        match mem::replace(self, Self::Unasked) {
+            Self::Queued { request, window } => {
+                *self = Self::Running { window };
+                Some(request)
+            }
             // No command asked for a report, or the event loop already took the
             // request, so the state stays as it was.
-            unchanged @ (Self::Unasked | Self::Running) => {
+            unchanged @ (Self::Unasked | Self::Running { .. }) => {
                 *self = unchanged;
                 None
             }
@@ -1645,8 +1695,6 @@ pub struct Session {
     file_outbox: Option<FileRequest>,
     /// The file operation that the editor waits for.
     file_pending: Option<PendingFile>,
-    /// The write of every modified buffer, while one runs.
-    save_all: Option<SaveAllRun>,
     /// Reports whether a workspace change still needs its reload check.
     ///
     /// The editor runs one file operation at a time, so a burst that arrives
@@ -1708,6 +1756,8 @@ pub struct Session {
     clipboard_access: ClipboardAccess,
     /// The clipboard operation that runs now, and how far it progressed.
     clipboard_activity: ClipboardActivity,
+    /// The input that waits behind a paste (D-017).
+    hold: InputHold,
     /// The unnamed-register revision that the system clipboard already holds.
     ///
     /// The revision counts every register write, so one comparison covers every
@@ -1875,7 +1925,6 @@ impl Session {
             },
             file_outbox: None,
             file_pending: None,
-            save_all: None,
             reload_due: false,
             discards: BTreeMap::new(),
             windows: Windows::new(
@@ -1899,6 +1948,7 @@ impl Session {
             clipboard: SessionClipboard::default(),
             clipboard_access: ClipboardAccess::None,
             clipboard_activity: ClipboardActivity::Idle,
+            hold: InputHold::default(),
             clipboard_revision: 0,
             resolver: Resolver::new(registry, settings.input),
             languages: LanguageRegistry::first_release(),
@@ -2262,7 +2312,23 @@ impl Session {
     /// ```
     #[must_use]
     pub fn open(&mut self, path: WorktreeRelativePath) -> Redraw {
-        self.start_open(path, PendingFile::Open)
+        if self.holds_input() {
+            return self.hold_input(HeldInput::Open(path));
+        }
+        self.open_now(path, None)
+    }
+
+    /// Opens one path in the focused window, without a wait behind a paste.
+    ///
+    /// Every caller inside the editor uses this, because its input already
+    /// passed [`Session::holds_input`] or it answers background work.
+    fn open_now(
+        &mut self,
+        path: WorktreeRelativePath,
+        position: Option<PendingPosition>,
+    ) -> Redraw {
+        let window = self.windows.focused_window();
+        self.start_open(path, PendingFile::Open { window, position })
     }
 
     /// Opens the standalone startup file beside the construction scratch.
@@ -2287,7 +2353,14 @@ impl Session {
     fn start_open(&mut self, path: WorktreeRelativePath, pending: PendingFile) -> Redraw {
         let display_path = self.root.as_path().join(path.as_path());
         if let Some(id) = self.buffers.find_path(&display_path) {
-            let redraw = self.switch_to(id);
+            let mut redraw = self.switch_to(id);
+            if let PendingFile::Open {
+                position: Some(position),
+                ..
+            } = pending
+            {
+                redraw = self.move_to_target(position).or(redraw);
+            }
             self.note_redraw(redraw);
             return redraw;
         }
@@ -2341,7 +2414,15 @@ impl Session {
         now: Duration,
     ) -> Reduction {
         self.begin_input(now);
-        let redraw = self.dispatch_command(command, count, register);
+        let redraw = if self.holds_input() {
+            return self.hold_reduction(HeldInput::Command {
+                command,
+                count,
+                register,
+            });
+        } else {
+            self.dispatch_command(command, count, register)
+        };
         self.finish_input(redraw, now)
     }
 
@@ -2354,6 +2435,9 @@ impl Session {
         now: Duration,
     ) -> Reduction {
         self.begin_input(now);
+        if self.holds_input() {
+            return self.hold_reduction(HeldInput::Dispatch(dispatch));
+        }
         let resolution = self.resolver.dispatch(dispatch);
         let redraw = self.apply_resolution(resolution);
         self.finish_input(redraw, now)
@@ -2391,6 +2475,14 @@ impl Session {
     #[must_use]
     pub fn insert_literal(&mut self, text: &str, now: Duration) -> Reduction {
         self.begin_input(now);
+        if self.holds_input() {
+            // A held literal meets the bound of one paste block, so the queue
+            // stays bounded in memory too.
+            return match PasteText::new(text) {
+                Ok(text) => self.hold_reduction(HeldInput::Literal(text)),
+                Err(_) => self.finish_reduction(),
+            };
+        }
         let redraw = self.insert_owned_text(text);
         self.finish_input(redraw, now)
     }
@@ -2426,6 +2518,9 @@ impl Session {
     #[must_use]
     pub fn paste(&mut self, text: &PasteText, now: Duration) -> Reduction {
         self.begin_input(now);
+        if self.holds_input() {
+            return self.hold_reduction(HeldInput::Paste(text.clone()));
+        }
         let redraw = self.insert_owned_text(text.as_str());
         self.finish_input(redraw, now)
     }
@@ -2491,10 +2586,21 @@ impl Session {
     fn finish_input(&mut self, redraw: Redraw, now: Duration) -> Reduction {
         let settled = self.settle(now).or(redraw);
         self.note_redraw(settled);
+        self.finish_reduction()
+    }
+
+    /// Reports what the input produced.
+    fn finish_reduction(&mut self) -> Reduction {
         Reduction {
             instance: self.instance,
             outcome: mem::replace(&mut self.outcome, ReductionOutcome::Applied),
         }
+    }
+
+    /// Holds one host input and answers that it applies.
+    fn hold_reduction(&mut self, input: HeldInput) -> Reduction {
+        let _ = self.hold_input(input);
+        self.finish_reduction()
     }
 
     /// Latches the redraw request of one transition.
@@ -3129,6 +3235,16 @@ impl Session {
     /// ```
     pub fn handle_event(&mut self, event: TerminalEvent, now: Duration) -> Redraw {
         self.begin_input(now);
+        // Input that acts on text or focus keeps its order behind a waiting
+        // paste. A resize and a pointer motion change neither.
+        let ordered = match &event {
+            TerminalEvent::Resize { .. } => false,
+            TerminalEvent::Pointer(pointer) => pointer.action() != PointerAction::Motion,
+            TerminalEvent::Key(_) | TerminalEvent::Paste(_) | TerminalEvent::Unsupported => true,
+        };
+        if ordered && self.holds_input() {
+            return self.hold_input(HeldInput::Event(event));
+        }
         let cancels_drag = match &event {
             TerminalEvent::Key(_)
             | TerminalEvent::Paste(_)
@@ -3981,7 +4097,7 @@ impl Session {
             // and the buffer list, so both entry points behave alike.
             Command::SaveBuffer => return self.save_active(AfterSave::Stay).or(cleared),
             Command::SaveBufferAndClose => {
-                return self.save_active(AfterSave::CloseWindow).or(cleared);
+                return self.save_active(self.close_after_save()).or(cleared);
             }
             Command::SaveAllBuffers => return self.save_all_buffers().or(cleared),
             Command::UnloadBuffer => return self.unload_active().or(cleared),
@@ -4000,13 +4116,13 @@ impl Session {
                         .apply_editing_command(command, count, register)
                         .or(cleared);
                 }
-                return self
-                    .start_clipboard(ClipboardWork::Paste {
-                        command,
-                        count,
-                        register,
-                    })
-                    .or(cleared);
+                let paste = ClipboardWork::Paste(PendingPaste {
+                    command,
+                    count,
+                    register,
+                    target: self.paste_target(),
+                });
+                return self.start_clipboard(paste).or(cleared);
             }
             // The language commands build one bounded request or read the
             // published diagnostics. None of them waits for a server.
@@ -4155,6 +4271,9 @@ impl Session {
         self.editing = EditingState::new();
         // The recorded matches belong to the previous buffer.
         self.search = None;
+        // The key context follows the reset mode in the same step, so the shown
+        // mode and the key resolution always agree.
+        self.sync_context();
     }
 
     /// Returns the selection that the focused window shows.
@@ -4283,9 +4402,10 @@ impl Session {
     /// comment token. A buffer that no adapter serves answers `None`, so the
     /// settings width applies. `EditorSettings` owns the resolution order. See
     /// `docs/settings.md`.
-    fn language_indent_width(&self) -> Option<NonZeroU8> {
-        self.active_buffer()
-            .path()
+    fn language_indent_width(&self, buffer: BufferId) -> Option<NonZeroU8> {
+        self.buffers
+            .get(buffer)
+            .and_then(FileBuffer::path)
             .and_then(|path| self.languages.adapter(path).ok())
             .map(|adapter| adapter.indent_rule().width)
     }
@@ -4303,28 +4423,55 @@ impl Session {
             &mut WindowState,
         ) -> kvim_editor::CommandResult,
     {
-        let language_indent_width = self.language_indent_width();
         let window = self.windows.focused_window();
         let Some(mut state) = self.windows.state(window) else {
             debug_assert!(false, "the focused window is always a leaf of the tree");
             return CommandOutcome::Unhandled;
         };
-        let Some(active) = self.buffers.get_mut(self.active) else {
-            debug_assert!(false, "the session always keeps the active buffer loaded");
+        let mut editing = mem::take(&mut self.editing);
+        let outcome = self.edit_buffer(self.active, &mut editing, &mut state, change);
+        self.editing = editing;
+        if let Some(slot) = self.windows.state_mut(window) {
+            *slot = state;
+        }
+        outcome
+    }
+
+    /// Runs one change against a named buffer and one view of it.
+    ///
+    /// The buffer can be hidden, so the caller holds the editing state and the
+    /// view, and it writes the view back to the window that owns it.
+    fn edit_buffer<F>(
+        &mut self,
+        buffer: BufferId,
+        editing: &mut EditingState,
+        state: &mut WindowState,
+        change: F,
+    ) -> CommandOutcome
+    where
+        F: FnOnce(
+            &mut EditingState,
+            &mut EditContext<'_>,
+            &mut WindowState,
+        ) -> kvim_editor::CommandResult,
+    {
+        let language_indent_width = self.language_indent_width(buffer);
+        let Some(file) = self.buffers.get_mut(buffer) else {
+            debug_assert!(false, "the caller names a loaded buffer");
             return CommandOutcome::Unhandled;
         };
         // The tree move reads the text as it was before the change, so the
         // snapshot must exist before the command runs. It shares the rope, so
         // it costs no text memory.
-        let before = active.text().snapshot();
+        let before = file.text().snapshot();
         let mut context = EditContext {
-            buffer: active.text_mut(),
+            buffer: file.text_mut(),
             settings: &self.settings,
             search: self.search.as_ref().map(|search| &search.query),
             language_indent_width,
             registers: &mut self.registers,
         };
-        let result = change(&mut self.editing, &mut context, &mut state);
+        let result = change(editing, &mut context, state);
         let outcome = result.outcome();
         let applied = result.transaction();
         // Every text change passes one access gate before it reaches this
@@ -4335,18 +4482,17 @@ impl Session {
             "view-only access refuses every text change before the buffer sees it"
         );
         let after = context.buffer.revision();
-        if let Some(slot) = self.windows.state_mut(window) {
-            *slot = state;
-        }
-        self.advance_syntax(&before, after, applied);
-        self.synchronize_language(&before, after, applied);
+        self.advance_syntax(buffer, &before, after, applied);
+        self.synchronize_language(buffer, &before, after, applied);
         if after != before.revision() {
-            self.source_change_emphasis = None;
-            self.source_change_generation.invalidate();
-            if self.source_presentation_is_active() {
-                self.source_presentation = None;
+            if buffer == self.active {
+                self.source_change_emphasis = None;
+                self.source_change_generation.invalidate();
+                if self.source_presentation_is_active() {
+                    self.source_presentation = None;
+                }
             }
-            self.queue_recovery_checkpoint(self.active);
+            self.queue_recovery_checkpoint(buffer);
         }
         outcome
     }
@@ -4508,7 +4654,7 @@ impl Session {
         self.recovery.pending.remove(&buffer);
     }
 
-    /// Sends the applied transaction of the active buffer to its server.
+    /// Sends the applied transaction of one buffer to its server.
     ///
     /// The changes come from the buffer as it was before the transaction, and
     /// they carry the version that the transaction produced. A change that the
@@ -4516,6 +4662,7 @@ impl Session {
     /// again with its exact text instead.
     fn synchronize_language(
         &mut self,
+        buffer: BufferId,
         before: &TextBuffer,
         after: BufferRevision,
         applied: Option<&EditTransaction>,
@@ -4523,9 +4670,8 @@ impl Session {
         if after == before.revision() {
             return;
         }
-        let buffer = self.active;
         let Some(file) = self.buffers.get(buffer) else {
-            debug_assert!(false, "the session always keeps the active buffer loaded");
+            debug_assert!(false, "the caller names a loaded buffer");
             return;
         };
         let Some(path) = file.path().map(Path::to_path_buf) else {
@@ -4551,7 +4697,7 @@ impl Session {
         });
     }
 
-    /// Moves the reuse tree of the active buffer over one applied transaction.
+    /// Moves the reuse tree of one buffer over one applied transaction.
     ///
     /// The move costs one step for each change, so the next analysis reparses
     /// incrementally. A version that the session cannot move the tree over, such
@@ -4559,11 +4705,12 @@ impl Session {
     /// complete source instead of reusing a tree that describes other text.
     fn advance_syntax(
         &mut self,
+        buffer: BufferId,
         before: &TextBuffer,
         after: BufferRevision,
         applied: Option<&EditTransaction>,
     ) {
-        let Some(entry) = self.analysis.get_mut(&self.active) else {
+        let Some(entry) = self.analysis.get_mut(&buffer) else {
             return;
         };
         let Some((version, tree)) = entry.reuse.take() else {
@@ -4662,7 +4809,7 @@ impl Session {
     fn insert_indent(&mut self) -> Redraw {
         let indent = self.settings.indent;
         let text = if indent.expand_tab {
-            let columns = indent.indent_columns(self.language_indent_width());
+            let columns = indent.indent_columns(self.language_indent_width(self.active));
             " ".repeat(usize::from(columns.get()))
         } else {
             "\t".to_owned()
@@ -5287,6 +5434,9 @@ impl Session {
     /// Runs one parsed command-line command.
     #[doc(hidden)]
     pub fn run_command_line_command(&mut self, command: CommandLineCommand) -> Redraw {
+        if self.holds_input() {
+            return self.hold_input(HeldInput::CommandLine(command));
+        }
         self.run_parsed_command_line(command)
     }
 
@@ -5305,8 +5455,13 @@ impl Session {
     fn run_parsed_command_line(&mut self, command: CommandLineCommand) -> Redraw {
         match command {
             CommandLineCommand::Write => return self.save_active(AfterSave::Stay),
-            CommandLineCommand::WriteQuit => return self.save_active(AfterSave::CloseWindow),
-            CommandLineCommand::Edit(path) => return self.open_path(path),
+            CommandLineCommand::WriteQuit => return self.save_active(self.close_after_save()),
+            CommandLineCommand::Edit(path) => {
+                return match self.contained_path(&path) {
+                    Ok(relative) => self.open_now(relative, None),
+                    Err(redraw) => redraw,
+                };
+            }
             CommandLineCommand::Reload => return self.reload_active(UnsavedChanges::Protect),
             CommandLineCommand::ReloadDiscard => {
                 return self.reload_active(UnsavedChanges::Discard);
@@ -5339,16 +5494,16 @@ impl Session {
     /// `docs/windows.md`.
     fn open_log(&mut self) -> Redraw {
         let snapshot = self.log.snapshot();
-        self.open_generated(LOG_BUFFER_NAME, &snapshot)
+        self.open_generated(LOG_BUFFER_NAME, &snapshot, self.windows.focused_window())
     }
 
-    /// Opens one generated text in a new buffer of the focused window.
+    /// Opens one generated text in a new buffer of the named window.
     ///
     /// The buffer is an ordinary scratch buffer that carries no path, so the
     /// reader edits it, searches it, and closes it as any other buffer. The
     /// caller owns the text, so this step performs no filesystem work. See
     /// `docs/windows.md`.
-    fn open_generated(&mut self, name: &str, snapshot: &str) -> Redraw {
+    fn open_generated(&mut self, name: &str, snapshot: &str, window: WindowId) -> Redraw {
         let text = match TextBuffer::from_text(
             snapshot,
             kvim_core::BufferBytesMax::new(self.settings.files.max_file_bytes)
@@ -5365,7 +5520,7 @@ impl Session {
             self.report_buffer_limit();
             return Redraw::Needed;
         };
-        self.switch_to(id).or(Redraw::Needed)
+        self.show_loaded(window, id, None).or(Redraw::Needed)
     }
 
     /// Opens the host report of this machine in a new buffer.
@@ -5379,10 +5534,10 @@ impl Session {
     fn open_diagnostics(&mut self) -> Redraw {
         if matches!(self.host_probe, HostProbe::Unasked) {
             let root = self.tree.tree().root().to_path_buf();
-            self.host_probe = HostProbe::Queued(HostReportRequest::new(
-                self.languages,
-                HostWorkspace::Resolved { root },
-            ));
+            self.host_probe = HostProbe::Queued {
+                request: HostReportRequest::new(self.languages, HostWorkspace::Resolved { root }),
+                window: self.windows.focused_window(),
+            };
         }
         self.set_message(HOST_REPORT_RUNNING, MessageLevel::Info);
         Redraw::Needed
@@ -5402,13 +5557,14 @@ impl Session {
     /// session already abandoned the request that asked for it.
     #[must_use]
     pub fn apply_host_report(&mut self, report: &str) -> Redraw {
-        if !matches!(self.host_probe, HostProbe::Running) {
+        let HostProbe::Running { window } = self.host_probe else {
             return Redraw::Skipped;
-        }
+        };
         self.host_probe = HostProbe::Unasked;
         // The probe answered, so the note that named the wait is stale.
         let cleared = self.clear_message();
-        self.open_generated(HOST_BUFFER_NAME, report).or(cleared)
+        self.open_generated(HOST_BUFFER_NAME, report, window)
+            .or(cleared)
     }
 
     /// Reports that one host probe produced no report.
@@ -5463,12 +5619,20 @@ impl Session {
     /// assert!(session.message().is_some());
     /// ```
     pub fn open_path(&mut self, path: PathBuf) -> Redraw {
+        match self.contained_path(&path) {
+            Ok(relative) => self.open(relative),
+            Err(redraw) => redraw,
+        }
+    }
+
+    /// Turns one typed path into a contained path, or reports the refusal.
+    fn contained_path(&mut self, path: &Path) -> Result<WorktreeRelativePath, Redraw> {
         let relative = if path.is_absolute() {
             path.strip_prefix(self.root.as_path())
         } else {
-            Ok(path.as_path())
+            Ok(path)
         };
-        let relative = match relative
+        match relative
             .map_err(|_| "the path is outside the worktree".to_owned())
             .map(|path| {
                 path.components()
@@ -5480,16 +5644,15 @@ impl Session {
             })
             .and_then(|path| WorktreeRelativePath::new(path).map_err(|error| error.to_string()))
         {
-            Ok(relative) => relative,
+            Ok(relative) => Ok(relative),
             Err(error) => {
                 self.set_message(
                     format!("cannot open {}: {error}", path.display()),
                     MessageLevel::Error,
                 );
-                return Redraw::Needed;
+                Err(Redraw::Needed)
             }
-        };
-        self.open(relative)
+        }
     }
 
     /// Takes the file request that the event loop must submit.
@@ -6203,7 +6366,9 @@ impl Session {
     /// therefore reports its own result alone.
     fn release_query(&mut self, pending: &PendingQuery) -> Redraw {
         match pending.purpose {
-            QueryPurpose::FormatBeforeSave(then) => self.start_save(then, FormatBeforeSave::Silent),
+            QueryPurpose::FormatBeforeSave(then) => {
+                self.save_formatted(pending.origin.buffer, then, FormatBeforeSave::Silent)
+            }
             QueryPurpose::Definition | QueryPurpose::Hover => Redraw::Skipped,
         }
     }
@@ -6228,7 +6393,7 @@ impl Session {
             self.language.pending = Some(pending);
             return Redraw::Skipped;
         }
-        if revision.is_some_and(|revision| !self.answers_current_buffer(&pending, revision)) {
+        if revision.is_some_and(|revision| !self.answers_current_buffer(pending.origin, revision)) {
             return self.release_query(&pending);
         }
         let state = pending.resolve(request, answer);
@@ -6262,12 +6427,17 @@ impl Session {
     /// Applies the merged answer of one completed question.
     fn complete_query(&mut self, pending: &PendingQuery) -> Redraw {
         match pending.purpose {
+            // The answer acts on the place that asked, so a focus, buffer, or
+            // text change drops it.
+            QueryPurpose::Definition | QueryPurpose::Hover if !self.still_asks(pending.origin) => {
+                Redraw::Skipped
+            }
             QueryPurpose::Definition => self.follow_definition(pending),
             QueryPurpose::Hover => self.show_hover(pending),
             QueryPurpose::FormatBeforeSave(then) => {
                 let (redraw, format) = match pending.formatting() {
                     Some(edits) => (
-                        self.apply_format_edits(pending.buffer, edits),
+                        self.apply_format_edits(pending.origin.buffer, edits),
                         FormatBeforeSave::Silent,
                     ),
                     // A save must never depend on a language server, so a lost
@@ -6275,9 +6445,21 @@ impl Session {
                     // save report names that the file holds that content.
                     None => (Redraw::Skipped, FormatBeforeSave::Failed),
                 };
-                self.start_save(then, format).or(redraw)
+                self.save_formatted(pending.origin.buffer, then, format)
+                    .or(redraw)
             }
         }
+    }
+
+    /// Reports whether the window and the buffer that asked still hold the
+    /// focus, over the same text.
+    fn still_asks(&self, origin: Origin) -> bool {
+        !self.review_open
+            && self.picker.is_none()
+            && !self.sidebar_has_focus()
+            && self.windows.focused_window() == origin.window
+            && self.windows.buffer(origin.window) == Some(origin.buffer)
+            && self.answers_current_buffer(origin, origin.revision)
     }
 
     /// Asks one question about the symbol under the cursor.
@@ -6300,6 +6482,11 @@ impl Session {
         let text = file.text();
         let revision = text.revision();
         let position = document_position(text, self.cursor().position(text));
+        let origin = Origin {
+            buffer,
+            window: self.windows.focused_window(),
+            revision,
+        };
         let query = match purpose {
             QueryPurpose::Definition => LanguageQuery::Definition(position),
             QueryPurpose::Hover => LanguageQuery::Hover(position),
@@ -6308,7 +6495,7 @@ impl Session {
                 return Redraw::Skipped;
             }
         };
-        self.language.pending = Some(PendingQuery::new(buffer, revision, purpose));
+        self.language.pending = Some(PendingQuery::new(origin, purpose));
         self.queue_language(LanguageRequest::Query {
             buffer,
             path,
@@ -6354,7 +6541,7 @@ impl Session {
         // record runs before both branches move it, so one backward step
         // returns to that call site in this file and in another file alike.
         self.record_jump();
-        if self.buffers.get(pending.buffer).and_then(FileBuffer::path) == Some(&location.path) {
+        if self.active_buffer().path() == Some(location.path.as_path()) {
             return self.move_to_position(location.span.start);
         }
         self.open_at(
@@ -6371,12 +6558,10 @@ impl Session {
     /// already holds moves the cursor at once. Every other path needs one file
     /// read, and the recorded jump waits for the completed load.
     fn open_at(&mut self, path: PathBuf, position: PendingPosition) -> Redraw {
-        self.language.jump = Some(PendingJump {
-            path: path.clone(),
-            position,
-        });
-        let redraw = self.open_path(path);
-        self.follow_jump().or(redraw)
+        match self.contained_path(&path) {
+            Ok(relative) => self.open_now(relative, Some(position)),
+            Err(redraw) => redraw,
+        }
     }
 
     /// Shows the merged hover answer as a float.
@@ -6403,13 +6588,10 @@ impl Session {
         if self.access == EditorAccess::ViewOnly {
             return self.refuse(Refusal::ViewOnly);
         }
-        if buffer != self.active {
-            return Redraw::Skipped;
-        }
         let Some(file) = self.buffers.get(buffer) else {
             return Redraw::Skipped;
         };
-        let cursor = self.cursor().position(file.text());
+        let cursor = self.view_of(buffer).1.cursor().position(file.text());
         let transaction = match edits.transaction(file.text(), cursor) {
             Ok(Some(transaction)) => transaction,
             // The buffer already matches the formatter.
@@ -6422,11 +6604,7 @@ impl Session {
                 return Redraw::Needed;
             }
         };
-        let outcome = self.edit(|editing, context, window| {
-            editing.apply_transaction(context, window, transaction)
-        });
-        self.sync_context();
-        self.report(outcome)
+        self.commit_to_buffer(buffer, transaction)
     }
 
     /// Applies one formatted document as one undoable transaction.
@@ -6437,13 +6615,10 @@ impl Session {
         if self.access == EditorAccess::ViewOnly {
             return self.refuse(Refusal::ViewOnly);
         }
-        if buffer != self.active {
-            return Redraw::Skipped;
-        }
         let Some(file) = self.buffers.get(buffer) else {
             return Redraw::Skipped;
         };
-        let cursor = self.cursor().position(file.text());
+        let cursor = self.view_of(buffer).1.cursor().position(file.text());
         let transaction = match document.transaction(file.text(), cursor) {
             Ok(transaction) => transaction,
             // The user typed while the formatter ran, so its answer describes
@@ -6457,34 +6632,60 @@ impl Session {
                 return Redraw::Skipped;
             }
         };
-        let outcome = self.edit(|editing, context, window| {
+        self.commit_to_buffer(buffer, transaction)
+    }
+
+    /// Returns a window that shows one buffer and its view.
+    ///
+    /// The focused window comes first. A hidden buffer has no window, so it
+    /// answers the view of the start of its text.
+    fn view_of(&self, buffer: BufferId) -> (Option<WindowId>, WindowState) {
+        let window = std::iter::once(self.windows.focused_window())
+            .chain(self.windows.window_ids())
+            .find(|window| self.windows.buffer(*window) == Some(buffer));
+        let state = window
+            .and_then(|window| self.windows.state(window))
+            .unwrap_or_else(|| WindowState::new(Viewport::new(NonZeroU16::MIN, NonZeroU16::MIN)));
+        (window, state)
+    }
+
+    /// Commits one transaction to a buffer that need not be active.
+    fn commit_to_buffer(&mut self, buffer: BufferId, transaction: EditTransaction) -> Redraw {
+        let change = |editing: &mut EditingState,
+                      context: &mut EditContext<'_>,
+                      window: &mut WindowState| {
             editing.apply_transaction(context, window, transaction)
-        });
-        self.sync_context();
+        };
+        let outcome = if buffer == self.active {
+            let outcome = self.edit(change);
+            self.sync_context();
+            outcome
+        } else {
+            let (window, mut state) = self.view_of(buffer);
+            let outcome = self.edit_buffer(buffer, &mut EditingState::new(), &mut state, change);
+            if let Some(slot) = window.and_then(|window| self.windows.state_mut(window)) {
+                *slot = state;
+            }
+            outcome
+        };
+        // Every window that shows the buffer keeps a cursor inside the text.
+        self.clamp_windows_of(buffer);
         self.report(outcome)
     }
 
     /// Reports whether one answer still describes the current buffer version.
-    fn answers_current_buffer(&self, pending: &PendingQuery, revision: BufferRevision) -> bool {
-        if pending.revision != revision {
+    fn answers_current_buffer(&self, origin: Origin, revision: BufferRevision) -> bool {
+        if origin.revision != revision {
             return false;
         }
         self.buffers
-            .get(pending.buffer)
+            .get(origin.buffer)
             .is_some_and(|file| file.text().revision() == revision)
     }
 
-    /// Moves the cursor to the recorded jump target of the active buffer.
-    fn follow_jump(&mut self) -> Redraw {
-        let Some(jump) = self.language.jump.take() else {
-            return Redraw::Skipped;
-        };
-        if self.buffers.get(self.active).and_then(FileBuffer::path) != Some(&jump.path) {
-            // The buffer is still loading, so the jump waits for it.
-            self.language.jump = Some(jump);
-            return Redraw::Skipped;
-        }
-        match jump.position {
+    /// Moves the cursor to one jump target of the active buffer.
+    fn move_to_target(&mut self, position: PendingPosition) -> Redraw {
+        match position {
             PendingPosition::Document(position) => self.move_to_position(position),
             PendingPosition::Recorded { line, column } => self.move_to_recorded(line, column),
         }
@@ -6904,7 +7105,10 @@ impl Session {
         let window = self.windows.focused_window();
         self.windows.focus_region(window);
         self.sync_context();
-        self.open_path(path).or(Redraw::Needed)
+        match self.contained_path(&path) {
+            Ok(relative) => self.open_now(relative, None).or(Redraw::Needed),
+            Err(redraw) => redraw,
+        }
     }
 
     /// Holds the selected entry in the file-operation clipboard.
@@ -7308,7 +7512,8 @@ impl Session {
                 (Redraw::Skipped, FormatBeforeSave::of(failure))
             }
         };
-        self.start_save(pending.then, format).or(formatted)
+        self.save_formatted(pending.buffer, pending.then, format)
+            .or(formatted)
     }
 
     /// Applies one coalesced burst of workspace filesystem changes.
@@ -7560,7 +7765,12 @@ impl Session {
     /// Applies one completed file operation as one state transition.
     #[must_use]
     pub fn apply_file_result(&mut self, result: FileResult) -> Redraw {
-        let redraw = self.publish_file_result(result);
+        let waiting = self.take_waiting_save();
+        let mut redraw = self.publish_file_result(result);
+        // The user save runs before every background operation.
+        if let Some(save) = waiting {
+            redraw = self.start_waiting_save(save).or(redraw);
+        }
         self.start_discards();
         if self.reload_due {
             self.start_watch_reload();
@@ -7591,7 +7801,8 @@ impl Session {
                         return Redraw::Skipped;
                     }
                     let requested_path = self.root.as_path().join(emphasis.path().as_path());
-                    let redraw = self.publish_open(file);
+                    let window = self.windows.focused_window();
+                    let redraw = self.publish_open(file, window, None);
                     if self.active_buffer().path() != Some(requested_path.as_path()) {
                         self.source_change_result =
                             Some(Err(SourceChangeEmphasisRefusal::OpenFailed));
@@ -7612,7 +7823,8 @@ impl Session {
                         return Redraw::Skipped;
                     }
                     let requested_path = self.root.as_path().join(presentation.path().as_path());
-                    let redraw = self.publish_open(file);
+                    let window = self.windows.focused_window();
+                    let redraw = self.publish_open(file, window, None);
                     if self.active_buffer().path() != Some(requested_path.as_path()) {
                         self.source_presentation_result =
                             Some(Err(SourcePresentationRefusal::OpenFailed));
@@ -7629,13 +7841,20 @@ impl Session {
                 }
                 (Some(PendingFile::InitialOpen { scratch, revision }), Ok(file)) => {
                     let target = file.target.clone();
-                    let redraw = self.publish_open(file);
+                    let window = self.windows.focused_window();
+                    let redraw = self.publish_open(file, window, None);
                     let Some(loaded) = self.buffers.find_target(&target) else {
                         return redraw;
                     };
                     redraw.or(self.remove_initial_scratch(scratch, revision, loaded))
                 }
-                (_, Ok(file)) => self.publish_open(file),
+                (Some(PendingFile::Open { window, position }), Ok(file)) => {
+                    self.publish_open(file, window, position)
+                }
+                (_, Ok(file)) => {
+                    let window = self.windows.focused_window();
+                    self.publish_open(file, window, None)
+                }
                 (_, Err(error)) => {
                     let requested = self.root.as_path().join(requested.as_path());
                     self.set_message(
@@ -7650,19 +7869,21 @@ impl Session {
                 requested,
                 outcome,
             } => {
-                let (then, format) = match pending {
-                    Some(PendingFile::Save { then, format, .. }) => (then, format),
+                let (then, format, run) = match pending {
+                    Some(PendingFile::Save {
+                        then, format, run, ..
+                    }) => (then, format, run),
                     Some(
-                        PendingFile::Open
+                        PendingFile::Open { .. }
                         | PendingFile::InitialOpen { .. }
                         | PendingFile::SourceChangeOpen { .. }
                         | PendingFile::SourceChangeReload { .. }
                         | PendingFile::SourcePresentation(_)
                         | PendingFile::Reload { .. },
                     )
-                    | None => (AfterSave::Stay, FormatBeforeSave::Silent),
+                    | None => (AfterSave::Stay, FormatBeforeSave::Silent, None),
                 };
-                self.publish_save(buffer, requested.as_path(), outcome, then, format)
+                self.publish_save(buffer, requested.as_path(), outcome, then, format, run)
             }
             FileResult::Reloaded { buffers } => {
                 if let Some(PendingFile::SourceChangeReload {
@@ -7708,7 +7929,10 @@ impl Session {
                     self.source_change_result = Some(Ok(()));
                     return redraw.or(Redraw::Needed);
                 }
-                let Some(PendingFile::Reload { targets, origin }) = pending else {
+                let Some(PendingFile::Reload {
+                    targets, origin, ..
+                }) = pending
+                else {
                     // A newer request displaced this check, so its outcome
                     // describes buffer states that the editor already left.
                     return Redraw::Skipped;
@@ -7728,6 +7952,7 @@ impl Session {
     /// operation.
     #[must_use]
     pub fn abandon_file_request(&mut self, failure: FileRequestFailure) -> Redraw {
+        let waiting = self.take_waiting_save();
         let pending = self.file_pending.take();
         let slot = self.write_slot.take();
         self.release_slot(slot);
@@ -7747,9 +7972,12 @@ impl Session {
             Some(PendingFile::Reload {
                 ref targets,
                 origin: ReloadOrigin::Discard,
+                ..
             }) => self.finish_discards(targets),
             _ => {}
         }
+        // The user save runs before every background operation.
+        let saved = waiting.map_or(Redraw::Skipped, |save| self.start_waiting_save(save));
         self.start_discards();
         if self.reload_due {
             self.start_watch_reload();
@@ -7757,7 +7985,7 @@ impl Session {
         if background {
             // The user asked for no background check, so its failure reports
             // nothing. The next burst asks again.
-            return Redraw::Skipped;
+            return saved;
         }
         self.set_message(failure.message(), MessageLevel::Error);
         Redraw::Needed
@@ -7792,13 +8020,12 @@ impl Session {
                 let notice = self.clipboard.finish_copy(&value, output);
                 self.report_clipboard(notice)
             }
-            ClipboardWork::Paste {
-                command,
-                count,
-                register,
-            } => {
+            ClipboardWork::Paste(paste) => {
                 let read = self.clipboard.finish_read(output);
-                self.publish_paste(command, count, register, read)
+                let pasted = self.publish_paste(paste, read);
+                // A Visual paste writes the replaced text to the register, and
+                // the held input after it must find that write queued.
+                self.reconcile_clipboard().or(pasted)
             }
         }
     }
@@ -7824,7 +8051,11 @@ impl Session {
 
     /// Starts one clipboard operation and resolves the one it displaces.
     fn start_clipboard(&mut self, work: ClipboardWork) -> Redraw {
-        let displaced = self.abandon_clipboard();
+        let displaced = match &work {
+            // The pending write stays, so the value still reaches the system.
+            ClipboardWork::Paste(_) if self.pending_write_blocks_read() => Redraw::Skipped,
+            ClipboardWork::Copy(_) | ClipboardWork::Paste(_) => self.abandon_clipboard(),
+        };
         let started = match work {
             ClipboardWork::Copy(value) => match self.clipboard.copy(&value) {
                 ClipboardStep::Done(notice) => self.report_clipboard(notice),
@@ -7832,20 +8063,17 @@ impl Session {
                     self.defer_clipboard(request, ClipboardWork::Copy(value))
                 }
             },
-            ClipboardWork::Paste {
-                command,
-                count,
-                register,
-            } => match self.clipboard.read() {
-                ClipboardStep::Done(read) => self.publish_paste(command, count, register, read),
-                ClipboardStep::Waiting(request) => self.defer_clipboard(
-                    request,
-                    ClipboardWork::Paste {
-                        command,
-                        count,
-                        register,
-                    },
-                ),
+            // The clipboard cannot hold the value of a write that did not
+            // start yet, and a replayed paste follows its write at once. The
+            // register holds the newest value then, so no read runs.
+            ClipboardWork::Paste(paste) if self.pending_write_blocks_read() => {
+                return self.publish_paste(paste, ClipboardRead::Fallback(None));
+            }
+            ClipboardWork::Paste(paste) => match self.clipboard.read() {
+                ClipboardStep::Done(read) => self.publish_paste(paste, read),
+                ClipboardStep::Waiting(request) => {
+                    self.defer_clipboard(request, ClipboardWork::Paste(paste))
+                }
             },
         };
         started.or(displaced)
@@ -7863,12 +8091,44 @@ impl Session {
             // The unnamed register still holds the value, so a dropped write
             // loses nothing.
             None | Some(ClipboardWork::Copy(_)) => Redraw::Skipped,
-            Some(ClipboardWork::Paste {
-                command,
-                count,
-                register,
-            }) => self.publish_paste(command, count, register, ClipboardRead::Fallback(None)),
+            Some(ClipboardWork::Paste(paste)) => {
+                self.publish_paste(paste, ClipboardRead::Fallback(None))
+            }
         }
+    }
+
+    /// Reports whether a paste must take the register instead of a read.
+    fn pending_write_blocks_read(&self) -> bool {
+        match &self.clipboard_activity {
+            ClipboardActivity::Queued {
+                work: ClipboardWork::Copy(_),
+                ..
+            } => true,
+            ClipboardActivity::Running {
+                work: ClipboardWork::Copy(_),
+            } => self.replays_input(),
+            ClipboardActivity::Idle
+            | ClipboardActivity::Queued { .. }
+            | ClipboardActivity::Running { .. } => false,
+        }
+    }
+
+    /// Records where the paste of the current key lands.
+    fn paste_target(&self) -> Option<PasteTarget> {
+        // The file sidebar owns every key while it holds the focus.
+        if self.sidebar_has_focus() {
+            return None;
+        }
+        let window = self.windows.focused_window();
+        Some(PasteTarget {
+            origin: Origin {
+                buffer: self.active,
+                window,
+                revision: self.active_buffer().text().revision(),
+            },
+            view: self.windows.state(window)?,
+            editing: self.editing.clone(),
+        })
     }
 
     /// Reports whether one resolved name selects a register beside the unnamed one.
@@ -7884,32 +8144,35 @@ impl Session {
     ///
     /// A value from the system clipboard becomes the unnamed register first, so
     /// an external copy pastes exactly like a kvim yank.
-    fn publish_paste(
-        &mut self,
-        command: Command,
-        count: Option<NonZeroU32>,
-        register: Option<char>,
-        read: ClipboardRead,
-    ) -> Redraw {
+    fn publish_paste(&mut self, paste: PendingPaste, read: ClipboardRead) -> Redraw {
+        let PendingPaste {
+            command,
+            count,
+            register,
+            target,
+        } = paste;
+        let buffer = target
+            .as_ref()
+            .map_or(self.active, |target| target.origin.buffer);
         let notice = match read {
             ClipboardRead::Value(value) => {
-                let ending = self.buffer().line_ending();
-                self.registers.set_unnamed(register_value(value, ending));
-                // The value came from the system clipboard, so it needs no
-                // write back.
-                self.clipboard_revision = self.registers.revision();
+                if let Some(file) = self.buffers.get(buffer) {
+                    let ending = file.text().line_ending();
+                    self.registers.set_unnamed(register_value(value, ending));
+                    // The value came from the system clipboard, so it needs no
+                    // write back.
+                    self.clipboard_revision = self.registers.revision();
+                }
                 None
             }
             // A failed read falls back to the internal register, so a paste
             // always works.
             ClipboardRead::Fallback(notice) => notice,
         };
-        // The focus can move while the read runs, and a picker or the file tree
-        // owns every key while it holds the focus.
-        if self.picker.is_some() || self.sidebar_has_focus() {
+        let Some(target) = target else {
             return self.report_clipboard(notice);
-        }
-        let applied = self.apply_editing_command(command, count, register);
+        };
+        let applied = self.paste_at(target, command, count, register);
         // A clipboard answer arrives outside `handle_event`, so no `settle`
         // transition follows it. Refresh positions before the next frame reads
         // them against text that a Visual paste can shorten.
@@ -7917,6 +8180,65 @@ impl Session {
         let reported = self.report_clipboard(notice);
         self.reconcile_viewports(None);
         applied.or(reported)
+    }
+
+    /// Applies one paste at the place of its key.
+    ///
+    /// A text change under the paste, such as a reload or a format, moves the
+    /// recorded position. The paste then lands at the cursor that the window
+    /// holds now, and it is dropped when the window left that buffer.
+    fn paste_at(
+        &mut self,
+        target: PasteTarget,
+        command: Command,
+        count: Option<NonZeroU32>,
+        register: Option<char>,
+    ) -> Redraw {
+        let PasteTarget {
+            origin,
+            view,
+            mut editing,
+        } = target;
+        let Some(file) = self.buffers.get(origin.buffer) else {
+            return Redraw::Skipped;
+        };
+        let unchanged = file.text().revision() == origin.revision;
+        let window =
+            (self.windows.buffer(origin.window) == Some(origin.buffer)).then_some(origin.window);
+        let mut state = match window.and_then(|window| self.windows.state(window)) {
+            Some(current) if unchanged => view.resized(
+                current.viewport().height_rows(),
+                current.viewport().width_cells(),
+            ),
+            Some(current) => current,
+            None if unchanged => view,
+            None => return Redraw::Skipped,
+        };
+        let outcome = self.edit_buffer(
+            origin.buffer,
+            &mut editing,
+            &mut state,
+            |editing, context, window| {
+                editing.apply_indented_with_register(
+                    context,
+                    window,
+                    command,
+                    count,
+                    AutoIndent::PreviousLine,
+                    register,
+                )
+            },
+        );
+        if let Some(slot) = window.and_then(|window| self.windows.state_mut(window)) {
+            *slot = state;
+        }
+        if window == Some(self.windows.focused_window()) {
+            self.editing = editing;
+            self.sync_context();
+        } else {
+            self.clamp_windows_of(origin.buffer);
+        }
+        self.report(outcome)
     }
 
     /// Reports one clipboard notice on the message line.
@@ -8027,6 +8349,7 @@ impl Session {
                 state_directory: self.state_directory.clone(),
             }),
             PendingFile::Reload {
+                waiting: None,
                 targets: vec![PendingReload {
                     buffer,
                     target,
@@ -8097,10 +8420,16 @@ impl Session {
                 state_directory: self.state_directory.clone(),
             }),
             PendingFile::Reload {
+                waiting: None,
                 targets: pending,
                 origin: ReloadOrigin::Watch,
             },
         );
+    }
+
+    /// Returns the step that closes the window which asks for this save.
+    fn close_after_save(&self) -> AfterSave {
+        AfterSave::CloseWindow(self.windows.focused_region())
     }
 
     /// Saves the active buffer, and formats it first when the buffer asks.
@@ -8122,10 +8451,13 @@ impl Session {
             self.set_message("one save is already running", MessageLevel::Warning);
             return Redraw::Needed;
         }
+        if self.save_waits() {
+            return self.refuse_running_file_operation();
+        }
         if self.formats_before_save() {
             return self.request_format(then);
         }
-        self.start_save(then, FormatBeforeSave::Silent)
+        self.save_formatted(self.active, then, FormatBeforeSave::Silent)
     }
 
     /// Reports whether a save already waits for its formatter answer.
@@ -8178,7 +8510,7 @@ impl Session {
                 false,
                 "the caller checked that the buffer holds a file name"
             );
-            return self.start_save(then, FormatBeforeSave::Silent);
+            return self.save_formatted(buffer, then, FormatBeforeSave::Silent);
         };
         let revision = file.text().revision();
         if let Some(LanguageFormatter::External(declaration)) =
@@ -8191,9 +8523,13 @@ impl Session {
             self.language.start_format(buffer, then, request);
             return Redraw::Needed;
         }
-        self.language.pending = Some(PendingQuery::new(
+        let origin = Origin {
             buffer,
+            window: self.windows.focused_window(),
             revision,
+        };
+        self.language.pending = Some(PendingQuery::new(
+            origin,
             QueryPurpose::FormatBeforeSave(then),
         ));
         self.queue_language(LanguageRequest::Query {
@@ -8205,12 +8541,69 @@ impl Session {
         Redraw::Needed
     }
 
-    /// Writes the active buffer and runs the step that follows the save.
+    /// Reports whether a user save already waits for a background check.
+    const fn save_waits(&self) -> bool {
+        matches!(
+            self.file_pending,
+            Some(PendingFile::Reload {
+                waiting: Some(_),
+                ..
+            })
+        )
+    }
+
+    /// Holds one user save until the running background check ends.
     ///
-    /// `format` names what a format before this save produced, and the save
-    /// report names that state beside its own result.
-    fn start_save(&mut self, then: AfterSave, format: FormatBeforeSave) -> Redraw {
-        self.start_buffer_save(self.active, then, format)
+    /// Returns the save again when no background check runs, or when one save
+    /// already waits.
+    fn wait_for_check(&mut self, save: WaitingSave) -> Result<(), WaitingSave> {
+        match &mut self.file_pending {
+            Some(PendingFile::Reload {
+                origin: ReloadOrigin::Watch,
+                waiting: waiting @ None,
+                ..
+            }) => {
+                *waiting = Some(save);
+                Ok(())
+            }
+            _ => Err(save),
+        }
+    }
+
+    /// Takes the save that waits for the file operation which ends now.
+    fn take_waiting_save(&mut self) -> Option<WaitingSave> {
+        match &mut self.file_pending {
+            Some(PendingFile::Reload { waiting, .. }) => waiting.take(),
+            _ => None,
+        }
+    }
+
+    /// Starts the save that waited for a background check.
+    fn start_waiting_save(&mut self, save: WaitingSave) -> Redraw {
+        match save {
+            WaitingSave::Buffer {
+                buffer,
+                then,
+                format,
+            } => self.save_formatted(buffer, then, format),
+            WaitingSave::All => self.save_all_buffers(),
+        }
+    }
+
+    /// Writes the buffer that one save asked for, after its format step.
+    ///
+    /// The buffer can leave the list while the formatter runs. It then held no
+    /// unsaved change, so nothing is left to write.
+    fn save_formatted(
+        &mut self,
+        buffer: BufferId,
+        then: AfterSave,
+        format: FormatBeforeSave,
+    ) -> Redraw {
+        if self.buffers.get(buffer).is_none() {
+            return Redraw::Skipped;
+        }
+        self.start_buffer_save(buffer, then, format, None)
     }
 
     /// Writes one named buffer and runs the step that follows the save.
@@ -8222,9 +8615,22 @@ impl Session {
         buffer: BufferId,
         then: AfterSave,
         format: FormatBeforeSave,
+        run: Option<SaveAllRun>,
     ) -> Redraw {
         if self.access == EditorAccess::ViewOnly {
             return self.refuse(Refusal::ViewOnly);
+        }
+        // A save of one buffer waits for a background check.
+        if run.is_none()
+            && self
+                .wait_for_check(WaitingSave::Buffer {
+                    buffer,
+                    then,
+                    format,
+                })
+                .is_ok()
+        {
+            return Redraw::Skipped;
         }
         // Build the complete request before the operation starts, so a rejected
         // save never changes the buffer.
@@ -8249,13 +8655,13 @@ impl Session {
         // starts, so a completed write can never lose that fact. A saturated
         // outbox refuses the save before the filesystem sees it. See
         // `docs/embedding.md`.
+        if self.file_pending.is_some() {
+            return self.refuse_running_file_operation();
+        }
         debug_assert!(
             self.write_slot.is_none(),
             "the editor runs one file operation at a time"
         );
-        if self.file_pending.is_some() {
-            return self.refuse_running_file_operation();
-        }
         let Ok(slot) = self.events.reserve() else {
             return self.refuse(Refusal::Saturated);
         };
@@ -8265,6 +8671,7 @@ impl Session {
                 buffer,
                 then,
                 format,
+                run,
             },
         );
         self.write_slot = Some(slot);
@@ -8287,7 +8694,10 @@ impl Session {
             return self.refuse(Refusal::ViewOnly);
         }
         if self.file_pending.is_some() {
-            return self.refuse_running_file_operation();
+            return match self.wait_for_check(WaitingSave::All) {
+                Ok(()) => Redraw::Skipped,
+                Err(_) => self.refuse_running_file_operation(),
+            };
         }
         let queued: Vec<BufferId> = self
             .buffers
@@ -8307,22 +8717,14 @@ impl Session {
             remaining: remaining.to_vec(),
             written: 0,
         };
-        let redraw = self.start_buffer_save(*first, AfterSave::Stay, FormatBeforeSave::Silent);
-        // The run exists only while its save runs, so a refused first save
-        // leaves its own report and no queue behind.
-        if self.file_pending.is_some() {
-            self.save_all = Some(run);
-        }
-        redraw
+        // The run travels with its save, so a refused or abandoned save ends
+        // the run with it.
+        self.start_buffer_save(*first, AfterSave::Stay, FormatBeforeSave::Silent, Some(run))
     }
 
     /// Starts the next save of the running write of every modified buffer, or
     /// reports the complete run.
-    fn advance_save_all(&mut self) -> Redraw {
-        let Some(mut run) = self.save_all.take() else {
-            debug_assert!(false, "the caller checked that one run holds the save");
-            return Redraw::Skipped;
-        };
+    fn advance_save_all(&mut self, mut run: SaveAllRun) -> Redraw {
         run.written = run.written.saturating_add(1);
         if run.remaining.is_empty() {
             let written = run.written;
@@ -8331,15 +8733,20 @@ impl Session {
             return Redraw::Needed;
         }
         let next = run.remaining.remove(0);
-        let redraw = self.start_buffer_save(next, AfterSave::Stay, FormatBeforeSave::Silent);
-        if self.file_pending.is_some() {
-            self.save_all = Some(run);
-        }
-        redraw
+        self.start_buffer_save(next, AfterSave::Stay, FormatBeforeSave::Silent, Some(run))
     }
 
-    /// Publishes one loaded buffer.
-    fn publish_open(&mut self, file: OpenedFile) -> Redraw {
+    /// Publishes one loaded buffer into the window that asked for it.
+    ///
+    /// The focus can move while the file loads. The window that asked then
+    /// shows the file, and the focus stays. A window that is gone shows
+    /// nothing, so the file loads as a hidden buffer.
+    fn publish_open(
+        &mut self,
+        file: OpenedFile,
+        window: WindowId,
+        position: Option<PendingPosition>,
+    ) -> Redraw {
         let OpenedFile {
             target,
             text,
@@ -8349,7 +8756,9 @@ impl Session {
         // Two spellings of one path reach the same file, so the completed load
         // returns the buffer that already owns it.
         if let Some(existing) = self.buffers.find_target(&target) {
-            return self.switch_to(existing).or(Redraw::Needed);
+            return self
+                .show_loaded(window, existing, position)
+                .or(Redraw::Needed);
         }
         let name = target.as_path().display().to_string();
         let lines = text.line_count();
@@ -8362,7 +8771,6 @@ impl Session {
             );
             return Redraw::Needed;
         };
-        let redraw = self.switch_to(id);
         // The language services learn about the buffer through one open that
         // carries its exact text and version.
         self.language.mark_resync(id);
@@ -8370,7 +8778,49 @@ impl Session {
         if !recovery_message {
             self.set_message(format!("\"{name}\" {lines}L, {bytes}B"), MessageLevel::Info);
         }
-        self.follow_jump().or(redraw).or(Redraw::Needed)
+        self.show_loaded(window, id, position).or(Redraw::Needed)
+    }
+
+    /// Shows one loaded buffer in the named window, and moves the cursor of the
+    /// focused window to the jump target of that open.
+    fn show_loaded(
+        &mut self,
+        window: WindowId,
+        buffer: BufferId,
+        position: Option<PendingPosition>,
+    ) -> Redraw {
+        if window == self.windows.focused_window() {
+            let shown = self.switch_to(buffer);
+            return position.map_or(shown, |position| self.move_to_target(position).or(shown));
+        }
+        if self.windows.buffer(window).is_none() || self.windows.buffer(window) == Some(buffer) {
+            return Redraw::Skipped;
+        }
+        // The jump of an unfocused window is dropped, because its asker left.
+        self.windows.set_buffer(window, buffer);
+        self.restart_window_view(window);
+        self.recent.touch(buffer);
+        self.reconcile_viewports(None);
+        Redraw::Needed
+    }
+
+    /// Reports whether a waiting paste lands in this buffer.
+    fn paste_targets(&self, buffer: BufferId) -> bool {
+        match &self.clipboard_activity {
+            ClipboardActivity::Queued {
+                work: ClipboardWork::Paste(paste),
+                ..
+            }
+            | ClipboardActivity::Running {
+                work: ClipboardWork::Paste(paste),
+            } => paste
+                .target
+                .as_ref()
+                .is_some_and(|target| target.origin.buffer == buffer),
+            ClipboardActivity::Idle
+            | ClipboardActivity::Queued { .. }
+            | ClipboardActivity::Running { .. } => false,
+        }
     }
 
     /// Removes the unchanged construction scratch after the startup file loads.
@@ -8386,7 +8836,9 @@ impl Session {
                 && !buffer.is_modified()
                 && buffer.text().revision() == revision
         });
-        if !unchanged || scratch == loaded || self.active != loaded {
+        // A paste that waits for the clipboard lands in the buffer of its key,
+        // so that scratch stays, exactly as an edited one does.
+        if !unchanged || self.paste_targets(scratch) || scratch == loaded || self.active != loaded {
             return Redraw::Skipped;
         }
         debug_assert_eq!(
@@ -8912,15 +9364,13 @@ impl Session {
         outcome: DurableOutcome<SavedBuffer, SaveError>,
         then: AfterSave,
         format: FormatBeforeSave,
+        run: Option<SaveAllRun>,
     ) -> Redraw {
         let slot = self.write_slot.take();
         let saved = match outcome {
             DurableOutcome::Committed(saved) => saved,
             DurableOutcome::Unchanged(error) => {
                 self.release_slot(slot);
-                // A failed save ends the run, so no later write replaces the
-                // report of the failure.
-                self.save_all = None;
                 self.set_message(
                     format!("cannot save {}: {error}", requested.display()),
                     MessageLevel::Error,
@@ -8928,7 +9378,6 @@ impl Session {
                 return Redraw::Needed;
             }
             DurableOutcome::Indeterminate(report) => {
-                self.save_all = None;
                 let relative = requested
                     .strip_prefix(self.root.as_path())
                     .ok()
@@ -8950,10 +9399,7 @@ impl Session {
         let Some(target) = self.buffers.get_mut(buffer) else {
             // The buffer left the list while the save ran. The file holds its
             // text, so a running run counts the write and continues.
-            if self.save_all.is_some() {
-                return self.advance_save_all();
-            }
-            return Redraw::Skipped;
+            return run.map_or(Redraw::Skipped, |run| self.advance_save_all(run));
         };
         let lines = saved.lines;
         let name = saved.target.as_path().display().to_string();
@@ -8981,20 +9427,64 @@ impl Session {
         self.set_message(report, format.level());
         // The run writes one buffer at a time, so the completed save starts the
         // next one. Every queued save stays, so no follow-up step runs here.
-        if self.save_all.is_some() {
-            return self.advance_save_all();
+        if let Some(run) = run {
+            return self.advance_save_all(run);
         }
         // A stale apply means the buffer changed again while the save ran, so
         // the written file no longer holds the buffer text. The close does not
         // run then, because it could discard the text that the save missed.
         match (then, applied) {
-            (AfterSave::Stay, _) | (AfterSave::CloseWindow, SaveApplyOutcome::Stale) => {
+            (AfterSave::Stay, _) | (AfterSave::CloseWindow(_), SaveApplyOutcome::Stale) => {
                 Redraw::Needed
             }
-            (AfterSave::CloseWindow, SaveApplyOutcome::Current) => self
-                .close_window(UnsavedChanges::Protect)
-                .or(Redraw::Needed),
+            (AfterSave::CloseWindow(window), SaveApplyOutcome::Current) => {
+                self.close_saved_window(window, buffer).or(Redraw::Needed)
+            }
         }
+    }
+
+    /// Closes the window that asked for a completed save, under the `:q` rule.
+    ///
+    /// The focus can move while the save runs. Another focused region then
+    /// keeps the focus. A window that is gone or shows another buffer stays.
+    fn close_saved_window(&mut self, region: WindowId, buffer: BufferId) -> Redraw {
+        let focused = self.windows.focused_region();
+        let is_window = self.windows.buffer(region).is_some();
+        if is_window && self.windows.buffer(region) != Some(buffer) {
+            return Redraw::Skipped;
+        }
+        if focused == region {
+            return self.close_window(UnsavedChanges::Protect);
+        }
+        // The sidebar asked and lost the focus, or the window is gone.
+        if !is_window {
+            return Redraw::Skipped;
+        }
+        if self.windows.window_count() == 1 {
+            // The sidebar holds the focus beside the last window.
+            match self.quit_blocker(None) {
+                Some(blocker) => self.refuse_quit(blocker, QuitScope::Window),
+                None => self.close_editor(),
+            }
+            return Redraw::Needed;
+        }
+        // A focused sidebar keeps the last editor window behind it, so both
+        // return after the close.
+        let editor_window = self.windows.focused_window();
+        self.windows.focus_region(region);
+        // A constrained layout can refuse the focus of a hidden window, and a
+        // close would then remove another window.
+        if self.windows.focused_region() == region {
+            let outcome = self.windows.close_focused();
+            debug_assert!(matches!(outcome, CloseOutcome::Closed(_)));
+        }
+        if editor_window != region {
+            self.windows.focus_region(editor_window);
+        }
+        self.windows.focus_region(focused);
+        self.follow_focused_window();
+        self.reconcile_viewports(None);
+        Redraw::Needed
     }
 
     /// Closes the focused window and ends the editor after the last window.
@@ -9220,6 +9710,7 @@ impl Session {
                 state_directory: self.state_directory.clone(),
             }),
             PendingFile::Reload {
+                waiting: None,
                 targets: pending,
                 origin: ReloadOrigin::Discard,
             },
@@ -9856,6 +10347,13 @@ const HOVER_TITLE: &str = " Hover ";
 
 /// The title band of the diagnostic float.
 const DIAGNOSTIC_TITLE: &str = " Diagnostics ";
+
+mod held_input;
+
+#[cfg(test)]
+pub(crate) use held_input::HELD_INPUT_FULL_NOTE;
+pub(crate) use held_input::HELD_INPUTS_MAX;
+use held_input::{HeldInput, InputHold};
 
 #[cfg(test)]
 #[path = "session_tests.rs"]

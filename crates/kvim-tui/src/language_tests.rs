@@ -1757,3 +1757,125 @@ async fn the_log_names_the_cause_of_a_server_that_cannot_start() {
         "the log names the stop, not {rows:?}"
     );
 }
+
+#[tokio::test]
+async fn a_format_answer_formats_and_saves_the_buffer_that_asked() {
+    let mut editor = Editor::start(
+        "language-format-origin",
+        &[
+            ("main.rs", "fn  main( )  {}\n"),
+            ("other.rs", "mod  other;\n"),
+        ],
+    )
+    .await;
+
+    editor.save();
+    editor.pump();
+    let request = editor.expect_request("textDocument/formatting").await;
+    editor.open("other.rs").await;
+    editor
+        .server
+        .respond(
+            &request["id"],
+            json!([{ "range": span(0, 0, 15), "newText": "fn main() {}" }]),
+        )
+        .await;
+    editor.publish().await;
+
+    assert_eq!(editor.session.buffer().to_string(), "mod  other;\n");
+    editor.run_file_request();
+    assert_eq!(editor.file("main.rs"), "fn main() {}\n");
+    assert_eq!(editor.file("other.rs"), "mod  other;\n");
+
+    // The buffer is loaded, so the switch needs no file request.
+    editor.session.open_path(editor.root.join("main.rs"));
+    editor.press("u");
+    assert_eq!(editor.session.buffer().to_string(), "fn  main( )  {}\n");
+}
+
+#[tokio::test]
+async fn a_definition_answer_after_a_buffer_or_window_change_is_dropped() {
+    let mut editor = Editor::start(
+        "language-definition-origin",
+        &[
+            ("main.rs", "fn main() {\n    helper();\n}\n"),
+            ("other.rs", "mod other;\n"),
+        ],
+    )
+    .await;
+
+    for change in ["buffer", "window"] {
+        editor.press("gd");
+        editor.pump();
+        let request = editor.expect_request("textDocument/definition").await;
+        if change == "buffer" {
+            editor.open("other.rs").await;
+        } else {
+            editor.session.open_path(editor.root.join("main.rs"));
+            editor
+                .session
+                .handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Enter)), NOW);
+        }
+        editor
+            .server
+            .respond(
+                &request["id"],
+                json!({ "uri": editor.uri("main.rs"), "range": span(1, 4, 10) }),
+            )
+            .await;
+        editor.publish().await;
+        assert_eq!(editor.cursor(), (0, 0), "{change}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_open_drops_its_jump_target() {
+    let mut editor = Editor::start(
+        "language-failed-jump",
+        &[("main.rs", "fn main() {\n    helper();\n}\n")],
+    )
+    .await;
+
+    editor.press("gd");
+    editor.pump();
+    let request = editor.expect_request("textDocument/definition").await;
+    editor
+        .server
+        .respond(
+            &request["id"],
+            json!([{ "uri": editor.uri("late.rs"), "range": span(1, 0, 3) }]),
+        )
+        .await;
+    // The target is a directory, so the open fails.
+    std::fs::create_dir(editor.root.join("late.rs")).expect("the directory is new");
+    editor.publish().await;
+    editor.run_file_request();
+    std::fs::remove_dir(editor.root.join("late.rs")).expect("the directory is empty");
+    std::fs::write(editor.root.join("late.rs"), "one\ntwo\n").expect("the file is writable");
+
+    editor.session.open_path(editor.root.join("late.rs"));
+    editor.run_file_request();
+
+    assert_eq!(editor.session.active_buffer().name(), "late.rs");
+    assert_eq!(editor.cursor(), (0, 0));
+}
+
+#[tokio::test]
+async fn an_external_format_answer_saves_the_buffer_that_asked() {
+    let mut editor = Editor::start(
+        "language-external-origin",
+        &[("flake.nix", "{  }\n"), ("other.rs", "mod  other;\n")],
+    )
+    .await;
+
+    editor.save();
+    // The switch loads a second buffer while the formatter runs.
+    editor.session.open_path(editor.root.join("other.rs"));
+    editor.run_file_request();
+    editor.run_format(Some(0), "{ }\n");
+
+    assert_eq!(editor.session.buffer().to_string(), "mod  other;\n");
+    editor.run_file_request();
+    assert_eq!(editor.file("flake.nix"), "{ }\n");
+    assert_eq!(editor.file("other.rs"), "mod  other;\n");
+}

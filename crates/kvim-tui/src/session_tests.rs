@@ -44,9 +44,10 @@ use crate::log::LOG_ENTRIES_MAX;
 use crate::picker::{PickerState, picker_areas};
 use crate::review::ReviewSurface;
 use crate::session::{
-    Confirmation, ConfirmationRequest, ConfirmedAction, HostProbeFailure, MessageLevel, PromptSeed,
-    RecoveryDecision, RecoveryDecisionError, RecoveryOperation, RecoverySubmissionFailure, Redraw,
-    RunState, Session, YesNo, test_root,
+    Confirmation, ConfirmationRequest, ConfirmedAction, FileRequestFailure, HELD_INPUT_FULL_NOTE,
+    HELD_INPUTS_MAX, HostProbeFailure, MessageLevel, PromptSeed, RecoveryDecision,
+    RecoveryDecisionError, RecoveryOperation, RecoverySubmissionFailure, Redraw, RunState, Session,
+    YesNo, test_root,
 };
 use crate::source_change_emphasis::{
     SourceChangeEmphasis, SourceChangeEmphasisRefusal, SourceChangeRange,
@@ -7410,24 +7411,153 @@ fn a_clipboard_output_without_a_pending_operation_changes_nothing() {
     assert_eq!(message(&session), "");
 }
 
-#[test]
-fn a_newer_clipboard_operation_never_leaves_a_paste_waiting() {
-    let mut session = clipboard_session(&["alpha", "beta"]);
+/// Returns a session whose unnamed register holds the first line, with the
+/// system clipboard idle again.
+fn yanked_session(lines: &[&str]) -> Session {
+    let mut session = clipboard_session(lines);
     type_keys(&mut session, "yy");
     let _ = clipboard_text(&mut session);
     let _ = session.apply_clipboard_result(Ok(clipboard_output("")));
+    session
+}
 
-    type_keys(&mut session, "p");
-    let _ = clipboard_text(&mut session);
-    // A yank displaces the read that the paste waits for. The paste must then
-    // apply the internal register instead of waiting forever.
-    type_keys(&mut session, "yy");
-    assert_eq!(session.buffer().to_string(), "alpha\nalpha\nbeta\n");
+/// Runs every held input that no clipboard read blocks, like the event loop.
+fn run_held(session: &mut Session) {
+    while session.run_held_input() {
+        refuse_language_requests(session);
+    }
+}
+
+/// Answers the clipboard read that one paste waits for.
+fn answer_paste(session: &mut Session, clipboard: &str) {
+    let _ = session
+        .take_clipboard_request()
+        .expect("the paste reads the system clipboard");
+    let _ = session.apply_clipboard_result(Ok(clipboard_output(clipboard)));
+}
+
+#[test]
+fn later_keys_wait_for_the_paste_and_run_in_order() {
+    let mut session = yanked_session(&["alpha", "beta"]);
+
+    type_keys(&mut session, "pGox");
+    press_code(&mut session, KeyCode::Esc);
+    run_held(&mut session);
+    assert_eq!(
+        session.buffer().to_string(),
+        "alpha\nbeta\n",
+        "nothing runs while the read waits"
+    );
+
+    answer_paste(&mut session, "clip\n");
+    run_held(&mut session);
+    assert_eq!(session.buffer().to_string(), "alpha\nclip\nbeta\nx\n");
+}
+
+#[test]
+fn a_held_count_and_key_sequence_keep_their_meaning() {
+    let mut session = yanked_session(&["a", "b", "c", "d"]);
+
+    type_keys(&mut session, "pgg2dd");
+    answer_paste(&mut session, "clip\n");
+    run_held(&mut session);
+
+    assert_eq!(session.buffer().to_string(), "b\nc\nd\n");
+}
+
+#[test]
+fn a_failed_read_pastes_the_register_and_releases_the_keys() {
+    let mut session = yanked_session(&["alpha", "beta"]);
+
+    type_keys(&mut session, "pGdd");
+    let _ = session.take_clipboard_request();
+    let _ = session.apply_clipboard_result(Err(ClipboardFailure::Cancelled));
+    run_held(&mut session);
+
+    assert_eq!(session.buffer().to_string(), "alpha\nalpha\n");
+}
+
+#[test]
+fn an_abandoned_read_releases_the_keys() {
+    let mut session = yanked_session(&["alpha", "beta"]);
+
+    type_keys(&mut session, "pGdd");
+    let _ = session.abandon_clipboard();
+    run_held(&mut session);
+
+    assert_eq!(session.buffer().to_string(), "alpha\nalpha\n");
+}
+
+#[test]
+fn a_full_hold_ignores_further_keys_and_says_so() {
+    let mut session = yanked_session(&["alpha"]);
+    press(&mut session, 'p');
+    for _ in 0..HELD_INPUTS_MAX - 2 {
+        press(&mut session, 'l');
+    }
+    type_keys(&mut session, "dd");
+    assert_ne!(
+        message(&session),
+        HELD_INPUT_FULL_NOTE,
+        "the queue is only full now"
+    );
+
+    type_keys(&mut session, "yyp");
+    assert_eq!(message(&session), HELD_INPUT_FULL_NOTE);
+
+    answer_paste(&mut session, "clip\n");
+    run_held(&mut session);
+    assert_eq!(
+        session.buffer().to_string(),
+        "alpha\n",
+        "the last held key runs and the ignored ones do not"
+    );
+}
+
+#[test]
+fn a_second_paste_inside_the_held_input_waits_for_its_own_read() {
+    let mut session = yanked_session(&["alpha"]);
+
+    type_keys(&mut session, "ppGdd");
+    answer_paste(&mut session, "one\n");
+    run_held(&mut session);
+    assert_eq!(session.buffer().to_string(), "alpha\none\n");
+
+    answer_paste(&mut session, "two\n");
+    run_held(&mut session);
+    assert_eq!(session.buffer().to_string(), "alpha\none\n");
+}
+
+#[test]
+fn a_held_paste_after_a_held_yank_takes_the_register() {
+    let mut session = yanked_session(&["alpha", "beta"]);
+
+    type_keys(&mut session, "pGyyp");
+    answer_paste(&mut session, "clip\n");
+    run_held(&mut session);
+
+    assert_eq!(session.buffer().to_string(), "alpha\nclip\nbeta\nbeta\n");
     assert_eq!(
         clipboard_text(&mut session),
-        "alpha\n",
-        "the displacing yank owns the clipboard command"
+        "beta\n",
+        "the held yank still reaches the system clipboard"
     );
+}
+
+#[test]
+fn a_resize_does_not_wait_for_a_paste() {
+    let mut session = yanked_session(&["alpha"]);
+    press(&mut session, 'p');
+
+    let redraw = session.handle_event(
+        TerminalEvent::Resize {
+            columns: 30,
+            rows: 8,
+        },
+        NOW,
+    );
+
+    assert_eq!(redraw, Redraw::Needed);
 }
 
 #[test]
@@ -7590,6 +7720,11 @@ fn mark(session: &mut Session, marker: &str) {
     type_keys(session, "ggi");
     type_keys(session, marker);
     press_code(session, KeyCode::Esc);
+}
+
+/// Returns the content of one file of the test directory.
+fn read(directory: &TempDir, name: &str) -> String {
+    std::fs::read_to_string(directory.path.join(name)).expect("the file exists")
 }
 
 /// Returns the text of one loaded buffer.
@@ -7999,4 +8134,175 @@ fn a_close_in_nested_splits_moves_the_keys_to_the_neighbor_before() {
     );
     mark(&mut session, "Z");
     assert_eq!(text_of(&session, a), "Zalpha\n");
+}
+
+#[test]
+fn write_quit_closes_the_window_that_asked_and_keeps_the_focus() {
+    let (directory, mut session, a, b) = two_files("origin-write-quit");
+    let left = session.windows().focused_window();
+    let _ = session.switch_to(a);
+    let right = split(&mut session);
+    let _ = session.switch_to(b);
+    let _ = session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char('h'))), NOW);
+    assert_eq!(session.windows().focused_window(), left);
+    mark(&mut session, "A");
+
+    run_command(&mut session, "wq");
+    let _ = session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char('l'))), NOW);
+    run_file_request(&mut session);
+
+    assert_eq!(session.windows().window_ids(), vec![right]);
+    assert_eq!(shown(&session), b);
+    assert!(read(&directory, "a.txt").contains('A'));
+}
+
+#[test]
+fn write_quit_keeps_a_window_that_shows_another_buffer_now() {
+    let (directory, mut session, a, b) = two_files("origin-write-quit-switched");
+    let _ = session.switch_to(a);
+    split(&mut session);
+    mark(&mut session, "A");
+
+    run_command(&mut session, "wq");
+    let _ = session.switch_to(b);
+    run_file_request(&mut session);
+
+    assert_eq!(session.windows().window_count(), 2);
+    assert_eq!(shown(&session), b);
+    assert!(read(&directory, "a.txt").contains('A'));
+}
+
+#[test]
+fn a_loading_file_opens_in_the_window_that_asked() {
+    let directory = TempDir::new("origin-open-window");
+    directory.write("new.txt", "new\n");
+    let mut session = file_session(&directory.path);
+    let left = session.windows().focused_window();
+    let right = split(&mut session);
+    let scratch = session.active();
+
+    let _ = session.open_path(directory.path.join("new.txt"));
+    let _ = session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char('h'))), NOW);
+    run_file_request(&mut session);
+
+    assert_eq!(session.windows().focused_window(), left);
+    assert_eq!(shown(&session), scratch);
+    let opened = session.windows().buffer(right).expect("the window stays");
+    assert_ne!(opened, scratch);
+}
+
+#[test]
+fn a_paste_lands_in_the_buffer_of_its_key() {
+    let directory = TempDir::new("origin-paste-buffer");
+    let path = directory.write("new.txt", "new\n");
+    let mut session =
+        file_session(&directory.path).with_session_clipboard(SessionClipboard::deferred());
+    let scratch = session.active();
+    let _ = session.open_path(path);
+
+    // The file answers while the paste still waits for the clipboard.
+    press(&mut session, 'p');
+    run_file_request(&mut session);
+    let opened = session.active();
+    assert_ne!(opened, scratch);
+    answer_paste(&mut session, "clip\n");
+
+    assert_eq!(session.buffer().to_string(), "new\n");
+    let pasted = session
+        .buffers()
+        .get(scratch)
+        .expect("the buffer is loaded");
+    assert_eq!(pasted.text().to_string(), "\nclip\n");
+}
+
+#[test]
+fn the_startup_file_keeps_a_scratch_that_a_paste_waits_on() {
+    let directory = TempDir::new("origin-paste-startup");
+    directory.write("new.txt", "new\n");
+    let mut session =
+        file_session(&directory.path).with_session_clipboard(SessionClipboard::deferred());
+    let scratch = session.active();
+    let _ = session.open_initial(WorktreeRelativePath::new("new.txt").expect("a relative path"));
+
+    press(&mut session, 'p');
+    run_file_request(&mut session);
+    answer_paste(&mut session, "clip\n");
+
+    assert_eq!(text_of(&session, scratch), "\nclip\n");
+    assert_eq!(session.buffer().to_string(), "new\n");
+}
+
+#[test]
+fn a_loaded_file_resets_the_mode_and_the_key_context_together() {
+    let directory = TempDir::new("origin-mode");
+    directory.write("a.txt", "alpha\nbeta\n");
+    let mut session = file_session(&directory.path);
+    let _ = session.open_path(directory.path.join("a.txt"));
+    press(&mut session, 'i');
+
+    run_file_request(&mut session);
+    assert_eq!(session.mode(), Mode::Normal);
+    type_keys(&mut session, "dd");
+
+    assert_eq!(session.buffer().to_string(), "beta\n");
+}
+
+#[test]
+fn a_save_during_a_background_check_runs_after_it() {
+    for (command, running) in [("w", RunState::Running), ("wq", RunState::Finished)] {
+        let (directory, _path, mut session) = opened_file("origin-wait", "a.txt", "one\n");
+        mark(&mut session, "A");
+        let _ = report_watch_change(&mut session, &directory.path);
+        let check = session.take_file_request().expect("one check runs");
+
+        run_command(&mut session, command);
+        run_command(&mut session, "w");
+        assert_eq!(message(&session), "one file operation is already running");
+        assert!(session.take_file_request().is_none());
+
+        let _ = session.apply_file_result(check.run());
+        run_file_request(&mut session);
+
+        assert_eq!(read(&directory, "a.txt"), "Aone\n");
+        assert_eq!(session.run_state(), running);
+    }
+}
+
+#[test]
+fn a_save_that_waits_runs_after_an_abandoned_check() {
+    let (directory, _path, mut session) = opened_file("origin-wait-abandoned", "a.txt", "one\n");
+    mark(&mut session, "A");
+    let _ = report_watch_change(&mut session, &directory.path);
+    let _check = session.take_file_request().expect("one check runs");
+
+    run_command(&mut session, "w");
+    let _ = session.abandon_file_request(FileRequestFailure::Cancelled);
+    run_file_request(&mut session);
+
+    assert_eq!(read(&directory, "a.txt"), "Aone\n");
+}
+
+#[test]
+fn an_abandoned_save_ends_the_write_of_every_buffer() {
+    let (directory, mut session, a, b) = two_files("origin-save-all");
+    let _ = session.switch_to(a);
+    mark(&mut session, "A");
+    let _ = session.switch_to(b);
+    mark(&mut session, "B");
+
+    let _ = session.apply_command(Command::SaveAllBuffers, None, None, NOW);
+    refuse_language_requests(&mut session);
+    let _ = session.take_file_request().expect("the first write runs");
+    let _ = session.abandon_file_request(FileRequestFailure::Cancelled);
+    run_command(&mut session, "w");
+    run_file_request(&mut session);
+
+    assert!(session.take_file_request().is_none());
+    assert_eq!(
+        [read(&directory, "a.txt"), read(&directory, "b.txt")]
+            .iter()
+            .filter(|text| text.starts_with(['A', 'B']))
+            .count(),
+        1
+    );
 }

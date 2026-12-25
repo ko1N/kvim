@@ -57,7 +57,7 @@ Target workflow: agent-orchestration
   Depends on: 2
   Parallel: no - session.rs
 
-- [ ] Slice 4: Give background work its origin
+- [x] Slice 4: Give background work its origin
   Goal: Each pending save, format, paste, jump, and question carries its buffer, window, and revision. An answer never acts on the active buffer by accident.
   Acceptance: Every finding is fixed: TUI-3, TUI-4, TUI-14, TUI-15, TUI-16, TUI-17, TUI-18, TUI-22, TXT-19.
   Verification: Session tests that deliver each answer after a buffer or window change.
@@ -350,6 +350,29 @@ Target workflow: agent-orchestration
   window (by reading). The slice "Keep positions valid after every text change" checks it.
 - `session.rs` keeps the active buffer next to the focused window. The `Session` split
   removes the copy (about 100 lines).
+- A reload from the disk drops the undo history of the open buffer. Neovim keeps it, so
+  `u` brings back the text before the reload. The next item includes the repair.
+- One rule for outside changes to an open file. The Maschine session relayed this decision
+  of the user from 2026-12-25: "Yes, one rule for all outside changes". kvim applies each
+  outside change as one undo step and merges it with the unsaved lines. It shows a conflict
+  only where both changed the same lines. Maschine works on saved files and gives no file
+  seam. A selection prompt first saves a file that holds unsaved changes. This changes the
+  section "Reload" of `docs/files.md`. Confirm it with the user, record it in the ledger,
+  and give it its own design. The design must cover: the base text of a modified buffer, a
+  file that another program has written only in part, a change that keeps the size and the
+  time, a deleted file, a file that kvim cannot read, the conflict display, the recovery
+  record, and the question of D-009.
+- Later keys can run before a file operation that the user started. After `:e b`, a fast
+  key can still change the old buffer. After `:wq`, a fast key makes the save stale, and the
+  window stays open. The same applies to keys before the startup file loads. Neovim blocks
+  in each case. A repair extends the hold of D-017, so the user must agree to its bound.
+- Held pastes have no bound for their total size. The worst case is 4,096 pastes of 64 KiB,
+  which is 256 MiB. Agree a total with the user before a slice raises `PASTE_BYTES_MAX`.
+- A host that resolves keys itself reads an old mode while kvim holds input. A held command
+  also cannot send its request to the host. The slice "Correct the embedded surfaces" needs
+  a design for it, for example a public state that tells the host to hold the keys.
+- The overwrite question of the file tree opens from a background result, so a key that the
+  user typed before can answer it. Decide this with the question of D-009.
 - `gap-lsp.md` in the audit directory compares the language-server code with Maschine. It
   defines the findings KG-1 to KG-8 and names designs of Maschine for the slices "Correct
   language requests" and "Make language processes robust". Nobody ran a reproduction yet.
@@ -368,5 +391,23 @@ Target workflow: agent-orchestration
 - `docs/language-services.md` names a wrong path for the vendored HCL query. The file is in
   `crates/kvim-syntax/queries/hcl/`.
 - Neovim parity plan: the missing keys and features in `docs/neovim-parity.md`.
-- Agent loop.
+- Agent integration plan. The Maschine session relayed this rule of the user from
+  2026-12-25: "It's also important that kvim does not reinvent things like how skills are
+  loaded or how the core loop behaves or what tools do (kvim should not implement its own
+  set of tools but just hook into the ones in maschine if necessary eg in file changes) so
+  all improvements in Maschine will carry over cleanly." The draft in Maschine therefore
+  lets kvim supply only the text of open files, the display, and the input. kvim depends
+  only on the one library crate. A missing feature goes into Maschine. Confirm the rule
+  with the user and record it in the ledger when the integration plan starts.
+- After the integration with Maschine works, decide with the user if kvim and Maschine
+  unify their patched or owned copies of outside crates. The same decision covers the
+  duplicate language-server and Tree-sitter code, which D-015 accepts for now. kvim itself
+  has no patched crate. The Maschine session relayed the user's words of 2026-12-25: "Maybe
+  worth unifying this later but first we do an integration slice." Maschine records the
+  same item in its `docs/follow-ups.md`.
+- kvim and Maschine keep separate language servers for now, and each project improves its
+  code from the gaps that a comparison finds. The Maschine session relayed the user's
+  words of 2026-12-25: "Maybe we can make them more similar and improve both on the other
+  implementation if we find gaps in either implementation". Send each new finding about
+  Maschine to its session.
 - Review `smallvec` 1.16 (D-011).

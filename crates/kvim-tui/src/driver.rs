@@ -46,8 +46,8 @@ use super::embed::EditorInstanceId;
 use super::language::{LANGUAGE_OUTBOX_MAX, Refusal, send_request};
 use super::picker::PickerFailure;
 use super::session::{
-    AnalysisResult, FileRequestFailure, HostProbeFailure, JOB_ANALYSIS, JOB_OBSOLETE, JOB_REFUSED,
-    JOB_WALK, MessageLevel, RecoverySubmissionFailure, Redraw, Session,
+    AnalysisResult, FileRequestFailure, HELD_INPUTS_MAX, HostProbeFailure, JOB_ANALYSIS,
+    JOB_OBSOLETE, JOB_REFUSED, JOB_WALK, MessageLevel, RecoverySubmissionFailure, Redraw, Session,
 };
 
 /// One completed background operation of one editor instance.
@@ -910,10 +910,23 @@ fn dispatch(
     recovery_gate: &PublicationGate,
     language: &mut Option<LanguageServices>,
 ) -> Redraw {
-    let mut redraw = submit_recovery_work(editor, recovery_spawner, recovery_gate);
-    for _ in 0..DISPATCH_PASSES_MAX {
-        redraw = redraw.or(submit_background_work(editor, spawner, gate));
-        redraw = redraw.or(submit_language_work(editor, language.as_mut()));
+    let mut redraw = Redraw::Skipped;
+    // Each held input runs over drained outboxes, exactly as a typed one does.
+    // No input arrives during this loop, so the queue only shrinks.
+    for _ in 0..=HELD_INPUTS_MAX {
+        redraw = redraw.or(submit_recovery_work(
+            editor,
+            recovery_spawner,
+            recovery_gate,
+        ));
+        for _ in 0..DISPATCH_PASSES_MAX {
+            redraw = redraw.or(submit_background_work(editor, spawner, gate));
+            redraw = redraw.or(submit_language_work(editor, language.as_mut()));
+        }
+        if !editor.run_held_input() {
+            break;
+        }
+        redraw = Redraw::Needed;
     }
     redraw
 }
