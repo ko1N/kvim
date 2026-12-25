@@ -204,3 +204,20 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
 - Consequences/constraints: `AGENTS.md` must state this rule. The user sees that edit
   before it is made.
 - Owning architecture section: none; `AGENTS.md` owns the workflow rules.
+
+## Agent Integration
+
+**D-015 - kvim takes Maschine as a library and adapts to it**
+- Status: Accepted
+- Decision: kvim links Maschine as a library. When the two projects need different
+  versions, for example of Rust, kvim moves and Maschine does not. The duplicate code
+  for language servers and for Tree-sitter stays in both projects for now.
+- Alternatives considered: Move Maschine to the Rust version of kvim. Share the
+  duplicate code before the integration.
+- Rationale: On 2026-12-25 the user said: "I think we should take maschine as a library
+  so if anything we move kvim (I know there's duplicate lsp code and treesitter code but
+  we have to live with that duplication for now)".
+- Consequences/constraints: Maschine needs Rust 1.100.1, so the integration raises the
+  Rust version of kvim. The effect on the minimum supported version for hosts that embed
+  kvim is part of the integration plan.
+- Owning architecture section: none yet; the integration plan adds it.
