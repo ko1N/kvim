@@ -98,8 +98,9 @@ bounded recovery failure, and the bounded affected-path set. Its public
 constructor rejects collections above `RECOVERY_FAILURES_MAX` or
 `INDETERMINATE_PATHS_MAX`.
 
-Atomic save becomes committed at rename. Metadata or readback failure after
-rename is indeterminate. Direct save becomes indeterminate when truncating open
+Atomic save becomes committed when the directory that holds the renamed file is
+synchronized. A failure of that synchronization, or a metadata or readback
+failure after the rename, is indeterminate. Direct save becomes indeterminate when truncating open
 succeeds, including empty-content and synchronization failures. Temporary
 cleanup failure also makes the result indeterminate because kvim cannot prove
 the staging state was removed.
@@ -182,8 +183,18 @@ The save procedure is:
    directory.
 3. Flush the temporary file.
 4. Rename the temporary file over the target path.
-5. Record the new file metadata with the buffer.
-6. Clear the dirty state if the live buffer still has the saved revision.
+5. Synchronize the directory of the target, where the platform supports it.
+6. Record the new file metadata with the buffer.
+7. Clear the dirty state if the live buffer still has the saved revision.
+
+A save deletes the recovery record of the session only after step 5, so a power
+loss cannot remove both the new text and its record.
+
+Some network and user-space file systems offer no directory synchronization and
+refuse it with `EINVAL`, `ENOTSUP`, `EOPNOTSUPP`, or `ENOSYS`. kvim then treats
+the step as done, because no retry can make the entry more durable there. Every
+other error of step 5 makes the save indeterminate. The recovery directory
+follows the same rule, and one function owns it for both.
 
 The rename replaces the file in one step, so a reader never observes a partial
 file. kvim preserves the existing file permissions and resolves a symlink to its
@@ -248,8 +259,9 @@ The messages are:
 | `:qa`, buffer without a file name | `[Scratch] holds unsaved changes; save it with :w <path> or discard every change with :qa!` |
 
 `:q!` discards the changes of the focused buffer when no other window shows it
-(D-008). The buffer then holds the content of its file and is clean, and its
-recovery record goes away. kvim reads the file through the reload path on the
+(D-008). The buffer then holds the content of its file and is clean, and the
+recovery record of the session goes away. A record that still waits for a
+decision stays (D-018). kvim reads the file through the reload path on the
 worker, after a running file operation ends. A buffer without a file name, and a
 buffer whose file is gone, become empty. A read that fails for another reason
 keeps the text, the buffer stays modified, and the message line names the
@@ -389,8 +401,10 @@ Undo files live in one directory under the state directory:
 
 The caller of the editor supplies the state directory. The same value also
 holds the recovery records. No library crate reads `HOME` or `XDG_STATE_HOME`.
-The `kvim` binary reads them once. It uses a non-empty `XDG_STATE_HOME`, and
-else `$HOME/.local/state` with a non-empty `HOME`. A `WorktreeEditor` host sets
+The `kvim` binary reads them once. It uses an absolute `XDG_STATE_HOME`, and
+else `$HOME/.local/state` with a non-empty `HOME`. It ignores a relative
+`XDG_STATE_HOME`, as the XDG base directory specification requires, and writes
+a warning to the editor log. A `WorktreeEditor` host sets
 the value with `WorktreeEditorBuilder::state_directory`
 ([`embedding.md`](embedding.md)).
 
@@ -473,17 +487,21 @@ Recovery records live in:
 ```
 
 The state directory is the one that [Persistent Undo Files](#location)
-describes. Without it, kvim writes and reads no recovery record. One record name
-is a stable hash of the absolute target path. The record also stores the complete
-target path. A collision therefore cannot select a record for another target.
+describes. Without it, kvim writes and reads no recovery record.
+
+One file has at most 8 records (D-018). The first record name is a stable hash
+of the absolute target path, `<hash>.kvr`. The names `<hash>.1.kvr` to
+`<hash>.7.kvr` follow. The record stores the complete target path, so a hash
+collision cannot select a record for another target. A damaged record counts as
+a free name.
 
 A version 2 record stores the `KVIMRECV` magic, complete target path, disk
 baseline, buffer revision, recovered text length and hash, and complete UTF-8
-text. The
-baseline is either `Missing` or the saved file length and content hash. The
-reader rejects a record with an unsupported version, malformed header, target
-mismatch, invalid baseline, non-UTF-8 text, incorrect length or hash, or a
-value above the realized recovery and file-size limits.
+text. The baseline is either `Missing` or the saved file length and content
+hash. The reader rejects a record with an unsupported version, malformed header,
+target mismatch, invalid baseline, non-UTF-8 text, incorrect length or hash, or
+a value above the realized recovery and file-size limits. A record that is valid
+but above a configured limit is not listed, and its name is not free.
 
 The writer writes a complete replacement record to a temporary file in the
 recovery directory. It synchronizes that file and atomically renames it over
@@ -492,20 +510,54 @@ platform supports directory synchronization. A failure leaves the old current
 record usable when the durable outcome proves that the replacement did not
 commit. An interrupted or invalid record never replaces live buffer text.
 
+### Lock Files
+
+A session that opens a file for editing takes one record name and holds an
+exclusive operating-system lock on a lock file beside it, `<hash>.lock` or
+`<hash>.N.lock`, while the buffer is loaded (D-019). A locked name belongs to a
+running editor. The system releases the lock at the end of the process, so the
+mark cannot become stale. The module documentation of the record slots in
+`kvim-workspace` owns the protocol:
+
+- A claim never waits for a lock and never repeats. A held lock makes the name
+  busy.
+- After it gets a lock, a session checks that the lock file at the path is still
+  the locked file. Otherwise the name is busy.
+- Only the holder of a lock removes its lock file, before it releases the lock.
+  The recovery directory therefore keeps no unused lock file, except one that a
+  stopped process left. The next claim of that name takes it over.
+- One process-wide set of held paths separates two editors in one process.
+- A child process does not keep the lock, because the file closes on exec and
+  the holder unlocks it explicitly.
+
+On a file system without locks, each record counts as a crash record. A session
+there replaces only the record bytes that it wrote itself or adopted for a
+restore. It deletes only bytes that it wrote, so it never removes another record
+without a decision. A view-only editor, a disabled
+recovery, and a missing state directory take no lock and write nothing.
+
+When all names are in use, edits go on without protection, and each open reports
+it once. When a living process holds the file, each open reports that once, and
+the session takes its own name.
+
+All file work, also taking and releasing a lock, runs on workers. Dropping the
+result of a cancelled or obsolete open is the one exception. It releases the
+lock that the worker took.
+
 ### Checkpoint Scheduling And Bounds
 
 Each accepted revision-changing edit of a file-backed dirty buffer queues a
-checkpoint immediately. The terminal event loop only records the request. A
-dedicated committing worker lane writes the record off the loop. Scheduling has
-no timer owner.
+checkpoint immediately. A buffer that becomes clean, also through undo, queues
+the deletion of the record of the session. A redo writes the record again. The
+terminal event loop only records the request. A dedicated committing worker
+lane does the file work. Scheduling has no timer owner.
 
-Each buffer keeps at most one active checkpoint and one newest pending
-checkpoint. A newer accepted revision replaces the pending revision. Different
-buffers use independent bounded slots. Every completion carries editor instance,
-buffer identity, target, baseline, and buffer revision. The owner rejects a
-wrong, obsolete, or mismatched completion before it changes state. Saturation,
-timeout, or failure retains the newest recoverable state and reports one
-failure without delaying ordinary open or save work.
+Each buffer keeps at most one active job and one newest pending job. A newer
+accepted revision replaces the pending text. Different buffers use independent
+bounded slots. Every completion carries the editor instance and the buffer
+identity, and the owner rejects a wrong or obsolete completion before it changes
+state. Saturation, timeout, or failure retains the newest recoverable state and
+reports one failure without delaying ordinary open or save work.
 
 The realized `recovery_enabled` setting controls scheduling. The realized
 `recovery_max_bytes` setting bounds recovered text and cannot exceed the
@@ -513,28 +565,36 @@ realized file-size limit. The first release uses a 4 MiB maximum for each.
 
 ### Open And Lifecycle
 
-An off-loop file open reads and validates a candidate recovery record with the
-disk file. For a valid record, kvim opens disk text first and asks to restore,
-discard, or defer (D-005). It never replaces disk text automatically. No
-checkpoint replaces a record that still waits for a decision.
+An off-loop file open lists every valid record of the file that no running
+editor holds. The newest comes first. The record format holds no time, so the
+order follows the modification time of the record file. Each write renames a
+new file into place, so that time is the time of the text. A move keeps it.
 
-Restore applies recovered text as one undoable replacement transaction and
-keeps the buffer modified. Discard keeps disk text and deletes the record.
-Defer keeps disk text and the record, so a later open asks again. A missing or
-changed disk baseline is stale. Kvim warns, retains that record, never merges
-it, and requires explicit later disposal.
+kvim opens disk text first and never replaces it automatically (D-005). Each
+listed record states whether the file still holds its baseline, holds another
+text, or is gone. A session writes and deletes only its own record. A save,
+`:q!`, `:e!`, a close, and a checkpoint never touch an undecided record. A
+rename in kvim moves the record of the session and the undecided records of the
+file to the new path. It writes each new record durably before it deletes the
+old one. A rename of a directory moves the records of the loaded buffers only.
 
-A successful current save deletes its current recovery record. A confirmed
-reload discard, confirmed final-window discard, and explicit recovery discard
-also delete it. Failed or obsolete saves, cancelled prompts, and failed cleanup
-preserve the record. A cleanup failure warns but never changes a successful save
-into a failed save. Shutdown rejects new checkpoint work and drains accepted committing checkpoint
-writes and their ordered cleanup successors through the existing bounded
-shutdown path.
+Restore applies recovered text as one undoable replacement transaction and keeps
+the buffer modified, also for a changed or a gone file. The restored record
+becomes the record of the session. Discard keeps the buffer text and deletes the
+record. Defer keeps both, and the record stays listed. Restore and Discard take
+the lock of the record first. They refuse when a living process holds it or the
+record is gone.
+
+A successful current save, a confirmed reload discard, a discard of changes, and
+a clean buffer delete the record of the session. Failed or obsolete saves,
+cancelled prompts, and failed cleanup preserve it. A cleanup failure warns but
+never changes a successful save into a failed save. Shutdown rejects new
+checkpoint work and drains accepted committing checkpoint writes and their
+ordered cleanup successors through the existing bounded shutdown path.
 
 [`embedding.md`](embedding.md) owns the `WorktreeEditor` recovery identity,
-typed event, and addressed restore, discard, and defer decisions. `MemoryEditor`
-remains filesystem-free and has no recovery behavior. See
+typed events, candidate list, and addressed decisions. `MemoryEditor` remains
+filesystem-free and has no recovery behavior. See
 [`responsiveness.md`](responsiveness.md).
 
 ## File Tree

@@ -1099,6 +1099,11 @@ the message line alone loses a report that the user still needs. The editor
 therefore keeps a bounded log beside the message line, and every report that
 reaches the message line also reaches the log.
 
+One report yields instead of replacing. A normal language-service state, such as
+a file that no language server serves, never replaces a message of level
+`Warning` or `Error`. It goes to the log alone, and it still counts as reported.
+Neovim says nothing when no server serves a file.
+
 The `tui` module owns the log, because it owns the message line and every other
 visible editor state. The log is a history. It never replaces the message line,
 and the message line reports exactly what it reports without it.

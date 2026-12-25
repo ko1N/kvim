@@ -42,7 +42,8 @@ pub(super) const LOG_BUFFER_NAME: &str = "[Logs]";
 /// no second entry shape. See `docs/windows.md`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum LogSource {
-    /// The report reached the message line.
+    /// A report of the message line, also one that yielded to a warning there,
+    /// or a warning of the host.
     MessageLine,
     /// One language server changed its state, or wrote to its standard error.
     ///

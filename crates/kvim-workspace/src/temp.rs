@@ -18,9 +18,27 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::GIT_PROGRAM;
+use super::durable::{FailurePoint, inject_failure};
 
 /// The counter that keeps two temporary directories of one process apart.
 static DIRECTORY_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// How an injected directory synchronization fails.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DirectorySyncFailure {
+    /// The file system offers no directory synchronization.
+    Unsupported,
+    /// The synchronization failed.
+    Failed,
+}
+
+/// Fails the directory synchronization of the next save on this thread.
+pub fn fail_next_save_directory_sync(failure: DirectorySyncFailure) {
+    inject_failure(match failure {
+        DirectorySyncFailure::Unsupported => FailurePoint::SaveDirectorySyncUnsupported,
+        DirectorySyncFailure::Failed => FailurePoint::SaveDirectorySync,
+    });
+}
 
 /// A temporary directory that disappears with the test.
 pub struct TempDir {

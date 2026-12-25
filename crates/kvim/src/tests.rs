@@ -53,17 +53,22 @@ impl Drop for TestDirectory {
 #[test]
 fn the_state_directory_follows_the_xdg_rule() {
     let home = Some(Path::new("/home/reader"));
-    assert_eq!(
-        state_directory(Some("/state".into()), home),
-        Some(PathBuf::from("/state"))
-    );
+    let fallback = Some(PathBuf::from("/home/reader/.local/state"));
+    let named = state_directory(Some("/state".into()), home);
+    assert_eq!(named.directory, Some(PathBuf::from("/state")));
+    assert_eq!(named.warning, None);
     for unset in [None, Some("".into())] {
-        assert_eq!(
-            state_directory(unset, home),
-            Some(PathBuf::from("/home/reader/.local/state"))
-        );
+        let selected = state_directory(unset, home);
+        assert_eq!(selected.directory, fallback);
+        assert_eq!(selected.warning, None);
     }
-    assert_eq!(state_directory(None, None), None);
+    let relative = state_directory(Some("state".into()), home);
+    assert_eq!(relative.directory, fallback);
+    assert!(
+        relative.warning.is_some(),
+        "the log names the ignored value"
+    );
+    assert_eq!(state_directory(None, None).directory, None);
 }
 
 #[test]

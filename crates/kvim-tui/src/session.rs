@@ -42,10 +42,7 @@ use ratatui::layout::Rect;
 use tokio_util::sync::CancellationToken;
 
 use kvim_clipboard::{ClipboardFailure, ClipboardNotice, ClipboardRead};
-use kvim_core::{
-    BufferBytesMax, BufferRevision, CharPosition, CharRange, EditTransaction, LineIndex,
-    TextBuffer, TextChange,
-};
+use kvim_core::{BufferRevision, CharPosition, EditTransaction, LineIndex, TextBuffer};
 use kvim_editor::{
     AutoIndent, ColumnLimit, CommandContext, CommandOutcome, Cursor, EditContext, EditingState,
     MOTION_COUNT_MAX, MoveDirection, RegisterValue, Registers, SEARCH_QUERY_CHARS_MAX,
@@ -79,17 +76,15 @@ use kvim_ui::{
     hit_test,
 };
 use kvim_workspace::{
-    Acceptance, BUFFERS_MAX, BufferId, Buffers, Candidate, DiffComparison, DiffTarget,
-    DurableOutcome, EntryKind, ExternalChange, FileBuffer, FileIdentity, FileOperation,
+    Acceptance, BUFFERS_MAX, BufferId, BufferPathUpdate, Buffers, Candidate, DiffComparison,
+    DiffTarget, DurableOutcome, EntryKind, ExternalChange, FileBuffer, FileIdentity, FileOperation,
     FileRequest, FileResult, FileTarget, FileTree, GitStatusFailure, GitStatusRead,
     GitStatusRequest, MutationError, MutationOutcome, OpenError, OpenRequest, OpenedFile,
     Overwrite, PICKER_QUERY_CHARS_MAX, PickerKind, PickerRequest, PickerResult, PickerSlot,
-    PreviewKey, RELOAD_TARGETS_MAX, RecoveryBaseline, RecoveryCandidate, RecoveryError,
-    RecoveryRecord, ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger, ReloadedBuffer,
-    SCRATCH_BUFFER_NAME, SaveApplyOutcome, SaveError, SaveRequest, SavedBuffer,
-    TREE_SEARCH_CHARS_MAX, TakenDestination, TransferMode, WorkspaceRequest, WorkspaceResult,
-    WorktreeDiffFailure, WorktreeDiffRead, WorktreeDiffRequest, delete_recovery_record,
-    recovery_record_path, render_content, write_recovery_record,
+    PreviewKey, RELOAD_TARGETS_MAX, RecoveryLookup, ReloadOutcome, ReloadRequest, ReloadTarget,
+    ReloadTrigger, ReloadedBuffer, SCRATCH_BUFFER_NAME, SaveApplyOutcome, SaveError, SaveRequest,
+    SavedBuffer, TREE_SEARCH_CHARS_MAX, TakenDestination, TransferMode, WorkspaceRequest,
+    WorkspaceResult, WorktreeDiffFailure, WorktreeDiffRead, WorktreeDiffRequest, render_content,
 };
 
 use super::buffer_view::text_surface_geometry;
@@ -198,182 +193,6 @@ const JOB_FORMATTER: &str = "formatter";
 /// Every job that a buffer version gates names this same outcome, so a reader
 /// searches one text for every obsolete result.
 pub(super) const JOB_OBSOLETE: &str = "rejected: the buffer changed";
-
-/// The name of one failed crash-recovery checkpoint.
-pub(super) const JOB_RECOVERY: &str = "recovery checkpoint";
-
-/// One recovery write that the committing worker must persist.
-#[derive(Clone, Debug)]
-pub struct RecoveryCheckpoint {
-    instance: EditorInstanceId,
-    buffer: BufferId,
-    target: FileTarget,
-    baseline: RecoveryBaseline,
-    revision: BufferRevision,
-    path: PathBuf,
-    operation: RecoveryOperation,
-}
-
-/// The durable operation of one recovery checkpoint.
-#[derive(Clone, Debug)]
-enum RecoveryOperation {
-    Write(RecoveryRecord),
-    Delete,
-}
-
-impl RecoveryCheckpoint {
-    /// Returns the buffer that owns this checkpoint.
-    #[must_use]
-    pub const fn buffer(&self) -> BufferId {
-        self.buffer
-    }
-
-    /// Runs the durable recovery operation off the event loop.
-    #[must_use]
-    pub fn run(self) -> RecoveryCheckpointResult {
-        let outcome = match self.operation {
-            RecoveryOperation::Write(record) => write_recovery_record(&self.path, &record),
-            RecoveryOperation::Delete => delete_recovery_record(&self.path),
-        };
-        RecoveryCheckpointResult {
-            instance: self.instance,
-            buffer: self.buffer,
-            target: self.target,
-            baseline: self.baseline,
-            revision: self.revision,
-            outcome,
-        }
-    }
-}
-
-/// The outcome of one recovery checkpoint write.
-#[derive(Debug)]
-pub struct RecoveryCheckpointResult {
-    instance: EditorInstanceId,
-    buffer: BufferId,
-    target: FileTarget,
-    baseline: RecoveryBaseline,
-    revision: BufferRevision,
-    outcome: DurableOutcome<(), RecoveryError>,
-}
-
-/// One buffer's legal checkpoint lifecycle.
-///
-/// The larger submitted variant keeps active and successor checkpoints together
-/// so cancellation and cleanup preserve their ordering without another heap owner.
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug)]
-enum RecoveryState {
-    /// The newest checkpoint is ready for one submission attempt.
-    Queued {
-        checkpoint: RecoveryCheckpoint,
-        saturation_reported: bool,
-    },
-    /// One checkpoint was submitted, with the desired state that must follow it.
-    Submitted {
-        active: RecoveryCheckpoint,
-        successor: RecoverySuccessor,
-        saturation_reported: bool,
-    },
-    /// A failed attempt is retained until a newer edit permits one retry.
-    Paused(RecoveryCheckpoint),
-}
-
-/// Why the runtime refused one recovery submission.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum RecoverySubmissionFailure {
-    /// The dedicated bounded lane currently has no capacity.
-    Saturated,
-    /// The runtime cannot accept this checkpoint later.
-    Cancelled,
-}
-
-/// The state that must follow one submitted checkpoint.
-#[derive(Debug)]
-enum RecoverySuccessor {
-    /// The submitted checkpoint still describes the newest desired state.
-    None,
-    /// A newer dirty revision must run after the submitted checkpoint.
-    Checkpoint(RecoveryCheckpoint),
-    /// A durable cleanup must run after the submitted checkpoint.
-    Delete(RecoveryCheckpoint),
-}
-
-/// The bounded checkpoint states of loaded buffers.
-#[derive(Debug, Default)]
-struct RecoveryCheckpoints {
-    buffers: BTreeMap<BufferId, RecoveryState>,
-    pending: BTreeMap<BufferId, PendingRecovery>,
-}
-
-/// The complete address of one recovery choice.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RecoveryIdentity {
-    instance: EditorInstanceId,
-    buffer: BufferId,
-    target: FileTarget,
-    opened_baseline: RecoveryBaseline,
-    recovery_baseline: RecoveryBaseline,
-    opened_revision: BufferRevision,
-    recovery_revision: BufferRevision,
-}
-
-/// A user's decision for one validated recovery candidate.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RecoveryDecision {
-    /// Apply the recovered text.
-    Restore,
-    /// Keep disk text and delete the record.
-    Discard,
-    /// Keep disk text and the record.
-    Defer,
-}
-
-/// Why one addressed recovery decision changed no state.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RecoveryDecisionError {
-    /// The decision belongs to another editor.
-    WrongInstance,
-    /// The complete candidate address no longer matches.
-    Stale,
-    /// Changed disk content prevents restoration.
-    RestoreForbidden,
-}
-
-#[derive(Debug)]
-struct PendingRecovery {
-    identity: RecoveryIdentity,
-    record: RecoveryRecord,
-    state: RecoveryCandidateState,
-    event_pending: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RecoveryCandidateState {
-    Current,
-    Stale,
-}
-
-/// Whether the recovery baseline matches the opened file.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RecoveryStatus {
-    /// The baseline matches.
-    Current,
-    /// The file changed or disappeared.
-    Stale,
-}
-
-impl RecoveryIdentity {
-    /// Returns the editor that owns the candidate.
-    pub const fn instance(&self) -> EditorInstanceId {
-        self.instance
-    }
-
-    /// Returns the bounded contained target path.
-    pub const fn path(&self) -> &WorktreeRelativePath {
-        self.target.relative_path()
-    }
-}
 
 /// The outcome of one analysis that the bounded worker service refused.
 pub(super) const JOB_REFUSED: &str = "refused: the worker service accepted no job";
@@ -1775,7 +1594,7 @@ pub struct Session {
     /// preview each replace the job that they supersede instead of adding a
     /// second one.
     analysis_pending: Option<AnalysisTarget>,
-    recovery: RecoveryCheckpoints,
+    recovery: Recovery,
     /// The injected directory of the persistent undo files and the recovery
     /// records. A session without it writes and reads neither.
     state_directory: Option<PathBuf>,
@@ -1954,7 +1773,7 @@ impl Session {
             languages: LanguageRegistry::first_release(),
             analysis: BTreeMap::new(),
             analysis_pending: None,
-            recovery: RecoveryCheckpoints::default(),
+            recovery: Recovery::default(),
             state_directory: None,
             language: LanguageState::default(),
             source_change_emphasis: None,
@@ -2371,6 +2190,7 @@ impl Session {
                 path,
                 files,
                 state_directory: self.state_directory.clone(),
+                recovery: self.recovery_lookup(),
             }),
             pending,
         );
@@ -2661,17 +2481,19 @@ impl Session {
     fn close_editor(&mut self) {
         // A buffer that is still modified here loses its changes by request.
         for buffer in self.buffers.ids() {
-            if self
-                .buffers
-                .get(buffer)
-                .is_some_and(FileBuffer::is_modified)
-            {
-                self.clear_pending_recovery(buffer);
-                self.suppress_recovery_checkpoint(buffer);
-            }
+            self.close_recovery(buffer);
         }
         self.run = RunState::Finished;
         self.note_request(InputRequest::CloseRequested);
+    }
+
+    /// Returns whether an open of this session takes a recovery record name.
+    /// A view-only session takes no lock and writes nothing.
+    const fn recovery_lookup(&self) -> RecoveryLookup {
+        match self.access {
+            EditorAccess::ReadWrite => RecoveryLookup::Claim,
+            EditorAccess::ViewOnly => RecoveryLookup::Skip,
+        }
     }
 
     /// Returns the text of the active buffer.
@@ -2798,6 +2620,7 @@ impl Session {
                 path,
                 files,
                 state_directory: self.state_directory.clone(),
+                recovery: self.recovery_lookup(),
             }),
             PendingFile::SourceChangeOpen {
                 emphasis,
@@ -2882,6 +2705,7 @@ impl Session {
                 path,
                 files,
                 state_directory: self.state_directory.clone(),
+                recovery: self.recovery_lookup(),
             }),
             PendingFile::SourcePresentation(presentation),
         );
@@ -4517,163 +4341,6 @@ impl Session {
         outcome
     }
 
-    /// Queues the newest dirty revision of the active file-backed buffer.
-    fn queue_recovery_checkpoint(&mut self, buffer: BufferId) {
-        if !self.settings.files.recovery_enabled {
-            return;
-        }
-        let Some(file) = self.buffers.get(buffer) else {
-            return;
-        };
-        if !file.is_modified() {
-            return;
-        }
-        let (Some(state_directory), Some(target)) =
-            (self.state_directory.as_ref(), file.target().cloned())
-        else {
-            return;
-        };
-        let revision = file.text().revision();
-        let baseline = file.recovery_baseline().clone();
-        let text = render_content(file.text());
-        let record = match RecoveryRecord::new(
-            &target,
-            baseline.clone(),
-            revision,
-            text,
-            self.settings.files.recovery_max_bytes,
-            self.settings.files.max_file_bytes,
-        ) {
-            Ok(record) => record,
-            Err(error) => {
-                self.record_job(
-                    JOB_RECOVERY,
-                    MessageLevel::Warning,
-                    &format!("failed: {error}"),
-                );
-                return;
-            }
-        };
-        let checkpoint = RecoveryCheckpoint {
-            instance: self.instance,
-            buffer,
-            path: recovery_record_path(state_directory, &target),
-            target,
-            baseline,
-            revision,
-            operation: RecoveryOperation::Write(record),
-        };
-        match self.recovery.buffers.remove(&buffer) {
-            None | Some(RecoveryState::Queued { .. }) => {
-                self.recovery.buffers.insert(
-                    buffer,
-                    RecoveryState::Queued {
-                        checkpoint,
-                        saturation_reported: false,
-                    },
-                );
-            }
-            Some(RecoveryState::Paused(retained)) => {
-                debug_assert!(
-                    retained.revision < checkpoint.revision,
-                    "only a newer accepted edit retries one paused checkpoint"
-                );
-                self.recovery.buffers.insert(
-                    buffer,
-                    RecoveryState::Queued {
-                        checkpoint,
-                        saturation_reported: false,
-                    },
-                );
-            }
-            Some(RecoveryState::Submitted {
-                active,
-                saturation_reported,
-                ..
-            }) => {
-                self.recovery.buffers.insert(
-                    buffer,
-                    RecoveryState::Submitted {
-                        active,
-                        successor: RecoverySuccessor::Checkpoint(checkpoint),
-                        saturation_reported,
-                    },
-                );
-            }
-        }
-    }
-
-    /// Queues durable cleanup after any older submitted write.
-    ///
-    /// A later dirty edit replaces queued cleanup with its newest checkpoint.
-    /// A submitted write remains the per-buffer ordering barrier until its
-    /// completion arrives.
-    fn suppress_recovery_checkpoint(&mut self, buffer: BufferId) {
-        let cleanup = self.recovery_cleanup(buffer);
-        let Some(state) = self.recovery.buffers.remove(&buffer) else {
-            if let Some(checkpoint) = cleanup {
-                self.queue_recovery_after_completion(buffer, checkpoint);
-            }
-            return;
-        };
-        match state {
-            RecoveryState::Submitted {
-                active,
-                saturation_reported,
-                ..
-            } => {
-                let cleanup = RecoveryCheckpoint {
-                    instance: self.instance,
-                    buffer,
-                    target: active.target.clone(),
-                    baseline: active.baseline.clone(),
-                    revision: active.revision,
-                    path: active.path.clone(),
-                    operation: RecoveryOperation::Delete,
-                };
-                self.recovery.buffers.insert(
-                    buffer,
-                    RecoveryState::Submitted {
-                        active,
-                        successor: RecoverySuccessor::Delete(cleanup),
-                        saturation_reported,
-                    },
-                );
-            }
-            RecoveryState::Queued { checkpoint, .. } | RecoveryState::Paused(checkpoint) => {
-                self.recovery.buffers.insert(
-                    buffer,
-                    RecoveryState::Queued {
-                        checkpoint: RecoveryCheckpoint {
-                            operation: RecoveryOperation::Delete,
-                            ..checkpoint
-                        },
-                        saturation_reported: false,
-                    },
-                );
-            }
-        }
-    }
-
-    fn recovery_cleanup(&self, buffer: BufferId) -> Option<RecoveryCheckpoint> {
-        let file = self.buffers.get(buffer)?;
-        let state_directory = self.state_directory.as_ref()?;
-        let target = file.target()?.clone();
-        Some(RecoveryCheckpoint {
-            instance: self.instance,
-            buffer,
-            path: recovery_record_path(state_directory, &target),
-            target,
-            baseline: file.recovery_baseline().clone(),
-            revision: file.text().revision(),
-            operation: RecoveryOperation::Delete,
-        })
-    }
-
-    fn clear_pending_recovery(&mut self, buffer: BufferId) {
-        self.recovery.pending.remove(&buffer);
-    }
-
     /// Sends the applied transaction of one buffer to its server.
     ///
     /// The changes come from the buffer as it was before the transaction, and
@@ -5685,236 +5352,6 @@ impl Session {
         self.file_outbox.take()
     }
 
-    pub(super) fn has_queued_recovery_work(&self) -> bool {
-        self.recovery
-            .buffers
-            .values()
-            .any(|state| matches!(state, RecoveryState::Queued { .. }))
-    }
-
-    pub(super) fn has_submitted_recovery_work(&self) -> bool {
-        self.recovery
-            .buffers
-            .values()
-            .any(|state| matches!(state, RecoveryState::Submitted { .. }))
-    }
-
-    /// Takes one queued recovery checkpoint exactly once.
-    pub fn take_recovery_checkpoint(&mut self) -> Option<RecoveryCheckpoint> {
-        let buffer = self.recovery.buffers.iter().find_map(|(buffer, state)| {
-            matches!(state, RecoveryState::Queued { .. }).then_some(*buffer)
-        })?;
-        let state = self
-            .recovery
-            .buffers
-            .remove(&buffer)
-            .expect("the selected recovery state remains loaded");
-        let RecoveryState::Queued {
-            checkpoint,
-            saturation_reported,
-        } = state
-        else {
-            unreachable!("the selected recovery state is queued");
-        };
-        self.recovery.buffers.insert(
-            buffer,
-            RecoveryState::Submitted {
-                active: checkpoint.clone(),
-                successor: RecoverySuccessor::None,
-                saturation_reported,
-            },
-        );
-        Some(checkpoint)
-    }
-
-    /// Applies one checkpoint completion only when every live identity matches.
-    #[must_use]
-    pub fn apply_recovery_checkpoint(&mut self, result: RecoveryCheckpointResult) -> Redraw {
-        if result.instance != self.instance {
-            return Redraw::Skipped;
-        }
-        let Some(state) = self.recovery.buffers.remove(&result.buffer) else {
-            return Redraw::Skipped;
-        };
-        let RecoveryState::Submitted {
-            active,
-            successor,
-            saturation_reported,
-        } = state
-        else {
-            self.recovery.buffers.insert(result.buffer, state);
-            return Redraw::Skipped;
-        };
-        if active.instance != result.instance
-            || active.target != result.target
-            || active.baseline != result.baseline
-            || active.revision != result.revision
-        {
-            self.recovery.buffers.insert(
-                result.buffer,
-                RecoveryState::Submitted {
-                    active,
-                    successor,
-                    saturation_reported,
-                },
-            );
-            return Redraw::Skipped;
-        }
-        match result.outcome {
-            DurableOutcome::Committed(()) => match successor {
-                RecoverySuccessor::Checkpoint(checkpoint)
-                | RecoverySuccessor::Delete(checkpoint) => {
-                    self.queue_recovery_after_completion(result.buffer, checkpoint);
-                }
-                RecoverySuccessor::None => {}
-            },
-            DurableOutcome::Unchanged(error) => {
-                self.retain_failed_recovery(result.buffer, active, successor);
-                self.record_recovery_error(&error);
-            }
-            DurableOutcome::Indeterminate(report) => {
-                self.retain_failed_recovery(result.buffer, active, successor);
-                self.record_recovery_error(report.primary());
-                for failure in report.recovery_failures() {
-                    self.record_recovery_error(failure);
-                }
-            }
-        }
-        Redraw::Skipped
-    }
-
-    fn queue_recovery_after_completion(
-        &mut self,
-        buffer: BufferId,
-        checkpoint: RecoveryCheckpoint,
-    ) {
-        self.recovery.buffers.insert(
-            buffer,
-            RecoveryState::Queued {
-                checkpoint,
-                saturation_reported: false,
-            },
-        );
-    }
-
-    fn retain_failed_recovery(
-        &mut self,
-        buffer: BufferId,
-        active: RecoveryCheckpoint,
-        successor: RecoverySuccessor,
-    ) {
-        let state = match successor {
-            RecoverySuccessor::None => RecoveryState::Paused(active),
-            RecoverySuccessor::Checkpoint(checkpoint) => RecoveryState::Paused(checkpoint),
-            RecoverySuccessor::Delete(checkpoint) => RecoveryState::Queued {
-                checkpoint,
-                saturation_reported: false,
-            },
-        };
-        self.recovery.buffers.insert(buffer, state);
-    }
-
-    /// Retains the newest checkpoint after a refused submission.
-    #[must_use]
-    pub(super) fn refuse_recovery_checkpoint(
-        &mut self,
-        checkpoint: RecoveryCheckpoint,
-        failure: RecoverySubmissionFailure,
-    ) -> Redraw {
-        let Some(state) = self.recovery.buffers.remove(&checkpoint.buffer) else {
-            return Redraw::Skipped;
-        };
-        let RecoveryState::Submitted {
-            active,
-            successor,
-            saturation_reported,
-        } = state
-        else {
-            self.recovery.buffers.insert(checkpoint.buffer, state);
-            return Redraw::Skipped;
-        };
-        if active.revision != checkpoint.revision {
-            self.recovery.buffers.insert(
-                checkpoint.buffer,
-                RecoveryState::Submitted {
-                    active,
-                    successor,
-                    saturation_reported,
-                },
-            );
-            return Redraw::Skipped;
-        }
-        let (state, report) = match failure {
-            RecoverySubmissionFailure::Saturated => {
-                let newest = match successor {
-                    RecoverySuccessor::None => active,
-                    RecoverySuccessor::Checkpoint(checkpoint)
-                    | RecoverySuccessor::Delete(checkpoint) => checkpoint,
-                };
-                (
-                    RecoveryState::Queued {
-                        checkpoint: newest,
-                        saturation_reported: true,
-                    },
-                    !saturation_reported,
-                )
-            }
-            RecoverySubmissionFailure::Cancelled => {
-                let state = match successor {
-                    RecoverySuccessor::None => RecoveryState::Paused(active),
-                    RecoverySuccessor::Checkpoint(checkpoint) => RecoveryState::Paused(checkpoint),
-                    RecoverySuccessor::Delete(checkpoint) => RecoveryState::Queued {
-                        checkpoint,
-                        saturation_reported: false,
-                    },
-                };
-                (state, true)
-            }
-        };
-        self.recovery.buffers.insert(checkpoint.buffer, state);
-        if report {
-            let reason = match failure {
-                RecoverySubmissionFailure::Saturated => "the worker service accepted no job",
-                RecoverySubmissionFailure::Cancelled => "the recovery checkpoint was cancelled",
-            };
-            self.record_job(JOB_RECOVERY, MessageLevel::Warning, reason);
-        }
-        Redraw::Skipped
-    }
-
-    /// Retains the newest checkpoint after an accepted runtime job fails.
-    #[must_use]
-    pub(super) fn fail_recovery_checkpoint(
-        &mut self,
-        buffer: BufferId,
-        reason: &'static str,
-    ) -> Redraw {
-        let Some(state) = self.recovery.buffers.remove(&buffer) else {
-            return Redraw::Skipped;
-        };
-        let RecoveryState::Submitted {
-            active, successor, ..
-        } = state
-        else {
-            self.recovery.buffers.insert(buffer, state);
-            return Redraw::Skipped;
-        };
-        self.retain_failed_recovery(buffer, active, successor);
-        self.record_job(JOB_RECOVERY, MessageLevel::Warning, reason);
-        Redraw::Skipped
-    }
-
-    fn record_recovery_error(&mut self, error: &dyn std::error::Error) {
-        let mut report = format!("failed: {error}");
-        let mut source = error.source();
-        while let Some(error) = source {
-            report.push_str(": ");
-            report.push_str(&error.to_string());
-            source = error.source();
-        }
-        self.record_job(JOB_RECOVERY, MessageLevel::Warning, &report);
-    }
-
     /// Returns the analysis job that the visible text needs, if any.
     ///
     /// The session never parses, so the event loop hands the job to the bounded
@@ -6288,6 +5725,16 @@ impl Session {
         );
     }
 
+    /// Writes one warning of the host into the editor log.
+    pub(super) fn record_warning(&mut self, message: &str) {
+        self.log.record(
+            self.clock,
+            LogSource::MessageLine,
+            MessageLevel::Warning,
+            message,
+        );
+    }
+
     /// Records the outcome of one background job in the editor log.
     ///
     /// The job reached no message line, so the log is the one place that holds
@@ -6350,6 +5797,21 @@ impl Session {
     /// Reports one normal language-service state exactly once.
     fn report_language_notice(&mut self, notice: LanguageNotice) -> Redraw {
         if !self.language.report(notice) {
+            return Redraw::Skipped;
+        }
+        // A normal state never takes the message line from a warning or an
+        // error. The log alone holds it then.
+        if self
+            .message
+            .as_ref()
+            .is_some_and(|shown| shown.level != MessageLevel::Info)
+        {
+            self.log.record(
+                self.clock,
+                LogSource::MessageLine,
+                MessageLevel::Info,
+                notice.message(),
+            );
             return Redraw::Skipped;
         }
         self.set_message(notice.message(), MessageLevel::Info);
@@ -7672,7 +7134,7 @@ impl Session {
                 return Redraw::Needed;
             }
         };
-        match (slot, operation) {
+        match (slot, operation.clone()) {
             // The workspace changed, so its mandatory fact publishes through
             // the slot that the mutation reserved. See `docs/embedding.md`.
             (Some(slot), Some(operation)) => {
@@ -7699,10 +7161,21 @@ impl Session {
                     .map(Path::to_path_buf)
             })
             .collect();
-        for update in &outcome.updates {
-            self.suppress_recovery_checkpoint(update.buffer);
-        }
+        let previous: Vec<(BufferId, PathBuf)> = outcome
+            .updates
+            .iter()
+            .filter_map(|update| {
+                let path = self.buffers.get(update.buffer)?.path()?;
+                Some((update.buffer, path.to_path_buf()))
+            })
+            .collect();
         self.buffers.apply_path_updates(&outcome.updates);
+        for (buffer, from) in previous {
+            self.queue_recovery_rename(buffer, from);
+        }
+        if let Some(operation) = &operation {
+            self.move_unloaded_recovery(operation, &outcome.updates);
+        }
         for path in closed {
             self.queue_language(LanguageRequest::Close { path });
         }
@@ -7712,6 +7185,39 @@ impl Session {
         self.tree.release_hold();
         self.tree.apply_mutation(&outcome);
         Redraw::Needed
+    }
+
+    /// Moves the recovery records of renamed files that no buffer holds.
+    fn move_unloaded_recovery(&mut self, operation: &FileOperation, loaded: &[BufferPathUpdate]) {
+        let root = self.root.as_path().to_path_buf();
+        let moves: Vec<(PathBuf, PathBuf)> = match operation {
+            FileOperation::Rename { from, to } => {
+                vec![(root.join(from.as_path()), root.join(to.as_path()))]
+            }
+            FileOperation::Transfer {
+                mode: TransferMode::Move,
+                sources,
+                destination,
+            } => sources
+                .iter()
+                .filter_map(|source| {
+                    let name = source.as_path().file_name()?;
+                    let to = destination.display_path(&self.root).join(name);
+                    Some((root.join(source.as_path()), to))
+                })
+                .collect(),
+            FileOperation::Create { .. }
+            | FileOperation::Delete { .. }
+            | FileOperation::Transfer {
+                mode: TransferMode::Copy,
+                ..
+            } => Vec::new(),
+        };
+        for (from, to) in moves {
+            if !loaded.iter().any(|update| update.path == to) {
+                self.queue_recovery_move(from, to);
+            }
+        }
     }
 
     /// Asks the user before one mutation replaces the entries of its
@@ -8761,6 +8267,7 @@ impl Session {
         // Two spellings of one path reach the same file, so the completed load
         // returns the buffer that already owns it.
         if let Some(existing) = self.buffers.find_target(&target) {
+            self.discard_open_recovery(recovery, target.as_path().to_path_buf());
             return self
                 .show_loaded(window, existing, position)
                 .or(Redraw::Needed);
@@ -8768,8 +8275,10 @@ impl Session {
         let name = target.as_path().display().to_string();
         let lines = text.line_count();
         let bytes = text.len_bytes();
+        let path = target.as_path().to_path_buf();
         let loaded = FileBuffer::loaded(text, target, identity);
         let Some(id) = self.buffers.insert(loaded) else {
+            self.discard_open_recovery(recovery, path);
             self.set_message(
                 format!("the editor holds the maximum of {BUFFERS_MAX} buffers"),
                 MessageLevel::Error,
@@ -8779,7 +8288,7 @@ impl Session {
         // The language services learn about the buffer through one open that
         // carries its exact text and version.
         self.language.mark_resync(id);
-        let recovery_message = self.publish_recovery_candidate(id, recovery);
+        let recovery_message = self.publish_recovery(id, recovery);
         if !recovery_message {
             self.set_message(format!("\"{name}\" {lines}L, {bytes}B"), MessageLevel::Info);
         }
@@ -8870,233 +8379,6 @@ impl Session {
         self.analysis.remove(&scratch);
         self.reconcile_viewports(None);
         Redraw::Needed
-    }
-
-    fn publish_recovery_candidate(
-        &mut self,
-        buffer: BufferId,
-        candidate: Option<Box<RecoveryCandidate>>,
-    ) -> bool {
-        let Some(candidate) = candidate else {
-            return false;
-        };
-        let Some(file) = self.buffers.get(buffer) else {
-            debug_assert!(
-                false,
-                "the recovery candidate belongs to the inserted buffer"
-            );
-            return false;
-        };
-        let (record, state) = match *candidate {
-            RecoveryCandidate::Current(record) => (record, RecoveryCandidateState::Current),
-            RecoveryCandidate::Stale(record) => (record, RecoveryCandidateState::Stale),
-        };
-        let identity = RecoveryIdentity {
-            instance: self.instance,
-            buffer,
-            target: file.target().expect("an opened file has a target").clone(),
-            opened_baseline: file.recovery_baseline().clone(),
-            recovery_baseline: record.baseline().clone(),
-            opened_revision: file.text().revision(),
-            recovery_revision: record.revision(),
-        };
-        let status = match state {
-            RecoveryCandidateState::Current => RecoveryStatus::Current,
-            RecoveryCandidateState::Stale => RecoveryStatus::Stale,
-        };
-        let event_pending = self.events.note_recovery(identity.clone(), status).is_err();
-        self.recovery.pending.insert(
-            buffer,
-            PendingRecovery {
-                identity,
-                record,
-                state,
-                event_pending,
-            },
-        );
-        match state {
-            RecoveryCandidateState::Current => self.set_message(
-                "unsaved edits were found; restore, discard, or defer them",
-                MessageLevel::Warning,
-            ),
-            RecoveryCandidateState::Stale => self.set_message(
-                "unsaved edits were retained because the file changed or is missing",
-                MessageLevel::Warning,
-            ),
-        }
-        true
-    }
-
-    fn publish_pending_recovery_events(&mut self) {
-        for pending in self
-            .recovery
-            .pending
-            .values_mut()
-            .filter(|pending| pending.event_pending)
-        {
-            let status = match pending.state {
-                RecoveryCandidateState::Current => RecoveryStatus::Current,
-                RecoveryCandidateState::Stale => RecoveryStatus::Stale,
-            };
-            if self
-                .events
-                .note_recovery(pending.identity.clone(), status)
-                .is_err()
-            {
-                return;
-            }
-            pending.event_pending = false;
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn pending_recovery(&self) -> Option<RecoveryIdentity> {
-        self.recovery
-            .pending
-            .get(&self.active)
-            .map(|pending| pending.identity.clone())
-    }
-
-    pub(super) fn decide_recovery(
-        &mut self,
-        identity: &RecoveryIdentity,
-        decision: RecoveryDecision,
-    ) -> Result<Redraw, RecoveryDecisionError> {
-        if identity.instance != self.instance {
-            return Err(RecoveryDecisionError::WrongInstance);
-        }
-        let Some(pending) = self.recovery.pending.get(&identity.buffer) else {
-            return Err(RecoveryDecisionError::Stale);
-        };
-        if pending.identity != *identity {
-            return Err(RecoveryDecisionError::Stale);
-        }
-        let Some(file) = self.buffers.get(identity.buffer) else {
-            return Err(RecoveryDecisionError::Stale);
-        };
-        if file.target() != Some(&identity.target)
-            || file.recovery_baseline() != &identity.opened_baseline
-            || file.text().revision() != identity.opened_revision
-            || pending.record.target() != identity.target.as_path()
-            || pending.record.baseline() != &identity.recovery_baseline
-            || pending.record.revision() != identity.recovery_revision
-        {
-            return Err(RecoveryDecisionError::Stale);
-        }
-        if decision == RecoveryDecision::Restore && pending.state == RecoveryCandidateState::Stale {
-            return Err(RecoveryDecisionError::RestoreForbidden);
-        }
-
-        let pending = self
-            .recovery
-            .pending
-            .remove(&identity.buffer)
-            .expect("the complete identity gate found the pending candidate");
-        let outcome = match decision {
-            RecoveryDecision::Restore => self.restore_recovery(pending),
-            RecoveryDecision::Discard => {
-                self.queue_recovery_delete(identity.buffer, &pending);
-                self.set_message("recovered edits were discarded", MessageLevel::Info);
-                Ok(Redraw::Needed)
-            }
-            RecoveryDecision::Defer => {
-                self.set_message("recovered edits were deferred", MessageLevel::Info);
-                Ok(Redraw::Needed)
-            }
-        };
-        if outcome == Ok(Redraw::Needed) {
-            self.events.request_redraw();
-        }
-        outcome
-    }
-
-    fn restore_recovery(
-        &mut self,
-        pending: PendingRecovery,
-    ) -> Result<Redraw, RecoveryDecisionError> {
-        let buffer = pending.identity.buffer;
-        let Some(file) = self.buffers.get_mut(buffer) else {
-            return Err(RecoveryDecisionError::Stale);
-        };
-        let before = file.text().snapshot();
-        let start = file
-            .text()
-            .char_position(0)
-            .expect("zero is inside every text buffer");
-        let end = file
-            .text()
-            .char_position(file.text().len_chars())
-            .expect("the text length is a valid position");
-        let range = CharRange::new(start, end).expect("the complete buffer range ascends");
-        let recovered = TextBuffer::from_text(
-            pending.record.text(),
-            BufferBytesMax::new(self.settings.files.max_file_bytes)
-                .expect("settings are realized before recovery"),
-        )
-        .expect("the worker validated recovered text against this buffer's bound");
-        let transaction =
-            EditTransaction::single(start, TextChange::replace(range, recovered.to_string()));
-        file.text_mut()
-            .apply(transaction)
-            .expect("the worker validated recovered text against this buffer's bound");
-        let after = file.text().revision();
-        self.language.mark_resync(buffer);
-        self.language.forget_diagnostics(buffer);
-        if let Some(entry) = self.analysis.get_mut(&buffer) {
-            *entry = BufferAnalysis::default();
-        }
-        if self
-            .analysis_pending
-            .as_ref()
-            .is_some_and(|target| target.analyzes(buffer))
-        {
-            self.analysis_pending = None;
-        }
-        self.text_changed(buffer, None);
-        debug_assert_ne!(before.revision(), after, "restore applies one transaction");
-        self.queue_recovery_checkpoint(buffer);
-        self.set_message("recovered edits were restored", MessageLevel::Warning);
-        Ok(Redraw::Needed)
-    }
-
-    fn queue_recovery_delete(&mut self, buffer: BufferId, pending: &PendingRecovery) {
-        let Some(state_directory) = self.state_directory.as_ref() else {
-            return;
-        };
-        let checkpoint = RecoveryCheckpoint {
-            instance: self.instance,
-            buffer,
-            target: pending.identity.target.clone(),
-            baseline: pending.identity.recovery_baseline.clone(),
-            revision: pending.identity.recovery_revision,
-            path: recovery_record_path(state_directory, &pending.identity.target),
-            operation: RecoveryOperation::Delete,
-        };
-        match self.recovery.buffers.remove(&buffer) {
-            None | Some(RecoveryState::Queued { .. }) | Some(RecoveryState::Paused(_)) => {
-                self.recovery.buffers.insert(
-                    buffer,
-                    RecoveryState::Queued {
-                        checkpoint,
-                        saturation_reported: false,
-                    },
-                );
-            }
-            Some(RecoveryState::Submitted {
-                active,
-                saturation_reported,
-                ..
-            }) => {
-                self.recovery.buffers.insert(
-                    buffer,
-                    RecoveryState::Submitted {
-                        active,
-                        successor: RecoverySuccessor::Delete(checkpoint),
-                        saturation_reported,
-                    },
-                );
-            }
-        }
     }
 
     /// Publishes one completed reload check.
@@ -9209,8 +8491,7 @@ impl Session {
         loaded.reload(text, identity);
         let name = loaded.name().to_owned();
         if unsaved == UnsavedText::Discard {
-            self.clear_pending_recovery(buffer);
-            self.suppress_recovery_checkpoint(buffer);
+            self.queue_recovery_checkpoint(buffer);
         }
         // The reloaded buffer counts its versions from the start, so every
         // value that a buffer version guards must restart with it.
@@ -9430,13 +8711,9 @@ impl Session {
         let bytes = saved.bytes;
         let applied =
             target.apply_save(saved.target, saved.identity, saved.revision, &saved.content);
-        match applied {
-            SaveApplyOutcome::Current => {
-                self.clear_pending_recovery(buffer);
-                self.suppress_recovery_checkpoint(buffer);
-            }
-            SaveApplyOutcome::Stale => self.queue_recovery_checkpoint(buffer),
-        }
+        // A current save deletes the record of the session. A stale one writes
+        // the newer text.
+        self.queue_recovery_checkpoint(buffer);
         // The saved file changed the working tree, so the recorded state of the
         // workspace changed with it.
         self.tree.request_git_status();
@@ -9814,8 +9091,7 @@ impl Session {
             .map(|path| LanguageRequest::Close {
                 path: path.to_path_buf(),
             });
-        self.clear_pending_recovery(id);
-        self.suppress_recovery_checkpoint(id);
+        self.close_recovery(id);
         self.buffers.remove(id);
         self.recent.forget(id);
         self.discards.remove(&id);
@@ -10366,11 +9642,18 @@ const HOVER_TITLE: &str = " Hover ";
 const DIAGNOSTIC_TITLE: &str = " Diagnostics ";
 
 mod held_input;
+mod recovery;
 
 #[cfg(test)]
 pub(crate) use held_input::HELD_INPUT_FULL_NOTE;
 pub(crate) use held_input::HELD_INPUTS_MAX;
 use held_input::{HeldInput, InputHold};
+use recovery::Recovery;
+pub use recovery::{
+    RecoveryCheckpointResult, RecoveryDecision, RecoveryDecisionError, RecoveryIdentity,
+    RecoveryOutcome, RecoveryRefused, RecoveryStatus,
+};
+pub(crate) use recovery::{RecoveryLane, RecoverySubmissionFailure};
 
 #[cfg(test)]
 #[path = "session_tests.rs"]

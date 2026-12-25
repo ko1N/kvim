@@ -610,6 +610,16 @@ patch release must not intentionally break a documented public facade.
   command followed by its target. A command that is no target, such as a save,
   now drops the waiting operator before it runs.
   `kvim_input::Command::targets_operator` names the targets (D-012).
+- `WorktreeEditor::decide_recovery` returns `Result<(), WorktreeRecoveryError>`.
+  The outcome arrives later as `WorktreeEvent::RecoveryDecided`, so a host that
+  matches `WorktreeEvent` adds that arm (D-012, D-019).
+- `WorktreeRecoveryStatus::Stale` is now `FileChanged` or `FileGone`.
+  `WorktreeRecoveryError::RestoreForbidden` is gone, because Restore is allowed
+  for each status. The error has the new variants `Busy` and `Saturated`
+  (D-012).
+- A deferred recovery candidate stays listed, so a host can decide it later.
+  `WorktreeEditor::recovery_candidates` lists the candidates. One file can have
+  several (D-012, D-018).
 
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays

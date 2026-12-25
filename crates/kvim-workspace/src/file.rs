@@ -26,7 +26,8 @@ use kvim_path::{
 use kvim_settings::FileSettings;
 
 use crate::durable::{
-    DurableOutcome, FailurePoint, Indeterminate, RecoveryAction, RecoveryFailure, fail_at,
+    DurableOutcome, FailurePoint, Indeterminate, RecoveryAction, RecoveryFailure, directory_synced,
+    fail_at,
 };
 
 /// The counter that keeps two temporary file names of one process apart.
@@ -461,6 +462,14 @@ fn save_inner(
                 recovery: Vec::new(),
             })?;
     }
+    // The recovery record goes after this outcome, so the new name must be
+    // durable before the save counts as committed.
+    if let Err(source) = sync_directory(&parent) {
+        return Err(SaveFailure::Indeterminate {
+            primary: SaveError::Write(source),
+            recovery: Vec::new(),
+        });
+    }
     if let Err(source) = fail_at(FailurePoint::SaveAfterRename) {
         return Err(SaveFailure::Indeterminate {
             primary: SaveError::Write(source),
@@ -477,6 +486,21 @@ fn save_inner(
         target: target.clone(),
         identity: FileIdentity::from_metadata(&metadata),
     })
+}
+
+/// Makes the entries of one directory durable.
+///
+/// The directory handle of the capability cannot synchronize on every
+/// platform, so the call opens the directory again for reading.
+#[cfg(unix)]
+fn sync_directory(directory: &cap_std::fs::Dir) -> io::Result<()> {
+    let handle = directory.open(".")?;
+    directory_synced(fail_at(FailurePoint::SaveDirectorySync).and_then(|()| handle.sync_all()))
+}
+
+#[cfg(not(unix))]
+fn sync_directory(_directory: &cap_std::fs::Dir) -> io::Result<()> {
+    Ok(())
 }
 
 /// Writes the content beside the target and renames it over the target.

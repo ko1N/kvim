@@ -94,9 +94,10 @@ pub use worktree::{
     WorktreeDrain, WorktreeEditor, WorktreeEditorBuilder, WorktreeEvent, WorktreeGeometryError,
     WorktreeHostReportRequest, WorktreeHostWorkspace, WorktreeInput, WorktreeInputError,
     WorktreeInputOutcome, WorktreeInputRequest, WorktreeInstanceId, WorktreeOpenError,
-    WorktreeOpenErrorKind, WorktreePresentation, WorktreeRecoveryDecision, WorktreeRecoveryError,
-    WorktreeRecoveryId, WorktreeRecoveryOutcome, WorktreeRecoveryStatus, WorktreeRefusal,
-    WorktreeRunState, WorktreeSemanticDispatch, WorktreeShutdown, WorktreeUpdate,
+    WorktreeOpenErrorKind, WorktreePresentation, WorktreeRecoveryCandidate,
+    WorktreeRecoveryDecision, WorktreeRecoveryError, WorktreeRecoveryId, WorktreeRecoveryOutcome,
+    WorktreeRecoveryRefused, WorktreeRecoveryStatus, WorktreeRefusal, WorktreeRunState,
+    WorktreeSemanticDispatch, WorktreeShutdown, WorktreeUpdate,
 };
 
 use std::num::{NonZeroU16, NonZeroU32};

@@ -82,19 +82,27 @@ it, the editor has neither, and all other behavior is the same.
 header shortens to `~`.
 
 The facade assigns each `WorktreeEditor` an opaque `WorktreeInstanceId`.
-Recovery uses a facade-owned `WorktreeRecoveryId` for each candidate from a
+Recovery uses a facade-owned `WorktreeRecoveryId` for each undecided record of a
 file-backed buffer. `WorktreeEvent::RecoveryCandidate { id, path, status }`
-carries that identity, the addressed editor through `id.instance()`, a bounded
-contained path, and `WorktreeRecoveryStatus`. The host resolves it through
+announces it with that identity, the addressed editor through `id.instance()`, a
+bounded contained path, and `WorktreeRecoveryStatus`: `Current`, `FileChanged`,
+or `FileGone`. `WorktreeEditor::recovery_candidates` lists every candidate that
+still waits, newest first for each file. The host decides each one through
 `WorktreeEditor::decide_recovery` with `WorktreeRecoveryDecision::Restore`,
-`Discard`, or `Defer`. The method returns a `WorktreeRecoveryOutcome` or a
-`WorktreeRecoveryError`. `WorktreeEditor` rejects a wrong instance, stale
-identity, buffer, target, baseline, or revision before it changes visible state
-or deletes a record. Restore is one undoable dirty replacement. Discard deletes only the
-addressed record and keeps disk text. Defer keeps both values for a later open.
-A stale baseline warns and remains available for explicit later disposal. These
-filesystem capabilities exist only with the `worktree` feature. `MemoryEditor`
-remains filesystem-free and publishes no recovery identity or event.
+`Discard`, or `Defer`. The method returns a `WorktreeRecoveryError` when it
+accepts nothing: a wrong instance, a stale identity, a buffer that already has
+an unfinished decision, or a full event queue. The file work runs on a worker,
+so the result arrives as `WorktreeEvent::RecoveryDecided { id, outcome }`. The
+outcome is a `WorktreeRecoveryOutcome` or a `WorktreeRecoveryRefused`: a running
+editor holds the record, the record is gone, the buffer closed, or a file
+operation failed. Restore is one undoable replacement for each status, and the
+restored record becomes the record of the editor. Discard deletes only the
+addressed record and keeps the buffer text. Defer keeps both values, and the
+candidate stays listed (D-018, D-019, [`files.md`](files.md)).
+`WorktreeEditor::record_warning` writes one warning of the host into the editor
+log. These filesystem capabilities exist only with the `worktree` feature.
+`MemoryEditor` remains filesystem-free and publishes no recovery identity or
+event.
 
 `WorktreeCompletion` carries that identity privately. `WorktreeEditor::apply`
 returns `Result<WorktreeUpdate, WorktreeApplyError>`. A wrong editor returns
@@ -516,8 +524,8 @@ time. It does not run another key-sequence resolver. Input reduction returns an
 `InputContextSnapshot` that the shared resolver uses for the next input.
 
 The facade reserves one mandatory event slot before each save or workspace
-mutation. It also reserves capacity before it accepts a recovery decision that
-deletes a record. A recovery checkpoint itself uses the dedicated bounded
+mutation. It also reserves one slot before it accepts a recovery decision, for
+the `RecoveryDecided` event. A recovery checkpoint itself uses the dedicated bounded
 committing worker lane and does not delay ordinary open or save work. The
 facade publishes its recovery event only after off-loop validation identifies a
 candidate record. A `Committed` result consumes that slot and applies the staged visible
@@ -899,6 +907,7 @@ The lifecycle reads no terminal, clock, filesystem, process, or network state.
 - `SaveReconciliationRequired`,
 - `WorkspaceReconciliationRequired`,
 - `RecoveryCandidate { id, path, status }`,
+- `RecoveryDecided { id, outcome }`,
 - `FileActivated`,
 - `DialogAnswered(DialogAnswer)`,
 - `RedrawRequested`,
@@ -915,17 +924,14 @@ and can never saturate the queue. Recovery candidates use a separate queue
 bounded by the editor buffer limit. A candidate that finds that queue full
 stays pending and publishes after the host reads an event. Each candidate
 publishes once. The event exposes only its bounded contained path, neutral
-current-or-stale status, and opaque facade identity. It never exposes recovered
+file status, and opaque facade identity. It never exposes recovered
 text or an absolute filesystem path. The bounded mandatory queue therefore
 holds the facts of durable operations alone.
 
-A host resolves a recovery candidate through
-`WorktreeEditor::decide_recovery`. `Restore` is valid only for a current
-candidate. `Discard` and `Defer` remain valid for current and stale candidates.
-The facade returns typed wrong-instance, stale-identity, and restore-forbidden
-errors without consuming a valid candidate. An accepted decision requests a
-redraw. Restore queues its next checkpoint, and discard queues record cleanup,
-for the next bounded dispatch.
+A host decides a recovery candidate through `WorktreeEditor::decide_recovery`.
+Each decision is valid for each file status. A refusal before acceptance
+consumes no candidate. A refused file operation keeps the candidate, except when
+the record is gone.
 
 Focus-boundary and close outcomes return from the synchronous input reduction
 that produced them. One reduction reports one outcome: applied, one host

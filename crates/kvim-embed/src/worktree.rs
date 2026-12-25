@@ -42,6 +42,7 @@ use kvim_tui::__private::{
     IconRole as TuiIconRole, InputRequest as TuiInputRequest, ListMotion as TuiListMotion,
     PublishedEvent as TuiPublishedEvent, RecoveryDecision as TuiRecoveryDecision,
     RecoveryDecisionError as TuiRecoveryDecisionError, RecoveryIdentity as TuiRecoveryIdentity,
+    RecoveryOutcome as TuiRecoveryOutcome, RecoveryRefused as TuiRecoveryRefused,
     RecoveryStatus as TuiRecoveryStatus, Redraw as TuiRedraw, Reduction as TuiReduction,
     ReductionOutcome as TuiReductionOutcome, Refusal as TuiRefusal, RunState as TuiRunState,
     SourceAnnotation as TuiSourceAnnotation, SourceChangeEmphasis as TuiSourceChangeEmphasis,
@@ -1920,49 +1921,82 @@ impl fmt::Debug for WorktreeRecoveryId {
     }
 }
 
-/// Whether a recovery candidate matches the file opened from disk.
+/// How one recovery record relates to the file of its buffer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WorktreeRecoveryStatus {
-    /// The baseline matches, so restore, discard, and defer are available.
+    /// The file holds the text that the recovered changes started from.
     Current,
-    /// The file changed or disappeared, so restore is not available.
-    Stale,
+    /// The file changed after these changes were made.
+    FileChanged,
+    /// The file no longer exists.
+    FileGone,
+}
+
+/// One undecided recovery record of one loaded buffer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorktreeRecoveryCandidate {
+    /// Opaque address required to decide this candidate.
+    pub id: WorktreeRecoveryId,
+    /// Bounded contained path of the buffer.
+    pub path: WorktreeRelativePath,
+    /// The relation of the record to the file.
+    pub status: WorktreeRecoveryStatus,
 }
 
 /// A host choice for one addressed recovery candidate.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WorktreeRecoveryDecision {
-    /// Apply recovered text as one undoable dirty edit.
+    /// Replace the buffer text with the recovered text, as one undo step.
     Restore,
-    /// Keep disk text and delete the recovery record.
+    /// Keep the buffer text and delete the recovery record.
     Discard,
-    /// Keep disk text and the recovery record.
+    /// Keep the buffer text and the recovery record.
     Defer,
 }
 
-/// The result of an accepted recovery decision.
+/// What an accepted recovery decision did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WorktreeRecoveryOutcome {
-    /// Recovered text replaced the opened disk text.
+    /// Recovered text replaced the buffer text.
     Restored,
-    /// Disk text remained and record deletion was queued.
+    /// The record is gone.
     Discarded,
-    /// Disk text and the record remained.
+    /// The record stays and remains listed.
     Deferred,
 }
 
-/// Why an addressed recovery decision changed no state.
+/// Why the file work of an accepted recovery decision changed nothing.
+#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
+pub enum WorktreeRecoveryRefused {
+    /// A living editor holds the record.
+    #[error("the recovery record belongs to a running editor")]
+    Held,
+    /// The record no longer exists.
+    #[error("the recovery record no longer exists")]
+    Gone,
+    /// The buffer closed before the record could be restored.
+    #[error("the buffer of the recovery record closed")]
+    BufferClosed,
+    /// A file operation failed. The editor log names it.
+    #[error("the recovery record could not be changed")]
+    Failed,
+}
+
+/// Why a recovery decision was not accepted.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum WorktreeRecoveryError {
     /// The identity belongs to another editor.
     #[error("the recovery candidate belongs to another editor")]
     WrongInstance,
-    /// The candidate is no longer pending or its address is obsolete.
+    /// The candidate is not listed any more.
     #[error("the recovery candidate is stale")]
     Stale,
-    /// Changed disk content prevents restoration.
-    #[error("a stale recovery candidate cannot be restored")]
-    RestoreForbidden,
+    /// Another decision of this buffer waits for its file work.
+    #[error("another recovery decision of this buffer is not finished")]
+    Busy,
+    /// The event queue has no room for the outcome.
+    #[error("the event queue is full; read an event first")]
+    Saturated,
 }
 
 /// One facade-owned editor fact or host request.
@@ -1992,6 +2026,13 @@ pub enum WorktreeEvent {
     WorkspaceReconciliationRequired {
         /// Operation requiring reconciliation.
         operation: WorkspaceOperation,
+    },
+    /// The file work of one accepted recovery decision ended.
+    RecoveryDecided {
+        /// The decided candidate.
+        id: WorktreeRecoveryId,
+        /// What the decision did, or why it changed nothing.
+        outcome: Result<WorktreeRecoveryOutcome, WorktreeRecoveryRefused>,
     },
     /// Crash recovery needs a host choice.
     RecoveryCandidate {
@@ -3999,15 +4040,20 @@ impl WorktreeEditor {
         }
         self.inner_mut().take_event().map(convert_published)
     }
-    /// Resolves one recovery event by its facade-owned address.
+    /// Decides one recovery candidate by its facade-owned address.
     ///
-    /// A wrong editor or stale identity returns before visible state changes or
-    /// another candidate is consumed.
+    /// The editor does the file work on a worker, so the outcome arrives later
+    /// as one [`WorktreeEvent::RecoveryDecided`]. [`Self::recovery_candidates`]
+    /// shows how to list the candidates.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorktreeRecoveryError`] before any state changes.
     pub fn decide_recovery(
         &mut self,
         id: &WorktreeRecoveryId,
         decision: WorktreeRecoveryDecision,
-    ) -> Result<WorktreeRecoveryOutcome, WorktreeRecoveryError> {
+    ) -> Result<(), WorktreeRecoveryError> {
         if id.instance != self.instance {
             return Err(WorktreeRecoveryError::WrongInstance);
         }
@@ -4018,18 +4064,48 @@ impl WorktreeEditor {
         };
         self.inner_mut()
             .decide_recovery(&id.inner, decision)
+            .map(|_redraw| ())
             .map_err(|error| match error {
                 TuiRecoveryDecisionError::WrongInstance => WorktreeRecoveryError::WrongInstance,
                 TuiRecoveryDecisionError::Stale => WorktreeRecoveryError::Stale,
-                TuiRecoveryDecisionError::RestoreForbidden => {
-                    WorktreeRecoveryError::RestoreForbidden
-                }
-            })?;
-        Ok(match decision {
-            TuiRecoveryDecision::Restore => WorktreeRecoveryOutcome::Restored,
-            TuiRecoveryDecision::Discard => WorktreeRecoveryOutcome::Discarded,
-            TuiRecoveryDecision::Defer => WorktreeRecoveryOutcome::Deferred,
-        })
+                TuiRecoveryDecisionError::Busy => WorktreeRecoveryError::Busy,
+                TuiRecoveryDecisionError::Saturated => WorktreeRecoveryError::Saturated,
+            })
+    }
+
+    /// Lists every undecided recovery record, newest first for each file.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use kvim_embed::{WorktreeEditor, WorktreeRecoveryDecision, WorktreeRecoveryError};
+    ///
+    /// fn keep_all(editor: &mut WorktreeEditor) -> Result<(), WorktreeRecoveryError> {
+    ///     for candidate in editor.recovery_candidates() {
+    ///         editor.decide_recovery(&candidate.id, WorktreeRecoveryDecision::Defer)?;
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    #[must_use]
+    pub fn recovery_candidates(&self) -> Vec<WorktreeRecoveryCandidate> {
+        self.inner()
+            .recovery_candidates()
+            .into_iter()
+            .map(|(identity, status)| WorktreeRecoveryCandidate {
+                path: identity.path().clone(),
+                id: WorktreeRecoveryId {
+                    instance: self.instance,
+                    inner: identity,
+                },
+                status: convert_recovery_status(status),
+            })
+            .collect()
+    }
+
+    /// Writes one warning of the host into the editor log, which `:logs` shows.
+    pub fn record_warning(&mut self, message: &str) {
+        self.inner_mut().record_warning(message);
     }
 
     /// Submits all queued work to owned bounded execution capacity.
@@ -4368,16 +4444,36 @@ fn convert_published(published: TuiPublishedEvent) -> WorktreeEvent {
                     inner: identity,
                 },
                 path,
-                status: match status {
-                    TuiRecoveryStatus::Current => WorktreeRecoveryStatus::Current,
-                    TuiRecoveryStatus::Stale => WorktreeRecoveryStatus::Stale,
-                },
+                status: convert_recovery_status(status),
             }
         }
+        TuiEditorEvent::RecoveryDecided { identity, outcome } => WorktreeEvent::RecoveryDecided {
+            id: WorktreeRecoveryId {
+                instance: WorktreeInstanceId(instance.get()),
+                inner: identity,
+            },
+            outcome: match outcome {
+                Ok(TuiRecoveryOutcome::Restored) => Ok(WorktreeRecoveryOutcome::Restored),
+                Ok(TuiRecoveryOutcome::Discarded) => Ok(WorktreeRecoveryOutcome::Discarded),
+                Ok(TuiRecoveryOutcome::Deferred) => Ok(WorktreeRecoveryOutcome::Deferred),
+                Err(TuiRecoveryRefused::Held) => Err(WorktreeRecoveryRefused::Held),
+                Err(TuiRecoveryRefused::Gone) => Err(WorktreeRecoveryRefused::Gone),
+                Err(TuiRecoveryRefused::BufferClosed) => Err(WorktreeRecoveryRefused::BufferClosed),
+                Err(TuiRecoveryRefused::Failed) => Err(WorktreeRecoveryRefused::Failed),
+            },
+        },
         TuiEditorEvent::FileActivated { path } => WorktreeEvent::FileActivated { path },
         TuiEditorEvent::RedrawRequested => WorktreeEvent::RedrawRequested,
         TuiEditorEvent::FocusBoundary(direction) => WorktreeEvent::FocusBoundary(direction),
         TuiEditorEvent::CloseRequested => WorktreeEvent::CloseRequested,
+    }
+}
+
+fn convert_recovery_status(status: TuiRecoveryStatus) -> WorktreeRecoveryStatus {
+    match status {
+        TuiRecoveryStatus::Current => WorktreeRecoveryStatus::Current,
+        TuiRecoveryStatus::FileChanged => WorktreeRecoveryStatus::FileChanged,
+        TuiRecoveryStatus::FileGone => WorktreeRecoveryStatus::FileGone,
     }
 }
 

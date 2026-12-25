@@ -125,15 +125,16 @@ pub use picker_request::{
 };
 #[cfg(feature = "services")]
 pub use recovery::{
-    RECOVERY_RECORD_BYTES_MAX, RECOVERY_RECORD_VERSION, RecoveryBaseline, RecoveryError,
-    RecoveryRecord, delete_recovery_record, read_recovery_record, recovery_record_path,
+    Protection, RECOVERY_NAMES_MAX, RECOVERY_RECORD_BYTES_MAX, RECOVERY_RECORD_VERSION,
+    RecoveryBaseline, RecoveryError, RecoveryHandle, RecoveryRecord, RecoveryRefusal, RecoveryScan,
+    UndecidedRecord, delete_recovery_record, read_recovery_record, recovery_record_path,
     write_recovery_record,
 };
 #[cfg(feature = "services")]
 pub use request::{
-    FileRequest, FileResult, OpenRequest, OpenedFile, RELOAD_TARGETS_MAX, RecoveryCandidate,
-    ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger, ReloadedBuffer, SaveRequest,
-    SavedBuffer,
+    FileRequest, FileResult, OpenRequest, OpenedFile, OpenedRecovery, RELOAD_TARGETS_MAX,
+    RecoveryLookup, ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger, ReloadedBuffer,
+    SaveRequest, SavedBuffer,
 };
 pub use review::{
     HunkStep, REVIEW_EVENTS_MAX, ReviewCursor, ReviewEvent, ReviewRow, ReviewSelectError,

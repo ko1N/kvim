@@ -59,9 +59,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             {
                 println!("recovery for {path:?}: {status:?}");
                 let decision = match status {
-                    WorktreeRecoveryStatus::Current | WorktreeRecoveryStatus::Stale => {
-                        WorktreeRecoveryDecision::Defer
-                    }
+                    WorktreeRecoveryStatus::Current
+                    | WorktreeRecoveryStatus::FileChanged
+                    | WorktreeRecoveryStatus::FileGone => WorktreeRecoveryDecision::Defer,
                 };
                 let _ = editor.decide_recovery(&id, decision)?;
             }

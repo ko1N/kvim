@@ -55,8 +55,8 @@ use super::file_sidebar::{
     FileSidebarOperation, FileSidebarOperationOutcome, FileSidebarOutcome,
 };
 use super::session::{
-    RecoveryDecision, RecoveryDecisionError, RecoveryIdentity, RecoveryStatus, Redraw, RunState,
-    Session,
+    RecoveryDecision, RecoveryDecisionError, RecoveryIdentity, RecoveryOutcome, RecoveryRefused,
+    RecoveryStatus, Redraw, RunState, Session,
 };
 use super::source_change_emphasis::{SourceChangeEmphasis, SourceChangeEmphasisRefusal};
 use super::source_presentation::{SourcePresentation, SourcePresentationRefusal};
@@ -331,6 +331,13 @@ pub enum EditorEvent {
         identity: RecoveryIdentity,
         /// Whether the saved-file baseline still matches.
         status: RecoveryStatus,
+    },
+    /// The file work of one accepted recovery decision ended.
+    RecoveryDecided {
+        /// The decided candidate.
+        identity: RecoveryIdentity,
+        /// What the decision did, or why it changed nothing.
+        outcome: Result<RecoveryOutcome, RecoveryRefused>,
     },
     /// The reader activated one file of the file sidebar.
     ///
@@ -1175,8 +1182,19 @@ impl EmbeddedEditor {
         identity: &RecoveryIdentity,
         decision: RecoveryDecision,
     ) -> Result<Redraw, RecoveryDecisionError> {
-        let redraw = self.editor.decide_recovery(identity, decision)?;
-        Ok(redraw.or(self.dispatch()))
+        self.editor.decide_recovery(identity, decision)?;
+        Ok(self.dispatch())
+    }
+
+    /// Lists every undecided recovery record, newest first for each file.
+    #[must_use]
+    pub fn recovery_candidates(&self) -> Vec<(RecoveryIdentity, RecoveryStatus)> {
+        self.editor.recovery_candidates()
+    }
+
+    /// Writes one warning of the host into the editor log.
+    pub fn record_warning(&mut self, message: &str) {
+        self.editor.record_warning(message);
     }
 
     /// Returns the file-sidebar rows that the host draws beside this editor.

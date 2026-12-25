@@ -52,7 +52,9 @@ async fn run(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
     while let Some(event) = editor.take_event() {
         if let WorktreeEvent::RecoveryCandidate { id, status, .. } = event {
             let decision = match status {
-                WorktreeRecoveryStatus::Current | WorktreeRecoveryStatus::Stale => {
+                WorktreeRecoveryStatus::Current
+                    | WorktreeRecoveryStatus::FileChanged
+                    | WorktreeRecoveryStatus::FileGone => {
                     WorktreeRecoveryDecision::Defer
                 }
             };

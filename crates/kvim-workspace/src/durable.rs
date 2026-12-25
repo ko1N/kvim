@@ -5,7 +5,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::cell::Cell;
 
 /// The maximum number of restoration or cleanup failures in one report.
@@ -29,21 +29,56 @@ pub(crate) enum FailurePoint {
     RecoveryCleanup,
     RecoveryWriteAndCleanup,
     RecoveryRenameAndCleanup,
+    RecoveryLock,
+    SaveDirectorySync,
+    /// Fails [`Self::SaveDirectorySync`] as a file system without that call does.
+    SaveDirectorySyncUnsupported,
 }
 
-#[cfg(test)]
+/// `ENOTSUP` of macOS, from `<sys/errno.h>`. The standard library maps
+/// `EOPNOTSUPP` alone to [`io::ErrorKind::Unsupported`], and on macOS the two
+/// numbers differ.
+const ENOTSUP_MACOS: i32 = 45;
+
+/// Judges the result of one directory synchronization.
+///
+/// Some network and user-space file systems offer no directory synchronization
+/// and refuse it with `EINVAL`, `ENOTSUP`, `EOPNOTSUPP`, or `ENOSYS`. No retry
+/// can make the entry more durable there, so the change counts as durable.
+/// Every other error stays an error.
+pub(crate) fn directory_synced(outcome: io::Result<()>) -> io::Result<()> {
+    match outcome {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            ) || cfg!(target_os = "macos") && error.raw_os_error() == Some(ENOTSUP_MACOS) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static FAILURE_POINT: Cell<Option<FailurePoint>> = const { Cell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn inject_failure(point: FailurePoint) {
     FAILURE_POINT.with(|current| current.set(Some(point)));
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn fail_at(point: FailurePoint) -> io::Result<()> {
     FAILURE_POINT.with(|current| {
+        if point == FailurePoint::SaveDirectorySync
+            && current.get() == Some(FailurePoint::SaveDirectorySyncUnsupported)
+        {
+            current.set(None);
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         if current.get() == Some(point)
             || current.get() == Some(FailurePoint::MutationAfterRenameAndRestore)
                 && matches!(
@@ -80,7 +115,7 @@ pub(crate) fn fail_at(point: FailurePoint) -> io::Result<()> {
     })
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 #[inline]
 pub(crate) fn fail_at(_point: FailurePoint) -> io::Result<()> {
     Ok(())
@@ -240,6 +275,12 @@ impl<E> Indeterminate<E> {
             recovery,
             affected,
         }
+    }
+
+    /// Returns the first operation failure by value.
+    #[must_use]
+    pub fn into_primary(self) -> E {
+        self.primary
     }
 
     /// Returns the first operation failure.

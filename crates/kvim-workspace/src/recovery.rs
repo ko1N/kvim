@@ -11,10 +11,17 @@ use kvim_core::BufferRevision;
 use thiserror::Error;
 
 use super::durable::{
-    DurableOutcome, FailurePoint, Indeterminate, RecoveryAction, RecoveryFailure, fail_at,
+    DurableOutcome, FailurePoint, Indeterminate, RecoveryAction, RecoveryFailure, directory_synced,
+    fail_at,
 };
 use super::file::{FileTarget, create_temporary, temporary_name};
 use super::hash::content_hash;
+
+mod slot;
+
+pub use slot::{
+    Protection, RECOVERY_NAMES_MAX, RecoveryHandle, RecoveryRefusal, RecoveryScan, UndecidedRecord,
+};
 
 /// The format version in every recovery record header.
 pub const RECOVERY_RECORD_VERSION: u32 = 2;
@@ -191,11 +198,31 @@ impl RecoveryRecord {
         bytes
     }
 
+    /// Decodes a record of any path and names `target` in it, for a rename.
+    fn decode_for_move(bytes: &[u8], target: &Path) -> Option<Self> {
+        let mut reader = Reader::new(bytes);
+        reader.take(RECOVERY_RECORD_MAGIC.len() + 4)?;
+        let recorded = PathBuf::from(String::from_utf8(reader.bytes()?.to_vec()).ok()?);
+        let mut record = Self::decode_of(bytes, &recorded, u64::MAX, u64::MAX)?;
+        target.to_str()?;
+        record.target = target.to_path_buf();
+        Some(record)
+    }
+
     /// Decodes a record only when it belongs to `target` and satisfies bounds.
     #[must_use]
     pub fn decode(
         bytes: &[u8],
         target: &FileTarget,
+        recovery_max_bytes: u64,
+        file_max_bytes: u64,
+    ) -> Option<Self> {
+        Self::decode_of(bytes, target.as_path(), recovery_max_bytes, file_max_bytes)
+    }
+
+    fn decode_of(
+        bytes: &[u8],
+        target: &Path,
         recovery_max_bytes: u64,
         file_max_bytes: u64,
     ) -> Option<Self> {
@@ -209,7 +236,7 @@ impl RecoveryRecord {
             return None;
         }
         let recorded_target = PathBuf::from(String::from_utf8(reader.bytes()?.to_vec()).ok()?);
-        if recorded_target != target.as_path() {
+        if recorded_target != target {
             return None;
         }
         let baseline = RecoveryBaseline::decode(&mut reader)?;
@@ -262,16 +289,15 @@ pub enum RecoveryError {
     /// The recovery directory could not be synchronized.
     #[error("the recovery directory could not be synchronized")]
     SyncDirectory(#[source] io::Error),
+    /// The lock file of a record name could not be opened.
+    #[error("the recovery lock file could not be opened")]
+    Lock(#[source] io::Error),
 }
 
-/// Returns the recovery path under an injected state directory.
+/// Returns the path of the first record name under an injected state directory.
 #[must_use]
 pub fn recovery_record_path(state: &Path, target: &FileTarget) -> PathBuf {
-    let name = format!(
-        "{:016x}.{RECOVERY_RECORD_EXTENSION}",
-        content_hash(target.as_path().as_os_str().as_encoded_bytes())
-    );
-    state.join(RECOVERY_DIRECTORY).join(name)
+    slot::record_name(state, target.as_path(), 0)
 }
 
 /// Reads and validates one recovery record.
@@ -472,7 +498,8 @@ fn write_recovery_record_inner(path: &Path, bytes: &[u8]) -> Result<(), Recovery
 
 #[cfg(unix)]
 fn sync_directory(path: &Path) -> io::Result<()> {
-    fs::File::open(path)?.sync_all()
+    let handle = fs::File::open(path)?;
+    directory_synced(handle.sync_all())
 }
 
 #[cfg(not(unix))]

@@ -5,6 +5,7 @@
 //! candidate, so the event loop applies it as one transition. See
 //! `docs/responsiveness.md`.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -16,7 +17,7 @@ use crate::durable::DurableOutcome;
 
 use super::buffer::{BUFFERS_MAX, BufferId};
 use super::file::{self, FileChange, FileIdentity, FileTarget, OpenError, SaveError};
-use super::recovery::{RecoveryRecord, read_recovery_record, recovery_record_path};
+use super::recovery::{RecoveryHandle, RecoveryScan};
 use super::undo_file::{self, UndoRecord};
 
 /// One file to load into a new buffer.
@@ -32,6 +33,19 @@ pub struct OpenRequest {
     /// undo files and the crash-recovery records. Without it, the open reads
     /// neither.
     pub state_directory: Option<PathBuf>,
+    /// Whether the open takes a recovery record name.
+    pub recovery: RecoveryLookup,
+}
+
+/// Whether one load takes part in crash recovery.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecoveryLookup {
+    /// The open of a file that the session can edit: take a record name and
+    /// list the undecided records.
+    Claim,
+    /// A view-only open, or a reload of a live buffer, which already holds its
+    /// name. It takes no lock and writes nothing.
+    Skip,
 }
 
 /// One buffer to write over its file.
@@ -126,17 +140,17 @@ pub struct OpenedFile {
     pub text: TextBuffer,
     /// The observed file state, or `None` while the path holds no file yet.
     pub identity: Option<FileIdentity>,
-    /// A validated crash-recovery record and its relation to disk.
-    pub recovery: Option<Box<RecoveryCandidate>>,
+    /// The recovery name and the undecided records of the file.
+    pub recovery: Option<Box<OpenedRecovery>>,
 }
 
-/// A validated recovery record discovered while a file was read.
+/// The crash-recovery state that one open established.
 #[derive(Debug)]
-pub enum RecoveryCandidate {
-    /// The record baseline still matches the loaded disk version.
-    Current(RecoveryRecord),
-    /// The target is missing or changed, so the record must not restore.
-    Stale(RecoveryRecord),
+pub struct OpenedRecovery {
+    /// The record of this session.
+    pub handle: RecoveryHandle,
+    /// The claim, or the error of a lock file that could not be opened.
+    pub scan: io::Result<RecoveryScan>,
 }
 
 /// What one reload target found on disk.
@@ -314,9 +328,9 @@ fn check(
                     path: target.target.relative_path().clone(),
                     files: *files,
                     state_directory: state_directory.map(Path::to_path_buf),
+                    recovery: RecoveryLookup::Skip,
                 },
                 target.bytes_max,
-                RecoveryLookup::Skip,
             )?;
             if opened.target != target.target {
                 return Err(OpenError::Confinement(WorktreeConfinementError::Replaced));
@@ -330,50 +344,14 @@ fn check(
 fn open(request: &OpenRequest) -> Result<OpenedFile, OpenError> {
     let bytes_max = BufferBytesMax::new(request.files.max_file_bytes)
         .expect("settings are realized before file requests run");
-    open_with_limit(request, bytes_max, RecoveryLookup::Read)
-}
-
-/// Whether one load looks for a crash-recovery record.
-#[derive(Clone, Copy)]
-enum RecoveryLookup {
-    /// An open of a file asks for the record of that file.
-    Read,
-    /// A reload replaces a live buffer, which already owns its recovery state.
-    Skip,
+    open_with_limit(request, bytes_max)
 }
 
 fn open_with_limit(
     request: &OpenRequest,
     bytes_max: BufferBytesMax,
-    lookup: RecoveryLookup,
 ) -> Result<OpenedFile, OpenError> {
     let loaded = file::load(&request.root, &request.path, &request.files)?;
-    let recovery_state = match lookup {
-        RecoveryLookup::Read => request.state_directory.as_ref(),
-        RecoveryLookup::Skip => None,
-    };
-    let recovery = if request.files.recovery_enabled {
-        recovery_state.and_then(|state| {
-            let path = recovery_record_path(state, &loaded.target);
-            read_recovery_record(
-                &path,
-                &loaded.target,
-                request.files.recovery_max_bytes,
-                request.files.max_file_bytes,
-            )
-            .map(|record| {
-                Box::new(
-                    if record.matches_disk(loaded.identity.map(|_| loaded.text.as_str())) {
-                        RecoveryCandidate::Current(record)
-                    } else {
-                        RecoveryCandidate::Stale(record)
-                    },
-                )
-            })
-        })
-    } else {
-        None
-    };
     let text = TextBuffer::from_text(&loaded.text, bytes_max).map_err(|error| match error {
         LoadError::TooLarge { bytes, max_bytes } => OpenError::TooLarge { bytes, max_bytes },
     })?;
@@ -384,6 +362,20 @@ fn open_with_limit(
         &request.files,
         request.state_directory.as_deref(),
     );
+    // The claim is last, so a rejected open takes no name.
+    let recovery = request
+        .state_directory
+        .as_ref()
+        .filter(|_| request.recovery == RecoveryLookup::Claim && request.files.recovery_enabled)
+        .map(|state| {
+            let handle = RecoveryHandle::new(state.clone(), loaded.target.as_path().to_path_buf());
+            let text_max = request
+                .files
+                .recovery_max_bytes
+                .min(request.files.max_file_bytes);
+            let scan = handle.claim(text_max);
+            Box::new(OpenedRecovery { handle, scan })
+        });
     Ok(OpenedFile {
         target: loaded.target,
         text,

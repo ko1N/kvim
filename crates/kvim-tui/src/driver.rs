@@ -36,7 +36,7 @@ use kvim_runtime::{
     WORKER_DEADLINE_DEFAULT, WatchBatch,
 };
 use kvim_workspace::{
-    BUFFERS_MAX, BufferId, FileResult, GitStatusFailure, GitStatusRead, PickerResult, PickerSlot,
+    BUFFERS_MAX, FileResult, GitStatusFailure, GitStatusRead, PickerResult, PickerSlot,
     WorkspaceResult, WorktreeDiffFailure, WorktreeDiffRead,
 };
 
@@ -47,7 +47,8 @@ use super::language::{LANGUAGE_OUTBOX_MAX, Refusal, send_request};
 use super::picker::PickerFailure;
 use super::session::{
     AnalysisResult, FileRequestFailure, HELD_INPUTS_MAX, HostProbeFailure, JOB_ANALYSIS,
-    JOB_OBSOLETE, JOB_REFUSED, JOB_WALK, MessageLevel, RecoverySubmissionFailure, Redraw, Session,
+    JOB_OBSOLETE, JOB_REFUSED, JOB_WALK, MessageLevel, RecoveryLane, RecoverySubmissionFailure,
+    Redraw, Session,
 };
 
 /// One completed background operation of one editor instance.
@@ -1255,7 +1256,7 @@ fn submit_recovery_work(
     let Some(checkpoint) = editor.take_recovery_checkpoint() else {
         return Redraw::Skipped;
     };
-    let slot = RequestSlot::new(checkpoint.buffer().get());
+    let slot = RequestSlot::new(checkpoint.lane().slot());
     let handle = gate.begin(slot, &spawner.cancellation_root());
     let job_checkpoint = checkpoint.clone();
     let submitted = spawner.submit_committing_worker(handle, WORKER_DEADLINE_DEFAULT, move |_| {
@@ -1486,7 +1487,7 @@ fn complete_recovery(
             Redraw::Skipped
         }
         Err(error) => editor.fail_recovery_checkpoint(
-            BufferId::new(event.request.slot().get()),
+            RecoveryLane::from_slot(event.request.slot().get()),
             job_outcome(&error),
         ),
     }

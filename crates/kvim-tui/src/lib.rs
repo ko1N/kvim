@@ -121,7 +121,8 @@ pub mod __private {
     };
     pub use crate::session::{
         EditorDiagnosticSummary, EditorFormatterStatus, EditorStatus, RecoveryDecision,
-        RecoveryDecisionError, RecoveryIdentity, RecoveryStatus, Redraw, RunState, Session,
+        RecoveryDecisionError, RecoveryIdentity, RecoveryOutcome, RecoveryRefused, RecoveryStatus,
+        Redraw, RunState, Session,
     };
     pub use crate::source_change_emphasis::{
         SourceChangeEmphasis, SourceChangeEmphasisRefusal, SourceChangeRange,

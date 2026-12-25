@@ -133,13 +133,17 @@ async fn drive<C: TerminalControl>(
     let home = env::var_os("HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
-    if let Some(directory) = state_directory(env::var_os("XDG_STATE_HOME"), home.as_deref()) {
+    let state = state_directory(env::var_os("XDG_STATE_HOME"), home.as_deref());
+    if let Some(directory) = state.directory {
         builder = builder.state_directory(directory);
     }
     if let Some(home) = home {
         builder = builder.home_directory(home);
     }
     let mut editor = builder.open().map_err(EditorError::Open)?;
+    if let Some(warning) = state.warning {
+        editor.record_warning(warning);
+    }
     if let Some(path) = path {
         let _ = editor.open_initial_file(path);
     }
@@ -213,17 +217,32 @@ async fn drive<C: TerminalControl>(
     Ok(())
 }
 
+/// The state directory of this user, and why it is not the one that the
+/// environment named.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct StateDirectory {
+    pub(super) directory: Option<PathBuf>,
+    pub(super) warning: Option<&'static str>,
+}
+
 /// Returns the directory that holds the editor state of this user.
 ///
-/// The rule follows the XDG base directory specification: a non-empty
-/// `XDG_STATE_HOME`, else `.local/state` under the home directory.
-pub(super) fn state_directory(
-    state_home: Option<OsString>,
-    home: Option<&Path>,
-) -> Option<PathBuf> {
-    match state_home.filter(|value| !value.is_empty()) {
-        Some(directory) => Some(PathBuf::from(directory)),
-        None => home.map(|home| home.join(".local/state")),
+/// The rule follows the XDG base directory specification: an absolute
+/// `XDG_STATE_HOME`, else `.local/state` under the home directory. The
+/// specification ignores a relative value.
+pub(super) fn state_directory(state_home: Option<OsString>, home: Option<&Path>) -> StateDirectory {
+    let named = state_home
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let warning = named
+        .as_ref()
+        .filter(|path| path.is_relative())
+        .map(|_| "XDG_STATE_HOME is not an absolute path; kvim uses ~/.local/state");
+    StateDirectory {
+        directory: named
+            .filter(|path| path.is_absolute())
+            .or_else(|| home.map(|home| home.join(".local/state"))),
+        warning,
     }
 }
 
@@ -275,6 +294,7 @@ async fn shutdown(editor: WorktreeEditor) {
             | WorktreeEvent::SaveReconciliationRequired { .. }
             | WorktreeEvent::WorkspaceReconciliationRequired { .. }
             | WorktreeEvent::RecoveryCandidate { .. }
+            | WorktreeEvent::RecoveryDecided { .. }
             | WorktreeEvent::FileActivated { .. }
             | WorktreeEvent::DialogAnswered(_)
             | WorktreeEvent::RedrawRequested

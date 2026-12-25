@@ -2542,10 +2542,26 @@ async fn recovery_event_is_bounded_addressed_and_rejects_wrong_or_stale_decision
         other.decide_recovery(&id, WorktreeRecoveryDecision::Discard),
         Err(WorktreeRecoveryError::WrongInstance)
     );
+    // Later keeps the candidate listed, so the host can still restore it.
     assert_eq!(
         owner.decide_recovery(&id, WorktreeRecoveryDecision::Defer),
-        Ok(WorktreeRecoveryOutcome::Deferred)
+        Ok(())
     );
+    assert_eq!(owner.recovery_candidates().len(), 1);
+    owner
+        .decide_recovery(&id, WorktreeRecoveryDecision::Restore)
+        .expect("a listed candidate accepts a decision");
+    let decided = drive_until(&mut owner, |event| {
+        matches!(
+            event,
+            WorktreeEvent::RecoveryDecided {
+                outcome: Ok(WorktreeRecoveryOutcome::Restored),
+                ..
+            }
+        )
+    });
+    decided.await;
+    assert!(owner.recovery_candidates().is_empty());
     assert_eq!(
         owner.decide_recovery(&id, WorktreeRecoveryDecision::Restore),
         Err(WorktreeRecoveryError::Stale)

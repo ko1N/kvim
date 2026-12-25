@@ -360,6 +360,9 @@ Target workflow: agent-orchestration
   breaks removes the other exclusion. Agree a daily number of sequences with the user. The
   first 40 take 30 seconds and reach every required state.
 - Neovim moves the entries of the jump list with the text. kvim only clamps them.
+- A rename of a directory moves the recovery records of loaded files only. The records of
+  other files below it stay under the old path, and kvim does not find them. A fix scans the
+  recovery directory, which can need a limit that the user agrees.
 - After an operator key, Neovim reads a click as the motion, keeps the operator through a
   paste, and moves by a WORD for `Ctrl-Left` and `Ctrl-Right`. kvim aborts the operator.
 - `d99999j` deletes in Neovim. kvim drops a count above `COUNT_MAX` (9,999) together with the

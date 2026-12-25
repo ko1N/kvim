@@ -13,13 +13,13 @@ use kvim_path::{WorktreeConfinementError, WorktreeRelativePath, WorktreeRoot};
 use kvim_settings::FileSettings;
 
 use super::buffer::{Buffers, FileBuffer};
-use super::durable::{DurableOutcome, FailurePoint, inject_failure};
+use super::durable::{DurableOutcome, FailurePoint, directory_synced, inject_failure};
 use super::file::{self, FileTarget, OpenError, SaveError};
 use super::recovery::{
     RecoveryBaseline, RecoveryRecord, recovery_record_path, write_recovery_record,
 };
 use super::request::{
-    FileRequest, FileResult, OpenRequest, RecoveryCandidate, ReloadOutcome, ReloadRequest,
+    FileRequest, FileResult, OpenRequest, RecoveryLookup, ReloadOutcome, ReloadRequest,
     ReloadTarget, ReloadTrigger, SaveRequest,
 };
 use super::temp::TempDir;
@@ -448,12 +448,8 @@ fn a_save_through_a_symlink_replaces_the_target_file() {
 }
 
 #[test]
-fn open_reads_current_and_stale_recovery_without_replacing_disk_text() {
-    for (disk_after, current) in [
-        (Some("disk\n"), true),
-        (Some("changed\n"), false),
-        (None, false),
-    ] {
+fn open_lists_a_recovery_record_without_replacing_disk_text() {
+    for disk_after in [Some("disk\n"), Some("changed\n"), None] {
         let directory = TempDir::new("open-recovery");
         let path = directory.write("main.rs", "disk\n");
         let root = root(&directory);
@@ -485,6 +481,7 @@ fn open_reads_current_and_stale_recovery_without_replacing_disk_text() {
             path: relative,
             files: FileSettings::default(),
             state_directory: Some(state),
+            recovery: RecoveryLookup::Claim,
         })
         .run();
         let FileResult::Opened { outcome, .. } = opened else {
@@ -492,11 +489,10 @@ fn open_reads_current_and_stale_recovery_without_replacing_disk_text() {
         };
         let opened = outcome.expect("the disk target opens");
         assert_eq!(opened.text.to_string(), disk_after.unwrap_or("\n"));
-        match opened.recovery.as_deref() {
-            Some(RecoveryCandidate::Current(_)) => assert!(current),
-            Some(RecoveryCandidate::Stale(_)) => assert!(!current),
-            None => panic!("the valid recovery record is discovered"),
-        }
+        let scan = opened.recovery.expect("the open claims a name").scan;
+        let scan = scan.expect("the lock files open");
+        assert_eq!(scan.undecided.len(), 1);
+        assert_eq!(scan.undecided[0].record(), &record);
     }
 }
 
@@ -537,6 +533,7 @@ fn open_ignores_malformed_and_configured_oversize_recovery() {
             path: relative.clone(),
             files: settings,
             state_directory: Some(state.clone()),
+            recovery: RecoveryLookup::Claim,
         })
         .run();
         let FileResult::Opened { outcome, .. } = opened else {
@@ -544,7 +541,8 @@ fn open_ignores_malformed_and_configured_oversize_recovery() {
         };
         let opened = outcome.expect("invalid recovery never fails disk open");
         assert_eq!(opened.text.to_string(), "disk\n");
-        assert!(opened.recovery.is_none());
+        let scan = opened.recovery.expect("the open claims a name").scan;
+        assert!(scan.expect("the lock files open").undecided.is_empty());
     }
 }
 
@@ -559,6 +557,7 @@ fn an_open_request_builds_one_buffer_and_a_save_request_writes_it() {
         path: relative(&directory, &path),
         files: FileSettings::default(),
         state_directory: None,
+        recovery: RecoveryLookup::Claim,
     })
     .run();
     let FileResult::Opened { outcome, .. } = opened else {
@@ -605,6 +604,7 @@ fn the_undo_history_persists_only_under_a_given_state_directory() {
             path: relative(&directory, &path),
             files: FileSettings::default(),
             state_directory,
+            recovery: RecoveryLookup::Claim,
         })
         .run() else {
             panic!("an open request returns an open result");
@@ -689,6 +689,7 @@ fn a_save_that_changes_nothing_writes_the_bytes_that_the_file_held() {
             path: relative(&directory, &path),
             files: FileSettings::default(),
             state_directory: None,
+            recovery: RecoveryLookup::Claim,
         })
         .run();
         let FileResult::Opened { outcome, .. } = opened else {
@@ -1115,5 +1116,43 @@ mod confinement {
             undo_file::undo_file_path(std::path::Path::new("/state"), &first_target),
             undo_file::undo_file_path(std::path::Path::new("/state"), &second_target)
         );
+    }
+}
+
+#[test]
+fn a_save_that_cannot_sync_its_directory_is_not_committed() {
+    let directory = TempDir::new("save-directory-sync");
+    let path = directory.write("main.rs", "old\n");
+    let loaded = file::load(
+        &root(&directory),
+        &relative(&directory, &path),
+        &FileSettings::default(),
+    )
+    .expect("the target resolves");
+
+    inject_failure(FailurePoint::SaveDirectorySync);
+    let outcome = file::save(
+        &loaded.target,
+        "new\n",
+        loaded.identity,
+        &FileSettings::default(),
+    );
+
+    // The new text is in place, but a power loss can still undo the rename.
+    assert!(matches!(outcome, DurableOutcome::Indeterminate(_)));
+}
+
+#[test]
+fn only_a_missing_directory_synchronization_counts_as_done() {
+    // `EINVAL`, and the kind of `ENOSYS` and `EOPNOTSUPP`.
+    for error in [
+        io::Error::from(io::ErrorKind::InvalidInput),
+        io::Error::from(io::ErrorKind::Unsupported),
+    ] {
+        assert!(directory_synced(Err(error)).is_ok());
+    }
+    for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::Other] {
+        let error = directory_synced(Err(kind.into())).expect_err("the error stays");
+        assert_eq!(error.kind(), kind);
     }
 }

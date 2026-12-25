@@ -256,12 +256,14 @@ queue holds at most `BUFFERS_MAX` entries. It runs at most
 `WORKER_CONCURRENCY_LIMIT_MAX` checkpoint workers and has process capacity one,
 although checkpoint work starts no process. Checkpoints do not reserve facade
 event capacity because they do not publish a durable host event for every edit.
-Each file-backed buffer has one active checkpoint and one newest pending
-checkpoint. Every accepted revision-changing edit queues immediately,
-and a newer revision replaces only the pending checkpoint. The lane validates
-editor instance, buffer identity, target, baseline, and revision before it
-publishes any result. A failed, saturated, timed-out, or obsolete checkpoint
-keeps the newest recoverable state and reports one bounded failure. Ordinary
+Each file-backed buffer has one active job and one newest pending job. Every
+accepted revision-changing edit queues immediately, and a newer revision
+replaces only the pending text. A job also moves records after a rename, runs
+one host decision, and releases the lock of a closed buffer (D-018, D-019). The
+lane validates editor instance and buffer identity before it publishes any
+result. A failed, saturated, or timed-out job keeps the newest recoverable state
+and reports one bounded failure. The open worker takes the lock of a new
+buffer. Ordinary
 open and save work uses separate lanes and does not wait behind recovery.
 
 The visible-state owner handles indeterminate results before it applies staged

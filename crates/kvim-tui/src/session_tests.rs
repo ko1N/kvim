@@ -26,28 +26,29 @@ use kvim_terminal::{
     CellPosition, Key, KeyCode, PasteText, PointerAction, PointerButton, PointerEvent,
     PointerModifiers, PointerWheel, PointerWheelDirection, TerminalEvent,
 };
-use kvim_workspace::temp::TempDir;
+use kvim_workspace::temp::{DirectorySyncFailure, TempDir, fail_next_save_directory_sync};
 use kvim_workspace::{
     BUFFERS_MAX, BufferId, BufferPathUpdate, Candidate, DirectoryIdentity, DirectoryListing,
     DurableOutcome, ExternalChange, FileRequest, FileResult, LinkKind, MutationOutcome, PickerKind,
-    PickerRequest, PickerResult, RecoveryBaseline, RecoveryRecord, SaveError, TreeEntry,
-    Truncation, WorkspaceResult, recovery_record_path, write_recovery_record,
+    PickerRequest, PickerResult, RECOVERY_NAMES_MAX, RecoveryBaseline, RecoveryRecord, SaveError,
+    TreeEntry, Truncation, WorkspaceResult, recovery_record_path, write_recovery_record,
 };
 
 use crate::buffer_view::{WINBAR_ROWS, gutter_cells};
 use crate::clipboard::SessionClipboard;
 use crate::completion::{CompletionOutcome, LineCompletion};
-use crate::embed::EditorInstanceId;
+use crate::embed::{EditorEvent, EditorInstanceId};
 use crate::language::Float;
 use crate::language::{LanguageRequest, LanguageRequestKind};
 use crate::log::LOG_ENTRIES_MAX;
 use crate::picker::{PickerState, picker_areas};
 use crate::review::ReviewSurface;
+use crate::session::recovery::{Change, RecoveryCheckpoint, RecoveryLane};
 use crate::session::{
     Confirmation, ConfirmationRequest, ConfirmedAction, FileRequestFailure, HELD_INPUT_FULL_NOTE,
     HELD_INPUTS_MAX, HostProbeFailure, MessageLevel, PromptSeed, RecoveryDecision,
-    RecoveryDecisionError, RecoveryOperation, RecoverySubmissionFailure, Redraw, RunState, Session,
-    YesNo, test_root,
+    RecoveryDecisionError, RecoveryIdentity, RecoveryRefused, RecoveryStatus,
+    RecoverySubmissionFailure, Redraw, RunState, Session, YesNo, test_root,
 };
 use crate::source_change_emphasis::{
     SourceChangeEmphasis, SourceChangeEmphasisRefusal, SourceChangeRange,
@@ -4123,6 +4124,74 @@ fn run_recovery_work(session: &mut Session) {
     }
 }
 
+/// Returns the text that one job writes.
+fn written(checkpoint: &RecoveryCheckpoint) -> &RecoveryRecord {
+    match &checkpoint.step.change {
+        Change::Write(record) => record,
+        Change::Keep | Change::Delete => panic!("the job writes a record"),
+    }
+}
+
+/// Opens one file of a session that keeps recovery records below `state`.
+fn recovery_session(directory: &TempDir, path: &Path) -> Session {
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
+    session.open_path(path.to_path_buf());
+    run_file_request(&mut session);
+    session
+}
+
+/// Returns the texts of every record below `state`, in name order.
+fn recovery_texts(directory: &TempDir) -> Vec<(String, String)> {
+    let Ok(entries) = std::fs::read_dir(directory.join("state/kvim/recovery")) else {
+        return Vec::new();
+    };
+    let mut records: Vec<(String, String)> = entries
+        .map(|entry| entry.expect("the recovery directory is readable").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "kvr"))
+        .map(|path| {
+            let bytes = std::fs::read(&path).expect("the record is readable");
+            // The text sits before its trailing hash.
+            let text = String::from_utf8_lossy(&bytes[..bytes.len() - 8]).into_owned();
+            let name = path.file_name().expect("a record has a name");
+            (name.to_string_lossy().into_owned(), text)
+        })
+        .collect();
+    // The plain name comes before the numbered ones.
+    records.sort_by_key(|(name, _)| (name.len(), name.clone()));
+    records
+}
+
+fn holds_texts(directory: &TempDir, expected: &[&str]) {
+    let records = recovery_texts(directory);
+    assert!(
+        records.len() == expected.len()
+            && records
+                .iter()
+                .zip(expected)
+                .all(|((_, text), expected)| text.ends_with(expected)),
+        "expected {expected:?}, found {records:?}"
+    );
+}
+
+fn record_path_of(directory: &TempDir, session: &Session) -> PathBuf {
+    let target = session
+        .active_buffer()
+        .target()
+        .expect("the active buffer has a target");
+    recovery_record_path(&directory.join("state"), target)
+}
+
+fn holds_texts_of_any_name(directory: &TempDir, expected: &[&str]) {
+    let records = recovery_texts(directory);
+    assert!(
+        records.len() == expected.len()
+            && expected
+                .iter()
+                .all(|expected| records.iter().any(|(_, text)| text.ends_with(expected))),
+        "expected {expected:?}, found {records:?}"
+    );
+}
+
 fn write_recovery_for_open_file(
     directory: &TempDir,
     target_path: &Path,
@@ -4154,23 +4223,58 @@ fn write_recovery_for_open_file(
     path
 }
 
-fn other_recovery_target(directory: &TempDir, session: &mut Session) -> kvim_workspace::FileTarget {
-    let original = session.active;
-    let other_path = directory.write("other.rs", "other\n");
-    session.open_path(other_path);
-    run_file_request(session);
-    let target = session
-        .active_buffer()
-        .target()
-        .expect("the other file has a target")
-        .clone();
-    session.active = original;
-    target
+#[test]
+fn restore_is_one_undo_step_for_every_file_state() {
+    for (disk, expected) in [
+        (Some("disk\n"), RecoveryStatus::Current),
+        (Some("newer\n"), RecoveryStatus::FileChanged),
+        (None, RecoveryStatus::FileGone),
+    ] {
+        let directory = TempDir::new("session-recovery-restore");
+        let path = directory.write("main.rs", "disk\n");
+        write_recovery_for_open_file(
+            &directory,
+            &path,
+            RecoveryBaseline::saved("disk\n"),
+            "recovered\n",
+        );
+        match disk {
+            Some(text) => std::fs::write(&path, text).expect("the test changes the file"),
+            None => std::fs::remove_file(&path).expect("the test removes the file"),
+        }
+        let mut session = recovery_session(&directory, &path);
+        let opened = session.buffer().to_string();
+        let identity = session
+            .pending_recovery()
+            .expect("recovery asks for a choice");
+        assert_eq!(session.recovery_candidates()[0].1, expected);
+
+        session
+            .decide_recovery(&identity, RecoveryDecision::Restore)
+            .expect("the candidate is listed");
+        run_recovery_work(&mut session);
+
+        assert_eq!(session.buffer().to_string(), "recovered\n");
+        assert!(session.buffer().is_modified());
+        assert!(session.pending_recovery().is_none());
+        // The restored record is the record of this session now. The buffer
+        // of a gone file has no final line ending of its own.
+        let record = if disk.is_some() {
+            "recovered\n"
+        } else {
+            "recovered"
+        };
+        holds_texts(&directory, &[record]);
+        press(&mut session, 'u');
+        assert_eq!(session.buffer().to_string(), opened);
+        run_recovery_work(&mut session);
+        holds_texts(&directory, &[]);
+    }
 }
 
 #[test]
-fn current_recovery_restores_as_one_dirty_undoable_transaction() {
-    let directory = TempDir::new("session-recovery-restore");
+fn an_undecided_record_stays_through_edit_save_reload_and_forced_quit() {
+    let directory = TempDir::new("session-recovery-later");
     let path = directory.write("main.rs", "disk\n");
     write_recovery_for_open_file(
         &directory,
@@ -4178,110 +4282,242 @@ fn current_recovery_restores_as_one_dirty_undoable_transaction() {
         RecoveryBaseline::saved("disk\n"),
         "recovered\n",
     );
-    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
-    session.open_path(path);
+    let mut session = recovery_session(&directory, &path);
+    let identity = session.pending_recovery().expect("the record is listed");
+    session
+        .decide_recovery(&identity, RecoveryDecision::Defer)
+        .expect("the candidate is listed");
+
+    type_keys(&mut session, "iA");
+    press_code(&mut session, KeyCode::Esc);
+    run_recovery_work(&mut session);
+    holds_texts(&directory, &["recovered\n", "Adisk\n"]);
+
+    press_ctrl(&mut session, 's');
+    refuse_language_requests(&mut session);
     run_file_request(&mut session);
-    let identity = session
-        .pending_recovery()
-        .expect("recovery asks for a choice");
+    run_recovery_work(&mut session);
+    holds_texts(&directory, &["recovered\n"]);
+
+    type_keys(&mut session, "iB");
+    press_code(&mut session, KeyCode::Esc);
+    run_recovery_work(&mut session);
+    run_command(&mut session, "e!");
+    run_file_request(&mut session);
+    run_recovery_work(&mut session);
+    holds_texts(&directory, &["recovered\n"]);
+
+    type_keys(&mut session, "iC");
+    press_code(&mut session, KeyCode::Esc);
+    run_recovery_work(&mut session);
+    run_command(&mut session, "q!");
+    run_recovery_work(&mut session);
+    holds_texts(&directory, &["recovered\n"]);
+}
+
+#[test]
+fn a_save_deletes_the_record_only_after_a_durable_rename() {
+    for (failure, records) in [
+        (DirectorySyncFailure::Unsupported, &[][..]),
+        (DirectorySyncFailure::Failed, &["Aone\n"][..]),
+    ] {
+        let directory = TempDir::new("session-recovery-directory-sync");
+        let path = directory.write("main.rs", "one\n");
+        let mut session = recovery_session(&directory, &path);
+        type_keys(&mut session, "iA");
+        press_code(&mut session, KeyCode::Esc);
+        run_recovery_work(&mut session);
+
+        press_ctrl(&mut session, 's');
+        refuse_language_requests(&mut session);
+        fail_next_save_directory_sync(failure);
+        run_file_request(&mut session);
+        run_recovery_work(&mut session);
+
+        holds_texts(&directory, records);
+        assert_eq!(session.buffer().is_modified(), !records.is_empty());
+    }
+}
+
+#[test]
+fn a_language_notice_leaves_a_warning_on_the_message_line() {
+    let directory = TempDir::new("session-recovery-notice");
+    let path = directory.write("a.txt", "disk\n");
+    let _first = recovery_session(&directory, &path);
+    let mut second = recovery_session(&directory, &path);
+
+    refuse_language_requests_with(&mut second, || LspError::NoServerDeclared);
+
+    assert_eq!(message(&second), "a.txt is open in another kvim process");
+    assert!(
+        second
+            .log
+            .snapshot()
+            .contains("no language server serves this buffer")
+    );
+}
+
+#[test]
+fn undo_to_the_saved_text_deletes_the_record_and_redo_writes_it() {
+    let directory = TempDir::new("session-recovery-undo");
+    let path = directory.write("main.rs", "one\n");
+    let mut session = recovery_session(&directory, &path);
+    type_keys(&mut session, "iA");
+    press_code(&mut session, KeyCode::Esc);
+    run_recovery_work(&mut session);
+
+    press(&mut session, 'u');
+    run_recovery_work(&mut session);
+    holds_texts(&directory, &[]);
+
+    press_ctrl(&mut session, 'r');
+    run_recovery_work(&mut session);
+    holds_texts(&directory, &["Aone\n"]);
+}
+
+#[test]
+fn a_rename_moves_the_own_and_the_undecided_record() {
+    let directory = TempDir::new("session-recovery-rename");
+    let path = directory.write("main.rs", "disk\n");
+    write_recovery_for_open_file(
+        &directory,
+        &path,
+        RecoveryBaseline::saved("disk\n"),
+        "recovered\n",
+    );
+    let mut session = recovery_session(&directory, &path);
+    type_keys(&mut session, "iA");
+    press_code(&mut session, KeyCode::Esc);
+    run_recovery_work(&mut session);
+    let moved = directory.join("moved.rs");
+    std::fs::rename(&path, &moved).expect("the test renames the file");
+
+    let buffer = session.active();
+    let _ = session.apply_workspace_result(WorkspaceResult::Mutated {
+        outcome: DurableOutcome::Committed(MutationOutcome {
+            updates: vec![BufferPathUpdate {
+                buffer,
+                path: moved.clone(),
+            }],
+            changed: Vec::new(),
+            selection: None,
+        }),
+    });
+    run_recovery_work(&mut session);
+
+    // Both records left the old path, and no further edit was needed.
+    drop(session);
+    let reopened = recovery_session(&directory, &moved);
+    assert_eq!(reopened.recovery_candidates().len(), 2);
+    holds_texts_of_any_name(&directory, &["Adisk\n", "recovered\n"]);
+    let identity = reopened.pending_recovery().expect("the records moved");
+    assert_eq!(identity.path().as_path(), Path::new("moved.rs"));
+}
+
+#[test]
+fn two_sessions_on_one_file_keep_their_own_records() {
+    let directory = TempDir::new("session-recovery-two");
+    let path = directory.write("main.rs", "disk\n");
+    let mut first = recovery_session(&directory, &path);
+    type_keys(&mut first, "iA");
+    run_recovery_work(&mut first);
+
+    let mut second = recovery_session(&directory, &path);
+    assert_eq!(message(&second), "main.rs is open in another kvim process");
+    assert!(
+        second.pending_recovery().is_none(),
+        "a record of a living session is no crash record"
+    );
+    type_keys(&mut second, "iB");
+    run_recovery_work(&mut second);
+    holds_texts(&directory, &["Adisk\n", "Bdisk\n"]);
+}
+
+#[test]
+fn a_decision_on_a_taken_or_missing_record_is_refused() {
+    let directory = TempDir::new("session-recovery-refused");
+    let path = directory.write("main.rs", "disk\n");
+    write_recovery_for_open_file(
+        &directory,
+        &path,
+        RecoveryBaseline::saved("disk\n"),
+        "recovered\n",
+    );
+    let mut first = recovery_session(&directory, &path);
+    let mut second = recovery_session(&directory, &path);
+    let identity = second.pending_recovery().expect("the record is listed");
+    let holder = first.pending_recovery().expect("the record is listed");
+    first
+        .decide_recovery(&holder, RecoveryDecision::Restore)
+        .expect("the candidate is listed");
+    run_recovery_work(&mut first);
 
     assert_eq!(
-        session.decide_recovery(&identity, RecoveryDecision::Restore),
-        Ok(Redraw::Needed)
+        refusal(&mut second, &identity, RecoveryDecision::Discard),
+        RecoveryRefused::Held
     );
-    assert_eq!(session.buffer().to_string(), "recovered\n");
-    assert!(session.buffer().is_modified());
-    press(&mut session, 'u');
-    assert_eq!(session.buffer().to_string(), "disk\n");
+    // The restored record belongs to the first session, so its discarded
+    // changes take the record with them.
+    run_command(&mut first, "q!");
+    run_recovery_work(&mut first);
+    holds_texts(&directory, &[]);
+    assert_eq!(
+        refusal(&mut second, &identity, RecoveryDecision::Restore),
+        RecoveryRefused::Gone
+    );
+    assert_eq!(second.buffer().to_string(), "disk\n");
 }
 
-#[test]
-fn recovery_discard_deletes_in_order_and_defer_retains_the_record() {
-    for (decision, deleted) in [
-        (RecoveryDecision::Discard, true),
-        (RecoveryDecision::Defer, false),
-    ] {
-        let directory = TempDir::new("session-recovery-resolution");
-        let path = directory.write("main.rs", "disk\n");
-        let record_path = write_recovery_for_open_file(
-            &directory,
-            &path,
-            RecoveryBaseline::saved("disk\n"),
-            "recovered\n",
-        );
-        let mut session =
-            file_session(&directory.path).with_state_directory(directory.join("state"));
-        session.open_path(path);
-        run_file_request(&mut session);
-        let identity = session.pending_recovery().unwrap();
-        assert_eq!(
-            session.decide_recovery(&identity, decision),
-            Ok(Redraw::Needed)
-        );
-        assert_eq!(session.buffer().to_string(), "disk\n");
-        if deleted {
-            let cleanup = session
-                .take_recovery_checkpoint()
-                .expect("discard queues ordered committing cleanup");
-            let _ = session.apply_recovery_checkpoint(cleanup.run());
+/// Runs one accepted decision and returns why its file work refused it.
+fn refusal(
+    session: &mut Session,
+    identity: &RecoveryIdentity,
+    decision: RecoveryDecision,
+) -> RecoveryRefused {
+    session
+        .decide_recovery(identity, decision)
+        .expect("the candidate is listed");
+    run_recovery_work(session);
+    while let Some(published) = session.take_event() {
+        if let EditorEvent::RecoveryDecided {
+            outcome: Err(refused),
+            ..
+        } = published.event
+        {
+            return refused;
         }
-        assert_eq!(record_path.exists(), !deleted);
     }
+    panic!("the decision was not refused");
 }
 
 #[test]
-fn changed_and_missing_recovery_baselines_never_restore_and_can_defer_or_discard() {
-    for (missing, decision) in [
-        (false, RecoveryDecision::Defer),
-        (true, RecoveryDecision::Discard),
-    ] {
-        let directory = TempDir::new("session-recovery-stale");
-        let path = directory.write("main.rs", "old\n");
-        let record_path = write_recovery_for_open_file(
-            &directory,
-            &path,
-            RecoveryBaseline::saved("old\n"),
-            "recovered\n",
-        );
-        if missing {
-            std::fs::remove_file(&path).expect("the test removes the target");
-        } else {
-            std::fs::write(&path, "new\n").expect("the test changes the target");
-        }
-        let mut session =
-            file_session(&directory.path).with_state_directory(directory.join("state"));
-        session.open_path(path);
-        run_file_request(&mut session);
-        let identity = session
-            .pending_recovery()
-            .expect("stale recovery is retained");
-        assert_eq!(
-            session.decide_recovery(&identity, RecoveryDecision::Restore),
-            Err(RecoveryDecisionError::RestoreForbidden)
-        );
-        assert!(record_path.exists());
-        assert_eq!(
-            session.buffer().to_string(),
-            if missing { "\n" } else { "new\n" }
-        );
-        assert_eq!(
-            session.decide_recovery(&identity, decision),
-            Ok(Redraw::Needed)
-        );
-        if decision == RecoveryDecision::Defer {
-            assert!(record_path.exists());
-            continue;
-        }
-        let cleanup = session
-            .take_recovery_checkpoint()
-            .expect("explicit disposal queues stale-record cleanup");
-        let _ = session.apply_recovery_checkpoint(cleanup.run());
-        assert!(!record_path.exists());
-    }
+fn a_file_without_a_free_name_edits_without_protection() {
+    let directory = TempDir::new("session-recovery-full");
+    let path = directory.write("main.rs", "disk\n");
+    let sessions: Vec<Session> = (0..RECOVERY_NAMES_MAX)
+        .map(|_| {
+            let mut session = recovery_session(&directory, &path);
+            type_keys(&mut session, "iA");
+            run_recovery_work(&mut session);
+            session
+        })
+        .collect();
+
+    let mut session = recovery_session(&directory, &path);
+    assert_eq!(
+        message(&session),
+        "main.rs holds 8 recovery records; new edits have no crash protection until you \
+         restore or discard one with :recover"
+    );
+    type_keys(&mut session, "iB");
+    run_recovery_work(&mut session);
+    assert_eq!(session.buffer().to_string(), "Bdisk\n");
+    holds_texts(&directory, &["Adisk\n"; RECOVERY_NAMES_MAX as usize]);
+    drop(sessions);
 }
 
 #[test]
-fn recovery_open_refuses_configured_oversize_and_wrong_or_stale_decisions() {
+fn a_recovery_decision_answers_only_its_own_editor_and_candidate() {
     let directory = TempDir::new("session-recovery-address");
     let path = directory.write("main.rs", "disk\n");
     let record_path = write_recovery_for_open_file(
@@ -4301,13 +4537,11 @@ fn recovery_open_refuses_configured_oversize_and_wrong_or_stale_decisions() {
     bounded.open_path(path.clone());
     run_file_request(&mut bounded);
     assert!(bounded.pending_recovery().is_none());
-    assert_eq!(bounded.buffer().to_string(), "disk\n");
     assert!(record_path.exists());
+    drop(bounded);
 
-    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
-    session.open_path(path);
-    run_file_request(&mut session);
-    let identity = session.pending_recovery().unwrap();
+    let mut session = recovery_session(&directory, &path);
+    let identity = session.pending_recovery().expect("the record is listed");
     let mut wrong = identity.clone();
     wrong.instance = EditorInstanceId::allocate();
     assert_eq!(
@@ -4315,25 +4549,19 @@ fn recovery_open_refuses_configured_oversize_and_wrong_or_stale_decisions() {
         Err(RecoveryDecisionError::WrongInstance)
     );
     wrong = identity.clone();
-    wrong.recovery_revision = BufferRevision::from_parts(99, 99);
+    wrong.serial += 1;
     assert_eq!(
         session.decide_recovery(&wrong, RecoveryDecision::Discard),
         Err(RecoveryDecisionError::Stale)
     );
-    wrong = identity.clone();
-    wrong.target = other_recovery_target(&directory, &mut session);
-    assert_eq!(
-        session.decide_recovery(&wrong, RecoveryDecision::Restore),
-        Err(RecoveryDecisionError::Stale)
-    );
-    press(&mut session, 'i');
-    press(&mut session, 'x');
-    assert_eq!(
-        session.decide_recovery(&identity, RecoveryDecision::Discard),
-        Err(RecoveryDecisionError::Stale)
-    );
-    assert!(session.pending_recovery().is_some());
     assert!(record_path.exists());
+
+    session
+        .decide_recovery(&identity, RecoveryDecision::Discard)
+        .expect("the candidate is listed");
+    run_recovery_work(&mut session);
+    assert!(!record_path.exists());
+    assert_eq!(session.buffer().to_string(), "disk\n");
 }
 
 #[test]
@@ -4364,19 +4592,13 @@ fn recovery_checkpoints_submit_once_and_coalesce_the_newest_pending_edit() {
         "new edits coalesce while the active checkpoint runs"
     );
 
-    let first_revision = first.revision;
+    let first_revision = written(&first).revision();
     let _ = session.apply_recovery_checkpoint(first.run());
     let pending = session
         .take_recovery_checkpoint()
         .expect("completion releases the newest pending checkpoint");
-    assert!(pending.revision > first_revision);
-    assert_eq!(
-        match &pending.operation {
-            RecoveryOperation::Write(record) => record.text(),
-            RecoveryOperation::Delete => panic!("the pending operation is a write"),
-        },
-        "abcone\n"
-    );
+    assert!(written(&pending).revision() > first_revision);
+    assert_eq!(written(&pending).text(), "abcone\n");
 }
 
 #[test]
@@ -4392,7 +4614,7 @@ fn lifecycle_cleanup_removes_records_only_after_current_save_or_destructive_disc
         press(&mut session, 'a');
         press_code(&mut session, KeyCode::Esc);
         let checkpoint = session.take_recovery_checkpoint().unwrap();
-        let record_path = checkpoint.path.clone();
+        let record_path = record_path_of(&directory, &session);
         let _ = session.apply_recovery_checkpoint(checkpoint.run());
         assert!(record_path.exists());
 
@@ -4432,7 +4654,7 @@ fn cancelled_reload_and_quit_keep_the_recovery_record() {
         press(&mut session, 'a');
         press_code(&mut session, KeyCode::Esc);
         let checkpoint = session.take_recovery_checkpoint().unwrap();
-        let record_path = checkpoint.path.clone();
+        let record_path = record_path_of(&directory, &session);
         let _ = session.apply_recovery_checkpoint(checkpoint.run());
 
         if action == "reload" {
@@ -4457,7 +4679,7 @@ fn failed_save_preserves_the_committed_recovery_record() {
     press(&mut session, 'i');
     press(&mut session, 'a');
     let checkpoint = session.take_recovery_checkpoint().unwrap();
-    let record_path = checkpoint.path.clone();
+    let record_path = record_path_of(&directory, &session);
     let _ = session.apply_recovery_checkpoint(checkpoint.run());
     std::fs::write(path, "external\n").expect("the test changes the file");
 
@@ -4487,8 +4709,10 @@ fn stale_save_keeps_a_newer_checkpoint_instead_of_deleting_recovery() {
     let newest = session
         .take_recovery_checkpoint()
         .expect("the stale save retains the newer live edit");
-    assert!(matches!(newest.operation, RecoveryOperation::Write(_)));
-    assert_eq!(newest.baseline, RecoveryBaseline::saved("aone\n"));
+    assert_eq!(
+        written(&newest).baseline(),
+        &RecoveryBaseline::saved("aone\n")
+    );
 }
 
 #[test]
@@ -4520,10 +4744,13 @@ fn cleanup_failure_warns_without_changing_the_successful_save_fact() {
     run_file_request(&mut session);
     press(&mut session, 'i');
     press(&mut session, 'a');
+    run_recovery_work(&mut session);
     press_ctrl(&mut session, 's');
     run_file_request(&mut session);
     let cleanup = session.take_recovery_checkpoint().unwrap();
-    std::fs::create_dir_all(&cleanup.path).expect("the test blocks record deletion");
+    let record_path = record_path_of(&directory, &session);
+    std::fs::remove_file(&record_path).expect("the test wrote the record");
+    std::fs::create_dir_all(&record_path).expect("the test blocks record deletion");
     let _ = session.apply_recovery_checkpoint(cleanup.run());
 
     assert!(!session.buffer().is_modified(), "the save remains current");
@@ -4554,16 +4781,10 @@ fn save_keeps_an_active_checkpoint_as_the_barrier_for_a_newer_edit() {
     let newest = session
         .take_recovery_checkpoint()
         .expect("the post-save edit follows the completed checkpoint");
+    assert_eq!(written(&newest).text(), "abone\n");
     assert_eq!(
-        match &newest.operation {
-            RecoveryOperation::Write(record) => record.text(),
-            RecoveryOperation::Delete => panic!("the newest operation is a write"),
-        },
-        "abone\n"
-    );
-    assert_eq!(
-        newest.baseline,
-        RecoveryBaseline::saved("aone\n"),
+        written(&newest).baseline(),
+        &RecoveryBaseline::saved("aone\n"),
         "the successor uses the new saved baseline"
     );
 }
@@ -4577,7 +4798,6 @@ fn clean_save_suppresses_obsolete_work_after_the_active_completion() {
     run_file_request(&mut session);
     press(&mut session, 'i');
     press(&mut session, 'a');
-    let buffer = session.active();
     let active = session.take_recovery_checkpoint().unwrap();
 
     session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char('s'))), NOW);
@@ -4589,10 +4809,8 @@ fn clean_save_suppresses_obsolete_work_after_the_active_completion() {
     let _ = session.apply_recovery_checkpoint(cleanup.run());
 
     assert!(session.take_recovery_checkpoint().is_none());
-    assert!(
-        !session.recovery.buffers.contains_key(&buffer),
-        "completion removes suppressed bookkeeping"
-    );
+    assert!(!session.has_queued_recovery_work());
+    assert!(!session.has_submitted_recovery_work());
 }
 
 #[test]
@@ -4625,14 +4843,8 @@ fn path_retarget_keeps_the_active_checkpoint_as_the_new_target_barrier() {
     let newest = session
         .take_recovery_checkpoint()
         .expect("the retargeted edit follows the old-target checkpoint");
-    assert_eq!(newest.target.as_path(), moved);
-    assert_eq!(
-        match &newest.operation {
-            RecoveryOperation::Write(record) => record.text(),
-            RecoveryOperation::Delete => panic!("the newest operation is a write"),
-        },
-        "abone\n"
-    );
+    assert_eq!(newest.step.target, moved);
+    assert_eq!(written(&newest).text(), "abone\n");
 }
 
 #[test]
@@ -4652,14 +4864,24 @@ fn unload_with_active_recovery_work_removes_bookkeeping_on_completion() {
     assert!(!session.buffer().is_modified());
     type_keys(&mut session, " x");
     assert_ne!(session.active(), buffer);
-    assert!(session.recovery.buffers.contains_key(&buffer));
+    assert!(
+        session
+            .recovery
+            .lanes
+            .contains_key(&RecoveryLane::Buffer(buffer))
+    );
 
     let _ = session.apply_recovery_checkpoint(active.run());
     let cleanup = session
         .take_recovery_checkpoint()
         .expect("the unload orders cleanup after the active write");
     let _ = session.apply_recovery_checkpoint(cleanup.run());
-    assert!(!session.recovery.buffers.contains_key(&buffer));
+    assert!(
+        !session
+            .recovery
+            .lanes
+            .contains_key(&RecoveryLane::Buffer(buffer))
+    );
 }
 
 #[test]
@@ -4680,7 +4902,7 @@ fn cancelled_recovery_submission_preserves_successor_delete_intent() {
     let cleanup = session
         .take_recovery_checkpoint()
         .expect("the cancelled active write preserves its cleanup successor");
-    assert!(matches!(cleanup.operation, RecoveryOperation::Delete));
+    assert!(matches!(cleanup.step.change, Change::Delete));
 }
 
 #[test]
@@ -4697,12 +4919,12 @@ fn failed_recovery_job_preserves_successor_delete_intent() {
 
     session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char('s'))), NOW);
     run_file_request(&mut session);
-    let _ = session.fail_recovery_checkpoint(buffer, "passed its deadline");
+    let _ = session.fail_recovery_checkpoint(RecoveryLane::Buffer(buffer), "passed its deadline");
 
     let cleanup = session
         .take_recovery_checkpoint()
         .expect("the failed active write preserves its cleanup successor");
-    assert!(matches!(cleanup.operation, RecoveryOperation::Delete));
+    assert!(matches!(cleanup.step.change, Change::Delete));
 }
 
 #[test]
@@ -4725,38 +4947,6 @@ fn saturated_recovery_checkpoint_stays_queued_for_a_later_dispatch() {
 }
 
 #[test]
-fn recovery_completion_rejects_each_mismatched_checkpoint_identity() {
-    let directory = TempDir::new("session-recovery-identity");
-    let path = directory.write("main.rs", "one\n");
-    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
-    session.open_path(path);
-    run_file_request(&mut session);
-    press(&mut session, 'i');
-    press(&mut session, 'a');
-    let checkpoint = session.take_recovery_checkpoint().unwrap();
-
-    let other_path = directory.write("other.rs", "other\n");
-    session.open_path(other_path);
-    run_file_request(&mut session);
-    let other_target = session.active_buffer().target().unwrap().clone();
-    session.active = checkpoint.buffer;
-
-    for mismatch in 0..3 {
-        let mut result = checkpoint.clone().run();
-        match mismatch {
-            0 => result.target = other_target.clone(),
-            1 => result.baseline = RecoveryBaseline::Missing,
-            2 => result.revision = BufferRevision::from_parts(99, 99),
-            _ => unreachable!(),
-        }
-        let _ = session.apply_recovery_checkpoint(result);
-        assert!(session.take_recovery_checkpoint().is_none());
-    }
-
-    let _ = session.apply_recovery_checkpoint(checkpoint.run());
-}
-
-#[test]
 fn recovery_checkpoints_are_independent_between_buffers() {
     let directory = TempDir::new("session-recovery-buffers");
     let first_path = directory.write("first.rs", "one\n");
@@ -4775,7 +4965,7 @@ fn recovery_checkpoints_are_independent_between_buffers() {
     press(&mut session, 'b');
     press_code(&mut session, KeyCode::Esc);
     let second = session.take_recovery_checkpoint().unwrap();
-    assert_ne!(first.buffer, second.buffer);
+    assert_ne!(first.lane(), second.lane());
 
     let _ = session.apply_recovery_checkpoint(second.run());
     let _ = session.apply_recovery_checkpoint(first.run());
@@ -5092,8 +5282,8 @@ fn write_quit_keeps_a_newer_edit_when_the_save_result_is_stale() {
         .take_recovery_checkpoint()
         .expect("the newer edit remains queued after the stale save");
     assert_eq!(
-        checkpoint.baseline,
-        RecoveryBaseline::saved("saved one\n"),
+        written(&checkpoint).baseline(),
+        &RecoveryBaseline::saved("saved one\n"),
         "recovery compares against the exact stale snapshot that reached disk"
     );
 
