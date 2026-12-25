@@ -155,7 +155,9 @@ does. No key binds the plain buffer close.
 `Space q`, `Ctrl-Q`, and `:q` close the focused window and not the buffer. The
 buffer stays loaded, and every other window keeps showing it. Only the close of
 the last window ends the editor. [`input-actions.md`](input-actions.md) owns the
-keys.
+keys. [`windows.md`](windows.md) owns the window that takes the focus after a
+close. The keys then act on the buffer that this window shows. A close keeps
+Insert mode, and it ends a selection.
 
 The buffer list holds at most 128 buffers. A running editor always keeps one
 loaded buffer, so a window always shows text.
@@ -208,14 +210,35 @@ starts no file operation. The run runs no formatter, because a format question
 names the active buffer alone and one question runs at a time. See
 [`input-actions.md`](input-actions.md).
 
-`:q` refuses to close the last window while any open buffer holds unsaved
-changes, visible or hidden. kvim stays open and names the first unsaved file
-(D-003). It also shows that buffer. `:q!` discards the changes of the visible
-buffer. If another buffer holds unsaved changes, `:q!` then refuses and shows that
-buffer. `:qa!` discards every change and quits (D-008).
-`:wq` saves first and closes the window after a current save succeeds. The close
-of the last window then follows the `:q` rule for the other buffers. A failed or
-stale save keeps the window open.
+`:q` closes the focused window. While another window stays open, it shows no
+message, and every buffer keeps its changes. On the last window, `:q` refuses
+while any open buffer holds unsaved changes, visible or hidden (D-003). `:qa`
+refuses for the same buffers. A refused quit shows the first unsaved buffer and
+names it. The order is the buffer of the focused window, then the buffers of the
+other windows from the first leaf, then the hidden buffers from the oldest. If a
+window shows the named buffer, that window takes the focus. If no window shows
+it, the focused window shows it.
+
+The messages are:
+
+| Case | Text |
+|---|---|
+| `:q` | `a.txt holds unsaved changes; save it with :w or discard it with :q!` |
+| `:qa` | `a.txt holds unsaved changes; save it with :w or discard every change with :qa!` |
+| `:q`, buffer without a file name | `[Scratch] holds unsaved changes; save it with :w <path> or discard it with :q!` |
+| `:qa`, buffer without a file name | `[Scratch] holds unsaved changes; save it with :w <path> or discard every change with :qa!` |
+
+`:q!` discards the changes of the focused buffer when no other window shows it
+(D-008). The buffer then holds the content of its file and is clean, and its
+recovery record goes away. kvim reads the file through the reload path on the
+worker, after a running file operation ends. A buffer without a file name, and a
+buffer whose file is gone, become empty. A read that fails for another reason
+keeps the text, the buffer stays modified, and the message line names the
+failure. On the last window, `:q!` then refuses for the next unsaved buffer, or
+ends the editor. `:qa!` discards every change and quits.
+
+`:wq` saves first and then acts as `:q` after a current save succeeds. A failed
+or stale save closes nothing.
 
 ## External Change Detection
 

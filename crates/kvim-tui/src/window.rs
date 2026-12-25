@@ -323,9 +323,8 @@ impl Windows {
     /// Closes the focused region.
     ///
     /// Closing a focused sidebar hides it and returns the focus to the
-    /// previously focused editor window. Closing a window replaces its parent
-    /// split node with the remaining sibling and focuses the first window of
-    /// that sibling.
+    /// previously focused editor window. [`WindowTree::close_focused`] owns
+    /// the window that takes the focus after a close.
     pub fn close_focused(&mut self) -> CloseOutcome {
         let outcome = self.tree.close_focused();
         if let CloseOutcome::Closed(_) = outcome {

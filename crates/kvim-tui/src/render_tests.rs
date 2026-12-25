@@ -2150,7 +2150,7 @@ const SURFACE: Color = Color::Rgb(0x16, 0x1a, 0x20);
 ///
 /// The line holds no `!`, so the list holds no `!` variant. See
 /// `docs/input-actions.md`.
-const COMMAND_CANDIDATES: [&str; 6] = ["diagnostics", "edit", "logs", "quit", "wq", "write"];
+const COMMAND_CANDIDATES: [&str; 7] = ["diagnostics", "edit", "logs", "qa", "quit", "wq", "write"];
 
 /// Opens the command line of one session and offers its candidates.
 fn open_completion(session: &mut Session) {

@@ -15,6 +15,8 @@ fn the_fixed_command_set_parses() {
         ("q", CommandLineCommand::Quit),
         ("quit", CommandLineCommand::Quit),
         ("q!", CommandLineCommand::QuitDiscard),
+        ("qa", CommandLineCommand::QuitAll),
+        ("qa!", CommandLineCommand::QuitAllDiscard),
         ("quit!", CommandLineCommand::QuitDiscard),
         ("wq", CommandLineCommand::WriteQuit),
         ("  w  ", CommandLineCommand::Write),
@@ -131,10 +133,13 @@ fn the_declared_minimum_of_write_resolves_the_prefix_that_wq_shares() {
 
 #[test]
 fn the_name_source_offers_a_full_name_that_the_parser_accepts() {
-    let cases: [(&str, &[&str]); 25] = [
+    let cases: [(&str, &[&str]); 26] = [
         // A text without a `!` offers no `!` variant, so no cycle of that
         // text writes a command that discards unsaved changes.
-        ("", &["diagnostics", "edit", "logs", "quit", "wq", "write"]),
+        (
+            "",
+            &["diagnostics", "edit", "logs", "qa", "quit", "wq", "write"],
+        ),
         ("d", &["diagnostics"]),
         // `diagnostics` has no `!` variant, so a typed `!` offers nothing.
         ("d!", &[]),
@@ -144,12 +149,13 @@ fn the_name_source_offers_a_full_name_that_the_parser_accepts() {
         ("logs", &["logs"]),
         // `log` has no `!` variant, so a typed `!` offers nothing.
         ("l!", &[]),
-        ("q", &["quit"]),
+        ("q", &["qa", "quit"]),
+        ("qa", &["qa"]),
         ("qu", &["quit"]),
         // The typed `!` is a deliberate choice, so the completion serves it.
         ("e!", &["edit!"]),
         ("edit!", &["edit!"]),
-        ("q!", &["quit!"]),
+        ("q!", &["qa!", "quit!"]),
         ("qu!", &["quit!"]),
         ("quit!", &["quit!"]),
         // Neither `wq` nor `write` is a `!` variant, so `w` offers both.

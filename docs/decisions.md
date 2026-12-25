@@ -168,6 +168,16 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   must move with it. The macOS jobs must pass before the merge.
 - Owning architecture section: [Dependency Ledger](architecture.md#dependency-ledger)
 
+**D-016 - The quit messages, and long messages wrap**
+- Status: Accepted
+- Decision: The four texts for a refused quit in `docs/neovim-parity.md` are approved. A
+  message that is wider than the screen continues on more rows.
+- Alternatives considered: Shorter texts. Accept that kvim cuts a long message.
+- Rationale: In a narrow window the cut text does not show how to quit. On 2026-12-25 the
+  user saw the captures and chose "Keep texts, wrap long ones".
+- Consequences/constraints: Until the wrap exists, a narrow window cuts the texts.
+- Owning architecture section: [Message Texts](neovim-parity.md#message-texts)
+
 ## Embedding
 
 **D-012 - The embedding interface stays supported and can change**

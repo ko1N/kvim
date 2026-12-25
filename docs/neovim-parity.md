@@ -35,6 +35,22 @@ exact answer.
 | `Y` | It yanks to the end of the line. | Run |
 | Very large edits | kvim never reports success for an edit that it dropped. | Known |
 
+## Windows And Quit
+
+D-003 and D-008 own the refusal of a quit. The rows below complete them.
+
+| Topic | Behavior | Basis |
+|---|---|---|
+| `:q`, more than one window | The window closes without a message. An unsaved buffer stays visible in another window, or it stays hidden and unsaved. | Run |
+| `:q!`, more than one window | The window closes. If no other window shows the buffer, its changes are discarded and its recovery record goes away. An unnamed buffer becomes empty. If another window shows the buffer, nothing is discarded. | Run, record and unnamed buffer chosen |
+| `:wq` | kvim saves, and then it acts as `:q`. A failed or stale write closes nothing. | Run |
+| `:wq` with the question of D-009 | `y` writes, and then kvim acts as `:q`. `n` does not write, and then kvim acts as `:q`. | Run |
+| `:qa` | It refuses while any buffer holds unsaved changes. If a window shows the named buffer, that window takes the focus. If not, the focused window shows the buffer. | Run |
+| `Space q` and `Ctrl-Q` | They act as `:q`. `Ctrl-Q` keeps Insert mode and ends a selection. In the sidebar they hide the sidebar (D-001). | Run and configuration |
+| Order of unsaved buffers | First the focused window, then the other windows from the first leaf, then the hidden buffers from the oldest. | Run, window order known |
+| Focus after a close | A chain of nested splits with one orientation is one row or one column. The neighbor before the closed window takes the focus. If the closed window was the first, the next neighbor takes it. A neighbor that is a split gives the focus to its first leaf. The sidebar never takes the focus. | Run |
+| Relative `XDG_STATE_HOME` | kvim ignores the value, uses `$HOME/.local/state`, and writes one warning to the editor log. | Chosen |
+
 ## Files And Commands
 
 | Topic | Behavior | Basis |
@@ -69,6 +85,10 @@ exact answer.
 | Case | Text |
 |---|---|
 | Quit with unsaved changes | `a.txt holds unsaved changes; save it with :w or discard it with :q!` |
+| `:qa` with unsaved changes | `a.txt holds unsaved changes; save it with :w or discard every change with :qa!` |
+| Quit with an unsaved buffer without a name | `[Scratch] holds unsaved changes; save it with :w <path> or discard it with :q!` |
+| `:qa` with an unsaved buffer without a name | `[Scratch] holds unsaved changes; save it with :w <path> or discard every change with :qa!` |
+| Relative `XDG_STATE_HOME`, in the editor log | `XDG_STATE_HOME is not an absolute path; kvim uses ~/.local/state` |
 | Save without a name | `the buffer holds no file name; use :w <path> to name one` |
 | Save to an existing file | `cannot save b.txt: the file exists; use :w! b.txt to overwrite it` |
 | Save of a read-only file | `cannot save ro.txt: the file is read-only; use :w! to write it anyway` |

@@ -50,7 +50,7 @@ Target workflow: agent-orchestration
 
 ### Lost work, wrong edits, crashes, and security
 
-- [ ] Slice 3: Quit and focus follow D-003 and D-008
+- [x] Slice 3: Quit and focus follow D-003 and D-008
   Goal: `:q`, `:q!`, `:qa`, `:qa!`, and `:wq` protect every buffer. After a close, the keys act on the visible window.
   Acceptance: Every finding is fixed: TUI-2, TUI-5, FLOW-1, FLOW-2.
   Verification: Session tests for each command with one and two windows, and a terminal run.
@@ -145,14 +145,14 @@ Target workflow: agent-orchestration
 
 - [ ] Slice 16: Correct language requests
   Goal: Every request ends with one outcome. A diagnostics request never reports broken code as clean, and it never reports a finding of an older text. The real language-server test cannot pass without a finding. Equal numbers from two servers do not collide. A format at the end of a file works.
-  Acceptance: Every finding is fixed: CONF-4, LANG-1, LANG-2, LANG-3, LANG-8, LANG-9, LANG-13, LANG-14, LANG-16, FLOW-17.
+  Acceptance: Every finding is fixed: KG-5, KG-6, CONF-4, LANG-1, LANG-2, LANG-3, LANG-8, LANG-9, LANG-13, LANG-14, LANG-16, FLOW-17.
   Verification: Language tests with the mock server.
   Depends on: 4, 9
   Parallel: yes - kvim-language and kvim-lsp, after a check of session.rs edits
 
 - [ ] Slice 17: Make language processes robust
   Goal: A server that stops reading never blocks kvim. An idle session answers its server. Formatters run in the workspace root.
-  Acceptance: Every finding is fixed: LANG-5, LANG-6, LANG-7, LANG-10, LANG-11, LANG-12, WS-21.
+  Acceptance: Every finding is fixed: KG-1, KG-3, KG-7, LANG-5, LANG-6, LANG-7, LANG-10, LANG-11, LANG-12, WS-21.
   Verification: Language and runtime tests with a paused clock.
   Depends on: 16
   Parallel: no - same files as 16
@@ -214,7 +214,7 @@ Target workflow: agent-orchestration
   Parallel: no - same crates as 24
 
 - [ ] Slice 26: Improve messages
-  Goal: The reason comes before a long path. An unknown command names the rejected text.
+  Goal: A message that is too wide continues on more rows (D-016). The reason comes before a long path. An unknown command names the rejected text.
   Acceptance: Every finding is fixed: FLOW-19.
   Verification: Session tests, and screenshots for the user.
   Depends on: 23
@@ -340,10 +340,33 @@ Target workflow: agent-orchestration
   `strict-rust-analyzer-test.patch` and `rust-analyzer-trace` in the audit directory
   hold the test and the trace. The design must separate findings for the live text from
   findings for the file on disk.
-- A relative `XDG_STATE_HOME` stops kvim at the start. The XDG specification says to
-  ignore such a value. Neovim uses it relative to the working directory.
+- A relative `XDG_STATE_HOME` stops kvim at the start. The slice "Make crash recovery
+  usable" applies the row of `docs/neovim-parity.md`.
 - The dependency edge check does not fail for a workspace crate without a row in the
   layer table.
+- A close after `:wq` and a quit through `execute_addressed_command` send no
+  `CloseRequested` event to a host. The slice "Correct the embedded surfaces" repairs it.
+- `Space x` can close the wrong window when the layout is too small to focus the other
+  window (by reading). The slice "Keep positions valid after every text change" checks it.
+- `session.rs` keeps the active buffer next to the focused window. The `Session` split
+  removes the copy (about 100 lines).
+- `gap-lsp.md` in the audit directory compares the language-server code with Maschine. It
+  defines the findings KG-1 to KG-8 and names designs of Maschine for the slices "Correct
+  language requests" and "Make language processes robust". Nobody ran a reproduction yet.
+- One shared server for JavaScript, TypeScript, and TSX (KG-2), notices about changed files
+  to the servers (KG-4), and the language identifiers (KG-8) need a design first.
+- Language parity with the user's Neovim setup: Dockerfile, Ansible, and `jsonc` are
+  missing, and `cargo.features = all` for `rust-analyzer`. `gd` cannot leave the workspace.
+- `gap-syntax.md` in the audit directory compares the syntax code with Maschine. The slice
+  "Move search and analysis off the event loop" uses it: one analysis parses the text three
+  times, and the third parse ignores a cancel.
+- Wrong colors: Go functions, Python methods, Zig names, and GLSL functions. The tests check
+  only that a line has some color. The repair needs corrected queries and exact tests.
+- Syntax parity: Dockerfile, `jsonc`, and code inside Markdown and HTML have no colors.
+- `tree-sitter-sequel` 0.3.13 adds about 11 MB to the program, which has 22.5 MB now. The
+  slice "Update the dependencies" asks the user before it takes this version.
+- `docs/language-services.md` names a wrong path for the vendored HCL query. The file is in
+  `crates/kvim-syntax/queries/hcl/`.
 - Neovim parity plan: the missing keys and features in `docs/neovim-parity.md`.
 - Agent loop.
 - Review `smallvec` 1.16 (D-011).

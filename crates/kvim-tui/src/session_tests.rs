@@ -2564,18 +2564,10 @@ fn the_command_line_runs_the_fixed_command_set_and_rejects_the_rest() {
     );
     assert_eq!(question(&session), "", "a refusal asks nothing");
 
-    // `:q` asks before it discards the unsaved changes.
-    press(&mut session, ':');
-    type_keys(&mut session, "q");
-    press_code(&mut session, KeyCode::Enter);
+    // `:q` refuses to lose the unsaved changes.
+    run_command(&mut session, "q");
     assert_eq!(session.run_state(), RunState::Running);
-    assert_eq!(
-        question(&session),
-        "Quit and discard the unsaved changes of [Scratch]"
-    );
-    answer(&mut session, "n");
-    assert_eq!(session.run_state(), RunState::Running);
-    assert_eq!(question(&session), "", "the answer closed the question");
+    assert_eq!(message(&session), SCRATCH_REFUSAL);
 
     // `:q!` discards them and ends the editor.
     press(&mut session, ':');
@@ -2797,11 +2789,11 @@ fn the_command_line_completes_a_command_name_and_wraps_the_cycle() {
     type_keys(&mut session, "q");
     assert!(!completing(&session), "the typed text opens no completion");
 
-    // The completion offers the full name, so `q` reaches `quit`. The text
-    // holds no `!`, so `quit` is the whole offer and needs no list.
+    // The completion offers the full names. The text holds no `!`, so the
+    // offer holds `qa` and `quit`.
     press_code(&mut session, KeyCode::Tab);
-    assert_eq!(prompt_text(&session), "quit");
-    assert_eq!(completion_outcome(&session), CompletionOutcome::Completed);
+    assert_eq!(prompt_text(&session), "qa");
+    assert_eq!(completion_outcome(&session), CompletionOutcome::Listed);
     press_code(&mut session, KeyCode::Esc);
     press_code(&mut session, KeyCode::Esc);
 
@@ -2811,7 +2803,7 @@ fn the_command_line_completes_a_command_name_and_wraps_the_cycle() {
     press_code(&mut session, KeyCode::Tab);
     assert_eq!(prompt_text(&session), "diagnostics");
     assert_eq!(completion_outcome(&session), CompletionOutcome::Listed);
-    for expected in ["edit", "logs", "quit", "wq", "write"] {
+    for expected in ["edit", "logs", "qa", "quit", "wq", "write"] {
         press_code(&mut session, KeyCode::Tab);
         assert_eq!(prompt_text(&session), expected);
     }
@@ -2827,7 +2819,7 @@ fn the_command_line_completes_a_command_name_and_wraps_the_cycle() {
 fn no_completion_cycle_writes_a_force_variant_that_the_user_did_not_type() {
     let mut session = modified_session();
     press(&mut session, ':');
-    type_keys(&mut session, "q");
+    type_keys(&mut session, "qu");
 
     // `quit!` discards the unsaved changes and asks nothing, so no cycle of a
     // text without a `!` writes it.
@@ -2836,11 +2828,10 @@ fn no_completion_cycle_writes_a_force_variant_that_the_user_did_not_type() {
         assert_eq!(prompt_text(&session), "quit");
     }
 
-    // The completed line runs `:quit`, which still asks before it discards.
+    // The completed line runs `:quit`, which refuses to discard.
     press_code(&mut session, KeyCode::Enter);
     assert_eq!(session.run_state(), RunState::Running);
-    assert_eq!(question(&session), QUIT_QUESTION);
-    answer(&mut session, "n");
+    assert_eq!(message(&session), SCRATCH_REFUSAL);
 }
 
 #[test]
@@ -3249,8 +3240,9 @@ fn a_walk_that_answers_a_closed_command_line_fills_no_list() {
     assert_eq!(prompt_text(&session), "e src/ma");
 }
 
-/// The question that `:q` asks over the modified scratch buffer.
-const QUIT_QUESTION: &str = "Quit and discard the unsaved changes of [Scratch]";
+/// The refusal of `:q` over the modified scratch buffer.
+const SCRATCH_REFUSAL: &str =
+    "[Scratch] holds unsaved changes; save it with :w <path> or discard it with :q!";
 
 /// Returns a session whose scratch buffer holds unsaved changes.
 fn modified_session() -> Session {
@@ -3267,67 +3259,6 @@ fn run_command(session: &mut Session, line: &str) {
     press(session, ':');
     type_keys(session, line);
     press_code(session, KeyCode::Enter);
-}
-
-#[test]
-fn the_quit_command_asks_and_a_confirmed_answer_ends_the_editor() {
-    let mut session = modified_session();
-
-    run_command(&mut session, "q");
-    assert_eq!(
-        question(&session),
-        QUIT_QUESTION,
-        "the question names the buffer"
-    );
-    assert_eq!(
-        session.run_state(),
-        RunState::Running,
-        "the open question ends no editor"
-    );
-
-    // The direct affirmative key answers immediately.
-    press(&mut session, 'y');
-    assert_eq!(session.run_state(), RunState::Finished);
-}
-
-#[test]
-fn a_cancelled_quit_keeps_the_buffer_and_the_window() {
-    // The test helper maps each legacy non-affirmative input to the direct
-    // safe negative choice.
-    for value in ["n", "", "no", "ya"] {
-        let mut session = modified_session();
-        run_command(&mut session, "q");
-        answer(&mut session, value);
-
-        assert_eq!(
-            session.run_state(),
-            RunState::Running,
-            "{value:?} keeps the editor running"
-        );
-        assert_eq!(
-            session.buffer().to_string(),
-            "one\n",
-            "{value:?} keeps the text"
-        );
-        assert!(
-            session.buffer().is_modified(),
-            "{value:?} keeps the changes"
-        );
-        assert_eq!(message(&session), "", "{value:?} leaves no trace");
-        assert_eq!(question(&session), "", "{value:?} closes the question");
-        press(&mut session, 'i');
-        assert_eq!(session.mode(), Mode::Insert, "{value:?} returns the keys");
-    }
-
-    let mut session = modified_session();
-    run_command(&mut session, "q");
-    press_code(&mut session, KeyCode::Esc);
-    assert_eq!(
-        session.run_state(),
-        RunState::Running,
-        "Esc keeps the window"
-    );
-    assert!(session.buffer().is_modified());
 }
 
 #[test]
@@ -4449,7 +4380,7 @@ fn recovery_checkpoints_submit_once_and_coalesce_the_newest_pending_edit() {
 
 #[test]
 fn lifecycle_cleanup_removes_records_only_after_current_save_or_destructive_discard() {
-    for action in ["save", "reload", "quit", "forced-quit"] {
+    for action in ["save", "reload", "quit-all", "forced-quit"] {
         let directory = TempDir::new("session-recovery-lifecycle-cleanup");
         let path = directory.write("main.rs", "one\n");
         let mut session =
@@ -4474,10 +4405,7 @@ fn lifecycle_cleanup_removes_records_only_after_current_save_or_destructive_disc
                 answer(&mut session, "y");
                 run_file_request(&mut session);
             }
-            "quit" => {
-                run_command(&mut session, "q");
-                answer(&mut session, "y");
-            }
+            "quit-all" => run_command(&mut session, "qa!"),
             "forced-quit" => run_command(&mut session, "q!"),
             _ => unreachable!(),
         }
@@ -4506,8 +4434,12 @@ fn cancelled_reload_and_quit_keep_the_recovery_record() {
         let record_path = checkpoint.path.clone();
         let _ = session.apply_recovery_checkpoint(checkpoint.run());
 
-        run_command(&mut session, if action == "reload" { "e" } else { "q" });
-        answer(&mut session, "n");
+        if action == "reload" {
+            run_command(&mut session, "e");
+            answer(&mut session, "n");
+        } else {
+            run_command(&mut session, "q");
+        }
 
         assert!(record_path.exists(), "cancelled {action} keeps recovery");
         assert!(session.take_recovery_checkpoint().is_none());
@@ -6157,41 +6089,6 @@ fn a_cancelled_reload_keeps_the_buffer_and_its_unsaved_text() {
 }
 
 #[test]
-fn a_confirmed_quit_keeps_the_editor_running_after_another_buffer_became_active() {
-    let (directory, _path, mut session) = opened_file("session-quit-moved", "main.rs", "one\n");
-    press(&mut session, 'i');
-    type_keys(&mut session, "typed ");
-    press_code(&mut session, KeyCode::Esc);
-    let asked = session.active();
-
-    press(&mut session, ':');
-    type_keys(&mut session, "q");
-    press_code(&mut session, KeyCode::Enter);
-    assert_eq!(
-        question(&session),
-        "Quit and discard the unsaved changes of main.rs"
-    );
-
-    // One open completes while the question waits, so another buffer becomes
-    // active. The user approved no loss of that buffer.
-    session.open_path(directory.write("other.rs", "other\n"));
-    run_file_request(&mut session);
-    assert_ne!(session.active(), asked, "the open moved the focus");
-
-    answer(&mut session, "y");
-
-    assert_eq!(
-        session.run_state(),
-        RunState::Running,
-        "the answer quits only while the named buffer holds the focus"
-    );
-    assert_eq!(
-        message(&session),
-        "the focused window shows another buffer now, so the editor kept running"
-    );
-}
-
-#[test]
 fn a_confirmed_reload_reads_the_file_of_the_buffer_that_the_question_named() {
     let (directory, path, mut session) = opened_file("session-reload-moved", "main.rs", "one\n");
     press(&mut session, 'i');
@@ -7661,4 +7558,445 @@ fn a_jump_from_the_review_moves_the_keys_to_the_window() {
     // review still gives the keys back to a buffer rather than the sidebar.
     press(&mut session, 'q');
     assert_eq!(session.input_context().scope, BindingScope::Sidebar);
+}
+
+/// The text of a buffer that holds nothing, as a new scratch buffer shows it.
+const EMPTY_TEXT: &str = "\n";
+
+/// The refusal of `:q` that names `a.txt`.
+const REFUSAL_A: &str = "a.txt holds unsaved changes; save it with :w or discard it with :q!";
+
+/// The refusal of `:qa` that names `a.txt`.
+const REFUSAL_ALL_A: &str =
+    "a.txt holds unsaved changes; save it with :w or discard every change with :qa!";
+
+/// Returns a session over `a.txt` and `b.txt`, with `a.txt` in the one window.
+fn two_files(label: &str) -> (TempDir, Session, BufferId, BufferId) {
+    let directory = TempDir::new(label);
+    let a_path = directory.write("a.txt", "alpha\n");
+    let b_path = directory.write("b.txt", "beta\n");
+    let mut session = file_session(&directory.path);
+    let _ = session.open_initial(WorktreeRelativePath::new("a.txt").expect("a relative path"));
+    run_file_request(&mut session);
+    let a = session.active();
+    assert_eq!(session.active_buffer().path(), Some(a_path.as_path()));
+    let b = open_file(&mut session, b_path);
+    let _ = session.switch_to(a);
+    (directory, session, a, b)
+}
+
+/// Types one marker at the start of the buffer of the focused window.
+fn mark(session: &mut Session, marker: &str) {
+    type_keys(session, "ggi");
+    type_keys(session, marker);
+    press_code(session, KeyCode::Esc);
+}
+
+/// Returns the text of one loaded buffer.
+fn text_of(session: &Session, buffer: BufferId) -> String {
+    session
+        .buffers()
+        .get(buffer)
+        .expect("the buffer is loaded")
+        .text()
+        .to_string()
+}
+
+/// Returns whether one loaded buffer holds unsaved changes.
+fn dirty(session: &Session, buffer: BufferId) -> bool {
+    session
+        .buffers()
+        .get(buffer)
+        .expect("the buffer is loaded")
+        .is_modified()
+}
+
+/// Splits the focused window and returns the new window, which has the focus.
+fn split(session: &mut Session) -> WindowId {
+    session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Enter)), NOW);
+    session.windows().focused_window()
+}
+
+/// Returns the buffer that the focused window shows.
+fn shown(session: &Session) -> BufferId {
+    let buffer = session
+        .windows()
+        .buffer(session.windows().focused_window())
+        .expect("the focused window shows a buffer");
+    assert_eq!(
+        buffer,
+        session.active(),
+        "the keys act on the visible buffer"
+    );
+    buffer
+}
+
+#[test]
+fn quit_refuses_for_a_hidden_buffer_and_shows_it() {
+    let (_directory, mut session, a, b) = two_files("quit-hidden");
+    mark(&mut session, "A");
+    let _ = session.switch_to(b);
+
+    run_command(&mut session, "q");
+
+    assert_eq!(session.run_state(), RunState::Running);
+    assert_eq!(shown(&session), a);
+    assert_eq!(message(&session), REFUSAL_A);
+}
+
+#[test]
+fn quit_and_quit_all_name_the_focused_buffer_before_older_hidden_ones() {
+    let (_directory, mut session, a, b) = two_files("quit-order");
+    mark(&mut session, "A");
+    let _ = session.switch_to(b);
+    mark(&mut session, "B");
+
+    run_command(&mut session, "q");
+
+    assert_eq!(shown(&session), b);
+    assert!(message(&session).starts_with("b.txt "));
+    assert!(dirty(&session, a));
+}
+
+#[test]
+fn a_window_close_moves_the_keys_to_the_visible_buffer() {
+    for close in ["q", "space", "control"] {
+        let (_directory, mut session, a, b) = two_files("quit-split-focus");
+        mark(&mut session, "A");
+        split(&mut session);
+        let _ = session.switch_to(b);
+
+        match close {
+            "q" => run_command(&mut session, "q"),
+            "space" => type_keys(&mut session, " q"),
+            _ => {
+                press_ctrl(&mut session, 'q');
+            }
+        }
+        assert_eq!(session.windows().window_count(), 1, "{close}");
+        assert_eq!(message(&session), "", "{close} closes without a message");
+        assert_eq!(shown(&session), a, "{close}");
+
+        mark(&mut session, "Z");
+        assert_eq!(text_of(&session, a), "ZAalpha\n", "{close}");
+        assert_eq!(text_of(&session, b), "beta\n", "{close}");
+    }
+}
+
+#[test]
+fn forced_quit_in_a_split_reads_the_file_of_a_buffer_that_no_window_shows() {
+    let (_directory, mut session, a, b) = two_files("quit-discard-split");
+    mark(&mut session, "A");
+    split(&mut session);
+    let _ = session.switch_to(b);
+    mark(&mut session, "B");
+
+    run_command(&mut session, "q!");
+    run_file_request(&mut session);
+
+    assert_eq!(session.windows().window_count(), 1);
+    assert_eq!(text_of(&session, b), "beta\n");
+    assert!(!dirty(&session, b));
+    assert!(dirty(&session, a), "the visible buffer keeps its changes");
+}
+
+#[test]
+fn forced_quit_keeps_the_changes_that_another_window_shows() {
+    let (_directory, mut session, a, _b) = two_files("quit-discard-shared");
+    mark(&mut session, "A");
+    split(&mut session);
+
+    run_command(&mut session, "q!");
+
+    assert!(session.take_file_request().is_none(), "nothing is read");
+    assert_eq!(text_of(&session, a), "Aalpha\n");
+    assert!(dirty(&session, a));
+}
+
+#[test]
+fn forced_quit_empties_a_buffer_without_a_file_name() {
+    let mut session = modified_session();
+    let scratch = session.active();
+    split(&mut session);
+    let _ = session.open_log();
+
+    let _ = session.switch_to(scratch);
+    let other = session
+        .windows()
+        .window_ids()
+        .into_iter()
+        .find(|window| *window != session.windows().focused_window())
+        .expect("the split holds two windows");
+    let log = session
+        .buffers()
+        .ids()
+        .into_iter()
+        .find(|id| *id != scratch)
+        .expect("the log buffer is loaded");
+    assert!(session.windows.set_buffer(other, log));
+
+    run_command(&mut session, "q!");
+
+    assert_eq!(text_of(&session, scratch), EMPTY_TEXT);
+    assert!(!dirty(&session, scratch));
+}
+
+#[test]
+fn each_forced_quit_discards_one_buffer_until_the_editor_ends() {
+    let (_directory, mut session, a, b) = two_files("quit-discard-twice");
+    mark(&mut session, "A");
+    let _ = session.switch_to(b);
+    mark(&mut session, "B");
+
+    run_command(&mut session, "q!");
+
+    assert_eq!(session.run_state(), RunState::Running);
+    assert_eq!(shown(&session), a);
+    assert_eq!(message(&session), REFUSAL_A);
+    run_file_request(&mut session);
+    assert_eq!(text_of(&session, b), "beta\n");
+    assert!(!dirty(&session, b));
+    assert_eq!(message(&session), REFUSAL_A, "the read reports nothing");
+
+    run_command(&mut session, "q!");
+    assert_eq!(session.run_state(), RunState::Finished);
+}
+
+#[test]
+fn a_second_forced_quit_ends_the_editor_before_the_first_read_answers() {
+    let (_directory, mut session, _a, b) = two_files("quit-discard-early");
+    mark(&mut session, "A");
+    let _ = session.switch_to(b);
+    mark(&mut session, "B");
+
+    run_command(&mut session, "q!");
+    run_command(&mut session, "q!");
+
+    assert_eq!(session.run_state(), RunState::Finished);
+}
+
+#[test]
+fn forced_quit_reads_after_the_running_file_operation() {
+    let (_directory, mut session, a, b) = two_files("quit-discard-queued");
+    split(&mut session);
+    let _ = session.switch_to(b);
+    mark(&mut session, "B");
+    let _ = session.switch_to(a);
+    mark(&mut session, "A");
+    press_ctrl(&mut session, 's');
+    refuse_language_requests(&mut session);
+    let save = session.take_file_request().expect("the save was queued");
+    let _ = session.switch_to(b);
+
+    run_command(&mut session, "q!");
+    assert!(session.take_file_request().is_none(), "the save still runs");
+    let _ = session.apply_file_result(save.run());
+    run_file_request(&mut session);
+
+    assert_eq!(text_of(&session, b), "beta\n");
+    assert!(!dirty(&session, b));
+}
+
+#[test]
+fn a_failed_read_keeps_a_discarded_buffer_modified() {
+    let (directory, mut session, a, b) = two_files("quit-discard-failed");
+    split(&mut session);
+    let _ = session.switch_to(b);
+    mark(&mut session, "B");
+    std::fs::write(directory.join("b.txt"), [0xff, 0xfe, 0x00])
+        .expect("the test makes the file unreadable as text");
+
+    run_command(&mut session, "q!");
+    run_file_request(&mut session);
+
+    assert_eq!(text_of(&session, b), "Bbeta\n");
+    assert!(dirty(&session, b), "the old text never shows as saved");
+    assert!(message(&session).starts_with("cannot reload "));
+    run_command(&mut session, "q");
+    assert_eq!(session.run_state(), RunState::Running);
+    assert_ne!(shown(&session), a);
+}
+
+#[test]
+fn forced_quit_empties_a_buffer_whose_file_is_gone() {
+    let (directory, mut session, _a, b) = two_files("quit-discard-gone");
+    split(&mut session);
+    let _ = session.switch_to(b);
+    mark(&mut session, "B");
+    std::fs::remove_file(directory.join("b.txt")).expect("the test removes the file");
+
+    run_command(&mut session, "q!");
+    run_file_request(&mut session);
+
+    assert_eq!(text_of(&session, b), EMPTY_TEXT);
+    assert!(!dirty(&session, b));
+}
+
+#[test]
+fn quit_all_focuses_the_window_that_shows_the_unsaved_buffer() {
+    let (_directory, mut session, a, b) = two_files("quit-all-focus");
+    mark(&mut session, "A");
+    let first = session.windows().focused_window();
+    split(&mut session);
+    let _ = session.switch_to(b);
+
+    run_command(&mut session, "qa");
+
+    assert_eq!(session.run_state(), RunState::Running);
+    assert_eq!(session.windows().window_count(), 2);
+    assert_eq!(session.windows().focused_window(), first);
+    assert_eq!(shown(&session), a);
+    assert_eq!(message(&session), REFUSAL_ALL_A);
+}
+
+#[test]
+fn quit_all_shows_a_hidden_unsaved_buffer_in_the_focused_window() {
+    let (_directory, mut session, a, b) = two_files("quit-all-hidden");
+    mark(&mut session, "A");
+    let _ = session.switch_to(b);
+    let focused = split(&mut session);
+
+    run_command(&mut session, "qa");
+
+    assert_eq!(session.windows().focused_window(), focused);
+    assert_eq!(shown(&session), a);
+    assert_eq!(message(&session), REFUSAL_ALL_A);
+
+    run_command(&mut session, "qa!");
+    assert_eq!(session.run_state(), RunState::Finished);
+}
+
+#[test]
+fn quit_all_names_a_buffer_without_a_file_name() {
+    let mut session = modified_session();
+
+    run_command(&mut session, "qa");
+
+    assert_eq!(
+        message(&session),
+        "[Scratch] holds unsaved changes; save it with :w <path> or discard every change with :qa!"
+    );
+}
+
+#[test]
+fn quit_all_without_unsaved_changes_ends_the_editor() {
+    let (_directory, mut session, _a, _b) = two_files("quit-all-clean");
+    split(&mut session);
+
+    run_command(&mut session, "qa");
+
+    assert_eq!(session.run_state(), RunState::Finished);
+}
+
+#[test]
+fn write_quit_in_one_window_refuses_for_another_unsaved_buffer() {
+    let (directory, mut session, a, b) = two_files("write-quit-hidden");
+    mark(&mut session, "A");
+    let _ = session.switch_to(b);
+    mark(&mut session, "B");
+
+    run_command(&mut session, "wq");
+    run_file_request(&mut session);
+
+    assert_eq!(
+        std::fs::read_to_string(directory.join("b.txt")).expect("the file exists"),
+        "Bbeta\n"
+    );
+    assert_eq!(session.run_state(), RunState::Running);
+    assert_eq!(shown(&session), a);
+    assert_eq!(message(&session), REFUSAL_A);
+}
+
+#[test]
+fn write_quit_in_a_split_moves_the_keys_to_the_visible_buffer() {
+    let (_directory, mut session, a, b) = two_files("write-quit-split");
+    split(&mut session);
+    let _ = session.switch_to(b);
+    mark(&mut session, "B");
+
+    run_command(&mut session, "wq");
+    run_file_request(&mut session);
+
+    assert_eq!(session.windows().window_count(), 1);
+    assert_eq!(shown(&session), a);
+    mark(&mut session, "Z");
+    assert_eq!(text_of(&session, a), "Zalpha\n");
+    assert_eq!(text_of(&session, b), "Bbeta\n");
+}
+
+#[test]
+fn write_quit_over_a_changed_file_closes_nothing() {
+    let (directory, mut session, a, _b) = two_files("write-quit-conflict");
+    split(&mut session);
+    mark(&mut session, "A");
+    std::fs::write(directory.join("a.txt"), "another program\n").expect("the test writes");
+
+    run_command(&mut session, "wq");
+    run_file_request(&mut session);
+
+    assert_eq!(session.windows().window_count(), 2);
+    assert!(dirty(&session, a));
+}
+
+#[test]
+fn a_close_key_keeps_insert_mode_and_ends_a_selection() {
+    for (keys, expected) in [("i", Mode::Insert), ("v", Mode::Normal)] {
+        for same_buffer in [true, false] {
+            let (_directory, mut session, a, b) = two_files("close-key-mode");
+            split(&mut session);
+            if !same_buffer {
+                let _ = session.switch_to(b);
+            }
+            type_keys(&mut session, keys);
+
+            press_ctrl(&mut session, 'q');
+
+            assert_eq!(session.windows().window_count(), 1);
+            assert_eq!(shown(&session), a);
+            assert_eq!(session.mode(), expected, "{keys} {same_buffer}");
+            assert_eq!(session.selection(), None);
+        }
+    }
+}
+
+#[test]
+fn a_refused_close_key_keeps_insert_mode_on_the_shown_buffer() {
+    let (_directory, mut session, a, b) = two_files("close-key-refused");
+    mark(&mut session, "A");
+    let _ = session.switch_to(b);
+    press(&mut session, 'i');
+
+    press_ctrl(&mut session, 'q');
+
+    assert_eq!(session.run_state(), RunState::Running);
+    assert_eq!(shown(&session), a);
+    assert_eq!(session.mode(), Mode::Insert);
+    press(&mut session, 'Z');
+    assert!(text_of(&session, a).contains('Z'));
+    assert_eq!(text_of(&session, b), "beta\n");
+}
+
+#[test]
+fn a_close_in_nested_splits_moves_the_keys_to_the_neighbor_before() {
+    let (directory, mut session, a, b) = two_files("close-nested");
+    let c_path = directory.write("c.txt", "gamma\n");
+    let c = open_file(&mut session, c_path);
+    let _ = session.switch_to(a);
+    // A row of two, whose right member is a column of two.
+    split(&mut session);
+    let _ = session.switch_to(b);
+    let _ = session.apply_command(Command::SplitInverseAdaptive, None, None, NOW);
+    assert_eq!(session.windows().window_count(), 3);
+    let _ = session.switch_to(c);
+
+    run_command(&mut session, "q");
+    assert_eq!(shown(&session), b, "the neighbor above takes the focus");
+    run_command(&mut session, "q");
+    assert_eq!(
+        shown(&session),
+        a,
+        "the neighbor to the left takes the focus"
+    );
+    mark(&mut session, "Z");
+    assert_eq!(text_of(&session, a), "Zalpha\n");
 }

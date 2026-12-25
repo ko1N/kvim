@@ -585,6 +585,16 @@ patch release must not intentionally break a documented public facade.
   no persistent undo. Before, the editor took the undo location from the
   environment. To keep existing undo files, pass the directory that the
   [location rule](files.md#location) of the `kvim` binary selects (D-012).
+- `kvim_input::CommandLineCommand` has the variants `QuitAll` and
+  `QuitAllDiscard`, and `kvim_embed::EditorCommandId` has the variants of the
+  same names. They serve `:qa` and `:qa!`. A host that matches either enum adds
+  the two arms (D-012).
+- A close of a window in `kvim_ui::WindowTree` or `WorkspaceComposer` can move
+  the focus to another window than before. The focus now goes to the neighbor
+  before the closed window. [`windows.md`](windows.md) owns the rule (D-012).
+- `:q` on the last window of the editor asks no question. It refuses and names
+  the unsaved buffer. A host that sent `y` to that question removes that key
+  (D-003, D-012).
 - The file-sidebar header no longer reads `HOME`. A host that wants the `~`
   abbreviation sets `WorktreeEditorBuilder::home_directory` (D-012).
 

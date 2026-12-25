@@ -145,8 +145,12 @@ A window identity stays stable while the window exists. Splitting, resizing,
 closing a sibling, and resizing the terminal never change an existing identity.
 Focus, buffer association, and the view of the window follow the identity.
 
-Closing a window replaces its parent split node with the remaining sibling. The
-tree always has at least one leaf window. The closed window discards its view
+Closing a window replaces its parent split node with the remaining sibling. A
+chain of nested splits with one orientation is one row or one column. The
+neighbor before the closed window takes the focus. If the closed window was the
+first, the next neighbor takes it. A neighbor that is a split gives the focus to
+its first leaf. A close never moves the focus to a sidebar. The tree always has
+at least one leaf window. The closed window discards its view
 with it.
 
 A close of the focused region takes the focused sidebar first: that sidebar

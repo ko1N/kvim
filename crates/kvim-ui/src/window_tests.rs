@@ -1,5 +1,7 @@
 //! Tests for the window tree, the layout calculation, focus, resize, and sidebars.
 
+use std::num::NonZeroU16;
+
 use ratatui::layout::Rect;
 
 use crate::{
@@ -1218,4 +1220,64 @@ fn an_invalid_ratio_falls_back_to_the_neutral_ratio() {
             Orientation::Horizontal
         );
     }
+}
+
+#[test]
+fn a_close_focuses_the_neighbor_before_in_a_row_and_skips_no_member() {
+    // One row of three windows, whose middle member is a column of two. The
+    // row is one chain of nested splits, whatever their nesting.
+    let mut tree = WindowTree::new(
+        (),
+        Rect::new(0, 0, 200, 60),
+        WindowLimits::new(NonZeroU16::MIN, NonZeroU16::MIN),
+    );
+    let left = tree.focused_window();
+    let middle = tree
+        .split(Orientation::Vertical, ChildSide::Second)
+        .expect("the area is wide");
+    let right = tree
+        .split(Orientation::Vertical, ChildSide::Second)
+        .expect("the area is wide");
+    tree.focus_region(middle).expect("the window exists");
+    let below = tree
+        .split(Orientation::Horizontal, ChildSide::Second)
+        .expect("the area is high");
+
+    // The neighbor before is a column, so its first leaf takes the focus.
+    tree.focus_region(right).expect("the window exists");
+    assert_eq!(tree.close_focused(), CloseOutcome::Closed(right));
+    assert_eq!(tree.focused_window(), middle);
+
+    // Inside the column, the neighbor before takes the focus.
+    tree.focus_region(below).expect("the window exists");
+    assert_eq!(tree.close_focused(), CloseOutcome::Closed(below));
+    assert_eq!(tree.focused_window(), middle);
+
+    // The first member of a row gives the focus to the next one.
+    tree.focus_region(left).expect("the window exists");
+    assert_eq!(tree.close_focused(), CloseOutcome::Closed(left));
+    assert_eq!(tree.focused_window(), middle);
+}
+
+#[test]
+fn a_close_of_the_first_member_focuses_the_next_neighbor_and_not_the_last() {
+    let mut tree = WindowTree::new(
+        (),
+        Rect::new(0, 0, 200, 60),
+        WindowLimits::new(NonZeroU16::MIN, NonZeroU16::MIN),
+    );
+    let top = tree.focused_window();
+    let middle = tree
+        .split(Orientation::Horizontal, ChildSide::Second)
+        .expect("the area is high");
+    let bottom = tree
+        .split(Orientation::Horizontal, ChildSide::Second)
+        .expect("the area is high");
+
+    tree.focus_region(bottom).expect("the window exists");
+    assert_eq!(tree.close_focused(), CloseOutcome::Closed(bottom));
+    assert_eq!(tree.focused_window(), middle);
+    tree.focus_region(top).expect("the window exists");
+    assert_eq!(tree.close_focused(), CloseOutcome::Closed(top));
+    assert_eq!(tree.focused_window(), middle);
 }

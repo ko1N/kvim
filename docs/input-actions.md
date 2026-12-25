@@ -181,9 +181,11 @@ unsaved changes. `:e!` asks nothing.
 `:q` closes a window freely while another window stays open, because the buffer
 stays loaded. On the last window, `:q` refuses while any open buffer holds unsaved
 changes, and it names the first one (D-003). `:q!` discards the changes of the
-visible buffer. It then refuses and shows the next unsaved buffer, if one exists.
-`:qa!` discards every change and quits (D-008). `:wq` saves the active buffer and then follows the `:q` rule. See the
-Confirmation section below and [`files.md`](files.md).
+focused buffer when no other window shows it. On the last window, it then refuses
+and shows the next unsaved buffer, if one exists. `:qa!` discards every change and
+quits (D-008). `:wq` saves the active buffer and then follows the `:q` rule. A
+quit asks no question. [`files.md`](files.md#saving) owns the refusal texts and
+the discard.
 
 `:l[ogs]` opens one snapshot of the editor log in a new buffer. That buffer is an
 ordinary scratch buffer. The user reads it with the normal motions, searches it,
@@ -236,14 +238,15 @@ that matches no name changes nothing and reports nothing. See
 
 The completion offers the full name of a command and never an intermediate
 abbreviation, so one cycle shows the whole name and the list stays short. It
-matches the full name by its prefix, so `q` offers `quit`, `e` offers `edit`,
+matches the full name by its prefix, so `q` offers `qa` and `quit`, `e` offers `edit`,
 and `w` offers `wq` and `write`. Neither `wq` nor `write` is a `!` variant, so
 the prefix `w` offers both names.
 
 The completion offers no `!` variant that the user did not type. A `!` variant
 discards unsaved changes and asks nothing, so `Tab` on `q` must never reach
-`quit!`. A `!` at the end of the typed text is a deliberate choice. The
-completion then serves that text, so `q!` and `qu!` both offer `quit!`. The
+`quit!` or `qa!`. A `!` at the end of the typed text is a deliberate choice. The
+completion then serves that text, so `q!` offers `qa!` and `quit!`, and `qu!`
+offers `quit!`. The
 completion offers a name that the parser accepts only, so a command without a
 `!` variant never reaches the list with one. `w!` therefore offers no candidate.
 A line number is no name, so a line of digits offers no candidate.
@@ -1359,7 +1362,8 @@ active buffer and closes the focused window after a current write succeeds, as
 `Space q` and `Ctrl-Q` close the focused window, exactly as `:q` does. The
 buffer stays loaded, so another window that shows it keeps showing it. The
 close of the last window ends the editor. That close refuses while any open
-buffer holds unsaved changes (D-003). `Space x` unloads the active buffer instead, as `:bd` does.
+buffer holds unsaved changes (D-003). `Ctrl-Q` keeps Insert mode and ends a
+selection. `Space x` unloads the active buffer instead, as `:bd` does.
 The unload closes the other windows that show the buffer. The focused window
 shows the previously used buffer. The unload refuses a buffer that holds unsaved changes. After the last loaded buffer, it opens the scratch buffer and keeps the
 editor open. See [`files.md`](files.md).

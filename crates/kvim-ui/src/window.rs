@@ -570,14 +570,89 @@ fn split_leaf<S: Clone>(
     }
 }
 
-/// Replaces the parent of the named leaf window with the remaining sibling.
+/// Removes the named leaf window and returns the window that takes the focus.
 ///
-/// Returns the first leaf window of that sibling, so the caller can move the
-/// focus deterministically. Returns `None` when the subtree does not hold the
-/// window, or when the window is the root.
-fn close_leaf<S: Clone>(node: &mut Node<S>, target: WindowId) -> Option<WindowId> {
-    let Node::Split { first, second, .. } = node else {
+/// A chain of nested splits with one orientation is one row or one column. The
+/// neighbor before the closed window takes the focus, and the next neighbor
+/// takes it when the closed window was the first. A neighbor that is a split
+/// gives the focus to its first leaf. Returns `None` when the subtree does not
+/// hold the window, or when the window is the root.
+fn close_leaf<S: Clone>(root: &mut Node<S>, target: WindowId) -> Option<WindowId> {
+    let next = focus_after_close(root, target)?;
+    let removed = remove_leaf(root, target);
+    debug_assert!(removed, "the focus rule found the window below a split");
+    Some(next)
+}
+
+/// Returns the window that takes the focus when the named leaf closes.
+fn focus_after_close<S>(root: &Node<S>, target: WindowId) -> Option<WindowId> {
+    let mut path = Vec::new();
+    if !root.leaf_path(target, &mut path) {
         return None;
+    }
+    // The nodes from the root to the parent of the closed window.
+    let mut ancestors = Vec::with_capacity(path.len());
+    let mut node = root;
+    for step in &path {
+        let Node::Split { first, second, .. } = node else {
+            debug_assert!(false, "a leaf path runs through split nodes only");
+            return None;
+        };
+        ancestors.push(node);
+        node = match step.side {
+            ChildSide::First => first,
+            ChildSide::Second => second,
+        };
+    }
+    let Some(Node::Split { orientation, .. }) = ancestors.last() else {
+        // The window is the root, so no neighbor exists.
+        return None;
+    };
+    // The row or column starts at the highest ancestor of the same orientation
+    // that no other orientation separates from the parent.
+    let top = ancestors
+        .iter()
+        .rev()
+        .take_while(
+            |node| matches!(node, Node::Split { orientation: axis, .. } if axis == orientation),
+        )
+        .last()?;
+    let mut members = Vec::new();
+    collect_members(top, *orientation, &mut members);
+    let index = members
+        .iter()
+        .position(|member| matches!(member, Node::Leaf(leaf) if leaf.id == target))?;
+    let neighbor = match index.checked_sub(1) {
+        Some(before) => members.get(before),
+        None => members.get(1),
+    };
+    neighbor.map(|member| member.first_leaf_id())
+}
+
+/// Collects the members of one row or column in layout order.
+fn collect_members<'tree, S>(
+    node: &'tree Node<S>,
+    axis: Orientation,
+    members: &mut Vec<&'tree Node<S>>,
+) {
+    match node {
+        Node::Split {
+            orientation,
+            first,
+            second,
+            ..
+        } if *orientation == axis => {
+            collect_members(first, axis, members);
+            collect_members(second, axis, members);
+        }
+        member => members.push(member),
+    }
+}
+
+/// Removes the named leaf, and its sibling takes the place of their parent.
+fn remove_leaf<S: Clone>(node: &mut Node<S>, target: WindowId) -> bool {
+    let Node::Split { first, second, .. } = node else {
+        return false;
     };
     let first_matches = matches!(first.as_ref(), Node::Leaf(leaf) if leaf.id == target);
     let second_matches = matches!(second.as_ref(), Node::Leaf(leaf) if leaf.id == target);
@@ -591,9 +666,9 @@ fn close_leaf<S: Clone>(node: &mut Node<S>, target: WindowId) -> Option<WindowId
             first.as_ref().clone()
         };
         *node = survivor;
-        return Some(node.first_leaf_id());
+        return true;
     }
-    close_leaf(first, target).or_else(|| close_leaf(second, target))
+    remove_leaf(first, target) || remove_leaf(second, target)
 }
 
 /// Returns the smallest extent that one subtree occupies along one axis.
@@ -1303,8 +1378,10 @@ impl<S: Clone> WindowTree<S> {
     ///
     /// Closing a focused sidebar hides it and returns the focus to the
     /// previously focused window. Closing a window replaces its parent split
-    /// node with the remaining sibling and focuses the first window of that
-    /// sibling.
+    /// node with the remaining sibling. A chain of nested splits with one
+    /// orientation is one row or one column: the neighbor before the closed
+    /// window takes the focus, or the next one when the closed window was the
+    /// first. A neighbor that is a split gives the focus to its first leaf.
     pub fn close_focused(&mut self) -> CloseOutcome {
         if let Focus::Sidebar(side) = self.focus {
             let id = self.sidebar(side).map(Sidebar::id);

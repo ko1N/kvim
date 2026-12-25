@@ -1027,6 +1027,10 @@ pub enum EditorCommandId {
     Quit,
     /// Close and discard unsaved changes.
     QuitDiscard,
+    /// Quit while no buffer holds unsaved changes.
+    QuitAll,
+    /// Quit and discard every unsaved change.
+    QuitAllDiscard,
     /// Write, then close the focused window.
     WriteQuit,
     /// Open a contained file.
@@ -1129,6 +1133,8 @@ impl EditorCommandDescriptor {
             EditorCommandId::Write => "editor.write",
             EditorCommandId::Quit => "editor.quit",
             EditorCommandId::QuitDiscard => "editor.quit!",
+            EditorCommandId::QuitAll => "editor.qa",
+            EditorCommandId::QuitAllDiscard => "editor.qa!",
             EditorCommandId::WriteQuit => "editor.wq",
             EditorCommandId::Edit => "editor.edit",
             EditorCommandId::Reload => "editor.reload",
@@ -3507,6 +3513,24 @@ impl WorktreeEditor {
                 EditorCommandCompletion::None,
             ),
             command_descriptor(
+                EditorCommandId::QuitAll,
+                "qa",
+                &[],
+                "Quit without unsaved changes",
+                EditorCommandArguments::None,
+                EditorCommandAvailability::Available,
+                EditorCommandCompletion::None,
+            ),
+            command_descriptor(
+                EditorCommandId::QuitAllDiscard,
+                "qa!",
+                &[],
+                "Quit and discard every unsaved change",
+                EditorCommandArguments::None,
+                EditorCommandAvailability::Available,
+                EditorCommandCompletion::None,
+            ),
+            command_descriptor(
                 EditorCommandId::WriteQuit,
                 "wq",
                 &[],
@@ -4268,6 +4292,8 @@ fn command_line_id(command: &CommandLineCommand) -> EditorCommandId {
         CommandLineCommand::WriteQuit => EditorCommandId::WriteQuit,
         CommandLineCommand::Quit => EditorCommandId::Quit,
         CommandLineCommand::QuitDiscard => EditorCommandId::QuitDiscard,
+        CommandLineCommand::QuitAll => EditorCommandId::QuitAll,
+        CommandLineCommand::QuitAllDiscard => EditorCommandId::QuitAllDiscard,
         CommandLineCommand::Edit(_) => EditorCommandId::Edit,
         CommandLineCommand::Reload => EditorCommandId::Reload,
         CommandLineCommand::ReloadDiscard => EditorCommandId::ReloadDiscard,

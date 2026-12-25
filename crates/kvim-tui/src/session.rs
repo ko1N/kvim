@@ -80,16 +80,16 @@ use kvim_ui::{
 };
 use kvim_workspace::{
     Acceptance, BUFFERS_MAX, BufferId, Buffers, Candidate, DiffComparison, DiffTarget,
-    DurableOutcome, EntryKind, ExternalChange, FileBuffer, FileOperation, FileRequest, FileResult,
-    FileTarget, FileTree, GitStatusFailure, GitStatusRead, GitStatusRequest, MutationError,
-    MutationOutcome, OpenError, OpenRequest, OpenedFile, Overwrite, PICKER_QUERY_CHARS_MAX,
-    PickerKind, PickerRequest, PickerResult, PickerSlot, PreviewKey, RELOAD_TARGETS_MAX,
-    RecoveryBaseline, RecoveryCandidate, RecoveryError, RecoveryRecord, ReloadOutcome,
-    ReloadRequest, ReloadTarget, ReloadTrigger, ReloadedBuffer, SCRATCH_BUFFER_NAME,
-    SaveApplyOutcome, SaveError, SaveRequest, SavedBuffer, TREE_SEARCH_CHARS_MAX, TakenDestination,
-    TransferMode, WorkspaceRequest, WorkspaceResult, WorktreeDiffFailure, WorktreeDiffRead,
-    WorktreeDiffRequest, delete_recovery_record, recovery_record_path, render_content,
-    write_recovery_record,
+    DurableOutcome, EntryKind, ExternalChange, FileBuffer, FileIdentity, FileOperation,
+    FileRequest, FileResult, FileTarget, FileTree, GitStatusFailure, GitStatusRead,
+    GitStatusRequest, MutationError, MutationOutcome, OpenError, OpenRequest, OpenedFile,
+    Overwrite, PICKER_QUERY_CHARS_MAX, PickerKind, PickerRequest, PickerResult, PickerSlot,
+    PreviewKey, RELOAD_TARGETS_MAX, RecoveryBaseline, RecoveryCandidate, RecoveryError,
+    RecoveryRecord, ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger, ReloadedBuffer,
+    SCRATCH_BUFFER_NAME, SaveApplyOutcome, SaveError, SaveRequest, SavedBuffer,
+    TREE_SEARCH_CHARS_MAX, TakenDestination, TransferMode, WorkspaceRequest, WorkspaceResult,
+    WorktreeDiffFailure, WorktreeDiffRead, WorktreeDiffRequest, delete_recovery_record,
+    recovery_record_path, render_content, write_recovery_record,
 };
 
 use super::buffer_view::text_surface_geometry;
@@ -423,16 +423,25 @@ pub enum RunState {
     Finished,
 }
 
-/// Whether one typed command asks before it discards unsaved changes.
+/// Whether one typed command protects unsaved changes or discards them.
 ///
-/// `:q` and `:e` ask, and `:q!` and `:e!` discard at once, because only the
-/// user can decide to lose work. See `docs/files.md`.
+/// `:q` and `:qa` refuse, `:e` asks, and `:q!`, `:qa!`, and `:e!` discard at
+/// once, because only the user can decide to lose work. See `docs/files.md`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum UnsavedChanges {
-    /// Ask before the command discards the unsaved changes of the buffer.
-    Ask,
+    /// Keep the unsaved changes: a quit refuses, and a reload asks first.
+    Protect,
     /// Discard the unsaved changes without a question.
     Discard,
+}
+
+/// Which command a refused quit names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum QuitScope {
+    /// `:q` on the last window.
+    Window,
+    /// `:qa`.
+    All,
 }
 
 /// What the editor does when the removed buffer was the only loaded one.
@@ -593,6 +602,8 @@ enum ReloadOrigin {
     SourceChange,
     /// The user typed `:e` or `:e!`.
     Command,
+    /// `:q!` discards the changes of a buffer, so its file is read again.
+    Discard,
     /// The workspace watcher reported a change.
     Watch,
 }
@@ -1143,11 +1154,6 @@ pub(super) enum ConfirmedAction {
         /// staging observed.
         destinations: Vec<TakenDestination>,
     },
-    /// Close the focused window and lose the changes of the named buffer.
-    DiscardOnQuit {
-        /// The buffer that the question named.
-        buffer: BufferId,
-    },
     /// Read the file of the named buffer again and lose its changes.
     DiscardOnReload {
         /// The buffer that the question named.
@@ -1646,6 +1652,10 @@ pub struct Session {
     /// The editor runs one file operation at a time, so a burst that arrives
     /// during a save waits for that save instead of displacing it.
     reload_due: bool,
+    /// The buffers whose unsaved changes `:q!` discarded and whose files the
+    /// editor still has to read, each with the revision that the user discarded.
+    /// The list holds one entry for each loaded buffer at most.
+    discards: BTreeMap<BufferId, BufferRevision>,
     windows: Windows,
     /// The file-tree sidebar, its clipboard, and its workspace requests.
     tree: TreeSidebar,
@@ -1867,6 +1877,7 @@ impl Session {
             file_pending: None,
             save_all: None,
             reload_due: false,
+            discards: BTreeMap::new(),
             windows: Windows::new(
                 active,
                 shell_areas(area, presentation).body,
@@ -2550,6 +2561,17 @@ impl Session {
     /// reads the close request of the input that produced it. See
     /// `docs/embedding.md`.
     fn close_editor(&mut self) {
+        // A buffer that is still modified here loses its changes by request.
+        for buffer in self.buffers.ids() {
+            if self
+                .buffers
+                .get(buffer)
+                .is_some_and(FileBuffer::is_modified)
+            {
+                self.clear_pending_recovery(buffer);
+                self.suppress_recovery_checkpoint(buffer);
+            }
+        }
         self.run = RunState::Finished;
         self.note_request(InputRequest::CloseRequested);
     }
@@ -3965,7 +3987,7 @@ impl Session {
             Command::UnloadBuffer => return self.unload_active().or(cleared),
             Command::CloseBuffer => return self.close_active().or(cleared),
             Command::CloseWindow => {
-                return self.close_window(UnsavedChanges::Ask).or(cleared);
+                return self.close_window(UnsavedChanges::Protect).or(cleared);
             }
             Command::ToggleComment => return self.toggle_comment().or(cleared),
             // A paste reads the system clipboard first, so the unnamed register
@@ -4059,8 +4081,7 @@ impl Session {
                 return cleared;
             }
             WindowOutcome::LastWindow => {
-                self.close_editor();
-                return cleared;
+                debug_assert!(false, "every window close passes through close_window");
             }
         }
         self.apply_editing_command(command, count, register)
@@ -4820,9 +4841,6 @@ impl Session {
                 operation,
                 destinations,
             } => self.start_tree_overwrite(operation, destinations),
-            // The quit reads the focused window again here, so an open that
-            // completed meanwhile keeps the unsaved changes of its own buffer.
-            ConfirmedAction::DiscardOnQuit { buffer } => self.confirmed_quit(buffer),
             // The reload names its buffer, so it reads the file of the buffer
             // that the question named, never of the focused window.
             ConfirmedAction::DiscardOnReload { buffer } => {
@@ -5289,16 +5307,18 @@ impl Session {
             CommandLineCommand::Write => return self.save_active(AfterSave::Stay),
             CommandLineCommand::WriteQuit => return self.save_active(AfterSave::CloseWindow),
             CommandLineCommand::Edit(path) => return self.open_path(path),
-            CommandLineCommand::Reload => return self.reload_active(UnsavedChanges::Ask),
+            CommandLineCommand::Reload => return self.reload_active(UnsavedChanges::Protect),
             CommandLineCommand::ReloadDiscard => {
                 return self.reload_active(UnsavedChanges::Discard);
             }
             CommandLineCommand::Log => return self.open_log(),
             CommandLineCommand::Diagnostics => return self.open_diagnostics(),
-            CommandLineCommand::Quit => return self.close_window(UnsavedChanges::Ask),
+            CommandLineCommand::Quit => return self.close_window(UnsavedChanges::Protect),
             CommandLineCommand::QuitDiscard => {
                 return self.close_window(UnsavedChanges::Discard);
             }
+            CommandLineCommand::QuitAll => return self.quit_all(UnsavedChanges::Protect),
+            CommandLineCommand::QuitAllDiscard => return self.quit_all(UnsavedChanges::Discard),
             CommandLineCommand::GoToLine(line) => {
                 // `:<number>` is a jump, so the line under the command line
                 // joins the list before the cursor leaves it.
@@ -6832,6 +6852,9 @@ impl Session {
     /// keys move the inner border of the sidebar and keep the focus on it, so
     /// the user widens the file tree without leaving it first.
     fn sidebar_window_command(&mut self, command: Command) -> Redraw {
+        if command == Command::CloseWindow {
+            return self.close_window(UnsavedChanges::Protect);
+        }
         match self.windows.apply(command) {
             WindowOutcome::Changed => {
                 self.follow_focused_window();
@@ -6839,7 +6862,7 @@ impl Session {
                 Redraw::Needed
             }
             WindowOutcome::LastWindow => {
-                debug_assert!(false, "closing a focused sidebar keeps every editor window");
+                debug_assert!(false, "every window close passes through close_window");
                 Redraw::Skipped
             }
             WindowOutcome::Ignored | WindowOutcome::Unchanged => {
@@ -7538,6 +7561,7 @@ impl Session {
     #[must_use]
     pub fn apply_file_result(&mut self, result: FileResult) -> Redraw {
         let redraw = self.publish_file_result(result);
+        self.start_discards();
         if self.reload_due {
             self.start_watch_reload();
         }
@@ -7689,7 +7713,11 @@ impl Session {
                     // describes buffer states that the editor already left.
                     return Redraw::Skipped;
                 };
-                self.publish_reload(buffers, &targets, origin)
+                let redraw = self.publish_reload(buffers, &targets, origin);
+                if origin == ReloadOrigin::Discard {
+                    self.finish_discards(&targets);
+                }
+                redraw
             }
         }
     }
@@ -7716,8 +7744,13 @@ impl Session {
             | Some(PendingFile::SourceChangeReload { .. }) => {
                 self.source_change_result = Some(Err(SourceChangeEmphasisRefusal::OpenFailed));
             }
+            Some(PendingFile::Reload {
+                ref targets,
+                origin: ReloadOrigin::Discard,
+            }) => self.finish_discards(targets),
             _ => {}
         }
+        self.start_discards();
         if self.reload_due {
             self.start_watch_reload();
         }
@@ -7935,7 +7968,7 @@ impl Session {
 
     /// Reads the file of the focused window again.
     ///
-    /// `:e` reaches this entry point with [`UnsavedChanges::Ask`], and `:e!`
+    /// `:e` reaches this entry point with [`UnsavedChanges::Protect`], and `:e!`
     /// with [`UnsavedChanges::Discard`]. A buffer that holds unsaved changes
     /// asks first, because the buffer text is then the only copy of that work.
     /// See `docs/files.md`.
@@ -8640,6 +8673,10 @@ impl Session {
                 Ok(ReloadOutcome::Conflict) => {
                     self.report_external(result.buffer, ExternalChange::Changed, origin)
                 }
+                // The file holds nothing, so a discard leaves the buffer empty.
+                Ok(ReloadOutcome::Missing) if origin == ReloadOrigin::Discard => {
+                    self.discard_to_empty(result.buffer)
+                }
                 Ok(ReloadOutcome::Missing) => {
                     self.report_external(result.buffer, ExternalChange::Missing, origin)
                 }
@@ -8665,41 +8702,60 @@ impl Session {
     }
 
     /// Replaces one buffer with the text that its file holds now.
-    ///
-    /// Every window that shows the buffer keeps its own cursor and its own
-    /// first visible row, and both clamp to the new text, so a file that became
-    /// shorter leaves no cursor beyond its end.
     fn publish_reloaded_text(
         &mut self,
         target: &PendingReload,
         file: OpenedFile,
         origin: ReloadOrigin,
     ) -> Redraw {
-        let buffer = target.buffer;
-        let discarded = target.unsaved == UnsavedText::Discard;
-        let (name, lines, bytes) = {
-            let Some(loaded) = self.buffers.get_mut(buffer) else {
-                debug_assert!(false, "the publication gate found the buffer");
-                return Redraw::Skipped;
-            };
-            if target.unsaved == UnsavedText::Keep && loaded.is_modified() {
-                // The safety rule of this path: only the user decides to lose work,
-                // and only `:e!` carries that decision. A modified buffer receives
-                // the comparing trigger, which reads no text at all, and a buffer
-                // that changed while the check ran fails the version gate above.
-                debug_assert!(false, "a comparing target never carries reloaded text");
-                return Redraw::Skipped;
-            }
-            debug_assert!(
-                loaded.target() == Some(&file.target),
-                "a reload reads the path that its own buffer holds"
-            );
-            let lines = file.text.line_count();
-            let bytes = file.text.len_bytes();
-            loaded.reload(file.text, file.identity);
-            (loaded.name().to_owned(), lines, bytes)
+        let Some(loaded) = self.buffers.get(target.buffer) else {
+            debug_assert!(false, "the publication gate found the buffer");
+            return Redraw::Skipped;
         };
-        if discarded {
+        if target.unsaved == UnsavedText::Keep && loaded.is_modified() {
+            // The safety rule of this path: only the user decides to lose work,
+            // and only `:e!` and `:q!` carry that decision. A modified buffer
+            // receives the comparing trigger, which reads no text at all, and a
+            // buffer that changed while the check ran fails the version gate
+            // above.
+            debug_assert!(false, "a comparing target never carries reloaded text");
+            return Redraw::Skipped;
+        }
+        debug_assert!(
+            loaded.target() == Some(&file.target),
+            "a reload reads the path that its own buffer holds"
+        );
+        self.replace_buffer_text(
+            target.buffer,
+            file.text,
+            file.identity,
+            target.unsaved,
+            origin,
+        )
+    }
+
+    /// Replaces the text of one loaded buffer with its saved state.
+    ///
+    /// Every window that shows the buffer keeps its own cursor and its own
+    /// first visible row, and both clamp to the new text, so a file that became
+    /// shorter leaves no cursor beyond its end.
+    fn replace_buffer_text(
+        &mut self,
+        buffer: BufferId,
+        text: TextBuffer,
+        identity: Option<FileIdentity>,
+        unsaved: UnsavedText,
+        origin: ReloadOrigin,
+    ) -> Redraw {
+        let Some(loaded) = self.buffers.get_mut(buffer) else {
+            debug_assert!(false, "the caller names a loaded buffer");
+            return Redraw::Skipped;
+        };
+        let lines = text.line_count();
+        let bytes = text.len_bytes();
+        loaded.reload(text, identity);
+        let name = loaded.name().to_owned();
+        if unsaved == UnsavedText::Discard {
             self.clear_pending_recovery(buffer);
             self.suppress_recovery_checkpoint(buffer);
         }
@@ -8936,53 +8992,250 @@ impl Session {
                 Redraw::Needed
             }
             (AfterSave::CloseWindow, SaveApplyOutcome::Current) => self
-                .close_window(UnsavedChanges::Discard)
+                .close_window(UnsavedChanges::Protect)
                 .or(Redraw::Needed),
         }
     }
 
     /// Closes the focused window and ends the editor after the last window.
     ///
-    /// The close destroys data only while the last window shows a buffer that
-    /// holds unsaved changes, so only that close asks. See `docs/files.md`.
+    /// Every close command passes through this method, so the active buffer
+    /// follows the focus here. `:q` keeps every change, and it refuses to close
+    /// the last window while a buffer blocks the quit (D-003). `:q!` discards
+    /// the changes of the buffer that only the closed window shows (D-008). A
+    /// close of the focused sidebar hides it and touches no buffer.
     fn close_window(&mut self, unsaved: UnsavedChanges) -> Redraw {
-        let last_window = self.windows.window_count() == 1;
-        let discards_unsaved =
-            last_window && unsaved == UnsavedChanges::Discard && self.active_buffer().is_modified();
-        if last_window && unsaved == UnsavedChanges::Ask && self.active_buffer().is_modified() {
-            let buffer = self.active;
-            let question = format!(
-                "Quit and discard the unsaved changes of {}",
-                self.active_buffer().name()
-            );
-            return self.ask_confirmation(question, ConfirmedAction::DiscardOnQuit { buffer });
-        }
-        match self.windows.apply(Command::CloseWindow) {
-            WindowOutcome::LastWindow => {
-                if discards_unsaved {
-                    self.clear_pending_recovery(self.active);
-                    self.suppress_recovery_checkpoint(self.active);
-                }
+        let mode = self.editing.mode();
+        let sidebar = self.windows.focused_region() != self.windows.focused_window();
+        let window = self.windows.focused_window();
+        let buffer = self.active;
+        let discard = !sidebar && unsaved == UnsavedChanges::Discard;
+        if !sidebar && self.windows.window_count() == 1 {
+            let Some(blocker) = self.quit_blocker(discard.then_some(buffer)) else {
                 self.close_editor();
-                Redraw::Needed
+                return Redraw::Needed;
+            };
+            if discard {
+                self.discard_changes(buffer);
             }
-            WindowOutcome::Changed => Redraw::Needed,
-            WindowOutcome::Ignored | WindowOutcome::Unchanged => Redraw::Skipped,
+            self.refuse_quit(blocker, QuitScope::Window);
+        } else {
+            let shown_elsewhere = self
+                .windows
+                .window_ids()
+                .into_iter()
+                .any(|other| other != window && self.windows.buffer(other) == Some(buffer));
+            match self.windows.apply(Command::CloseWindow) {
+                WindowOutcome::Changed => {}
+                WindowOutcome::LastWindow => {
+                    debug_assert!(false, "the tree holds another window or a sidebar");
+                    return Redraw::Skipped;
+                }
+                WindowOutcome::Ignored | WindowOutcome::Unchanged => return Redraw::Skipped,
+            }
+            self.follow_focused_window();
+            if discard && !shown_elsewhere {
+                self.discard_changes(buffer);
+            }
         }
+        self.settle_after_close(mode);
+        Redraw::Needed
     }
 
-    /// Closes the focused window after the user confirmed the lost changes.
-    ///
-    /// The answer names the buffer that the question named. An open that
-    /// completes while the question waits makes another buffer active, and the
-    /// user approved no loss of that buffer, so the quit stops there. See
-    /// `docs/files.md`.
-    fn confirmed_quit(&mut self, buffer: BufferId) -> Redraw {
-        if self.active != buffer {
-            self.set_message(QUIT_BUFFER_CHANGED_NOTE, MessageLevel::Warning);
+    /// Ends the editor, as `:qa` and `:qa!` do.
+    fn quit_all(&mut self, unsaved: UnsavedChanges) -> Redraw {
+        let mode = self.editing.mode();
+        let blocker = match unsaved {
+            UnsavedChanges::Protect => self.quit_blocker(None),
+            UnsavedChanges::Discard => None,
+        };
+        let Some(blocker) = blocker else {
+            self.close_editor();
             return Redraw::Needed;
+        };
+        self.refuse_quit(blocker, QuitScope::All);
+        self.settle_after_close(mode);
+        Redraw::Needed
+    }
+
+    /// Returns the buffer whose unsaved changes block a quit.
+    ///
+    /// This is the only owner of that rule. The buffer of the focused window
+    /// comes first, then the buffers of the other windows from the first leaf,
+    /// and then the hidden buffers from the oldest. A buffer that the user
+    /// discarded blocks no quit: `discarded` names the one that the running
+    /// command discards, and the pending discards name the earlier ones.
+    fn quit_blocker(&self, discarded: Option<BufferId>) -> Option<BufferId> {
+        let focused = self.windows.buffer(self.windows.focused_window());
+        let shown = self
+            .windows
+            .window_ids()
+            .into_iter()
+            .filter_map(|window| self.windows.buffer(window));
+        focused
+            .into_iter()
+            .chain(shown)
+            .chain(self.buffers.ids())
+            .find(|id| {
+                Some(*id) != discarded
+                    && self.buffers.get(*id).is_some_and(|file| {
+                        file.is_modified() && self.discards.get(id) != Some(&file.text().revision())
+                    })
+            })
+    }
+
+    /// Refuses a quit: shows the blocking buffer and names it.
+    ///
+    /// A window that shows the buffer takes the focus. Otherwise the focused
+    /// window shows the buffer.
+    fn refuse_quit(&mut self, blocker: BufferId, scope: QuitScope) {
+        if self.windows.buffer(self.windows.focused_window()) != Some(blocker) {
+            let shown = self
+                .windows
+                .window_ids()
+                .into_iter()
+                .find(|window| self.windows.buffer(*window) == Some(blocker));
+            if let Some(window) = shown {
+                self.windows.focus_region(window);
+                self.follow_focused_window();
+            }
         }
-        self.close_window(UnsavedChanges::Discard)
+        // A constrained layout can refuse the focus of a hidden window.
+        self.switch_to(blocker);
+        let Some(file) = self.buffers.get(blocker) else {
+            debug_assert!(false, "the quit rule names loaded buffers only");
+            return;
+        };
+        let save = match file.target() {
+            Some(_) => ":w",
+            None => ":w <path>",
+        };
+        let discard = match scope {
+            QuitScope::Window => "discard it with :q!",
+            QuitScope::All => "discard every change with :qa!",
+        };
+        let message = format!(
+            "{} holds unsaved changes; save it with {save} or {discard}",
+            file.name()
+        );
+        self.set_message(message, MessageLevel::Error);
+    }
+
+    /// Restores the input state after a close moved the focus.
+    ///
+    /// A close keeps Insert mode, and it ends a selection.
+    fn settle_after_close(&mut self, before: Mode) {
+        let window = self.windows.focused_window();
+        let Some(file) = self.buffers.get(self.active) else {
+            debug_assert!(false, "the session always keeps the active buffer loaded");
+            return;
+        };
+        let Some(state) = self.windows.state_mut(window) else {
+            debug_assert!(false, "the focused window is always a leaf of the tree");
+            return;
+        };
+        let mode = if before == Mode::Insert {
+            Mode::Insert
+        } else {
+            Mode::Normal
+        };
+        self.editing.enter_mode(file.text(), state, mode);
+        self.sync_context();
+        self.reconcile_viewports(None);
+    }
+
+    /// Discards the unsaved changes of one buffer that no window shows.
+    ///
+    /// A buffer without a file name becomes empty at once. A file-backed buffer
+    /// takes the content of its file through the reload path, which reads on a
+    /// worker.
+    fn discard_changes(&mut self, buffer: BufferId) {
+        let Some(file) = self.buffers.get(buffer) else {
+            debug_assert!(false, "the caller names a loaded buffer");
+            return;
+        };
+        if !file.is_modified() {
+            return;
+        }
+        if file.target().is_none() {
+            self.discard_to_empty(buffer);
+            return;
+        }
+        self.discards.insert(buffer, file.text().revision());
+        self.start_discards();
+    }
+
+    /// Empties one buffer whose file holds no content.
+    fn discard_to_empty(&mut self, buffer: BufferId) -> Redraw {
+        let Some(file) = self.buffers.get(buffer) else {
+            debug_assert!(false, "the caller names a loaded buffer");
+            return Redraw::Skipped;
+        };
+        let empty = TextBuffer::from_text("", file.text().bytes_max())
+            .expect("an empty text fits every byte limit");
+        self.replace_buffer_text(
+            buffer,
+            empty,
+            None,
+            UnsavedText::Discard,
+            ReloadOrigin::Discard,
+        )
+    }
+
+    /// Reads the files of the pending discards when no file operation runs.
+    fn start_discards(&mut self) {
+        if self.file_pending.is_some() {
+            return;
+        }
+        let mut targets = Vec::new();
+        let mut pending = Vec::new();
+        for (&buffer, &revision) in &self.discards {
+            let Some(file) = self.buffers.get(buffer) else {
+                continue;
+            };
+            let Some(target) = file.target().cloned() else {
+                continue;
+            };
+            targets.push(ReloadTarget {
+                buffer,
+                target: target.clone(),
+                bytes_max: file.text().bytes_max(),
+                trigger: ReloadTrigger::Read,
+            });
+            pending.push(PendingReload {
+                buffer,
+                target,
+                revision,
+                unsaved: UnsavedText::Discard,
+            });
+        }
+        if targets.is_empty() {
+            self.discards.clear();
+            return;
+        }
+        self.queue_file_request(
+            FileRequest::Reload(ReloadRequest {
+                targets,
+                files: self.settings.files,
+                state_directory: self.state_directory.clone(),
+            }),
+            PendingFile::Reload {
+                targets: pending,
+                origin: ReloadOrigin::Discard,
+            },
+        );
+    }
+
+    /// Ends the discards that one read answered.
+    ///
+    /// A read that failed leaves its buffer modified, so the old text never
+    /// shows as saved.
+    fn finish_discards(&mut self, targets: &[PendingReload]) {
+        for target in targets {
+            if self.discards.get(&target.buffer) == Some(&target.revision) {
+                self.discards.remove(&target.buffer);
+            }
+        }
     }
 
     /// Removes the active buffer from the buffer list, closes the other windows
@@ -9006,8 +9259,8 @@ impl Session {
     /// A buffer that still holds unsaved text stays, because removing it would
     /// destroy that text without an answer. The one exception is the last
     /// buffer of [`LastBuffer::CloseEditor`]: that removal ends the editor, so
-    /// the quit question of [`Session::close_window`] owns the unsaved text and
-    /// asks before anything is lost.
+    /// the quit rule of [`Session::close_window`] owns the unsaved text and
+    /// refuses before anything is lost.
     ///
     /// `others` names what happens to the unfocused windows that show the
     /// removed buffer. The focused window always shows the replacement.
@@ -9023,7 +9276,7 @@ impl Session {
             .most_recent_other(id)
             .or_else(|| self.buffers.ids().into_iter().find(|other| *other != id));
         if other.is_none() && last == LastBuffer::CloseEditor {
-            return self.close_window(UnsavedChanges::Ask);
+            return self.close_window(UnsavedChanges::Protect);
         }
         if self.active_buffer().is_modified() {
             self.set_message(UNSAVED_UNLOAD_NOTE, MessageLevel::Error);
@@ -9050,6 +9303,7 @@ impl Session {
         self.suppress_recovery_checkpoint(id);
         self.buffers.remove(id);
         self.recent.forget(id);
+        self.discards.remove(&id);
         self.language.forget(id);
         self.analysis.remove(&id);
         if let Some(request) = closed {
@@ -9401,10 +9655,6 @@ enum PointerScrollTarget {
     Completion,
     Picker,
 }
-
-/// The message that a confirmed quit shows after the focus moved.
-const QUIT_BUFFER_CHANGED_NOTE: &str =
-    "the focused window shows another buffer now, so the editor kept running";
 
 /// The message that a refused unload shows.
 const UNSAVED_UNLOAD_NOTE: &str = "the buffer holds unsaved changes; save it before the unload";

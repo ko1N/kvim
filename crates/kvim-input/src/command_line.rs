@@ -1,8 +1,9 @@
 //! The command line parser for the fixed first-release command set.
 //!
-//! kvim implements no Ex grammar. The parser accepts `write`, `quit`, `wq`,
-//! `edit`, `edit <path>`, `logs`, `diagnostics`, the `!` variant of `quit` and
-//! `edit`, and a line number only. It rejects every other line.
+//! kvim implements no Ex grammar. The parser accepts `write`, `quit`, `qa`,
+//! `wq`, `edit`, `edit <path>`, `logs`, `diagnostics`, the `!` variant of
+//! `quit`, `qa`, and `edit`, and a line number only. It rejects every other
+//! line.
 //!
 //! Each command declares one full name and the shortest abbreviation that names
 //! it, as Vim does. `quit` declares one character, so `q`, `qu`, `qui`, and
@@ -31,6 +32,10 @@ pub enum CommandLineCommand {
     Quit,
     /// `:q!` closes the focused window and discards unsaved changes.
     QuitDiscard,
+    /// `:qa` quits, and refuses while any buffer holds unsaved changes.
+    QuitAll,
+    /// `:qa!` quits and discards every unsaved change.
+    QuitAllDiscard,
     /// `:wq` saves the active buffer, then closes the focused window.
     WriteQuit,
     /// `:e <path>` opens one file in the focused window.
@@ -69,7 +74,7 @@ pub enum CommandLineError {
     },
     /// The line matched no accepted command.
     #[error(
-        "the command line accepts :w[rite], :q[uit], :q[uit]!, :wq, :e[dit], :e[dit]!, :e[dit] <path>, :l[ogs], :d[iagnostics], and :<number> only"
+        "the command line accepts :w[rite], :q[uit], :q[uit]!, :qa, :qa!, :wq, :e[dit], :e[dit]!, :e[dit] <path>, :l[ogs], :d[iagnostics], and :<number> only"
     )]
     Unknown,
 }
@@ -87,6 +92,9 @@ enum NamedCommand {
     /// The name of [`CommandLineCommand::Quit`] and
     /// [`CommandLineCommand::QuitDiscard`].
     Quit,
+    /// The name of [`CommandLineCommand::QuitAll`] and
+    /// [`CommandLineCommand::QuitAllDiscard`].
+    QuitAll,
     /// The name of [`CommandLineCommand::Write`].
     Write,
     /// The name of [`CommandLineCommand::WriteQuit`].
@@ -135,7 +143,7 @@ struct CommandName {
 /// one new row here and no new completion code. The table holds no `:<number>`
 /// row, because a line number is no name. It holds no `:e <path>` row either,
 /// because the path is an argument of `edit`. See `docs/input-actions.md`.
-const NAMES: [CommandName; 6] = [
+const NAMES: [CommandName; 7] = [
     CommandName {
         command: NamedCommand::Diagnostics,
         full: "diagnostics",
@@ -150,6 +158,11 @@ const NAMES: [CommandName; 6] = [
         command: NamedCommand::Log,
         full: "logs",
         minimum: 1,
+    },
+    CommandName {
+        command: NamedCommand::QuitAll,
+        full: "qa",
+        minimum: 2,
     },
     CommandName {
         command: NamedCommand::Quit,
@@ -206,10 +219,10 @@ impl CommandLineCommand {
     /// ```
     /// use kvim_input::CommandLineCommand;
     ///
-    /// // The text holds no `!`, so the `!` variant of `quit` stays off the list.
-    /// assert_eq!(CommandLineCommand::names_matching("q"), ["quit"]);
+    /// // The text holds no `!`, so no `!` variant reaches the list.
+    /// assert_eq!(CommandLineCommand::names_matching("q"), ["qa", "quit"]);
     /// // A `!` at the end of the text keeps the `!` variants alone.
-    /// assert_eq!(CommandLineCommand::names_matching("q!"), ["quit!"]);
+    /// assert_eq!(CommandLineCommand::names_matching("q!"), ["qa!", "quit!"]);
     /// // `w` starts both names, and neither one is a `!` variant.
     /// assert_eq!(CommandLineCommand::names_matching("w"), ["wq", "write"]);
     /// // One new row of the name table serves the parser and the completion.
@@ -384,6 +397,8 @@ impl CommandLineCommand {
             (NamedCommand::Write, Bang::Absent, None) => Self::Write,
             (NamedCommand::Quit, Bang::Absent, None) => Self::Quit,
             (NamedCommand::Quit, Bang::Present, None) => Self::QuitDiscard,
+            (NamedCommand::QuitAll, Bang::Absent, None) => Self::QuitAll,
+            (NamedCommand::QuitAll, Bang::Present, None) => Self::QuitAllDiscard,
             (NamedCommand::WriteQuit, Bang::Absent, None) => Self::WriteQuit,
             // `:e` reads the file of the focused window again, and `:e!` does
             // the same after it discards the unsaved changes of that buffer.
