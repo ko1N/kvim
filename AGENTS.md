@@ -11,7 +11,7 @@
 - Declare every dependency version in `[workspace.dependencies]` only. A member references it with `workspace = true`, grouped under the comment headers of that table.
 - macOS and Linux are both first-class platforms. Verify every release on both.
 - Binding architecture documents live under `docs/`.
-- Plans live under `plans/` and remain local workflow artifacts. Do not commit them.
+- Plans live under `plans/` and are committed project records (D-014). Decisions live in `docs/decisions.md`.
 - The default Nix development shell uses Rust 1.97.1 from `rust-toolchain.toml` for normal development and releases. Run project commands through `nix develop -c <command>`.
 - The workspace minimum supported Rust version (MSRV) is Rust 1.94.1 from `[workspace.package].rust-version`. The `msrv` Nix shell and CI enforce it separately.
 - Commit subjects use imperative sentence case without a prefix.
