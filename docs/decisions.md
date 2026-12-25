@@ -218,6 +218,12 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   so if anything we move kvim (I know there's duplicate lsp code and treesitter code but
   we have to live with that duplication for now)".
 - Consequences/constraints: Maschine needs Rust 1.100.1, so the integration raises the
-  Rust version of kvim. The effect on the minimum supported version for hosts that embed
-  kvim is part of the integration plan.
+  Rust version of kvim.
 - Owning architecture section: none yet; the integration plan adds it.
+- Amendment (2026-12-25, user): The new Rust version also applies to hosts that embed
+  kvim. The user said: "embedding kvim can move the rust version, we always want to move
+  forward in most projects."
+- Amendment (2026-12-25, user): Maschine becomes an optional feature of kvim that is on by
+  default, so that a host can opt out. The user said: "Maybe for embedding it would be
+  good to make Maschine an optional (but default enabled) feature so users of kvim can opt
+  out". The integration plan defines the feature and tests kvim without it.
