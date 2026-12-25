@@ -1,8 +1,8 @@
 use std::{error::Error, fs, time::Duration};
 
 use kvim_embed::{
-    WorktreeEditor, WorktreeEvent, WorktreeRecoveryDecision, WorktreeRecoveryStatus,
-    WorktreeShutdown,
+    SurfaceOwnership, WorktreeEditor, WorktreeEvent, WorktreePresentation,
+    WorktreeRecoveryDecision, WorktreeRecoveryStatus, WorktreeShutdown,
 };
 use kvim_input::Command;
 use kvim_path::WorktreeRelativePath;
@@ -31,7 +31,12 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 async fn run(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
     let area = Rect::new(0, 0, 40, 8);
-    let mut editor = WorktreeEditor::builder(root, area).open()?;
+    // This host asks about recovery records itself, so kvim shows no dialog.
+    let mut editor = WorktreeEditor::builder(root, area)
+        .presentation(
+            WorktreePresentation::standalone().recovery_question(SurfaceOwnership::HostOwned),
+        )
+        .open()?;
     editor.render(&mut Buffer::empty(area))?;
     editor.open_file(WorktreeRelativePath::new("note.txt")?);
     drive_until(&mut editor, |event| {
@@ -53,10 +58,8 @@ async fn run(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
         if let WorktreeEvent::RecoveryCandidate { id, status, .. } = event {
             let decision = match status {
                 WorktreeRecoveryStatus::Current
-                    | WorktreeRecoveryStatus::FileChanged
-                    | WorktreeRecoveryStatus::FileGone => {
-                    WorktreeRecoveryDecision::Defer
-                }
+                | WorktreeRecoveryStatus::FileChanged
+                | WorktreeRecoveryStatus::FileGone => WorktreeRecoveryDecision::Defer,
             };
             let _ = editor.decide_recovery(&id, decision)?;
         }

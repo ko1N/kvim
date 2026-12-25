@@ -36,6 +36,8 @@ fn the_fixed_command_set_parses() {
         ("edit!", CommandLineCommand::ReloadDiscard),
         ("l", CommandLineCommand::Log),
         ("logs", CommandLineCommand::Log),
+        ("rec", CommandLineCommand::Recover),
+        ("recover", CommandLineCommand::Recover),
         ("d", CommandLineCommand::Diagnostics),
         ("diagnostics", CommandLineCommand::Diagnostics),
         (
@@ -138,7 +140,16 @@ fn the_name_source_offers_a_full_name_that_the_parser_accepts() {
         // text writes a command that discards unsaved changes.
         (
             "",
-            &["diagnostics", "edit", "logs", "qa", "quit", "wq", "write"],
+            &[
+                "diagnostics",
+                "edit",
+                "logs",
+                "qa",
+                "quit",
+                "recover",
+                "wq",
+                "write",
+            ],
         ),
         ("d", &["diagnostics"]),
         // `diagnostics` has no `!` variant, so a typed `!` offers nothing.

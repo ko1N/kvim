@@ -1040,6 +1040,8 @@ pub enum EditorCommandId {
     Reload,
     /// Reload and discard unsaved changes.
     ReloadDiscard,
+    /// Ask again about the recovery records of the active file.
+    Recover,
     /// Open the editor log.
     Log,
     /// Open host diagnostics.
@@ -1140,6 +1142,7 @@ impl EditorCommandDescriptor {
             EditorCommandId::Edit => "editor.edit",
             EditorCommandId::Reload => "editor.reload",
             EditorCommandId::ReloadDiscard => "editor.reload!",
+            EditorCommandId::Recover => "editor.recover",
             EditorCommandId::Log => "editor.logs",
             EditorCommandId::Diagnostics => "editor.diagnostics",
             EditorCommandId::GoToLine => "editor.line",
@@ -1530,6 +1533,7 @@ pub struct WorktreePresentation {
     statusline: SurfaceOwnership,
     which_key: SurfaceOwnership,
     file_sidebar: SurfaceOwnership,
+    recovery_question: SurfaceOwnership,
 }
 
 impl Default for WorktreePresentation {
@@ -1547,6 +1551,7 @@ impl WorktreePresentation {
             statusline: SurfaceOwnership::Embedded,
             which_key: SurfaceOwnership::Embedded,
             file_sidebar: SurfaceOwnership::Embedded,
+            recovery_question: SurfaceOwnership::Embedded,
         }
     }
 
@@ -1558,6 +1563,7 @@ impl WorktreePresentation {
             statusline: SurfaceOwnership::HostOwned,
             which_key: SurfaceOwnership::HostOwned,
             file_sidebar: SurfaceOwnership::HostOwned,
+            recovery_question: SurfaceOwnership::HostOwned,
         }
     }
 
@@ -1587,6 +1593,35 @@ impl WorktreePresentation {
     pub const fn file_sidebar(mut self, ownership: SurfaceOwnership) -> Self {
         self.file_sidebar = ownership;
         self
+    }
+
+    /// Selects who asks about crash-recovery records.
+    ///
+    /// With [`SurfaceOwnership::Embedded`], kvim shows its dialog and
+    /// publishes no [`WorktreeEvent::RecoveryCandidate`]. With
+    /// [`SurfaceOwnership::HostOwned`], kvim asks nothing, and the host
+    /// decides each published candidate.
+    ///
+    /// ```
+    /// use kvim_embed::{SurfaceOwnership, WorktreePresentation};
+    ///
+    /// let presentation =
+    ///     WorktreePresentation::standalone().recovery_question(SurfaceOwnership::HostOwned);
+    /// assert_eq!(
+    ///     presentation.recovery_question_ownership(),
+    ///     SurfaceOwnership::HostOwned
+    /// );
+    /// ```
+    #[must_use]
+    pub const fn recovery_question(mut self, ownership: SurfaceOwnership) -> Self {
+        self.recovery_question = ownership;
+        self
+    }
+
+    /// Returns who asks about crash-recovery records.
+    #[must_use]
+    pub const fn recovery_question_ownership(self) -> SurfaceOwnership {
+        self.recovery_question
     }
 
     /// Returns command-line presentation ownership.
@@ -2482,12 +2517,17 @@ impl WorktreeEditorBuilder {
             .expect("built-in binding profiles are validated by focused tests");
         let mut builder = EmbeddedEditor::builder(Arc::clone(&root), self.area)
             .registry(registry)
-            .presentation(kvim_tui::__private::EditorPresentation::new(
-                self.presentation.command_line_ownership() == SurfaceOwnership::Embedded,
-                self.presentation.statusline_ownership() == SurfaceOwnership::Embedded,
-                self.presentation.which_key_ownership() == SurfaceOwnership::Embedded,
-                self.presentation.file_sidebar_ownership() == SurfaceOwnership::Embedded,
-            ))
+            .presentation(
+                kvim_tui::__private::EditorPresentation::new(
+                    self.presentation.command_line_ownership() == SurfaceOwnership::Embedded,
+                    self.presentation.statusline_ownership() == SurfaceOwnership::Embedded,
+                    self.presentation.which_key_ownership() == SurfaceOwnership::Embedded,
+                    self.presentation.file_sidebar_ownership() == SurfaceOwnership::Embedded,
+                )
+                .recovery_question(
+                    self.presentation.recovery_question_ownership() == SurfaceOwnership::Embedded,
+                ),
+            )
             .settings(self.settings)
             .state_directory(self.state_directory)
             .home_directory(self.home_directory)
@@ -3608,6 +3648,15 @@ impl WorktreeEditor {
                 EditorCommandCompletion::None,
             ),
             command_descriptor(
+                EditorCommandId::Recover,
+                "recover",
+                &["rec"],
+                "Ask about the recovery records of the active file",
+                EditorCommandArguments::None,
+                file_availability,
+                EditorCommandCompletion::None,
+            ),
+            command_descriptor(
                 EditorCommandId::Log,
                 "logs",
                 &["l"],
@@ -4032,6 +4081,17 @@ impl WorktreeEditor {
             },
         })
     }
+    /// Reports whether the recovery question of the editor waits for the frame
+    /// that shows it.
+    ///
+    /// A key that the host read before that frame cannot answer the question.
+    /// A host that holds waiting input can pass it to [`Self::input`] while this
+    /// returns `true`, and render after that.
+    #[must_use]
+    pub fn recovery_question_awaits_frame(&self) -> bool {
+        self.inner().recovery_question_awaits_frame()
+    }
+
     /// Takes one facade-owned event.
     #[must_use]
     pub fn take_event(&mut self) -> Option<WorktreeEvent> {
@@ -4373,6 +4433,7 @@ fn command_line_id(command: &CommandLineCommand) -> EditorCommandId {
         CommandLineCommand::Edit(_) => EditorCommandId::Edit,
         CommandLineCommand::Reload => EditorCommandId::Reload,
         CommandLineCommand::ReloadDiscard => EditorCommandId::ReloadDiscard,
+        CommandLineCommand::Recover => EditorCommandId::Recover,
         CommandLineCommand::Log => EditorCommandId::Log,
         CommandLineCommand::Diagnostics => EditorCommandId::Diagnostics,
         CommandLineCommand::GoToLine(_) => EditorCommandId::GoToLine,

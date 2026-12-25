@@ -191,7 +191,21 @@ async fn drive<C: TerminalControl>(
             ),
             other => other,
         };
-        let dispatched = dispatch(&mut editor);
+        let mut dispatched = dispatch(&mut editor);
+        // A key that waits in the terminal now was typed before the recovery
+        // question shows, so it goes to the editor before that frame.
+        while editor.recovery_question_awaits_frame() {
+            let Some(Ok(event)) = events.ready_event().await else {
+                break;
+            };
+            let _ = editor
+                .input(facade_input(event), start.elapsed())
+                .expect("the standalone editor owns its physical resolver");
+            dispatched = match dispatch(&mut editor) {
+                WorktreeUpdate::Redraw => WorktreeUpdate::Redraw,
+                _ => dispatched,
+            };
+        }
         match step {
             Step::Handled(update) => {
                 errors = 0;

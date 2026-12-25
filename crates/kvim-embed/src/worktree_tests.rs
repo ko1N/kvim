@@ -2513,6 +2513,9 @@ async fn recovery_event_is_bounded_addressed_and_rejects_wrong_or_stale_decision
 
     let mut owner = WorktreeEditor::builder(&root.0, area)
         .state_directory(&state)
+        .presentation(
+            WorktreePresentation::standalone().recovery_question(SurfaceOwnership::HostOwned),
+        )
         .open()
         .unwrap();
     owner.open_file(path.clone());

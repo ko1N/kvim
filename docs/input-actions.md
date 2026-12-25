@@ -146,6 +146,7 @@ this fixed set only:
 | `:e[dit] <path>` | Open one file in the focused window |
 | `:e[dit]` | Read the file of the focused window again, after a confirmation of unsaved changes |
 | `:e[dit]!` | Discard the unsaved changes of that buffer and read its file |
+| `:rec[over]` | Ask again about the recovery records of the active file (D-005) |
 | `:l[ogs]` | Open one snapshot of the editor log in a new buffer |
 | `:d[iagnostics]` | Open the host report of this machine in a new buffer |
 | `:<number>` | Move the cursor to that line |
@@ -420,8 +421,10 @@ required to answer it. At most one confirmation is open.
 The dialog validates named bounds for the question, optional body lines, choice
 count, choice labels, direct-key set, and popup rectangle. Invalid or oversized
 public input returns a typed refusal; it is never silently truncated. A narrow
-body that cannot hold the popup returns the same typed refusal and does not
-replace the popup with a row confirmation. The popup stays inside the body area
+body that cannot hold the popup returns the same typed refusal, and the generic
+dialog draws no row confirmation. The recovery question is the one exception:
+kvim then asks in one line on the message row (D-005,
+[`files.md`](files.md#recovery-question)). The popup stays inside the body area
 supplied by the owner, so host chrome remains uncovered unless the host includes
 it in that area. See [`windows.md`](windows.md) and
 [`embedding.md`](embedding.md).
@@ -435,7 +438,9 @@ an entry, because the terminal event loop reads no filesystem state. That report
 belongs to the operation that the user asked for, and the user waits for it.
 
 No unsolicited background event opens a question, so a watcher burst and a
-language server reply never take the key of a user who types.
+language server reply never take the key of a user who types. The recovery
+question follows an open or a focus change of the user, and it waits while the
+user types (D-005).
 
 ## Semantic Commands
 

@@ -1080,6 +1080,47 @@ impl Confirmation {
     }
 }
 
+/// The one question that waits for a named choice.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum OpenQuestion {
+    /// A yes or no question before an action destroys data.
+    Confirm(Confirmation),
+    /// The question about one crash-recovery record.
+    Recovery(RecoveryQuestion),
+}
+
+impl OpenQuestion {
+    fn invalidate_placement(&self) {
+        match self {
+            Self::Confirm(confirmation) => confirmation.invalidate_placement(),
+            Self::Recovery(question) => question.invalidate(),
+        }
+    }
+
+    #[cfg(test)]
+    fn confirmation(&self) -> &Confirmation {
+        match self {
+            Self::Confirm(confirmation) => confirmation,
+            Self::Recovery(_) => panic!("the open question asks about a recovery record"),
+        }
+    }
+
+    #[cfg(test)]
+    fn placement(&self) -> Option<DialogPlacement<YesNo>> {
+        self.confirmation().placement()
+    }
+
+    #[cfg(test)]
+    pub(super) fn question(&self) -> &str {
+        self.confirmation().question()
+    }
+
+    #[cfg(test)]
+    fn focused_answer(&self) -> YesNo {
+        self.confirmation().focused_answer()
+    }
+}
+
 /// The outcome of one request to open a confirmation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ConfirmationRequest {
@@ -1197,7 +1238,7 @@ pub(super) struct Visible<'a> {
     pub(super) search: Option<&'a ActiveSearch>,
     pub(super) prompt: Option<&'a PromptLine>,
     /// The open confirmation, which owns input above all underlying state.
-    pub(super) confirmation: Option<&'a Confirmation>,
+    pub(super) confirmation: Option<&'a OpenQuestion>,
     pub(super) message: Option<&'a Message>,
     pub(super) float: Option<&'a Float>,
     /// The open which-key overlay, with the hints and the keys that reached
@@ -1620,7 +1661,7 @@ pub struct Session {
     ///
     /// At most one question waits, so a second request opens none. See
     /// `docs/input-actions.md`.
-    confirmation: Option<Confirmation>,
+    confirmation: Option<OpenQuestion>,
     /// The workspace walk that completes the path argument of `:e`.
     ///
     /// The command line asks for the walk when it first holds a path argument,
@@ -2028,6 +2069,7 @@ impl Session {
         self.reconcile_viewports(None);
         self.reconcile_tree();
         self.reconcile_picker();
+        let redraw = redraw.or(self.reconcile_recovery_question());
         self.note_redraw(redraw);
         Ok(redraw)
     }
@@ -2378,8 +2420,16 @@ impl Session {
         let mut redraw = Redraw::Skipped;
         // The question owns the keys above the prompt, so it closes first and
         // the prompt below it closes next.
-        if self.confirmation.is_some() {
-            redraw = self.answer_confirmation(YesNo::No).or(redraw);
+        match &self.confirmation {
+            Some(OpenQuestion::Confirm(_)) => {
+                redraw = self.answer_confirmation(YesNo::No).or(redraw);
+            }
+            // The record stays undecided, so no decision is lost.
+            Some(OpenQuestion::Recovery(_)) => {
+                let later = QuestionInput::Answered(RecoveryDecision::Defer);
+                redraw = self.answer_recovery(later).or(redraw);
+            }
+            None => {}
         }
         if self.prompt.is_some() {
             redraw = self.apply_prompt(PromptEdit::Cancel).or(redraw);
@@ -3100,12 +3150,7 @@ impl Session {
                     self.insert_owned_text(text.as_str()).or(closed)
                 }
             }
-            TerminalEvent::Resize { columns, rows } => {
-                if let Some(confirmation) = &self.confirmation {
-                    confirmation.invalidate_placement();
-                }
-                self.resize(Rect::new(0, 0, columns, rows))
-            }
+            TerminalEvent::Resize { columns, rows } => self.resize(Rect::new(0, 0, columns, rows)),
             TerminalEvent::Pointer(pointer) => {
                 // kvim binds no pointer motion target, so a press, a drag, and
                 // a wheel abort a waiting operator.
@@ -3208,6 +3253,7 @@ impl Session {
         }
         let mirrored = self.reconcile_clipboard();
         let advanced = self.notifications.advance(now, self.settings.notifications);
+        let mirrored = mirrored.or(self.reconcile_recovery_question());
         let rows = self
             .embedded_which_key
             .then(|| self.resolver.which_key(now))
@@ -3225,6 +3271,10 @@ impl Session {
             return Redraw::Skipped;
         }
         self.area = area;
+        // No key answers a question before a frame of the new size shows it.
+        if let Some(question) = &self.confirmation {
+            question.invalidate_placement();
+        }
         self.windows
             .set_terminal(shell_areas(area, self.presentation).body);
         if let Some(review) = self.review.as_mut() {
@@ -4579,23 +4629,27 @@ impl Session {
         .expect("Kvim's fixed yes/no dialog meets every published bound")
         .with_icon('⚠')
         .expect("the warning sign occupies one terminal cell");
-        self.confirmation = Some(Confirmation {
+        self.confirmation = Some(OpenQuestion::Confirm(Confirmation {
             dialog,
             action,
             placement: RefCell::new(None),
-        });
+        }));
         self.sync_context();
         ConfirmationRequest::Opened
     }
 
     /// Drives one portable key through the generic dialog.
     fn drive_confirmation_key(&mut self, key: DialogKey) -> Redraw {
-        let outcome = {
-            let Some(confirmation) = self.confirmation.as_mut() else {
+        let outcome = match self.confirmation.as_mut() {
+            Some(OpenQuestion::Confirm(confirmation)) => confirmation.dialog.drive_key(key),
+            Some(OpenQuestion::Recovery(question)) => {
+                let input = question.key(key);
+                return self.answer_recovery(input);
+            }
+            None => {
                 debug_assert!(false, "dialog input requires one open confirmation");
                 return Redraw::Skipped;
-            };
-            confirmation.dialog.drive_key(key)
+            }
         };
         match outcome {
             DialogKeyOutcome::Interaction(DialogOutcome::Focused(_)) => Redraw::Needed,
@@ -4608,15 +4662,21 @@ impl Session {
 
     /// Drives one portable pointer event through the last rendered placement.
     fn drive_confirmation_pointer(&mut self, event: DialogPointerEvent) -> Redraw {
-        let outcome = {
-            let Some(confirmation) = self.confirmation.as_mut() else {
+        let outcome = match self.confirmation.as_mut() {
+            Some(OpenQuestion::Confirm(confirmation)) => {
+                let Some(placement) = confirmation.placement.get_mut().as_ref() else {
+                    return Redraw::Skipped;
+                };
+                confirmation.dialog.drive_pointer(event, placement)
+            }
+            Some(OpenQuestion::Recovery(question)) => {
+                let input = question.pointer(event);
+                return self.answer_recovery(input);
+            }
+            None => {
                 debug_assert!(false, "dialog input requires one open confirmation");
                 return Redraw::Skipped;
-            };
-            let Some(placement) = confirmation.placement.get_mut().as_ref() else {
-                return Redraw::Skipped;
-            };
-            confirmation.dialog.drive_pointer(event, placement)
+            }
         };
         match outcome {
             DialogPointerOutcome::Interaction(DialogOutcome::Focused(_)) => Redraw::Needed,
@@ -4631,7 +4691,7 @@ impl Session {
 
     /// Closes the open confirmation and runs only its affirmative action.
     fn answer_confirmation(&mut self, answer: YesNo) -> Redraw {
-        let Some(confirmation) = self.confirmation.take() else {
+        let Some(OpenQuestion::Confirm(confirmation)) = self.confirmation.take() else {
             debug_assert!(false, "an answer requires one open confirmation");
             return Redraw::Skipped;
         };
@@ -5155,6 +5215,7 @@ impl Session {
             CommandLineCommand::ReloadDiscard => {
                 return self.reload_active(UnsavedChanges::Discard);
             }
+            CommandLineCommand::Recover => return self.recover_active(),
             CommandLineCommand::Log => return self.open_log(),
             CommandLineCommand::Diagnostics => return self.open_diagnostics(),
             CommandLineCommand::Quit => return self.close_window(UnsavedChanges::Protect),
@@ -7296,7 +7357,7 @@ impl Session {
         if self.reload_due {
             self.start_watch_reload();
         }
-        redraw
+        redraw.or(self.reconcile_recovery_question())
     }
 
     /// Publishes one completed file operation.
@@ -9643,6 +9704,7 @@ const DIAGNOSTIC_TITLE: &str = " Diagnostics ";
 
 mod held_input;
 mod recovery;
+mod recovery_question;
 
 #[cfg(test)]
 pub(crate) use held_input::HELD_INPUT_FULL_NOTE;
@@ -9654,6 +9716,8 @@ pub use recovery::{
     RecoveryOutcome, RecoveryRefused, RecoveryStatus,
 };
 pub(crate) use recovery::{RecoveryLane, RecoverySubmissionFailure};
+use recovery_question::QuestionInput;
+pub(crate) use recovery_question::RecoveryQuestion;
 
 #[cfg(test)]
 #[path = "session_tests.rs"]

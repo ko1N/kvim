@@ -122,6 +122,10 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   `docs/neovim-parity.md` are approved ("Yes, use them"). The dialog also offers Restore
   when the file changed on disk or is gone, and it then shows a warning. `:recover` opens
   the dialog again for the focused buffer.
+- Amendment (2026-12-26, user): The user saw the dialog screens and the new texts, and
+  told the agent to continue. The question after a Discard counts on ("Record 2 of 2,
+  newest first"). A failed Restore or Discard shows a message that names `:logs`. kvim
+  ignores a key that it read before it drew the question.
 - Owning architecture section: [Open And Lifecycle](files.md#open-and-lifecycle)
 
 **D-006 - `:w!` overwrites a file that changed on disk**

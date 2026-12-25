@@ -71,7 +71,7 @@ Target workflow: agent-orchestration
   Depends on: 4
   Parallel: no - session.rs
 
-- [ ] Slice 6: Make crash recovery usable
+- [x] Slice 6: Make crash recovery usable
   Goal: The standalone editor shows the D-005 dialog. No checkpoint replaces an undecided record. A rename keeps the record. A clean buffer deletes it.
   Acceptance: Every finding is fixed: FLOW-3, TUI-10, TUI-11, WS-24. The behavior follows
   D-005, D-018, D-019, and "Crash Recovery" in `docs/neovim-parity.md`. The report
@@ -360,6 +360,14 @@ Target workflow: agent-orchestration
   breaks removes the other exclusion. Agree a daily number of sequences with the user. The
   first 40 take 30 seconds and reach every required state.
 - Neovim moves the entries of the jump list with the text. kvim only clamps them.
+- The recovery question in one line needs 92 columns for `a.txt`, and up to 119 for a changed
+  file. A narrower, short window gets the "too small" message. Wrap the question over more
+  rows together with the wrap of long messages (D-016).
+- An open of a file that does not exist shows `a.txt is gone from disk; the buffer keeps the
+  only copy`. Neovim shows `"a.txt" [New]`. The first watch batch starts a reload check, and
+  `reload_target` returns `Missing` for each absent file, also when the file was absent
+  before. A discard relies on `Missing` in the `Read` case. Correct this with the open and
+  save rules.
 - A rename of a directory moves the recovery records of loaded files only. The records of
   other files below it stay under the old path, and kvim does not find them. A fix scans the
   recovery directory, which can need a limit that the user agrees.

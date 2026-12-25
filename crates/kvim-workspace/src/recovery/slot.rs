@@ -409,7 +409,9 @@ impl RecoveryHandle {
 
     /// Takes a free name and lists the undecided records.
     ///
-    /// A record above `text_max_bytes` is kept and not listed.
+    /// A record above `text_max_bytes` is kept and not listed. A repeated call
+    /// lists the records again. It keeps the held name and does not report its
+    /// own lock as another editor.
     ///
     /// # Errors
     ///
@@ -419,10 +421,21 @@ impl RecoveryHandle {
         let mut owned = self.owned();
         let mut own = None;
         let mut scan = RecoveryScan::default();
+        let held: Vec<&Path> = match &owned.own {
+            Own::Name(name) => std::iter::once(name)
+                .chain(owned.replaced.as_ref())
+                .map(|name| name.record.as_path())
+                .collect(),
+            Own::Unclaimed | Own::Exhausted => Vec::new(),
+        };
+        let holds_name = !held.is_empty();
         for index in 0..RECOVERY_NAMES_MAX {
             let path = record_name(&shared.state, &owned.target, index);
+            if held.contains(&path.as_path()) {
+                continue;
+            }
             // An absent name needs no lock file once the session holds a name.
-            if own.is_some()
+            if (holds_name || own.is_some())
                 && !path.exists()
                 && !path.with_extension(RECOVERY_LOCK_EXTENSION).exists()
             {
@@ -448,10 +461,12 @@ impl RecoveryHandle {
         }
         scan.undecided
             .sort_by(|left, right| right.written.cmp(&left.written));
-        if own.is_none() {
-            scan.protection = Protection::Unprotected;
+        if !holds_name {
+            if own.is_none() {
+                scan.protection = Protection::Unprotected;
+            }
+            owned.own = own.map_or(Own::Exhausted, Own::Name);
         }
-        owned.own = own.map_or(Own::Exhausted, Own::Name);
         Ok(scan)
     }
 

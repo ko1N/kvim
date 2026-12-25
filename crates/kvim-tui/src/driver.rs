@@ -929,7 +929,8 @@ fn dispatch(
         }
         redraw = Redraw::Needed;
     }
-    redraw
+    // Held input and service results can free the keys or move the focus.
+    redraw.or(editor.reconcile_recovery_question())
 }
 
 /// Hands the queued file and analysis jobs to the bounded worker service.

@@ -592,6 +592,39 @@ never changes a successful save into a failed save. Shutdown rejects new
 checkpoint work and drains accepted committing checkpoint writes and their
 ordered cleanup successors through the existing bounded shutdown path.
 
+### Recovery Question
+
+The editor asks about one record at a time, and only for the buffer of the
+focused window (D-005). Another buffer asks when it gets the focus. The question
+opens after the file is on screen. It waits while another dialog, a prompt, a
+picker, the review, or the file tree holds the keys. It also waits outside
+Normal mode, inside a key sequence, and while held input waits (D-017).
+
+The dialog holds the choices Restore (`r`), Discard (`d`), and Later (`l`).
+Later is the default, and `Esc` and `Ctrl-C` answer it. With several records, the
+dialog asks about the newest one first. Discard then asks about the next one.
+Restore and Later stop. A buffer asks once for each open.
+
+With several records, the dialog shows the position and the total. The count
+belongs to one round of questions: an open or `:recover` starts it at 1, and the
+total is the number of records at that moment. When the file work of a Restore or
+a Discard fails, or kvim does not accept the decision, a warning names `:logs`
+and the record stays.
+[`neovim-parity.md`](neovim-parity.md#message-texts) owns each text.
+
+A window that cannot hold the dialog gets the question in one line on the message
+row. That line shows no focus: only `r`, `d`, and `l` choose, and `Enter` and
+`Esc` answer Later. When the line does not fit either, the record stays
+undecided, a message names `:recover`, and no key answers.
+
+A key answers only a question that the last frame showed. A resize needs a new
+frame first. The `kvim` binary passes each key that already waits in the terminal
+to the editor before the first frame of the question, so a key that the user
+typed before the question decides nothing. The open question ignores that key.
+
+`:rec[over]` reads the records of the active file again on a worker and asks. It
+works on a modified buffer. It keeps the record name and the lock of the session.
+
 [`embedding.md`](embedding.md) owns the `WorktreeEditor` recovery identity,
 typed events, candidate list, and addressed decisions. `MemoryEditor` remains
 filesystem-free and has no recovery behavior. See

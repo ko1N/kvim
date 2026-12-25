@@ -124,6 +124,9 @@ D-005, D-018, and D-019 own the dialog, the number of records, and the lock.
 | File open in another kvim | `a.txt is open in another kvim process` |
 | Decision on a record of a running kvim | `the recovery record of a.txt belongs to a running kvim process` |
 | Decision on a missing record | `the recovery record of a.txt no longer exists` |
+| Recovery dialog, after a Discard | `Record 2 of 2, newest first` |
+| Failed Restore or Discard | `cannot change the recovery record of a.txt; see :logs` |
+| Description of `:recover` for a host | `Ask about the recovery records of the active file` |
 | All records in use | `a.txt holds 8 recovery records; new edits have no crash protection until you restore or discard one with :recover` |
 | Recovery question does not fit | `the window is too small to ask; enlarge it and use :recover` |
 | Window too small for a question | `the window is too small to ask; enlarge it and repeat` |

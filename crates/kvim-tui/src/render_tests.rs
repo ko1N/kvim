@@ -2150,7 +2150,16 @@ const SURFACE: Color = Color::Rgb(0x16, 0x1a, 0x20);
 ///
 /// The line holds no `!`, so the list holds no `!` variant. See
 /// `docs/input-actions.md`.
-const COMMAND_CANDIDATES: [&str; 7] = ["diagnostics", "edit", "logs", "qa", "quit", "wq", "write"];
+const COMMAND_CANDIDATES: [&str; 8] = [
+    "diagnostics",
+    "edit",
+    "logs",
+    "qa",
+    "quit",
+    "recover",
+    "wq",
+    "write",
+];
 
 /// Opens the command line of one session and offers its candidates.
 fn open_completion(session: &mut Session) {
@@ -2296,7 +2305,7 @@ fn the_candidate_list_covers_the_notification_overlay() {
         overlay_row.starts_with(" wq") && overlay_row.ends_with(&format!("rust-analyzer ⠋{TRACK}")),
         "the list covers the left cells of the overlay row: {overlay_row}"
     );
-    assert!(row(&session, 20).starts_with(" quit"));
+    assert!(row(&session, 20).starts_with(" recover"));
 }
 
 #[test]

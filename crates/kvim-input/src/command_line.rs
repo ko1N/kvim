@@ -1,7 +1,7 @@
 //! The command line parser for the fixed first-release command set.
 //!
 //! kvim implements no Ex grammar. The parser accepts `write`, `quit`, `qa`,
-//! `wq`, `edit`, `edit <path>`, `logs`, `diagnostics`, the `!` variant of
+//! `wq`, `edit`, `edit <path>`, `recover`, `logs`, `diagnostics`, the `!` variant of
 //! `quit`, `qa`, and `edit`, and a line number only. It rejects every other
 //! line.
 //!
@@ -44,6 +44,8 @@ pub enum CommandLineCommand {
     Reload,
     /// `:e!` discards the unsaved changes of that buffer and reads its file.
     ReloadDiscard,
+    /// `:rec[over]` asks again about the recovery records of the active file.
+    Recover,
     /// `:logs` opens one snapshot of the editor log in a new buffer.
     Log,
     /// `:diagnostics` opens the host report of this machine in a new buffer.
@@ -74,7 +76,7 @@ pub enum CommandLineError {
     },
     /// The line matched no accepted command.
     #[error(
-        "the command line accepts :w[rite], :q[uit], :q[uit]!, :qa, :qa!, :wq, :e[dit], :e[dit]!, :e[dit] <path>, :l[ogs], :d[iagnostics], and :<number> only"
+        "the command line accepts :w[rite], :q[uit], :q[uit]!, :qa, :qa!, :wq, :e[dit], :e[dit]!, :e[dit] <path>, :rec[over], :l[ogs], :d[iagnostics], and :<number> only"
     )]
     Unknown,
 }
@@ -95,6 +97,8 @@ enum NamedCommand {
     /// The name of [`CommandLineCommand::QuitAll`] and
     /// [`CommandLineCommand::QuitAllDiscard`].
     QuitAll,
+    /// The name of [`CommandLineCommand::Recover`].
+    Recover,
     /// The name of [`CommandLineCommand::Write`].
     Write,
     /// The name of [`CommandLineCommand::WriteQuit`].
@@ -143,7 +147,7 @@ struct CommandName {
 /// one new row here and no new completion code. The table holds no `:<number>`
 /// row, because a line number is no name. It holds no `:e <path>` row either,
 /// because the path is an argument of `edit`. See `docs/input-actions.md`.
-const NAMES: [CommandName; 7] = [
+const NAMES: [CommandName; 8] = [
     CommandName {
         command: NamedCommand::Diagnostics,
         full: "diagnostics",
@@ -168,6 +172,13 @@ const NAMES: [CommandName; 7] = [
         command: NamedCommand::Quit,
         full: "quit",
         minimum: 1,
+    },
+    // The minimum of `recover` is that of Neovim, where `:r` is another
+    // command.
+    CommandName {
+        command: NamedCommand::Recover,
+        full: "recover",
+        minimum: 3,
     },
     CommandName {
         command: NamedCommand::WriteQuit,
@@ -405,6 +416,7 @@ impl CommandLineCommand {
             (NamedCommand::Edit, Bang::Absent, None) => Self::Reload,
             (NamedCommand::Edit, Bang::Present, None) => Self::ReloadDiscard,
             (NamedCommand::Edit, Bang::Absent, Some(path)) => Self::Edit(PathBuf::from(path)),
+            (NamedCommand::Recover, Bang::Absent, None) => Self::Recover,
             (NamedCommand::Log, Bang::Absent, None) => Self::Log,
             (NamedCommand::Diagnostics, Bang::Absent, None) => Self::Diagnostics,
             _ => return Err(CommandLineError::Unknown),

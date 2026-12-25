@@ -1,8 +1,8 @@
 //! Normalized terminal events and the bounded terminal event source.
 
-use std::future::poll_fn;
+use std::future::{Future, poll_fn};
 use std::io;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::task::Poll;
 
 use crossterm::event::{
@@ -289,6 +289,22 @@ where
             }
         }
         pointer
+    }
+
+    /// Returns an event that waits now, without a wait.
+    ///
+    /// `None` means that no event waits or that the stream ended.
+    pub async fn ready_event(&mut self) -> Option<Result<TerminalEvent, TerminalError>> {
+        // Poll with this task's waker. EventStream keeps one wake task active,
+        // so a no-op waker here can prevent the next read from waking.
+        let mut next = pin!(self.next_event());
+        poll_fn(|context| {
+            Poll::Ready(match next.as_mut().poll(context) {
+                Poll::Ready(event) => event,
+                Poll::Pending => None,
+            })
+        })
+        .await
     }
 
     /// Returns the next normalized terminal event.

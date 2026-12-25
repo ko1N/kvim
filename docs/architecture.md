@@ -620,6 +620,14 @@ patch release must not intentionally break a documented public facade.
 - A deferred recovery candidate stays listed, so a host can decide it later.
   `WorktreeEditor::recovery_candidates` lists the candidates. One file can have
   several (D-012, D-018).
+- `WorktreePresentation` has the surface `recovery_question`. With the default
+  and with `standalone()`, kvim asks about recovery records in its own dialog
+  and publishes no `WorktreeEvent::RecoveryCandidate`. A host that decides these
+  records itself sets `recovery_question(SurfaceOwnership::HostOwned)`.
+  `integrated_host()` sets it (D-005, D-012).
+- `kvim_input::CommandLineCommand` and `kvim_embed::EditorCommandId` have the
+  variant `Recover`, which serves `:rec[over]`. A host that matches either enum
+  adds the arm (D-005, D-012).
 
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays

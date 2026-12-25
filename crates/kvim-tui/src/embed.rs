@@ -772,6 +772,7 @@ pub struct EditorPresentation {
     statusline_embedded: bool,
     which_key_embedded: bool,
     file_sidebar_embedded: bool,
+    recovery_question_embedded: bool,
 }
 
 impl EditorPresentation {
@@ -788,7 +789,16 @@ impl EditorPresentation {
             statusline_embedded,
             which_key_embedded,
             file_sidebar_embedded,
+            recovery_question_embedded: true,
         }
+    }
+
+    /// Selects whether the editor asks about crash-recovery records. A host
+    /// that asks itself receives the candidates instead.
+    #[must_use]
+    pub const fn recovery_question(mut self, embedded: bool) -> Self {
+        self.recovery_question_embedded = embedded;
+        self
     }
 
     pub(super) const fn command_line_embedded(self) -> bool {
@@ -805,6 +815,10 @@ impl EditorPresentation {
 
     pub(super) const fn file_sidebar_embedded(self) -> bool {
         self.file_sidebar_embedded
+    }
+
+    pub(super) const fn recovery_question_embedded(self) -> bool {
+        self.recovery_question_embedded
     }
 }
 
@@ -1592,6 +1606,12 @@ impl EmbeddedEditor {
     /// cell unchanged.
     pub fn draw(&self, cells: &mut CellBuffer, area: Rect) -> Result<CursorRequest, GeometryError> {
         self.editor.draw(cells, area)
+    }
+
+    /// Reports whether the recovery question waits for the frame that shows it.
+    #[must_use]
+    pub fn recovery_question_awaits_frame(&self) -> bool {
+        self.editor.recovery_question_awaits_frame()
     }
 
     /// Takes the next fact or request of this editor.

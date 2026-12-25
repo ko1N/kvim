@@ -18,7 +18,7 @@ use super::completion::draw_completion_menu_viewport;
 use super::overlay::{render_float, render_notifications, render_which_key};
 use super::picker::render_picker;
 use super::review::draw_review;
-use super::session::Visible;
+use super::session::{OpenQuestion, Visible};
 use super::source_presentation::{SourcePresentationView, render_panel, source_area};
 use super::theme::ThemeRole;
 use super::tree::{TreeChrome, render_tree};
@@ -325,7 +325,20 @@ pub(super) fn draw(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Positi
             default_choice: theme.style(ThemeRole::DialogDefaultChoice),
             focused_choice: theme.style(ThemeRole::DialogFocusedChoice),
         };
-        let _ = confirmation.render(target, bands.body, styles);
+        match confirmation {
+            OpenQuestion::Confirm(confirmation) => {
+                let _ = confirmation.render(target, bands.body, styles);
+            }
+            OpenQuestion::Recovery(question) => question.render(
+                target,
+                bands.body,
+                bands.message,
+                styles,
+                theme
+                    .style(ThemeRole::Text)
+                    .patch(theme.style(ThemeRole::Warning)),
+            ),
+        }
         cursor_at = None;
         sidebar_cursor = None;
         message_cursor = None;

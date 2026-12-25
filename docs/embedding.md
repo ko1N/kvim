@@ -82,9 +82,24 @@ it, the editor has neither, and all other behavior is the same.
 header shortens to `~`.
 
 The facade assigns each `WorktreeEditor` an opaque `WorktreeInstanceId`.
+
+One owner asks about crash-recovery records, so a user gets one question.
+`WorktreePresentation::recovery_question` selects that owner (D-005, D-012).
+With embedded ownership, which `standalone()` and the default select, kvim shows
+its dialog and publishes no `RecoveryCandidate`. It publishes
+`RecoveryDecided` for each answer. With host ownership, which
+`integrated_host()` selects, kvim asks nothing and the host decides each
+candidate, as the next paragraph describes. `:recover` then publishes each
+listed candidate again.
+
+`WorktreeEditor::recovery_question_awaits_frame` reports a dialog that no frame
+showed yet. A key that the host passes to the editor in that time decides
+nothing. A host therefore renders after each update. A host that holds waiting
+input passes it first and renders after that.
+
 Recovery uses a facade-owned `WorktreeRecoveryId` for each undecided record of a
 file-backed buffer. `WorktreeEvent::RecoveryCandidate { id, path, status }`
-announces it with that identity, the addressed editor through `id.instance()`, a
+announces it, for host ownership, with that identity, the addressed editor through `id.instance()`, a
 bounded contained path, and `WorktreeRecoveryStatus`: `Current`, `FileChanged`,
 or `FileGone`. `WorktreeEditor::recovery_candidates` lists every candidate that
 still waits, newest first for each file. The host decides each one through
@@ -262,8 +277,9 @@ prefixes. `ReviewBindingProfile` configures standalone review independently from
 editor bindings.
 
 `WorktreePresentation` independently selects command-line, statusline,
-which-key, and file-sidebar ownership. `standalone()` and the default keep all
-four surfaces embedded. `integrated_host()` assigns all four to the host.
+which-key, file-sidebar, and recovery-question ownership. `standalone()` and the
+default keep all five surfaces embedded. `integrated_host()` assigns all five to
+the host.
 Builder methods support every mixed combination, and construction fixes the
 choices for the editor lifetime.
 
@@ -923,7 +939,7 @@ reports current state instead of a history, so a burst consumes no queue slot
 and can never saturate the queue. Recovery candidates use a separate queue
 bounded by the editor buffer limit. A candidate that finds that queue full
 stays pending and publishes after the host reads an event. Each candidate
-publishes once. The event exposes only its bounded contained path, neutral
+publishes once, and again after `:recover`. The event exposes only its bounded contained path, neutral
 file status, and opaque facade identity. It never exposes recovered
 text or an absolute filesystem path. The bounded mandatory queue therefore
 holds the facts of durable operations alone.

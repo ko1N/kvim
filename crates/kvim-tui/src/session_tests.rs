@@ -45,8 +45,8 @@ use crate::picker::{PickerState, picker_areas};
 use crate::review::ReviewSurface;
 use crate::session::recovery::{Change, RecoveryCheckpoint, RecoveryLane};
 use crate::session::{
-    Confirmation, ConfirmationRequest, ConfirmedAction, FileRequestFailure, HELD_INPUT_FULL_NOTE,
-    HELD_INPUTS_MAX, HostProbeFailure, MessageLevel, PromptSeed, RecoveryDecision,
+    ConfirmationRequest, ConfirmedAction, FileRequestFailure, HELD_INPUT_FULL_NOTE,
+    HELD_INPUTS_MAX, HostProbeFailure, MessageLevel, OpenQuestion, PromptSeed, RecoveryDecision,
     RecoveryDecisionError, RecoveryIdentity, RecoveryRefused, RecoveryStatus,
     RecoverySubmissionFailure, Redraw, RunState, Session, YesNo, test_root,
 };
@@ -2805,7 +2805,7 @@ fn the_command_line_completes_a_command_name_and_wraps_the_cycle() {
     press_code(&mut session, KeyCode::Tab);
     assert_eq!(prompt_text(&session), "diagnostics");
     assert_eq!(completion_outcome(&session), CompletionOutcome::Listed);
-    for expected in ["edit", "logs", "qa", "quit", "wq", "write"] {
+    for expected in ["edit", "logs", "qa", "quit", "recover", "wq", "write"] {
         press_code(&mut session, KeyCode::Tab);
         assert_eq!(prompt_text(&session), expected);
     }
@@ -3634,7 +3634,7 @@ fn focused_answer(session: &Session) -> Option<YesNo> {
     session
         .visible()
         .confirmation
-        .map(Confirmation::focused_answer)
+        .map(OpenQuestion::focused_answer)
 }
 
 #[test]
@@ -3665,6 +3665,7 @@ fn confirmation_pointer_uses_the_retained_non_zero_placement() {
         .confirmation
         .as_ref()
         .expect("the confirmation is open")
+        .confirmation()
         .render(
             &mut target,
             Rect::new(7, 3, 40, 9),
@@ -3674,7 +3675,7 @@ fn confirmation_pointer_uses_the_retained_non_zero_placement() {
     let placement = session
         .confirmation
         .as_ref()
-        .and_then(Confirmation::placement)
+        .and_then(OpenQuestion::placement)
         .expect("a successful frame publishes its exact placement");
 
     assert_eq!(placement.body_area.x, 7);
@@ -3709,6 +3710,7 @@ fn confirmation_pointer_uses_the_retained_non_zero_placement() {
         .confirmation
         .as_ref()
         .expect("the second confirmation is open")
+        .confirmation()
         .render(
             &mut target,
             Rect::new(7, 3, 40, 9),
@@ -3718,7 +3720,7 @@ fn confirmation_pointer_uses_the_retained_non_zero_placement() {
     let yes = session
         .confirmation
         .as_ref()
-        .and_then(Confirmation::placement)
+        .and_then(OpenQuestion::placement)
         .expect("the second frame publishes a placement")
         .choices
         .into_iter()
@@ -3740,7 +3742,7 @@ fn confirmation_pointer_consumes_popup_background_and_outside_input() {
     let placement = session
         .confirmation
         .as_ref()
-        .and_then(Confirmation::placement)
+        .and_then(OpenQuestion::placement)
         .expect("the frame publishes a placement");
     let focused = session.windows.focused_window();
     let before_view = session
@@ -3789,7 +3791,7 @@ fn confirmation_pointer_needs_a_current_successful_frame() {
     let choice = session
         .confirmation
         .as_ref()
-        .and_then(Confirmation::placement)
+        .and_then(OpenQuestion::placement)
         .expect("the frame publishes a placement")
         .choices[0]
         .area;
@@ -3807,7 +3809,7 @@ fn confirmation_pointer_needs_a_current_successful_frame() {
         session
             .confirmation
             .as_ref()
-            .and_then(Confirmation::placement)
+            .and_then(OpenQuestion::placement)
             .is_none(),
         "resize invalidates the old published placement"
     );
@@ -3827,7 +3829,7 @@ fn a_too_small_confirmation_frame_publishes_no_pointer_placement() {
         session
             .confirmation
             .as_ref()
-            .and_then(Confirmation::placement)
+            .and_then(OpenQuestion::placement)
             .is_none()
     );
     assert_eq!(session.handle_event(click(1, 1), NOW), Redraw::Skipped);
@@ -4132,9 +4134,17 @@ fn written(checkpoint: &RecoveryCheckpoint) -> &RecoveryRecord {
     }
 }
 
-/// Opens one file of a session that keeps recovery records below `state`.
+/// Opens one file of a session that keeps recovery records below `state`, for
+/// a host that asks about them itself.
 fn recovery_session(directory: &TempDir, path: &Path) -> Session {
-    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
+    let mut session = Session::new_with_registry_and_presentation(
+        Rect::new(0, 0, 80, 24),
+        EditorSettings::default(),
+        test_root(directory.path.clone()),
+        kvim_input::Registry::first_release(),
+        crate::embed::EditorPresentation::default().recovery_question(false),
+    )
+    .with_state_directory(directory.join("state"));
     session.open_path(path.to_path_buf());
     run_file_request(&mut session);
     session
@@ -8791,4 +8801,403 @@ fn a_host_save_interrupts_an_operator_and_runs() {
     let _ = session.apply_command(Command::MoveDown, None, None, NOW);
     assert_eq!(session.cursor().line().get(), 1);
     assert_eq!(session.buffer().to_string(), "a\nb\n");
+}
+
+const RESTORED: &str = "the unsaved changes of a.txt were restored; u brings the disk text back";
+const DISCARDED: &str = "the recovery record of a.txt was discarded";
+const KEPT: &str = "the recovery record of a.txt is kept; use :recover to decide";
+const NO_RECORD: &str = "a.txt holds no recovery record";
+const TOO_SMALL: &str = "the window is too small to ask; enlarge it and use :recover";
+
+/// Writes `a.txt` and one recovery record for each text, the newest first.
+fn crashed_file(directory: &TempDir, texts: &[&str]) -> PathBuf {
+    let path = directory.write("a.txt", "disk\n");
+    for (index, text) in texts.iter().enumerate().rev() {
+        let first =
+            write_recovery_for_open_file(directory, &path, RecoveryBaseline::saved("disk\n"), text);
+        if index > 0 {
+            std::fs::rename(&first, first.with_extension(format!("{index}.kvr")))
+                .expect("the test moves the record to another name");
+        }
+    }
+    // The order follows the file time, which the test must not leave to the
+    // clock.
+    let mut names: Vec<PathBuf> = std::fs::read_dir(directory.join("state/kvim/recovery"))
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.expect("the recovery directory is readable").path())
+        .collect();
+    names.sort_by_key(|name| name.as_os_str().len());
+    for (age, name) in (0_u64..).zip(&names) {
+        std::fs::File::options()
+            .write(true)
+            .open(name)
+            .expect("the record exists")
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(100 - age))
+            .expect("the test sets the file time");
+    }
+    path
+}
+
+/// Opens one file of an editor that asks about its recovery records.
+fn asking_session(directory: &TempDir, path: &Path) -> Session {
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
+    session.open_path(path.to_path_buf());
+    run_file_request(&mut session);
+    session
+}
+
+/// Returns the rows of one frame, which also shows an open question.
+fn frame_text(session: &Session) -> String {
+    let buffer = draw(session);
+    let area = *buffer.area();
+    let mut text = String::new();
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            text.push_str(buffer[(x, y)].symbol());
+        }
+        text.push('\n');
+    }
+    text
+}
+
+/// Draws the frame and then answers with one key, and runs the file work.
+fn answer_record(session: &mut Session, key: char) {
+    let _ = draw(session);
+    press(session, key);
+    run_recovery_work(session);
+}
+
+fn asks(session: &Session) -> bool {
+    frame_text(session).contains("(r)estore") || frame_text(session).contains("Later")
+}
+
+#[test]
+fn each_key_of_the_dialog_decides_the_record() {
+    for (key, text, records, report) in [
+        ('r', "recovered\n", &["recovered\n"][..], RESTORED),
+        ('d', "disk\n", &[][..], DISCARDED),
+        ('l', "disk\n", &["recovered\n"][..], KEPT),
+    ] {
+        let directory = TempDir::new("session-question-choice");
+        let path = crashed_file(&directory, &["recovered\n"]);
+        let mut session = asking_session(&directory, &path);
+        assert!(
+            frame_text(&session)
+                .contains("Unsaved changes from an earlier session were found for a.txt")
+        );
+
+        answer_record(&mut session, key);
+
+        assert!(!asks(&session), "{key} ends the question");
+        assert_eq!(session.buffer().to_string(), text, "{key}");
+        assert_eq!(message(&session), report, "{key}");
+        holds_texts(&directory, records);
+    }
+}
+
+#[test]
+fn escape_and_enter_answer_later() {
+    for code in [KeyCode::Esc, KeyCode::Enter] {
+        let directory = TempDir::new("session-question-default");
+        let path = crashed_file(&directory, &["recovered\n"]);
+        let mut session = asking_session(&directory, &path);
+
+        let _ = draw(&session);
+        press_code(&mut session, code);
+
+        assert_eq!(message(&session), KEPT);
+        holds_texts(&directory, &["recovered\n"]);
+    }
+}
+
+#[test]
+fn discard_asks_about_the_next_record_and_later_stops() {
+    let directory = TempDir::new("session-question-two");
+    let path = crashed_file(&directory, &["newest\n", "older\n"]);
+    let mut session = asking_session(&directory, &path);
+    assert!(frame_text(&session).contains("Record 1 of 2, newest first"));
+
+    answer_record(&mut session, 'd');
+    holds_texts_of_any_name(&directory, &["older\n"]);
+    assert!(asks(&session), "the older record asks next");
+    assert!(frame_text(&session).contains("Record 2 of 2, newest first"));
+    run_command_after_later(&mut session);
+    assert!(
+        !frame_text(&session).contains("Record "),
+        "a new round counts the one record that is left"
+    );
+    answer_record(&mut session, 'r');
+
+    assert_eq!(session.buffer().to_string(), "older\n");
+    assert!(!asks(&session));
+}
+
+/// Answers Later and then asks again with `:recover`.
+fn run_command_after_later(session: &mut Session) {
+    answer_record(session, 'l');
+    run_command(session, "recover");
+    run_recovery_work(session);
+}
+
+#[test]
+fn a_failed_discard_reports_that_the_record_did_not_change() {
+    let directory = TempDir::new("session-question-failed");
+    let path = crashed_file(&directory, &["recovered\n"]);
+    let mut session = asking_session(&directory, &path);
+    let records = directory.join("state/kvim/recovery");
+    let writable = std::fs::metadata(&records)
+        .expect("the recovery directory exists")
+        .permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&records, read_only).expect("the test locks the directory");
+
+    answer_record(&mut session, 'd');
+    std::fs::set_permissions(&records, writable).expect("the test unlocks the directory");
+
+    assert_eq!(
+        message(&session),
+        "cannot change the recovery record of a.txt; see :logs"
+    );
+    assert!(!asks(&session));
+    holds_texts(&directory, &["recovered\n"]);
+}
+
+#[test]
+fn restore_and_later_leave_the_other_records_unasked() {
+    for key in ['r', 'l'] {
+        let directory = TempDir::new("session-question-stop");
+        let path = crashed_file(&directory, &["newest\n", "older\n"]);
+        let mut session = asking_session(&directory, &path);
+
+        answer_record(&mut session, key);
+
+        assert!(!asks(&session), "{key}");
+        holds_texts_of_any_name(&directory, &["newest\n", "older\n"]);
+    }
+}
+
+#[test]
+fn the_question_warns_about_a_changed_and_a_missing_file() {
+    for (disk, first, second) in [
+        (
+            Some("newer\n"),
+            "a.txt changed on disk after these changes were made.",
+            "Restore replaces the buffer text; u brings the disk text back.",
+        ),
+        (
+            None,
+            "a.txt no longer exists on disk.",
+            "Restore keeps the text in the buffer; :w creates the file again.",
+        ),
+    ] {
+        let directory = TempDir::new("session-question-stale");
+        let path = crashed_file(&directory, &["recovered\n"]);
+        match disk {
+            Some(text) => std::fs::write(&path, text).expect("the test changes the file"),
+            None => std::fs::remove_file(&path).expect("the test removes the file"),
+        }
+        let session = asking_session(&directory, &path);
+
+        let frame = frame_text(&session);
+        assert!(frame.contains(first), "{frame}");
+        assert!(frame.contains(second), "{frame}");
+    }
+}
+
+#[test]
+fn a_key_before_the_first_frame_decides_nothing() {
+    let directory = TempDir::new("session-question-early");
+    let path = crashed_file(&directory, &["recovered\n"]);
+    let mut session = asking_session(&directory, &path);
+    assert!(session.recovery_question_awaits_frame());
+
+    press(&mut session, 'd');
+    run_recovery_work(&mut session);
+
+    holds_texts(&directory, &["recovered\n"]);
+    assert!(asks(&session), "the question stays open");
+}
+
+#[test]
+fn a_buffer_asks_when_it_gets_the_focus() {
+    let directory = TempDir::new("session-question-focus");
+    let path = crashed_file(&directory, &["recovered\n"]);
+    let other = directory.write("b.txt", "other\n");
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
+    session.open_path(other);
+    run_file_request(&mut session);
+    let _ = session.apply_command(Command::SplitAdaptive, None, None, NOW);
+    // The focus leaves the window before its file arrives.
+    session.open_path(path);
+    let _ = session.apply_command(Command::FocusWindowLeft, None, None, NOW);
+    let _ = session.apply_command(Command::FocusWindowUp, None, None, NOW);
+    run_file_request(&mut session);
+    assert_eq!(session.active_buffer().name(), "b.txt");
+    assert!(!asks(&session), "a buffer without the focus does not ask");
+
+    let _ = session.apply_command(Command::FocusWindowRight, None, None, NOW);
+    let _ = session.apply_command(Command::FocusWindowDown, None, None, NOW);
+
+    assert_eq!(session.active_buffer().name(), "a.txt");
+    assert!(asks(&session));
+}
+
+#[test]
+fn a_small_window_asks_on_the_message_row() {
+    let directory = TempDir::new("session-question-line");
+    let path = crashed_file(&directory, &["recovered\n"]);
+    let mut session = asking_session(&directory, &path);
+    let _ = session.set_area(Rect::new(0, 0, 100, 6));
+    let question = "Unsaved changes from an earlier session were found for a.txt: (r)estore, (d)iscard, (l)ater?";
+    let frame = frame_text(&session);
+    assert_eq!(frame.lines().last().map(str::trim_end), Some(question));
+
+    // The line shows no focus, so motion keys choose nothing.
+    press(&mut session, 'k');
+    assert!(asks(&session));
+    answer_record(&mut session, 'r');
+
+    assert_eq!(session.buffer().to_string(), "recovered\n");
+    assert_eq!(message(&session), RESTORED);
+}
+
+#[test]
+fn a_window_that_cannot_ask_keeps_the_record_undecided() {
+    for resized in [false, true] {
+        let directory = TempDir::new("session-question-small");
+        let path = crashed_file(&directory, &["recovered\n"]);
+        let mut session =
+            file_session(&directory.path).with_state_directory(directory.join("state"));
+        if resized {
+            session.open_path(path);
+            run_file_request(&mut session);
+            let _ = draw(&session);
+        }
+        let _ = session.handle_event(
+            TerminalEvent::Resize {
+                columns: 60,
+                rows: 6,
+            },
+            NOW,
+        );
+        if !resized {
+            session.open_path(directory.join("a.txt"));
+            run_file_request(&mut session);
+        }
+
+        assert_eq!(message(&session), TOO_SMALL, "resized: {resized}");
+        press(&mut session, 'd');
+        run_recovery_work(&mut session);
+        holds_texts(&directory, &["recovered\n"]);
+    }
+}
+
+#[test]
+fn a_resize_takes_no_key_until_the_new_frame() {
+    let directory = TempDir::new("session-question-resize");
+    let path = crashed_file(&directory, &["recovered\n"]);
+    let mut session = asking_session(&directory, &path);
+    let _ = draw(&session);
+
+    let _ = session.handle_event(
+        TerminalEvent::Resize {
+            columns: 100,
+            rows: 6,
+        },
+        NOW,
+    );
+    press(&mut session, 'd');
+    run_recovery_work(&mut session);
+
+    holds_texts(&directory, &["recovered\n"]);
+    assert!(asks(&session));
+}
+
+#[test]
+fn recover_asks_again_about_a_modified_buffer() {
+    let directory = TempDir::new("session-question-recover");
+    let path = crashed_file(&directory, &["recovered\n"]);
+    let mut session = asking_session(&directory, &path);
+    answer_record(&mut session, 'l');
+    type_keys(&mut session, "iA");
+    press_code(&mut session, KeyCode::Esc);
+    run_recovery_work(&mut session);
+
+    run_command(&mut session, "recover");
+    run_recovery_work(&mut session);
+    // The own record and its lock are no record to ask about.
+    assert!(!frame_text(&session).contains("another kvim"));
+    assert!(!frame_text(&session).contains("Record 1 of"));
+    answer_record(&mut session, 'r');
+
+    assert_eq!(session.buffer().to_string(), "recovered\n");
+    press(&mut session, 'u');
+    assert_eq!(session.buffer().to_string(), "Adisk\n");
+}
+
+#[test]
+fn recover_without_a_record_reports_it() {
+    let directory = TempDir::new("session-question-none");
+    let path = directory.write("a.txt", "disk\n");
+    let mut session = asking_session(&directory, &path);
+    type_keys(&mut session, "iA");
+    press_code(&mut session, KeyCode::Esc);
+    run_recovery_work(&mut session);
+
+    run_command(&mut session, "rec");
+    run_recovery_work(&mut session);
+
+    assert_eq!(message(&session), NO_RECORD);
+    assert!(!asks(&session));
+    holds_texts(&directory, &["Adisk\n"]);
+}
+
+#[test]
+fn an_answer_about_a_taken_or_missing_record_reports_it() {
+    let directory = TempDir::new("session-question-taken");
+    let path = crashed_file(&directory, &["recovered\n"]);
+    let mut first = asking_session(&directory, &path);
+    let mut second = asking_session(&directory, &path);
+    let mut third = asking_session(&directory, &path);
+    answer_record(&mut first, 'r');
+
+    answer_record(&mut second, 'd');
+    assert_eq!(
+        message(&second),
+        "the recovery record of a.txt belongs to a running kvim process"
+    );
+
+    run_command(&mut first, "q!");
+    run_recovery_work(&mut first);
+    answer_record(&mut third, 'r');
+    assert_eq!(
+        message(&third),
+        "the recovery record of a.txt no longer exists"
+    );
+    assert_eq!(third.buffer().to_string(), "disk\n");
+}
+
+#[test]
+fn only_the_editor_that_asks_keeps_the_candidate_from_its_host() {
+    let directory = TempDir::new("session-question-host");
+    let path = crashed_file(&directory, &["recovered\n"]);
+    let announced = |session: &mut Session| {
+        std::iter::from_fn(|| session.take_event())
+            .any(|event| matches!(event.event, EditorEvent::RecoveryCandidate { .. }))
+    };
+    let mut asking = asking_session(&directory, &path);
+    assert!(asks(&asking));
+    assert!(!announced(&mut asking));
+    drop(asking);
+
+    let mut host = recovery_session(&directory, &path);
+    assert!(!asks(&host), "a host that decides gets no second question");
+    assert!(announced(&mut host));
+    // `:recover` announces the record to the host again.
+    run_command(&mut host, "recover");
+    run_recovery_work(&mut host);
+    assert!(announced(&mut host));
+    assert!(!asks(&host));
 }

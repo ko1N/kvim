@@ -310,3 +310,23 @@ fn a_lock_ends_with_its_process() {
     let (_after, scan) = claimed(&directory.path);
     assert!(!scan.open_elsewhere);
 }
+
+#[test]
+fn a_repeated_claim_keeps_the_name_and_reports_no_other_editor() {
+    let directory = TempDir::new("slot-repeat");
+    let state = &directory.path;
+    let (handle, _) = claimed(state);
+    assert!(matches!(
+        handle.write(&record("own")),
+        DurableOutcome::Committed(Protection::Protected)
+    ));
+    store(state, 1, "older");
+
+    let scan = handle.claim(u64::MAX).expect("the lock files open");
+
+    assert_eq!(texts(&scan), ["older"]);
+    assert!(!scan.open_elsewhere);
+    // The held name is still the name of this session.
+    assert!(matches!(handle.delete(), DurableOutcome::Committed(())));
+    assert!(!record_name(state, &target(), 0).exists());
+}

@@ -637,3 +637,30 @@ async fn the_source_reports_a_stream_failure() {
         Some(Err(TerminalError::Read(_)))
     ));
 }
+
+#[tokio::test]
+async fn a_ready_read_takes_a_waiting_event_and_keeps_the_task_wakeable() {
+    let key = |value| {
+        CrosstermEvent::Key(KeyEvent::new(
+            CrosstermKeyCode::Char(value),
+            KeyModifiers::NONE,
+        ))
+    };
+    let (stream, sender) = WakeOnceStream::new(key('a'));
+    let mut source = EventSource::new(stream);
+
+    assert!(matches!(
+        source.ready_event().await,
+        Some(Ok(TerminalEvent::Key(_)))
+    ));
+    assert!(source.ready_event().await.is_none(), "no event waits");
+
+    tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        sender.send([key('b')]);
+    });
+    assert!(matches!(
+        source.next_event().await,
+        Some(Ok(TerminalEvent::Key(_)))
+    ));
+}
