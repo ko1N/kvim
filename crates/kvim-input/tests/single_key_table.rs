@@ -8,7 +8,8 @@
 //! The check scans production code only. It permits the generic shared
 //! resolver and the dialog key adapter. The dialog consumes direct choices and
 //! navigation before the mapping registry. The check drops every `*_tests.rs`
-//! file, every line of a `#[cfg(test)]` module, and every comment line.
+//! file, every item below a `#[cfg(test)]` attribute, every comment, and the
+//! content of every string and character literal.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -102,24 +103,205 @@ fn collect(directory: &Path, prefix: &str, sources: &mut Vec<Source>) {
     }
 }
 
-/// Returns the production lines of one file.
+/// Returns the production code of one file.
 ///
-/// Everything from the first `#[cfg(test)]` line belongs to a test module, and
-/// every comment line is prose.
+/// The result holds no comment, no literal content, and no test-only item. All
+/// code after a test-only item stays.
 fn production_code(text: &str) -> String {
-    let mut kept = String::new();
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("#[cfg(test)]") {
-            break;
+    let mut code = blank_prose(text);
+    let mut from = 0;
+    while let Some(found) = code[from..].find("#[") {
+        let start = from + found;
+        // The attribute ends at the bracket that closes `#[`.
+        let end = item_end(&code, start + 1);
+        let attribute: String = code[start..end]
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect();
+        if attribute.starts_with("#[cfg(test)]") || attribute.starts_with("#[cfg(all(test,") {
+            code.replace_range(start..item_end(&code, end), "");
+            from = start;
+        } else {
+            from = start + 2;
         }
-        if trimmed.starts_with("//") {
-            continue;
-        }
-        kept.push_str(line);
-        kept.push('\n');
     }
-    kept
+    code
+}
+
+/// Returns the offset behind the item, or behind the bracket group, at `start`.
+///
+/// An item ends with a `;`, with a `,`, or with its closing brace. It also ends
+/// before a bracket that closes the enclosing item. A `[` at `start` ends with
+/// its `]`. A comma between angle brackets ends the item early, which keeps more
+/// code in the scan and never less.
+fn item_end(code: &str, start: usize) -> usize {
+    let bytes = code.as_bytes();
+    let group = bytes.get(start) == Some(&b'[');
+    let mut depth = 0_usize;
+    for (offset, byte) in bytes.iter().enumerate().skip(start) {
+        match byte {
+            b'{' | b'(' | b'[' => depth += 1,
+            b'}' | b')' | b']' => {
+                if depth == 0 {
+                    return offset;
+                }
+                depth -= 1;
+                if depth == 0 && (group || *byte == b'}') {
+                    return offset + 1;
+                }
+            }
+            b';' | b',' if depth == 0 => return offset + 1,
+            _ => {}
+        }
+    }
+    code.len()
+}
+
+/// Removes every comment and empties every string and character literal.
+///
+/// A bracket inside prose or inside a literal must not move the end of an item.
+fn blank_prose(text: &str) -> String {
+    let mut code = String::with_capacity(text.len());
+    let mut rest = text;
+    // Whether the previous character continues an identifier, so that an `r`
+    // inside a name starts no raw string.
+    let mut in_name = false;
+    while let Some(first) = rest.chars().next() {
+        let raw_hashes = rest
+            .strip_prefix('r')
+            .filter(|_| !in_name)
+            .map(|tail| tail.len() - tail.trim_start_matches('#').len())
+            .filter(|hashes| rest[1 + hashes..].starts_with('"'));
+        let consumed = if rest.starts_with("//") {
+            rest.find('\n').unwrap_or(rest.len())
+        } else if rest.starts_with("/*") {
+            code.push(' ');
+            block_comment_len(rest)
+        } else if let Some(hashes) = raw_hashes {
+            let close = format!("\"{}", "#".repeat(hashes));
+            let body = 2 + hashes;
+            code.push_str("\"\"");
+            rest[body..]
+                .find(&close)
+                .map_or(rest.len(), |end| body + end + close.len())
+        } else if first == '"' {
+            code.push_str("\"\"");
+            quoted_len(rest, '"')
+        } else if first == '\'' && is_character_literal(rest) {
+            code.push_str("''");
+            quoted_len(rest, '\'')
+        } else {
+            code.push(first);
+            first.len_utf8()
+        };
+        // A `b` or `c` prefix belongs to the literal, not to a name.
+        in_name = (first.is_alphanumeric() && !matches!(first, 'b' | 'c')) || first == '_';
+        rest = &rest[consumed..];
+    }
+    code
+}
+
+/// Returns the length of the block comment at the start of `text`.
+///
+/// Rust block comments nest.
+fn block_comment_len(text: &str) -> usize {
+    let mut depth = 0_usize;
+    let mut offset = 0;
+    while offset < text.len() {
+        let rest = &text[offset..];
+        if rest.starts_with("/*") {
+            depth += 1;
+            offset += 2;
+        } else if rest.starts_with("*/") {
+            depth -= 1;
+            offset += 2;
+            if depth == 0 {
+                return offset;
+            }
+        } else {
+            offset += rest.chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    text.len()
+}
+
+/// Returns the length of the quoted literal at the start of `text`.
+fn quoted_len(text: &str, quote: char) -> usize {
+    let mut escaped = false;
+    for (offset, character) in text.char_indices().skip(1) {
+        if !escaped && character == quote {
+            return offset + 1;
+        }
+        escaped = !escaped && character == '\\';
+    }
+    text.len()
+}
+
+/// Tells a character literal from a lifetime, both of which start with `'`.
+fn is_character_literal(text: &str) -> bool {
+    let mut characters = text.chars().skip(1);
+    characters.next() == Some('\\') || characters.next() == Some('\'')
+}
+
+#[test]
+fn the_scan_skips_test_only_items_and_nothing_else() {
+    let text = r##"
+        #[cfg(test)]
+        #[derive(Debug)]
+        struct Probe(TestOnlyOne);
+
+        enum Action {
+            #[cfg(test)]
+            TestOnlyTwo,
+            ProductionOne,
+        }
+
+        #[cfg(all(test, feature = "editor"))]
+        fn helper<'a>(text: &'a str) -> &'a str {
+            // }
+            /* } /* } */ } */
+            let braces = ('{', '}', '\'', b'}', "}\"}", r#"}"}"#, br"}");
+            TestOnlyThree
+        }
+
+        fn production() {
+            match action {
+                #[cfg(test)]
+                Action::TestOnlyTwo => {
+                    TestOnlyFour
+                }
+                Action::ProductionOne => ProductionTwo,
+            }
+        }
+
+        #[cfg(any(test, feature = "seam"))]
+        fn seam() {
+            ProductionThree
+        }
+
+        #[cfg(test)]
+        mod tests;
+
+        const LAST: &str = "TextOnly";
+        /// ProseOnly
+        fn last() {
+            ProductionFour
+        }
+    "##;
+
+    let code = production_code(text);
+
+    for kept in [
+        "ProductionOne",
+        "ProductionTwo",
+        "ProductionThree",
+        "ProductionFour",
+    ] {
+        assert!(code.contains(kept), "the scan lost {kept}:\n{code}");
+    }
+    for dropped in ["TestOnly", "TextOnly", "ProseOnly", "mod tests"] {
+        assert!(!code.contains(dropped), "the scan kept {dropped}:\n{code}");
+    }
 }
 
 #[test]

@@ -668,6 +668,10 @@ gate on macOS and on Linux.
 | Example policy | `cargo test -p kvim --test repository_policy` | Every public feature module names an example file that exists, no extra example replaces a feature example, and every documented example link resolves. |
 | Rustdoc links | `cargo doc --workspace --no-deps --all-features` under `RUSTDOCFLAGS=-D warnings` | Every intra-doc link of the published documentation resolves. |
 | Dependency edges | `scripts/check-dependency-edges.sh` | Every direct and transitive kvim edge appears in the layer table above, each isolation charter reaches none of the external crates that it refuses, and every dependency of a supported package is reachable from the same revision or from crates.io. |
+| Dependency edge guard | `scripts/test-check-dependency-edges.sh` | The dependency edge gate fails when `cargo tree` fails or answers nothing, when a tree holds a forbidden package, and on an unknown option. |
+| Documentation tests | `cargo test --doc --workspace --all-features` | Every runnable doc example compiles and passes. |
+| Flake formatting | `nix develop -c nixfmt --check flake.nix` | `flake.nix` holds the standard Nix format. |
+| Shell scripts | `nix develop -c bash -c 'shellcheck scripts/*.sh'` | Every repository script passes ShellCheck. |
 | Syntax isolation | `cargo check -p kvim-syntax --no-default-features [--features …]` | The syntax package builds with no grammar, with one grammar, and with every grammar. |
 | External consumers | `scripts/check-external-consumer.sh` | Independent workspaces compile each supported package through revision-pinned Git dependencies. Facade fixtures cover memory and worktree lifecycles, host-resolved composition, mixed ownership, unified host chrome, host sidebar, supplied review, worktree review, and the grammar matrix. Development and minimum supported Rust version toolchains run the same matrix. |
 

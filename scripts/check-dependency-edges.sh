@@ -16,6 +16,10 @@
 #
 # It also proves that every dependency of a supported external package is
 # available to a consumer: one path below `crates/`, or one registry release.
+#
+# A tree that `cargo` cannot produce ends the script with a failure, because an
+# unread tree proves nothing. `scripts/test-check-dependency-edges.sh` proves
+# that behavior.
 
 set -euo pipefail
 
@@ -50,12 +54,40 @@ trap 'rm -rf "$WORK"' EXIT
 
 readonly TABLE="$WORK/table"
 readonly CLOSURE="$WORK/closure"
+readonly TREE="$WORK/tree"
 
 failures=0
 
 fail() {
     printf 'dependency policy: %s\n' "$1" >&2
     failures=$((failures + 1))
+}
+
+# Writes one `cargo tree` answer to "$TREE", or ends the script.
+#
+# Call this function as a plain command. Inside a command substitution, a
+# process substitution, or a pipeline, `exit` leaves only the subshell, and the
+# caller reads an empty tree as a tree without edges.
+read_tree() {
+    if ! cargo tree "$@" >"$TREE"; then
+        printf 'dependency policy: cargo tree failed: %s\n' "$*" >&2
+        exit 1
+    fi
+    # Every tree names at least its own root package.
+    if [[ ! -s "$TREE" ]]; then
+        printf 'dependency policy: cargo tree returned nothing: %s\n' "$*" >&2
+        exit 1
+    fi
+}
+
+# Prints the package names of "$TREE".
+tree_names() {
+    awk '{ print $1 }' "$TREE" | sort -u
+}
+
+# Succeeds when the newline-separated name list holds the exact name.
+holds_name() {
+    [[ $'\n'"$1"$'\n' == *$'\n'"$2"$'\n'* ]]
 }
 
 # Reads the layer table of the architecture document.
@@ -149,21 +181,20 @@ build_closure() {
     done
 }
 
-# Prints the kvim crates that one dependency tree holds, without its own name.
+# Prints the kvim crates that "$TREE" holds, without the root name.
+#
+# `awk` succeeds without a match, so a crate without a kvim dependency stays
+# different from a failed command.
 kvim_edges() {
-    local name="$1"
-    shift
-    cargo tree --quiet -p "$name" -e normal --all-features --prefix none --no-dedupe "$@" |
-        awk '{ print $1 }' |
-        grep '^kvim-' |
-        grep -v "^$name\$" |
-        sort -u
+    awk -v name="$1" '$1 ~ /^kvim-/ && $1 != name { print $1 }' "$TREE" | sort -u
 }
 
 check_edges() {
-    local layer name allowed permitted dependency dependency_layer
+    local layer name allowed permitted dependency dependency_layer edges
     while read -r layer name allowed; do
-        for dependency in $(kvim_edges "$name" --depth 1); do
+        read_tree --quiet -p "$name" -e normal --all-features --prefix none --no-dedupe --depth 1
+        edges="$(kvim_edges "$name")"
+        for dependency in $edges; do
             if [[ " $allowed " != *" $dependency "* ]]; then
                 fail "$name depends on $dependency, which its architecture row refuses"
             fi
@@ -174,7 +205,9 @@ check_edges() {
         done
 
         permitted="$(awk -v name="$name" '$1 == name { $1 = ""; print }' "$CLOSURE")"
-        for dependency in $(kvim_edges "$name"); do
+        read_tree --quiet -p "$name" -e normal --all-features --prefix none --no-dedupe
+        edges="$(kvim_edges "$name")"
+        for dependency in $edges; do
             if [[ " $permitted " != *" $dependency "* ]]; then
                 fail "$name reaches $dependency, which no permitted edge explains"
             fi
@@ -196,10 +229,10 @@ check_external_isolation() {
         elif [[ "$name" != "kvim-embed" ]]; then
             tree_args+=(--all-features)
         fi
-        reached="$(cargo tree "${tree_args[@]}" |
-            awk '{ print $1 }' | sort -u)"
+        read_tree "${tree_args[@]}"
+        reached="$(tree_names)"
         for crate in $forbidden; do
-            if printf '%s\n' "$reached" | grep -qx "$crate"; then
+            if holds_name "$reached" "$crate"; then
                 fail "$subject reaches $crate, but its charter compiles no $crate"
             fi
         done
@@ -207,21 +240,25 @@ check_external_isolation() {
 }
 
 check_public_packages() {
-    local name line path
+    local name line lines path
     for name in $PUBLIC_PACKAGES; do
+        read_tree --quiet -p "$name" -e normal --all-features --prefix none --no-dedupe
+        lines="$(awk 'index($0, "(/")' "$TREE")"
         while read -r line; do
+            [[ -n "$line" ]] || continue
             path="${line#*(}"
             path="${path%)*}"
             if [[ "$path" != "$REPO_ROOT/crates/"* ]]; then
                 fail "$name depends on $path, which no consumer of this repository can reach"
             fi
-        done < <(cargo tree --quiet -p "$name" -e normal --all-features --prefix none --no-dedupe |
-            grep '(/' || true)
+        done <<<"$lines"
 
+        read_tree --quiet -p "$name" -e normal --prefix none --no-dedupe -f '{p} {f}'
+        lines="$(awk '/test-support/' "$TREE")"
         while read -r line; do
+            [[ -n "$line" ]] || continue
             fail "$name enables a test seam in a normal build: $line"
-        done < <(cargo tree --quiet -p "$name" -e normal --prefix none --no-dedupe -f '{p} {f}' |
-            grep 'test-support' || true)
+        done <<<"$lines"
     done
 }
 
@@ -253,14 +290,10 @@ reject_named_edges() {
     elif [[ "$features" != "default" ]]; then
         cargo_args+=(--no-default-features --features "$features")
     fi
-    reached="$(cargo tree "${cargo_args[@]}" |
-        awk '{ print $1 }' | sort -u)"
-    if [[ -z "$reached" ]]; then
-        fail "cargo tree returned nothing for $name"
-        return
-    fi
+    read_tree "${cargo_args[@]}"
+    reached="$(tree_names)"
     for crate in "$@"; do
-        if printf '%s\n' "$reached" | grep -qx "$crate"; then
+        if holds_name "$reached" "$crate"; then
             fail "$name reaches $crate, which its charter refuses"
         fi
     done
@@ -269,37 +302,45 @@ reject_named_edges() {
 main() {
     cd "$REPO_ROOT"
 
-    if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-        usage
-        exit 0
-    fi
-
-    if [[ "${1:-}" == "--reject" || "${1:-}" == "--reject-default" || "${1:-}" == "--reject-features" ]]; then
-        local features="all"
-        if [[ "$1" == "--reject-default" ]]; then
-            features="default"
-        elif [[ "$1" == "--reject-features" ]]; then
+    local features subject
+    case "${1:-}" in
+        "") ;;
+        --help | -h)
+            usage
+            exit 0
+            ;;
+        --reject | --reject-default)
+            features="all"
+            if [[ "$1" == "--reject-default" ]]; then
+                features="default"
+            fi
+            shift
+            if [[ "$#" -lt 2 ]]; then
+                usage >&2
+                exit 2
+            fi
+            subject="$1"
+            shift
+            ;;
+        --reject-features)
             shift
             if [[ "$#" -lt 3 ]]; then
                 usage >&2
                 exit 2
             fi
-            local subject="$1"
+            subject="$1"
             features="$2"
             shift 2
-            reject_named_edges "$subject" "$features" "$@"
-            if [[ "$failures" -gt 0 ]]; then
-                exit 1
-            fi
-            return
-        fi
-        shift
-        if [[ "$#" -lt 2 ]]; then
+            ;;
+        *)
+            printf 'dependency policy: unknown argument: %s\n' "$1" >&2
             usage >&2
             exit 2
-        fi
-        local subject="$1"
-        shift
+            ;;
+    esac
+
+    # Only a `--reject` mode sets the features.
+    if [[ -n "${features:-}" ]]; then
         reject_named_edges "$subject" "$features" "$@"
         if [[ "$failures" -gt 0 ]]; then
             exit 1

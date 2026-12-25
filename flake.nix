@@ -36,7 +36,13 @@
       # The development and release toolchain lives in rust-toolchain.toml.
       # Cargo.toml separately owns the minimum supported Rust version.
       toolchainFor = pkgs: pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
-      msrvToolchainFor = pkgs: pkgs.rust-bin.stable.${cargoToml.workspace.package.rust-version}.minimal;
+      # The MSRV tests include one that launches a real `rust-analyzer` child, and
+      # the minimal profile holds none.
+      msrvToolchainFor =
+        pkgs:
+        pkgs.rust-bin.stable.${cargoToml.workspace.package.rust-version}.minimal.override {
+          extensions = [ "rust-analyzer" ];
+        };
     in
     {
       devShells = forAllSystems (
@@ -84,6 +90,7 @@
               pkgs.git
               pkgs.nixfmt
               pkgs.ripgrep
+              pkgs.shellcheck
               # The toolchain supplies Cargo, Rust, rustfmt, Clippy, and
               # `rust-analyzer` at the pinned version.
               rustToolchain
@@ -134,7 +141,10 @@
             # command, so its tests need that command inside the build sandbox.
             # The LSP tests launch a real `rust-analyzer` child, so the check
             # phase also needs the pinned server on `PATH`.
-            nativeCheckInputs = [ pkgs.git rustAnalyzer ];
+            nativeCheckInputs = [
+              pkgs.git
+              rustAnalyzer
+            ];
 
             postFixup = ''
               wrapProgram "$out/bin/kvim" \

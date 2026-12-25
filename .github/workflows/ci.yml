@@ -25,7 +25,9 @@ jobs:
       - name: Install Rust 1.97.1
         uses: dtolnay/rust-toolchain@1.97.1
         with:
-          components: clippy, rustfmt
+          # The tests launch a real `rust-analyzer` child. `RUSTUP_TOOLCHAIN`
+          # overrides rust-toolchain.toml, so this list must name it.
+          components: clippy, rustfmt, rust-analyzer
 
       # Rustup reads rust-toolchain.toml and can override the toolchain selected
       # by the action. Keep this job on the development and release version.
@@ -40,6 +42,10 @@ jobs:
 
       - name: Run tests
         run: cargo test --all-targets --all-features --locked
+
+      # `--all-targets` runs no doctest.
+      - name: Run documentation tests
+        run: cargo test --doc --workspace --all-features --locked
 
       - name: Build release executable
         run: cargo build --release --all-features --locked
@@ -99,6 +105,11 @@ jobs:
 
       - name: Keep the job on the development Rust version
         run: echo "RUSTUP_TOOLCHAIN=1.97.1" >> "$GITHUB_ENV"
+
+      # The guard must fail when `cargo tree` fails, so prove that first. The
+      # self-test uses a stub `cargo`.
+      - name: Test the dependency edge guard
+        run: ./scripts/test-check-dependency-edges.sh
 
       # The script reads the layer table of `docs/architecture.md`, so the
       # architecture stays the only source of the permitted edges.
@@ -211,6 +222,12 @@ jobs:
 
       - name: Install Nix
         uses: cachix/install-nix-action@v31
+
+      - name: Check the formatting of the flake
+        run: nix develop -c nixfmt --check flake.nix
+
+      - name: Check the shell scripts
+        run: nix develop -c bash -c 'shellcheck scripts/*.sh'
 
       - name: Build Nix package
         run: nix build .#kvim

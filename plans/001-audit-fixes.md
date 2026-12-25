@@ -34,9 +34,9 @@ Target workflow: agent-orchestration
 
 ### Safety checks first
 
-- [ ] Slice 1: Repair the checks that can pass without a check
-  Goal: The dependency script fails when `cargo tree` fails. The key table test reads whole files. The real language-server test cannot pass without a finding. CI runs doctests, nixfmt, and shellcheck.
-  Acceptance: Every finding is fixed: CONF-1, CONF-3, CONF-4, CONF-6, CONF-13.
+- [x] Slice 1: Repair the checks that can pass without a check
+  Goal: The dependency script fails when `cargo tree` fails. The key table test reads whole files. CI runs doctests, nixfmt, and shellcheck.
+  Acceptance: Every finding is fixed: CONF-1, CONF-3, CONF-6, CONF-13.
   Verification: Break each guard and see it fail. Run each repaired check.
   Depends on: none
   Parallel: yes - scripts, CI, and test files only
@@ -144,8 +144,8 @@ Target workflow: agent-orchestration
   Parallel: no - session.rs
 
 - [ ] Slice 16: Correct language requests
-  Goal: Every request ends with one outcome. Equal numbers from two servers do not collide. A format at the end of a file works.
-  Acceptance: Every finding is fixed: LANG-1, LANG-2, LANG-3, LANG-8, LANG-9, LANG-13, LANG-14, LANG-16, FLOW-17.
+  Goal: Every request ends with one outcome. A diagnostics request never reports broken code as clean, and it never reports a finding of an older text. The real language-server test cannot pass without a finding. Equal numbers from two servers do not collide. A format at the end of a file works.
+  Acceptance: Every finding is fixed: CONF-4, LANG-1, LANG-2, LANG-3, LANG-8, LANG-9, LANG-13, LANG-14, LANG-16, FLOW-17.
   Verification: Language tests with the mock server.
   Depends on: 4, 9
   Parallel: yes - kvim-language and kvim-lsp, after a check of session.rs edits
@@ -334,6 +334,14 @@ Target workflow: agent-orchestration
 
 ## Open Items / Follow-ups
 
+- Diagnostics from `rust-analyzer` (part of the slice "Correct language requests"): an
+  empty pull answer counts as final before the `rustc` findings arrive. The server also
+  repeats an old `rustc` finding for a newer text. The strict test failed in every run.
+  `strict-rust-analyzer-test.patch` and `rust-analyzer-trace` in the audit directory
+  hold the test and the trace. The design must separate findings for the live text from
+  findings for the file on disk.
+- The dependency edge check does not fail for a workspace crate without a row in the
+  layer table.
 - Neovim parity plan: the missing keys and features in `docs/neovim-parity.md`.
 - Agent loop.
 - Review `smallvec` 1.16 (D-011).
