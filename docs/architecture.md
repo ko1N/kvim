@@ -597,6 +597,19 @@ patch release must not intentionally break a documented public facade.
   (D-003, D-012).
 - The file-sidebar header no longer reads `HOME`. A host that wants the `~`
   abbreviation sets `WorktreeEditorBuilder::home_directory` (D-012).
+- `kvim_editor::EditingState` holds no waiting operator.
+  `EditingState::pending_operator` and `CommandOutcome::OperatorPending` are
+  gone. An operator command without a Visual selection returns
+  `CommandOutcome::OperatorAborted`. A host that applies operators calls
+  `EditingState::apply_operator` with a `PendingOperator` and the target.
+  `kvim_input::SemanticOperation` and `kvim_input::Resolution::Command` have the
+  field `operator`, which names that value. `Operator` now lives in
+  `kvim-input`, and `kvim-editor` re-exports it. `Resolver::cancel` and
+  `Resolver::unsupported` return no `ReturnToNormal` command (D-012).
+- A host that sends commands to a session or a facade editor keeps the operator
+  command followed by its target. A command that is no target, such as a save,
+  now drops the waiting operator before it runs.
+  `kvim_input::Command::targets_operator` names the targets (D-012).
 
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays

@@ -3,8 +3,8 @@ use std::num::NonZeroU32;
 use kvim_keymap::{CommandOwner, Dispatch, PasteText, Phase, TextFallback, TypedText};
 use kvim_settings::InputSettings;
 
-use super::{Reduction, SemanticOperation, SemanticReducer};
-use crate::{BindingScope, Command, InputContext, Mode, PromptKind, is_register_name};
+use super::{PendingOperator, Reduction, SemanticOperation, SemanticReducer};
+use crate::{BindingScope, Command, InputContext, Mode, Operator, PromptKind, is_register_name};
 
 fn reducer() -> SemanticReducer {
     SemanticReducer::new(InputSettings::default())
@@ -21,11 +21,31 @@ fn typed(value: char) -> Dispatch<Command> {
     }
 }
 
+/// The reduction of one target that completes a waiting operator.
+fn completion(
+    command: Command,
+    count: Option<u32>,
+    operator: Operator,
+    operator_count: Option<u32>,
+    register: Option<char>,
+) -> Reduction {
+    Reduction::Operation(SemanticOperation {
+        command,
+        count: count.and_then(NonZeroU32::new),
+        register,
+        operator: Some(PendingOperator {
+            operator,
+            count: operator_count.and_then(NonZeroU32::new),
+        }),
+    })
+}
+
 fn operation(command: Command, count: Option<u32>, register: Option<char>) -> Reduction {
     Reduction::Operation(SemanticOperation {
         command,
         count: count.and_then(NonZeroU32::new),
         register,
+        operator: None,
     })
 }
 
@@ -101,7 +121,13 @@ fn an_operator_opens_its_scope_and_one_command_closes_it() {
         reducer
             .reduce(surface(Command::MoveNextWordStart))
             .reduction,
-        operation(Command::MoveNextWordStart, Some(2), None)
+        completion(
+            Command::MoveNextWordStart,
+            Some(2),
+            Operator::Delete,
+            None,
+            None
+        )
     );
     assert_eq!(reducer.phases().operator, Phase::Empty);
     assert_eq!(reducer.active_scope(), BindingScope::Mode(Mode::Normal));
@@ -189,11 +215,7 @@ fn every_reset_path_clears_the_count_the_operator_and_the_register() {
 
     let mut cancelled = reducer();
     open(&mut cancelled);
-    assert_eq!(
-        cancelled.cancel().reduction,
-        operation(Command::ReturnToNormal, None, None),
-        "the editor aborts its operator over a command that names no target"
-    );
+    assert_eq!(cancelled.cancel().reduction, Reduction::Cancelled);
     assert!(cancelled.phases().is_idle());
 
     let mut unbound = reducer();
@@ -390,4 +412,83 @@ fn an_interruption_drops_a_selected_register() {
         "the register belongs to the cancelled sequence"
     );
     assert_eq!(reducer.phases().register, Phase::Empty);
+}
+
+#[test]
+fn the_completion_carries_the_operator_with_its_count_and_register() {
+    let mut reducer = reducer();
+    reducer.reduce(surface(Command::SelectRegister));
+    reducer.reduce(typed('a'));
+    reducer.reduce(surface(Command::CountDigitTwo));
+    reducer.reduce(surface(Command::DeleteOverMotion));
+    reducer.reduce(surface(Command::CountDigitThree));
+    assert_eq!(
+        reducer
+            .reduce(surface(Command::MoveNextWordStart))
+            .reduction,
+        completion(
+            Command::MoveNextWordStart,
+            Some(3),
+            Operator::Delete,
+            Some(2),
+            Some('a')
+        )
+    );
+}
+
+#[test]
+fn a_host_command_reaches_a_waiting_operator_once() {
+    let mut reducer = reducer();
+    reducer.apply(Command::ChangeOverMotion, None, Some('a'));
+    assert_eq!(
+        reducer
+            .apply(Command::MoveNextWordEnd, None, None)
+            .reduction,
+        completion(
+            Command::MoveNextWordEnd,
+            None,
+            Operator::Change,
+            None,
+            Some('a')
+        )
+    );
+    assert_eq!(
+        reducer
+            .apply(Command::MoveNextWordEnd, None, None)
+            .reduction,
+        operation(Command::MoveNextWordEnd, None, None)
+    );
+}
+
+#[test]
+fn an_unbound_key_and_an_overflowing_count_drop_the_operator() {
+    let digits: &[Command] = &[Command::CountDigitNine; 5];
+    for dropping in [&[][..], digits] {
+        let mut reducer = reducer();
+        reducer.reduce(surface(Command::DeleteOverMotion));
+        for digit in dropping {
+            reducer.reduce(surface(*digit));
+        }
+        if dropping.is_empty() {
+            reducer.reduce(Dispatch::Unbound);
+        }
+        assert_eq!(
+            reducer.reduce(surface(Command::MoveDown)).reduction,
+            operation(Command::MoveDown, None, None)
+        );
+    }
+}
+
+#[test]
+fn a_command_that_is_no_target_drops_the_operator_and_runs_alone() {
+    let mut reducer = reducer();
+    reducer.apply(Command::DeleteOverMotion, None, Some('a'));
+    assert_eq!(
+        reducer.apply(Command::SaveBuffer, None, None).reduction,
+        operation(Command::SaveBuffer, None, None)
+    );
+    assert_eq!(
+        reducer.apply(Command::MoveDown, None, None).reduction,
+        operation(Command::MoveDown, None, None)
+    );
 }

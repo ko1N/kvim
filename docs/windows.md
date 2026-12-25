@@ -243,7 +243,7 @@ names a `BufferId`, and `kvim-workspace` owns that type. The layer table in
 name a `BufferId`.
 
 The mode is global. Vim holds one mode, not one mode for each window, so the
-editor keeps the mode, the operator-pending state, and the repeat description
+editor keeps the mode and the repeat description
 outside the window.
 
 Moving the focus changes no cursor. Each window resumes exactly where it was.

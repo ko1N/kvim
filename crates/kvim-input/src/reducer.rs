@@ -20,8 +20,8 @@ use kvim_keymap::{
 };
 use kvim_settings::InputSettings;
 
-use super::command::Command;
-use super::mode::{BindingScope, InputContext};
+use super::command::{Command, Operator};
+use super::mode::{BindingScope, InputContext, Mode};
 
 /// The decimal count that precedes one operation.
 ///
@@ -36,6 +36,15 @@ enum CountPhase {
     Digits(u32),
 }
 
+/// An operator that waited for its target, with the count that preceded it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PendingOperator {
+    /// The operator that acts on the target.
+    pub operator: Operator,
+    /// The decimal count before the operator.
+    pub count: Option<NonZeroU32>,
+}
+
 /// Whether an operator waits for the target that the next commands name.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum OperatorPhase {
@@ -43,7 +52,11 @@ enum OperatorPhase {
     #[default]
     Idle,
     /// One operator waits, so [`BindingScope::OperatorPending`] owns the keys.
-    Pending,
+    Pending {
+        operator: PendingOperator,
+        /// The register that the operator key arrived with.
+        register: Option<char>,
+    },
 }
 
 /// The register that qualifies the next completed operation.
@@ -62,6 +75,10 @@ enum RegisterPhase {
 ///
 /// The count and the register belong to this operation alone. The reducer
 /// clears both as soon as it publishes the operation.
+///
+/// The command that starts an operator over a motion is one operation of its
+/// own, and it changes nothing. The next operation carries that operator in
+/// [`SemanticOperation::operator`], and its command is the target.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SemanticOperation {
     /// The command that the operation performs.
@@ -70,6 +87,8 @@ pub struct SemanticOperation {
     pub count: Option<NonZeroU32>,
     /// The register that qualifies the operation.
     pub register: Option<char>,
+    /// The operator that takes the command as its target.
+    pub operator: Option<PendingOperator>,
 }
 
 /// The semantic outcome of one dispatched input.
@@ -199,7 +218,7 @@ impl SemanticReducer {
             scope => {
                 if matches!(self.register, RegisterPhase::Selecting) {
                     BindingScope::RegisterSelection
-                } else if self.operator == OperatorPhase::Pending {
+                } else if self.operator_waits() {
                     BindingScope::OperatorPending
                 } else {
                     scope
@@ -213,7 +232,7 @@ impl SemanticReducer {
     pub fn phases(&self) -> SemanticPhases {
         SemanticPhases {
             count: phase_of(!matches!(self.count, CountPhase::Empty)),
-            operator: phase_of(self.operator == OperatorPhase::Pending),
+            operator: phase_of(self.operator_waits()),
             register: phase_of(!matches!(self.register, RegisterPhase::Empty)),
             text_object: self.text_object,
             prompt: phase_of(matches!(
@@ -254,6 +273,13 @@ impl SemanticReducer {
         }
     }
 
+    /// Reports whether one operator waits for its target.
+    #[inline]
+    #[must_use]
+    pub const fn operator_waits(&self) -> bool {
+        matches!(self.operator, OperatorPhase::Pending { .. })
+    }
+
     /// Reports whether a count or a register selection waits for more input.
     ///
     /// A cancel reaches this state directly. A waiting operator is absent here,
@@ -264,22 +290,43 @@ impl SemanticReducer {
     }
 
     /// Cancels every pending grammar phase.
-    ///
-    /// A waiting operator lives in the editor too, so the cancel must reach it.
-    /// [`Command::ReturnToNormal`] names no motion and no text object, which
-    /// aborts the operator and changes nothing.
     pub fn cancel(&mut self) -> Reduced {
-        let operator_waited = self.operator == OperatorPhase::Pending;
         self.reset();
-        let reduction = if operator_waited {
-            Reduction::Operation(SemanticOperation {
-                command: Command::ReturnToNormal,
-                count: None,
-                register: None,
-            })
-        } else {
-            Reduction::Cancelled
-        };
+        self.published(Reduction::Cancelled)
+    }
+
+    /// Composes one command that a host already resolved, with its count and
+    /// its register.
+    ///
+    /// A host command reaches a waiting operator exactly as a key does, so the
+    /// operator has one owner on both paths. The generation advances only when
+    /// a grammar phase changes.
+    ///
+    /// ```
+    /// use kvim_input::{Command, Operator, Reduction, SemanticReducer};
+    /// use kvim_settings::InputSettings;
+    ///
+    /// let mut reducer = SemanticReducer::new(InputSettings::default());
+    /// reducer.apply(Command::DeleteOverMotion, None, None);
+    /// let reduced = reducer.apply(Command::MoveNextWordStart, None, None);
+    /// assert!(matches!(
+    ///     reduced.reduction,
+    ///     Reduction::Operation(operation)
+    ///         if operation.operator.map(|waited| waited.operator) == Some(Operator::Delete)
+    /// ));
+    /// ```
+    pub fn apply(
+        &mut self,
+        command: Command,
+        count: Option<NonZeroU32>,
+        register: Option<char>,
+    ) -> Reduced {
+        let before = (self.count, self.operator, self.register);
+        self.text_object = Phase::Empty;
+        let reduction = self.complete(command, count, register);
+        if before != (self.count, self.operator, self.register) {
+            self.generation = self.generation.advanced();
+        }
         self.published(reduction)
     }
 
@@ -366,20 +413,57 @@ impl SemanticReducer {
                 None
             }
         };
+        self.generation = self.generation.advanced();
+        self.complete(command, count, register)
+    }
+
+    /// Completes one operation, and arms or consumes the operator.
+    ///
+    /// A waiting operator takes exactly one target, even when that command
+    /// names an operator: `dd` is one linewise delete. A command that is no
+    /// target interrupts the operator: the operator and its register are
+    /// dropped, and the command runs alone.
+    fn complete(
+        &mut self,
+        command: Command,
+        count: Option<NonZeroU32>,
+        register: Option<char>,
+    ) -> Reduction {
         self.count = CountPhase::Empty;
         self.register = RegisterPhase::Empty;
-        // The editor consumes exactly one command after an operator, so one
-        // completed command always closes the operator-pending scope, even when
-        // it names another operator: `dd` is one linewise delete.
-        self.operator = match self.operator {
-            OperatorPhase::Idle if command.starts_operator_pending() => OperatorPhase::Pending,
-            OperatorPhase::Idle | OperatorPhase::Pending => OperatorPhase::Idle,
-        };
-        self.generation = self.generation.advanced();
+        let mut operator = None;
+        let mut register = register;
+        match std::mem::take(&mut self.operator) {
+            OperatorPhase::Idle => {
+                // A Visual operator acts on its selection, and no other scope
+                // holds a buffer target.
+                if self.context.owning_scope() == BindingScope::Mode(Mode::Normal)
+                    && let Some(started) = Operator::of_command(command)
+                {
+                    self.operator = OperatorPhase::Pending {
+                        operator: PendingOperator {
+                            operator: started,
+                            count,
+                        },
+                        register,
+                    };
+                }
+            }
+            OperatorPhase::Pending {
+                operator: waited,
+                register: held,
+            } => {
+                if command.targets_operator() {
+                    operator = Some(waited);
+                    register = register.or(held);
+                }
+            }
+        }
         Reduction::Operation(SemanticOperation {
             command,
             count,
             register,
+            operator,
         })
     }
 

@@ -53,8 +53,8 @@ use kvim_editor::{
 };
 use kvim_input::{
     BindingScope, COMMAND_LINE_CHARS_MAX, Command, CommandAuthority, CommandLineCommand,
-    EditedLine, InputContextSnapshot, LineChange, Mode, PasteText, PromptEdit, PromptKind,
-    Registry, Resolution, Resolver, StepBack, TreePrompt, WhichKeyRow,
+    EditedLine, InputContextSnapshot, LineChange, Mode, PasteText, PendingOperator, PromptEdit,
+    PromptKind, Registry, Resolution, Resolver, StepBack, TreePrompt, WhichKeyRow,
 };
 use kvim_language::{
     Analysis, AnalysisError, AnalysisInput, BufferSyntax, Diagnostic, DiagnosticSet,
@@ -2414,15 +2414,16 @@ impl Session {
         now: Duration,
     ) -> Reduction {
         self.begin_input(now);
-        let redraw = if self.holds_input() {
+        if self.holds_input() {
             return self.hold_reduction(HeldInput::Command {
                 command,
                 count,
                 register,
             });
-        } else {
-            self.dispatch_command(command, count, register)
-        };
+        }
+        // The command reaches a waiting operator exactly as a key does.
+        let resolution = self.resolver.apply(command, count, register);
+        let redraw = self.apply_resolution(resolution);
         self.finish_input(redraw, now)
     }
 
@@ -2563,16 +2564,7 @@ impl Session {
         if self.prompt.is_some() {
             redraw = self.apply_prompt(PromptEdit::Cancel).or(redraw);
         }
-        // A waiting operator reports one command, which aborts it and changes
-        // nothing else.
-        if let Resolution::Command {
-            command,
-            count,
-            register,
-        } = self.resolver.cancel()
-        {
-            redraw = self.dispatch_command(command, count, register).or(redraw);
-        }
+        let _ = self.resolver.cancel();
         self.finish_input(redraw, now)
     }
 
@@ -3290,7 +3282,17 @@ impl Session {
                 }
                 self.resize(Rect::new(0, 0, columns, rows))
             }
-            TerminalEvent::Pointer(pointer) => self.handle_pointer(pointer, self.clock),
+            TerminalEvent::Pointer(pointer) => {
+                // kvim binds no pointer motion target, so a press, a drag, and
+                // a wheel abort a waiting operator.
+                if !matches!(
+                    pointer.action(),
+                    PointerAction::Motion | PointerAction::Release(_)
+                ) {
+                    self.resolver.abort_operator();
+                }
+                self.handle_pointer(pointer, self.clock)
+            }
             // Input that no binding accepts resets every pending grammar phase,
             // so a rejected chord never runs the binding of its unmodified key.
             TerminalEvent::Unsupported => {
@@ -4016,7 +4018,8 @@ impl Session {
                 command,
                 count,
                 register,
-            } => self.dispatch_command(command, count, register),
+                operator,
+            } => self.dispatch_command(command, count, register, operator),
             Resolution::Prompt(edit) => self.apply_prompt(edit),
             // A pending sequence and a cancelled sequence both change only the
             // which-key overlay, and `settle` publishes that change.
@@ -4038,12 +4041,26 @@ impl Session {
         command: Command,
         count: Option<NonZeroU32>,
         register: Option<char>,
+        operator: Option<PendingOperator>,
     ) -> Redraw {
         // The access of the instance decides before any owner sees the command,
         // so no view-only editor reaches a text change or a workspace write.
         // See `docs/embedding.md`.
         if self.access == EditorAccess::ViewOnly && command.authority() != CommandAuthority::Read {
+            // A refused operator key arms nothing. This is the one gate of an
+            // operator that changes text, because its target only reads.
+            self.resolver.abort_operator();
             return self.refuse(Refusal::ViewOnly);
+        }
+        // Only the buffer of a Normal mode window arms an operator, so no other
+        // owner takes its target.
+        if let Some(operator) = operator {
+            let cleared = self.clear_message();
+            let outcome = self.edit(|editing, context, window| {
+                editing.apply_operator(context, window, operator, command, count, register)
+            });
+            self.sync_context();
+            return self.report(outcome).or(cleared);
         }
         // An open question and an open prompt line own the input, exactly as
         // they do for one resolved key. See `docs/input-actions.md`.
@@ -4155,16 +4172,14 @@ impl Session {
             Command::JumpForward => return self.jump(JumpDirection::Forward).or(cleared),
             // The motions that Vim records as jumps. Every other motion, and
             // every half-page and full-page move, records nothing. The same key
-            // as the target of a waiting operator moves inside one change, so
+            // as the target of an operator moves inside one change, so
             // it records nothing either. See `docs/input-actions.md`.
             Command::MoveFirstLine
             | Command::MoveLastLine
             | Command::MoveMatchingBracket
             | Command::SearchNext
             | Command::SearchPrevious => {
-                if self.editing.pending_operator().is_none() {
-                    self.record_jump();
-                }
+                self.record_jump();
                 return self
                     .apply_editing_command(command, count, register)
                     .or(cleared);
@@ -4255,6 +4270,8 @@ impl Session {
         if self.active == buffer {
             return;
         }
+        // A waiting operator belongs to the buffer that its key named.
+        self.resolver.abort_operator();
         self.active = buffer;
         self.recent.touch(buffer);
         self.debug_assert_recent_loaded();
@@ -4750,6 +4767,8 @@ impl Session {
         if text.is_empty() {
             return Redraw::Skipped;
         }
+        // Literal text names no target, so it never completes an operator.
+        self.resolver.abort_operator();
         // An open dialog owns pasted text but does not treat it as an answer.
         if self.confirmation.is_some() {
             return Redraw::Skipped;
@@ -9267,6 +9286,10 @@ impl Session {
                 state.following(text, text.line_splices(), limit, &self.settings.display)
             };
         }
+        // A waiting operator belongs to the text that its key named.
+        if buffer == self.active {
+            self.resolver.abort_operator();
+        }
         // The press named a character of the previous text, so the drag ends.
         if matches!(
             self.pointer_drag,
@@ -9993,11 +10016,9 @@ impl Session {
                 Redraw::Needed
             }
             CommandOutcome::Changed | CommandOutcome::Applied => Redraw::Needed,
-            // A pending operator, an aborted operator, and an unhandled command
-            // all leave the visible state as it was.
-            CommandOutcome::OperatorPending
-            | CommandOutcome::OperatorAborted
-            | CommandOutcome::Unhandled => Redraw::Skipped,
+            // An aborted operator and an unhandled command leave the visible
+            // state as it was.
+            CommandOutcome::OperatorAborted | CommandOutcome::Unhandled => Redraw::Skipped,
         }
     }
 

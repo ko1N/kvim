@@ -191,7 +191,7 @@ An interrupted decision changes no editor state. It returns an instance- and
 generation-bound `CancelPendingProposal`. `cancel_pending` rejects a wrong
 instance, stale generation, or idle context before mutation. A successful call
 closes prompts and confirmations, clears counts, operators, registers, and text
-objects, applies operator cancellation effects, advances the generation, and
+objects, advances the generation, and
 only then returns an idle `CancelPendingResume`. The host changes focus only
 after that resume succeeds.
 

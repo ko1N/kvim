@@ -1,7 +1,10 @@
 use std::num::NonZeroU16;
 
 use kvim_core::{BufferBytesMax, TextBuffer};
-use kvim_editor::{CommandOutcome, EditContext, EditingState, Registers, Viewport, WindowState};
+use kvim_editor::{
+    CommandOutcome, EditContext, EditingState, Operator, PendingOperator, Registers, Viewport,
+    WindowState,
+};
 use kvim_input::Command;
 use kvim_settings::EditorSettings;
 
@@ -22,9 +25,18 @@ fn main() {
     let mut window = WindowState::new(Viewport::new(rows, cells));
     let mut editing = EditingState::new();
 
-    let pending = editing.apply(&mut context, &mut window, Command::DeleteOverMotion, None);
-    assert_eq!(pending.outcome(), CommandOutcome::OperatorPending);
-    let changed = editing.apply(&mut context, &mut window, Command::MoveNextWordStart, None);
+    let delete = PendingOperator {
+        operator: Operator::Delete,
+        count: None,
+    };
+    let changed = editing.apply_operator(
+        &mut context,
+        &mut window,
+        delete,
+        Command::MoveNextWordStart,
+        None,
+        None,
+    );
     assert_eq!(changed.outcome(), CommandOutcome::Changed);
     assert_eq!(context.buffer.to_string(), "beta\n");
 

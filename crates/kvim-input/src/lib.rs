@@ -47,6 +47,7 @@
 //!         command: Command::MoveDown,
 //!         count: Some(_),
 //!         register: None,
+//!         operator: None,
 //!     }
 //! ));
 //! ```
@@ -62,7 +63,7 @@ mod reducer;
 mod registry;
 mod resolver;
 
-pub use command::{Command, CommandAuthority, CommandGroup};
+pub use command::{Command, CommandAuthority, CommandGroup, Operator};
 pub use command_line::{
     COMMAND_LINE_CHARS_MAX, CommandLineCommand, CommandLineError, CommandPathArgument,
 };
@@ -79,6 +80,8 @@ pub use profile::{
     BindingProfile, BindingProfileError, BindingReplacement, BindingReplacementError,
     ReviewBindingProfile,
 };
-pub use reducer::{Reduced, Reduction, SemanticOperation, SemanticReducer, is_register_name};
+pub use reducer::{
+    PendingOperator, Reduced, Reduction, SemanticOperation, SemanticReducer, is_register_name,
+};
 pub use registry::{Binding, Registry, RegistryError, WhichKeyRow, WhichKeyTarget};
 pub use resolver::{PromptEdit, Resolution, Resolver};

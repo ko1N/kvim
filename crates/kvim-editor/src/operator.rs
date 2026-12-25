@@ -5,7 +5,7 @@
 //! cannot be applied.
 
 use kvim_core::{CharRange, EditTransaction, IndentPolicy, LineIndex, TextBuffer, TextChange};
-use kvim_input::Command;
+use kvim_input::{Command, Operator};
 
 use super::cursor::Cursor;
 use super::edit::{
@@ -15,57 +15,11 @@ use super::edit::{
 use super::register::RegisterValue;
 use super::selection::Selection;
 
-/// The three operators of the first release.
-///
-/// # Examples
-///
-/// ```
-/// use kvim_editor::Operator;
-/// use kvim_input::Command;
-///
-/// // A repeated operator key means linewise: `dd`, `cc`, and `yy`.
-/// assert_eq!(Operator::Delete.line_command(), Command::DeleteLine);
-/// assert_eq!(Operator::Yank.line_command(), Command::YankLine);
-/// ```
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Operator {
-    /// Remove the range and write the unnamed register.
-    Delete,
-    /// Remove the range, write the unnamed register, and enter Insert mode.
-    Change,
-    /// Write the unnamed register and keep the text.
-    Yank,
-}
-
-impl Operator {
-    /// Returns the command that starts this operator over a motion.
-    #[must_use]
-    pub const fn motion_command(self) -> Command {
-        match self {
-            Self::Delete => Command::DeleteOverMotion,
-            Self::Change => Command::ChangeOverMotion,
-            Self::Yank => Command::YankOverMotion,
-        }
-    }
-
-    /// Returns the linewise command that a repeated operator key names.
-    ///
-    /// The mapping registry binds no key to these commands. The
-    /// operator-pending state emits them when the operator key repeats.
-    #[must_use]
-    pub const fn line_command(self) -> Command {
-        match self {
-            Self::Delete => Command::DeleteLine,
-            Self::Change => Command::ChangeLine,
-            Self::Yank => Command::YankLine,
-        }
-    }
-
-    const fn next_mode(self) -> NextMode {
-        match self {
-            Self::Change => NextMode::Insert,
-            Self::Delete | Self::Yank => NextMode::Normal,
-        }
+/// Returns the mode that follows one operator.
+const fn next_mode(operator: Operator) -> NextMode {
+    match operator {
+        Operator::Change => NextMode::Insert,
+        Operator::Delete | Operator::Yank => NextMode::Normal,
     }
 }
 
@@ -254,7 +208,7 @@ fn plan_characterwise(
         transaction,
         value: Some(value),
         cursor: target,
-        next_mode: operator.next_mode(),
+        next_mode: next_mode(operator),
     }
 }
 
@@ -363,6 +317,6 @@ fn plan_block(
             line: first_line.get(),
             column: left,
         },
-        next_mode: operator.next_mode(),
+        next_mode: next_mode(operator),
     }
 }

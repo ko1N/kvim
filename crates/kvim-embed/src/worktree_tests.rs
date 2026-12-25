@@ -1990,6 +1990,10 @@ async fn worktree_lifecycle_opens_edits_renders_saves_and_shuts_down() {
         .command(Command::ReturnToNormal, None, None, Duration::ZERO)
         .unwrap();
     assert_eq!(editor.status().mode(), Mode::Normal);
+    // A save interrupts a waiting operator and runs.
+    editor
+        .command(Command::DeleteOverMotion, None, None, Duration::ZERO)
+        .unwrap();
     editor
         .command(Command::SaveBuffer, None, None, Duration::ZERO)
         .unwrap();

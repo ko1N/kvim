@@ -75,12 +75,14 @@ Target workflow: agent-orchestration
   Goal: The standalone editor shows the D-005 dialog. No checkpoint replaces an undecided record. A rename keeps the record. A clean buffer deletes it.
   Acceptance: Every finding is fixed: FLOW-3, TUI-10, TUI-11, WS-24. The behavior follows
   D-005, D-018, D-019, and "Crash Recovery" in `docs/neovim-parity.md`. The report
-  `recovery-decisions.md` in the audit directory holds the reasons.
+  `recovery-decisions.md` in the audit directory holds the reasons. The work has two
+  commits: first the records, the lock, and their life cycle, then the dialog and `:recover`.
+  The user approves the dialog on screen before the second commit.
   Verification: A terminal run that kills kvim, reopens the file, and restores the text.
   Depends on: 2, 4
   Parallel: no - session.rs
 
-- [ ] Slice 7: Give the pending operator one owner
+- [x] Slice 7: Give the pending operator one owner
   Goal: A cancelled operator never runs. The input reducer passes the operator with the completed command.
   Acceptance: Every finding is fixed: TXT-1.
   Verification: `dxj`, `dxG`, `d<Down>j`, and `d` with a click change nothing.
@@ -90,6 +92,8 @@ Target workflow: agent-orchestration
 - [ ] Slice 8: Correct operator ranges
   Goal: Ranges respect empty lines, line ends, word ends, and grapheme clusters, as `docs/neovim-parity.md` states.
   Acceptance: Every finding is fixed: TXT-3, TXT-4, TXT-5, TXT-9, TXT-10, TXT-20, TXT-21, TXT-23, TUI-23, FLOW-5.
+  `dj` on the last line and `dk` on the first line change nothing, as in Neovim. The random
+  session test needs no exclusion for empty buffers.
   Verification: Editor tests with expected values from a real `nvim` run.
   Depends on: 7
   Parallel: no - shares kvim-editor with 9 to 11
@@ -356,6 +360,10 @@ Target workflow: agent-orchestration
   breaks removes the other exclusion. Agree a daily number of sequences with the user. The
   first 40 take 30 seconds and reach every required state.
 - Neovim moves the entries of the jump list with the text. kvim only clamps them.
+- After an operator key, Neovim reads a click as the motion, keeps the operator through a
+  paste, and moves by a WORD for `Ctrl-Left` and `Ctrl-Right`. kvim aborts the operator.
+- `d99999j` deletes in Neovim. kvim drops a count above `COUNT_MAX` (9,999) together with the
+  operator. Decide this with the limits for editing.
 - `session.rs` keeps the active buffer next to the focused window. The `Session` split
   removes the copy (about 100 lines).
 - A reload from the disk drops the undo history of the open buffer. Neovim keeps it, so
@@ -408,6 +416,17 @@ Target workflow: agent-orchestration
   lets kvim supply only the text of open files, the display, and the input. kvim depends
   only on the one library crate. A missing feature goes into Maschine. Confirm the rule
   with the user and record it in the ledger when the integration plan starts.
+- The panic hook in `crates/kvim-terminal/src/lifecycle.rs` restores the terminal for a panic
+  of each thread. A panic of a worker does not end kvim (`WorkerFailure`), so the editor then
+  runs on a restored terminal and its screen is wrong (by reading, no reproduction). The hook
+  must act only for the thread that owns the terminal. Repair it with the terminal findings.
+  Maschine as a library needs the same rule.
+- The plan of Maschine for the library is approved: `plans/049-host-library.md`, D-493,
+  commit `012dcf74` in the Maschine repository. Nothing is built yet. Read its sections "What
+  kvim must do" and "maschine beside a host" before the kvim integration plan.
+- While the Maschine repository is private, a build of kvim with the default features fails
+  for a person without access. This touches D-015 (feature on by default), so ask the user
+  when the integration plan starts.
 - After the integration with Maschine works, decide with the user if kvim and Maschine
   unify their patched or owned copies of outside crates. The same decision covers the
   duplicate language-server and Tree-sitter code, which D-015 accepts for now. kvim itself

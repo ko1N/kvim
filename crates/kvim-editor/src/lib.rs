@@ -5,8 +5,9 @@
 //! semantic commands that `kvim-input` names. Every text change leaves the crate as
 //! one [`EditTransaction`](kvim_core::EditTransaction).
 //!
-//! [`EditingState`] owns the mode, the operator-pending state, and the
-//! description that `.` replays. [`WindowState`] owns the cursor, the selection
+//! [`EditingState`] owns the mode and the description that `.` replays. It holds
+//! no pending operator: the input owner passes one with its target to
+//! [`EditingState::apply_operator`]. [`WindowState`] owns the cursor, the selection
 //! anchor, and the viewport, because one window owns its view into a buffer. The
 //! system clipboard stays outside the crate: the caller passes the register
 //! value in and out. See `docs/text-model.md`, `docs/input-actions.md`,
@@ -42,8 +43,7 @@
 //! let mut state = EditingState::new();
 //!
 //! // `yy` yanks the current line, and `p` pastes it below.
-//! state.apply(&mut context, &mut window, Command::YankOverMotion, None);
-//! state.apply(&mut context, &mut window, Command::YankOverMotion, None);
+//! state.apply(&mut context, &mut window, Command::YankLine, None);
 //! assert_eq!(
 //!     context.registers.unnamed().map(|value| value.shape()),
 //!     Some(RegisterShape::Linewise),
@@ -73,8 +73,9 @@ mod tests;
 
 pub use cursor::{ColumnLimit, Cursor, PreferredColumn};
 pub use edit::{AutoIndent, MoveDirection, selection_move_indent_line};
+pub use kvim_input::{Operator, PendingOperator};
 pub use motion::{CharClass, matching_bracket};
-pub use operator::{MotionKind, Operator, motion_kind};
+pub use operator::{MotionKind, motion_kind};
 pub use register::{
     NAMED_REGISTERS_MAX, REGISTER_BYTES_MAX, RegisterShape, RegisterValue, RegisterValueError,
     Registers,

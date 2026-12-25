@@ -405,7 +405,7 @@ fn source_annotation_commands_dispatch_without_wrapping_and_place_the_viewport()
     );
     assert_eq!(session.cursor().line().get(), start);
     assert_eq!(
-        session.dispatch_command(Command::PreviousSourceAnnotation, None, None),
+        session.dispatch_command(Command::PreviousSourceAnnotation, None, None, None),
         Redraw::Skipped,
         "the first annotation refuses a previous step"
     );
@@ -418,7 +418,7 @@ fn source_annotation_commands_dispatch_without_wrapping_and_place_the_viewport()
     );
 
     assert_eq!(
-        session.dispatch_command(Command::NextSourceAnnotation, None, None),
+        session.dispatch_command(Command::NextSourceAnnotation, None, None, None),
         Redraw::Needed
     );
     assert_eq!(
@@ -428,7 +428,7 @@ fn source_annotation_commands_dispatch_without_wrapping_and_place_the_viewport()
     assert_eq!(session.cursor().line().get(), middle);
 
     assert_eq!(
-        session.dispatch_command(Command::NextSourceAnnotation, None, None),
+        session.dispatch_command(Command::NextSourceAnnotation, None, None, None),
         Redraw::Needed
     );
     assert_eq!(
@@ -442,7 +442,7 @@ fn source_annotation_commands_dispatch_without_wrapping_and_place_the_viewport()
     );
     assert_eq!(session.cursor().line().get(), end);
     assert_eq!(
-        session.dispatch_command(Command::NextSourceAnnotation, None, None),
+        session.dispatch_command(Command::NextSourceAnnotation, None, None, None),
         Redraw::Skipped,
         "the last annotation refuses a next step"
     );
@@ -450,7 +450,7 @@ fn source_annotation_commands_dispatch_without_wrapping_and_place_the_viewport()
     assert_eq!(session.cursor().line().get(), end);
 
     assert_eq!(
-        session.dispatch_command(Command::PreviousSourceAnnotation, None, None),
+        session.dispatch_command(Command::PreviousSourceAnnotation, None, None, None),
         Redraw::Needed
     );
     assert_eq!(
@@ -459,7 +459,7 @@ fn source_annotation_commands_dispatch_without_wrapping_and_place_the_viewport()
     );
     assert_eq!(session.cursor().line().get(), middle);
     assert_eq!(
-        session.dispatch_command(Command::PreviousSourceAnnotation, None, None),
+        session.dispatch_command(Command::PreviousSourceAnnotation, None, None, None),
         Redraw::Needed
     );
     assert_eq!(first_line(&session, window), 0);
@@ -8444,3 +8444,161 @@ fn an_unload_in_a_small_layout_closes_the_hidden_window_and_keeps_the_focused_on
 
 #[path = "session_random_tests.rs"]
 mod random;
+
+/// The text of the operator tests, one line for each letter.
+const OPERATOR_TEXT: &str = "a\nb\nc\nd\n";
+
+/// Creates a session over [`OPERATOR_TEXT`] with the cursor on the first line.
+fn operator_session() -> Session {
+    with_text(&["a", "b", "c", "d"])
+}
+
+#[test]
+fn a_key_that_names_no_target_aborts_the_operator() {
+    for tail in ["xj", "xG"] {
+        let mut session = operator_session();
+        type_keys(&mut session, "d");
+        type_keys(&mut session, tail);
+        assert_eq!(session.buffer().to_string(), OPERATOR_TEXT, "d{tail}");
+    }
+
+    let mut session = operator_session();
+    type_keys(&mut session, "dx");
+    press_code(&mut session, KeyCode::Esc);
+    type_keys(&mut session, "j");
+    assert_eq!(session.buffer().to_string(), OPERATOR_TEXT);
+}
+
+#[test]
+fn a_count_above_the_maximum_aborts_the_operator() {
+    let mut session = operator_session();
+    type_keys(&mut session, "d99999j");
+    assert_eq!(session.buffer().to_string(), OPERATOR_TEXT);
+}
+
+#[test]
+fn a_down_arrow_completes_a_delete_as_j_does() {
+    let mut session = operator_session();
+    type_keys(&mut session, "d");
+    press_code(&mut session, KeyCode::Down);
+    assert_eq!(session.buffer().to_string(), "c\nd\n");
+}
+
+#[test]
+fn a_pointer_press_or_wheel_aborts_the_operator() {
+    let area = {
+        let session = operator_session();
+        let windows = session.windows();
+        windows
+            .layout()
+            .area(windows.focused_window())
+            .expect("the window is visible")
+    };
+    let (column, row) = (area.x + 6, area.y + 2);
+    for event in [
+        click(column, row),
+        pointer_button(column, row, PointerButton::Right),
+        wheel(column, row, PointerWheelDirection::Down),
+    ] {
+        let mut session = operator_session();
+        type_keys(&mut session, "d");
+        let _ = session.handle_event(event.clone(), NOW);
+        type_keys(&mut session, "j");
+        assert_eq!(session.buffer().to_string(), OPERATOR_TEXT, "{event:?}");
+    }
+}
+
+#[test]
+fn a_paste_aborts_the_operator() {
+    let mut session = operator_session();
+    type_keys(&mut session, "d");
+    let _ = paste(&mut session, "zz");
+    type_keys(&mut session, "j");
+    assert_eq!(session.buffer().to_string(), OPERATOR_TEXT);
+}
+
+#[test]
+fn an_operator_does_not_survive_a_prompt_or_a_host_cancel() {
+    let mut prompted = operator_session();
+    type_keys(&mut prompted, "d");
+    let _ = prompted.open_prompt(PromptKind::Search);
+    press_code(&mut prompted, KeyCode::Esc);
+    type_keys(&mut prompted, "j");
+    assert_eq!(prompted.buffer().to_string(), OPERATOR_TEXT);
+
+    let mut cancelled = operator_session();
+    type_keys(&mut cancelled, "d");
+    let _ = cancelled.cancel_pending(NOW);
+    type_keys(&mut cancelled, "j");
+    assert_eq!(cancelled.buffer().to_string(), OPERATOR_TEXT);
+}
+
+#[test]
+fn an_operator_does_not_survive_a_window_change() {
+    let mut session = operator_session();
+    press_ctrl_code(&mut session, KeyCode::Enter);
+    let right = session.windows().focused_window();
+    type_keys(&mut session, "d");
+    press_ctrl(&mut session, 'h');
+    press_ctrl(&mut session, 'h');
+    type_keys(&mut session, "j");
+    assert_eq!(session.buffer().to_string(), OPERATOR_TEXT);
+    assert_ne!(session.windows().focused_window(), right, "the focus moved");
+}
+
+#[test]
+fn an_operator_does_not_survive_a_buffer_switch() {
+    let (directory, _path, mut session) = opened_file("session-operator-switch", "a.txt", "a\nb\n");
+    directory.write("b.txt", "one two\n");
+    type_keys(&mut session, "d");
+    let _ = session.open(WorktreeRelativePath::new("b.txt").expect("the path is relative"));
+    run_file_request(&mut session);
+    assert_eq!(session.buffer().to_string(), "one two\n");
+
+    type_keys(&mut session, "w");
+    assert_eq!(session.buffer().to_string(), "one two\n");
+}
+
+#[test]
+fn an_operator_does_not_survive_a_background_reload() {
+    let (directory, path, mut session) = opened_file("session-operator-reload", "a.txt", "a\nb\n");
+    type_keys(&mut session, "d");
+    std::fs::write(&path, "one\ntwo\nthree\n").expect("the file is writable");
+    run_watch_reload(&mut session, &directory.path);
+
+    type_keys(&mut session, "j");
+    assert_eq!(session.buffer().to_string(), "one\ntwo\nthree\n");
+}
+
+#[test]
+fn a_host_command_completes_an_operator() {
+    let mut session = operator_session();
+    let _ = session.apply_command(Command::DeleteOverMotion, None, Some('a'), NOW);
+    let _ = session.apply_command(Command::MoveDown, None, None, NOW);
+    assert_eq!(session.buffer().to_string(), "c\nd\n");
+    type_keys(&mut session, "\"aP");
+    assert_eq!(session.buffer().to_string(), OPERATOR_TEXT);
+}
+
+#[test]
+fn a_view_only_instance_refuses_the_operator_and_keeps_the_next_motion() {
+    let mut session = operator_session().with_access(crate::embed::EditorAccess::ViewOnly);
+    let refused = session.apply_command(Command::DeleteOverMotion, None, None, NOW);
+    assert_eq!(refused.refusal(), Some(crate::embed::Refusal::ViewOnly));
+    let moved = session.apply_command(Command::MoveDown, None, None, NOW);
+    assert_eq!(moved.refusal(), None);
+    assert_eq!(session.cursor().line().get(), 1);
+    assert_eq!(session.buffer().to_string(), OPERATOR_TEXT);
+}
+
+#[test]
+fn a_host_save_interrupts_an_operator_and_runs() {
+    let (_directory, _path, mut session) = opened_file("session-operator-save", "a.txt", "a\nb\n");
+    let _ = session.apply_command(Command::DeleteOverMotion, None, None, NOW);
+    let _ = session.apply_command(Command::SaveBuffer, None, None, NOW);
+    assert!(session.take_file_request().is_some(), "the save is queued");
+
+    let _ = session.apply_command(Command::MoveDown, None, None, NOW);
+    assert_eq!(session.cursor().line().get(), 1);
+    assert_eq!(session.buffer().to_string(), "a\nb\n");
+}

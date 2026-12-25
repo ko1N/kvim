@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::{Command, CommandGroup};
+use crate::{BindingScope, Registry};
 
 #[test]
 fn identifiers_and_labels_stay_unique() {
@@ -75,4 +76,21 @@ fn one_row_over_two_groups_falls_to_the_default_group() {
         CommandGroup::Search.merged(CommandGroup::Search),
         CommandGroup::Search
     );
+}
+
+#[test]
+fn the_operator_targets_are_the_operator_pending_bindings() {
+    let bound = Registry::first_release()
+        .bindings(BindingScope::OperatorPending)
+        .map(|(_, command)| command)
+        // A count digit is a grammar prefix, and the return to Normal mode
+        // aborts the operator, so neither one is a target.
+        .filter(|command| command.count_digit().is_none() && *command != Command::ReturnToNormal)
+        .collect::<BTreeSet<_>>();
+    let targets = Command::ALL
+        .iter()
+        .copied()
+        .filter(|command| command.targets_operator())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(bound, targets);
 }

@@ -18,7 +18,7 @@
 use std::num::{NonZeroU8, NonZeroU32};
 
 use kvim_core::{CharRange, EditError, EditTransaction, IndentPolicy, ShiftDirection, TextBuffer};
-use kvim_input::{Command, Mode};
+use kvim_input::{Command, Mode, Operator, PendingOperator};
 use kvim_settings::{COUNT_MAX, EditorSettings};
 
 use super::cursor::{ColumnLimit, Cursor};
@@ -27,7 +27,7 @@ use super::edit::{
     PastePlacement, PendingBlockInsert,
 };
 use super::motion;
-use super::operator::{MotionKind, Operator, OperatorRange, motion_kind, plan_operator};
+use super::operator::{MotionKind, OperatorRange, motion_kind, plan_operator};
 use super::register::Registers;
 use super::search::{SearchDirection, SearchQuery};
 use super::selection::{AnchorPoint, ModeState, Selection};
@@ -151,9 +151,6 @@ pub enum CommandOutcome {
     Changed,
     /// The command changed the cursor, the mode, the register, or the viewport.
     Applied,
-    /// The operator waits for a motion, a text object, or a repeated operator
-    /// key.
-    OperatorPending,
     /// The operator or the Visual selection received no target, so it changed
     /// nothing.
     OperatorAborted,
@@ -168,13 +165,6 @@ pub enum CommandOutcome {
     Rejected,
     /// The command names no behavior of this module.
     Unhandled,
-}
-
-/// The pending operator and the count that arrived before it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct PendingOperator {
-    operator: Operator,
-    count: Option<NonZeroU32>,
 }
 
 /// The description of the last change that `.` replays.
@@ -192,8 +182,7 @@ enum RepeatableChange {
     ToggleCaseSelection(CaseToggleSelection),
     /// One operator that a motion completed.
     OperatorMotion {
-        operator: Operator,
-        count: Option<NonZeroU32>,
+        operator: PendingOperator,
         motion: Command,
         motion_count: Option<NonZeroU32>,
     },
@@ -218,7 +207,10 @@ enum MotionResult {
     NotAMotion,
 }
 
-/// The mode, the operator-pending state, and the repeat description.
+/// The mode and the repeat description.
+///
+/// No operator waits here. The input owner holds a pending operator and passes it
+/// to [`EditingState::apply_operator`] together with its target.
 ///
 /// The cursor, the selection anchor, and the viewport belong to one window, so
 /// [`WindowState`] holds them and every command receives the window that the
@@ -231,7 +223,8 @@ enum MotionResult {
 ///
 /// use kvim_core::TextBuffer;
 /// use kvim_editor::{
-///     CommandOutcome, EditContext, EditingState, Registers, Viewport, WindowState,
+///     CommandOutcome, EditContext, EditingState, Operator, PendingOperator, Registers, Viewport,
+///     WindowState,
 /// };
 /// use kvim_input::{Command, Mode};
 /// use kvim_settings::{EditorSettings, FileSettings};
@@ -253,10 +246,19 @@ enum MotionResult {
 /// let mut window = WindowState::new(Viewport::new(rows, cells));
 /// let mut state = EditingState::new();
 ///
-/// // `d` waits for a motion, and `w` completes it.
-/// let pending = state.apply(&mut context, &mut window, Command::DeleteOverMotion, None);
-/// assert_eq!(pending.outcome(), CommandOutcome::OperatorPending);
-/// let changed = state.apply(&mut context, &mut window, Command::MoveNextWordStart, None);
+/// // The input owner held `d`, and `w` completed it.
+/// let delete = PendingOperator {
+///     operator: Operator::Delete,
+///     count: None,
+/// };
+/// let changed = state.apply_operator(
+///     &mut context,
+///     &mut window,
+///     delete,
+///     Command::MoveNextWordStart,
+///     None,
+///     None,
+/// );
 /// assert_eq!(changed.outcome(), CommandOutcome::Changed);
 /// assert_eq!(context.buffer.to_string(), "beta\ngamma\n");
 ///
@@ -268,15 +270,10 @@ enum MotionResult {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct EditingState {
     mode: Mode,
-    pending: Option<PendingOperator>,
     block_insert: Option<PendingBlockInsert>,
     repeat: Option<RepeatableChange>,
     applied: Option<EditTransaction>,
-    /// The register that qualifies the operation that is being composed.
-    ///
-    /// `"` and its name arrive with the first command of the operation, and an
-    /// operator reads its motion afterwards, so the value stays until the
-    /// operation completes.
+    /// The register that qualifies the operation that runs.
     register: Option<char>,
 }
 
@@ -302,12 +299,6 @@ impl EditingState {
     #[must_use]
     pub const fn column_limit(&self) -> ColumnLimit {
         ColumnLimit::of(self.mode)
-    }
-
-    /// Returns the operator that waits for a motion.
-    #[must_use]
-    pub fn pending_operator(&self) -> Option<Operator> {
-        self.pending.map(|pending| pending.operator)
     }
 
     /// Returns the selection that one window shows in the active Visual mode.
@@ -377,8 +368,8 @@ impl EditingState {
     /// that operation alone, so the next operation reads the unnamed register
     /// again.
     ///
-    /// An operator receives the name with its own key and its target afterwards,
-    /// so `"add` keeps the name until the operator completes.
+    /// The input owner keeps the name of `"add` with the waiting operator, and
+    /// passes it to [`EditingState::apply_operator`].
     ///
     /// # Examples
     ///
@@ -410,8 +401,7 @@ impl EditingState {
     /// let mut state = EditingState::new();
     ///
     /// // `"ayy` yanks the first line into the register `a`.
-    /// state.apply_with_register(&mut context, &mut window, Command::YankOverMotion, None, Some('a'));
-    /// state.apply(&mut context, &mut window, Command::YankOverMotion, None);
+    /// state.apply_with_register(&mut context, &mut window, Command::YankLine, None, Some('a'));
     /// assert_eq!(
     ///     context.registers.value(Some('a')).map(RegisterValue::text),
     ///     Some("alpha\n"),
@@ -449,10 +439,31 @@ impl EditingState {
         auto: AutoIndent,
         register: Option<char>,
     ) -> CommandResult {
-        if register.is_some() {
-            self.register = register;
-        }
+        self.register = register;
         self.apply_indented(context, window, command, count, auto)
+    }
+
+    /// Applies one operator to the target that completes it.
+    ///
+    /// The target is a motion, a text object, or the repeated operator key.
+    /// Every other command aborts the operator and changes nothing here; the
+    /// input owner passes such a command without the operator, as
+    /// [`Command::targets_operator`] decides. `register` names the register of
+    /// the complete operation.
+    pub fn apply_operator(
+        &mut self,
+        context: &mut EditContext<'_>,
+        window: &mut WindowState,
+        operator: PendingOperator,
+        target: Command,
+        target_count: Option<NonZeroU32>,
+        register: Option<char>,
+    ) -> CommandResult {
+        self.applied = None;
+        self.register = register;
+        let outcome = self.complete_operator(context, window, operator, target, target_count);
+        self.register = None;
+        CommandResult::new(outcome, self.applied.take())
     }
 
     /// Executes one semantic command with an explicit automatic indent.
@@ -471,11 +482,8 @@ impl EditingState {
     ) -> CommandResult {
         self.applied = None;
         let outcome = self.dispatch(context, window, command, count, auto);
-        // A register qualifies exactly one operation. A waiting operator holds
-        // the operation open, so the name survives until its target arrives.
-        if outcome != CommandOutcome::OperatorPending {
-            self.register = None;
-        }
+        // A register qualifies exactly one operation.
+        self.register = None;
         CommandResult::new(outcome, self.applied.take())
     }
 
@@ -488,10 +496,6 @@ impl EditingState {
         count: Option<NonZeroU32>,
         auto: AutoIndent,
     ) -> CommandOutcome {
-        if let Some(pending) = self.pending.take() {
-            return self.complete_operator(context, window, pending, command, count);
-        }
-
         let motion = self.motion_target(&context.read(), window, command, count);
         match motion {
             MotionResult::Moved(cursor) => {
@@ -573,13 +577,13 @@ impl EditingState {
 
             // Operators.
             Command::DeleteOverMotion | Command::DeleteSelection => {
-                return self.start_operator(context, window, Operator::Delete, count);
+                return self.selection_operator(context, window, Operator::Delete);
             }
             Command::ChangeOverMotion | Command::ChangeSelection => {
-                return self.start_operator(context, window, Operator::Change, count);
+                return self.selection_operator(context, window, Operator::Change);
             }
             Command::YankOverMotion | Command::YankSelection => {
-                return self.start_operator(context, window, Operator::Yank, count);
+                return self.selection_operator(context, window, Operator::Yank);
             }
             Command::DeleteLine => {
                 return self.line_operator(context, window, Operator::Delete, repeat);
@@ -1036,8 +1040,7 @@ impl EditingState {
         self.record(
             outcome,
             RepeatableChange::OperatorMotion {
-                operator: pending.operator,
-                count: pending.count,
+                operator: pending,
                 motion: command,
                 motion_count: count,
             },
@@ -1076,8 +1079,7 @@ impl EditingState {
         self.record(
             outcome,
             RepeatableChange::OperatorMotion {
-                operator: pending.operator,
-                count: pending.count,
+                operator: pending,
                 motion: command,
                 motion_count: count,
             },
@@ -1121,12 +1123,14 @@ impl EditingState {
         CommandOutcome::Applied
     }
 
-    fn start_operator(
+    /// Applies one operator to the Visual selection.
+    ///
+    /// Without a selection the command names no target, so it changes nothing.
+    fn selection_operator(
         &mut self,
         context: &mut EditContext<'_>,
         window: &mut WindowState,
         operator: Operator,
-        count: Option<NonZeroU32>,
     ) -> CommandOutcome {
         if let Some(selection) = self.selection(context.buffer, window) {
             let plan = plan_operator(
@@ -1138,8 +1142,7 @@ impl EditingState {
             );
             return self.commit(context, window, plan);
         }
-        self.pending = Some(PendingOperator { operator, count });
-        CommandOutcome::OperatorPending
+        CommandOutcome::OperatorAborted
     }
 
     fn line_operator(
@@ -1491,15 +1494,9 @@ impl EditingState {
             }
             RepeatableChange::OperatorMotion {
                 operator,
-                count,
                 motion,
                 motion_count,
-            } => {
-                self.pending = Some(PendingOperator { operator, count });
-                let result = self.apply_indented(context, window, motion, motion_count, auto);
-                self.applied = result.transaction;
-                result.outcome
-            }
+            } => self.complete_operator(context, window, operator, motion, motion_count),
         }
     }
 

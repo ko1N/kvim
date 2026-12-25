@@ -113,9 +113,10 @@ and which owner receives it.
 
 The editor context reports when `d`, `c`, or `y` waits for its target. Shared
 dispatch still resolves motions, linewise operator commands, text-object starts,
-and cancellation from the registry. The editor semantic reducer keeps the
-operator through count and motion input. It does not resolve another key
-sequence.
+and cancellation from the registry. The editor semantic reducer is the one owner
+of the waiting operator, its count, and its register. It passes them together
+with the completed command to the editor, which holds no operator between two
+inputs. The reducer does not resolve another key sequence.
 
 The sidebar scope holds no leader sequence. Count digits are resolved surface
 commands, so its reducer can apply `5j` or `12G`. The sidebar owns focused
@@ -629,7 +630,9 @@ digit keys.
 
 The semantic reducer keeps operator state through count and motion commands, so
 `d2w` deletes two words. A count before the operator multiplies with the count
-before the motion, so `2d3w` deletes six words.
+before the motion, so `2d3w` deletes six words. A count above the maximum also
+drops the operator. Neovim accepts such a count, so `d99999j` deletes there and
+changes nothing in kvim.
 
 The resolver classifies each pending sequence as a complete match, a valid
 prefix, a cancel, or no match. A pending sequence holds at most four keys.
@@ -942,8 +945,7 @@ The terminal reports `TerminalEvent::Unsupported` for input that no binding
 accepts: a key that carries an unsupported modifier, and a paste block above
 the bound. The editor never removes the modifier and never inserts part of the
 block. It resets its pending grammar instead, so a rejected chord can never run
-the binding of its unmodified key. A waiting operator lives in the editor as
-well, so the reset reports `ReturnToNormal` for it, exactly as a cancel does.
+the binding of its unmodified key. The reset drops a waiting operator too.
 
 Input that arrives while a paste command waits for the system clipboard is held
 in order and runs after that paste. [`clipboard.md`](clipboard.md) owns this rule.
@@ -981,6 +983,17 @@ selection, cancellation, mode change, or focus change.
 An interruption resets the count, the operator, the register, and the text
 object before its command runs. Each one belongs to the cancelled sequence, so
 none of them qualifies the command that a preceding scope binds.
+
+A waiting operator also resets on input and events that bypass the key tables:
+
+- a pointer press, drag, or wheel event,
+- a paste block or a run of literal text,
+- a switch of the buffer of the focused window,
+- a change of the text of that buffer, such as a reload or a format.
+
+Neovim differs in two cases. It reads a click as the motion of the operator, and
+it keeps the operator through a paste. kvim binds no pointer motion and aborts in
+both cases.
 
 Opening or switching a buffer resets the mode and the key context in one step, so
 the shown mode and the key resolution always agree.
@@ -1187,6 +1200,16 @@ through its own binding model. See [`embedding.md`](embedding.md).
 | `u` | Undo one transaction | Normal |
 | `Ctrl-R` | Redo one transaction | Normal |
 | `.` | Repeat the last repeatable change | Normal |
+
+A waiting operator takes one target: a motion, a text object, or an operator
+command. The repeated operator key means linewise, and another operator key
+aborts both. Every other command interrupts the operator: the operator and its
+register are dropped, and the command then runs. This rule serves a host command
+such as a save. A key with no binding in the operator-pending table aborts the
+operator and runs nothing, so `dx` changes nothing and the next key acts in
+Normal mode. The four arrow keys are motions there, so `d` with `Down` deletes as
+`dj` does. `Ctrl-Left` and `Ctrl-Right` abort. A host command reaches a waiting
+operator exactly as a key does.
 
 Visual paste replaces the selection and preserves the source register.
 

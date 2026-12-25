@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, SystemTime};
 
+use kvim_input::Phase;
 use kvim_language::{FormatterFailure, FormatterRequest};
 use kvim_workspace::FileBuffer;
 
@@ -65,7 +66,8 @@ fn key(session: &mut Session, key: Key, now: Duration) {
     );
     if empty
         && ((visual && matches!(key.code(), KeyCode::Char('c' | 'd' | 'p' | 'P')))
-            || (session.editing.pending_operator().is_some() && key.code() == KeyCode::Char('e')))
+            || (session.input_context().phases.operator == Phase::Pending
+                && key.code() == KeyCode::Char('e')))
     {
         return;
     }

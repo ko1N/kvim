@@ -22,7 +22,7 @@ use kvim_settings::InputSettings;
 
 use super::command::Command;
 use super::mode::{BindingScope, InputContext};
-use super::reducer::{Reduced, Reduction, SemanticOperation, SemanticReducer};
+use super::reducer::{PendingOperator, Reduced, Reduction, SemanticOperation, SemanticReducer};
 use super::registry::{Registry, WhichKeyRow};
 
 /// One edit of an open line prompt.
@@ -140,6 +140,8 @@ pub enum Resolution {
         count: Option<NonZeroU32>,
         /// The register that qualifies the operation.
         register: Option<char>,
+        /// The operator that takes the command as its target.
+        operator: Option<PendingOperator>,
     },
     /// An open prompt owns input and the key edits its line.
     Prompt(PromptEdit),
@@ -188,6 +190,7 @@ pub enum Resolution {
 ///         command: Command::MoveFirstLine,
 ///         count: None,
 ///         register: None,
+///         operator: None,
 ///     }
 /// );
 /// ```
@@ -319,13 +322,38 @@ impl Resolver {
     ///
     /// A cancel key reaches this path, and so does the addressed cancellation
     /// effect that a workspace composer proposes before it moves focus or
-    /// overlay ownership. A waiting operator reports
-    /// [`Command::ReturnToNormal`], which names no motion and no text object,
-    /// so it aborts the operator and changes nothing else.
+    /// overlay ownership.
     pub fn cancel(&mut self) -> Resolution {
         let scope = self.reducer.active_scope();
         self.shared.clear_pending();
         resolution(self.reducer.cancel(), scope)
+    }
+
+    /// Aborts a waiting operator and its pending keys.
+    ///
+    /// Input that bypasses the key tables, such as a pointer press or a paste,
+    /// and a change of the text or the buffer under the operator reach this
+    /// path. Without a waiting operator the call changes nothing.
+    pub fn abort_operator(&mut self) {
+        if self.reducer.operator_waits() {
+            self.reset();
+        }
+    }
+
+    /// Applies one command that a host already resolved.
+    ///
+    /// The command reaches a waiting operator exactly as a key does. A command
+    /// that is no target drops the operator and runs alone. See
+    /// [`SemanticReducer::apply`].
+    pub fn apply(
+        &mut self,
+        command: Command,
+        count: Option<NonZeroU32>,
+        register: Option<char>,
+    ) -> Resolution {
+        let scope = self.reducer.active_scope();
+        let reduced = self.reducer.apply(command, count, register);
+        resolution(reduced, scope)
     }
 
     /// Reports that the terminal sent input which no binding accepts.
@@ -335,10 +363,7 @@ impl Resolver {
     /// the register, the text object, and the prompt phase, and the shared
     /// resolver drops its pending prefix, so the rejected input never degrades
     /// into the binding of a shorter sequence.
-    ///
-    /// A waiting operator lives in the editor as well, so this path reports
-    /// [`Command::ReturnToNormal`] for it, exactly as [`Resolver::cancel`]
-    /// does. The call changes no buffer text.
+    /// The call changes no buffer text.
     ///
     /// ```
     /// use std::time::Duration;
@@ -364,17 +389,6 @@ impl Resolver {
         let scope = self.reducer.active_scope();
         self.shared.clear_pending();
         let reduced = self.reducer.reduce(Dispatch::Unsupported);
-        if scope == BindingScope::OperatorPending {
-            // A waiting operator lives in the editor too, so the abort must
-            // reach it. [`Command::ReturnToNormal`] names no motion and no text
-            // object, which aborts the operator and changes nothing else. The
-            // cancel path above uses the same command for the same reason.
-            return Resolution::Command {
-                command: Command::ReturnToNormal,
-                count: None,
-                register: None,
-            };
-        }
         resolution(reduced, scope)
     }
 
@@ -411,7 +425,7 @@ impl Resolver {
     /// Reports whether a pending sequence or a pending grammar prefix waits.
     ///
     /// A waiting operator is absent here, because its own scope binds the
-    /// cancel keys to [`Command::ReturnToNormal`].
+    /// cancel keys to [`Command::ReturnToNormal`], which aborts it.
     fn holds_pending_input(&self) -> bool {
         !self.shared.pending_keys().is_empty() || self.reducer.holds_grammar_prefix()
     }
@@ -455,6 +469,7 @@ fn operation_resolution(scope: BindingScope, operation: SemanticOperation) -> Re
         command: operation.command,
         count: operation.count,
         register: operation.register,
+        operator: operation.operator,
     })
 }
 

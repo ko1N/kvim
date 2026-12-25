@@ -780,6 +780,65 @@ impl Command {
         Some(digit)
     }
 
+    /// Reports whether a waiting operator takes the command as its target.
+    ///
+    /// A motion, a text object, and an operator command are targets. Another
+    /// operator command than the waiting one aborts both, as `dy` does. Every
+    /// other command is no target: it drops the waiting operator and then runs.
+    ///
+    /// ```
+    /// use kvim_input::Command;
+    ///
+    /// assert!(Command::MoveDown.targets_operator());
+    /// assert!(Command::SelectInnerWord.targets_operator());
+    /// assert!(!Command::SaveBuffer.targets_operator());
+    /// ```
+    #[must_use]
+    pub const fn targets_operator(self) -> bool {
+        Operator::of_command(self).is_some()
+            || matches!(
+                self,
+                Self::MoveLeft
+                    | Self::MoveDown
+                    | Self::MoveUp
+                    | Self::MoveRight
+                    | Self::MoveNextWordStart
+                    | Self::MovePreviousWordStart
+                    | Self::MoveNextWordEnd
+                    | Self::MoveFirstColumn
+                    | Self::MoveFirstNonBlank
+                    | Self::MoveLastNonBlank
+                    | Self::MoveLineEnd
+                    | Self::MoveMatchingBracket
+                    | Self::MoveFirstLine
+                    | Self::MoveLastLine
+                    | Self::MoveHalfPageDown
+                    | Self::MoveHalfPageUp
+                    | Self::MoveFullPageDown
+                    | Self::MoveFullPageUp
+                    | Self::SearchNext
+                    | Self::SearchPrevious
+                    | Self::SelectInnerWord
+                    | Self::SelectAroundWord
+                    | Self::SelectInnerLongWord
+                    | Self::SelectAroundLongWord
+                    | Self::SelectInnerParen
+                    | Self::SelectAroundParen
+                    | Self::SelectInnerBracket
+                    | Self::SelectAroundBracket
+                    | Self::SelectInnerBrace
+                    | Self::SelectAroundBrace
+                    | Self::SelectInnerAngle
+                    | Self::SelectAroundAngle
+                    | Self::SelectInnerDoubleQuote
+                    | Self::SelectAroundDoubleQuote
+                    | Self::SelectInnerSingleQuote
+                    | Self::SelectAroundSingleQuote
+                    | Self::SelectInnerBacktick
+                    | Self::SelectAroundBacktick
+            )
+    }
+
     /// Reports whether the command starts an operator that waits for a target.
     ///
     /// The resolver reads its own answer here: while an operator waits, the
@@ -799,10 +858,73 @@ impl Command {
     #[inline]
     #[must_use]
     pub const fn starts_operator_pending(self) -> bool {
-        matches!(
-            self,
-            Self::DeleteOverMotion | Self::ChangeOverMotion | Self::YankOverMotion
-        )
+        Operator::of_command(self).is_some()
+    }
+}
+
+/// The three operators of the first release.
+///
+/// An operator waits in the [`SemanticReducer`](crate::SemanticReducer) for its
+/// target. No other owner holds it.
+///
+/// # Examples
+///
+/// ```
+/// use kvim_input::{Command, Operator};
+///
+/// // A repeated operator key means linewise: `dd`, `cc`, and `yy`.
+/// assert_eq!(Operator::Delete.line_command(), Command::DeleteLine);
+/// assert_eq!(
+///     Operator::of_command(Command::YankOverMotion),
+///     Some(Operator::Yank)
+/// );
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Operator {
+    /// Remove the range and write the unnamed register.
+    Delete,
+    /// Remove the range, write the unnamed register, and enter Insert mode.
+    Change,
+    /// Write the unnamed register and keep the text.
+    Yank,
+}
+
+impl Operator {
+    /// Returns the operator that one command starts over a motion.
+    #[must_use]
+    pub const fn of_command(command: Command) -> Option<Self> {
+        match command {
+            Command::DeleteOverMotion => Some(Self::Delete),
+            Command::ChangeOverMotion => Some(Self::Change),
+            Command::YankOverMotion => Some(Self::Yank),
+            _ => None,
+        }
+    }
+
+    /// Returns the command that starts this operator over a motion.
+    ///
+    /// The same command as the target of the waiting operator is the repeated
+    /// operator key, which means linewise.
+    #[must_use]
+    pub const fn motion_command(self) -> Command {
+        match self {
+            Self::Delete => Command::DeleteOverMotion,
+            Self::Change => Command::ChangeOverMotion,
+            Self::Yank => Command::YankOverMotion,
+        }
+    }
+
+    /// Returns the linewise command that a repeated operator key names.
+    ///
+    /// The mapping registry binds no key to these commands. The editor emits
+    /// them when the operator key repeats.
+    #[must_use]
+    pub const fn line_command(self) -> Command {
+        match self {
+            Self::Delete => Command::DeleteLine,
+            Self::Change => Command::ChangeLine,
+            Self::Yank => Command::YankLine,
+        }
     }
 }
 

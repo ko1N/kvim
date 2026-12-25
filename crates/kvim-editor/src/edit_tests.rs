@@ -3,12 +3,14 @@
 use std::num::{NonZeroU8, NonZeroU16, NonZeroU32};
 
 use crate::{
-    AutoIndent, CommandOutcome, CommandResult, EditContext, EditingState, Operator, RegisterShape,
-    RegisterValue, Registers, Selection, Viewport, WindowState,
+    AutoIndent, CommandOutcome, CommandResult, EditContext, EditingState, Operator,
+    PendingOperator, RegisterShape, RegisterValue, Registers, Selection, TextObject, Viewport,
+    WindowState, motion_kind,
 };
 use kvim_core::{EditTransaction, LineEnding, TextBuffer, TextChange};
-use kvim_input::{Command, Mode};
+use kvim_input::{Command, InputContext, Mode, Reduction, SemanticReducer};
 use kvim_settings::EditorSettings;
+use kvim_settings::InputSettings;
 
 /// One buffer, one register file, one editing state, and one viewport.
 struct Session {
@@ -22,6 +24,8 @@ struct Session {
     registers: Registers,
     state: EditingState,
     view: WindowState,
+    /// The input owner, which holds a waiting operator.
+    input: SemanticReducer,
 }
 
 impl Session {
@@ -34,6 +38,7 @@ impl Session {
             language_indent_width: None,
             registers: Registers::default(),
             state: EditingState::new(),
+            input: SemanticReducer::new(InputSettings::default()),
             view: WindowState::new(Viewport::new(
                 NonZeroU16::new(20).expect("the literal 20 is not zero"),
                 NonZeroU16::new(80).expect("the literal 80 is not zero"),
@@ -46,15 +51,7 @@ impl Session {
     }
 
     fn apply_result(&mut self, command: Command, count: Option<NonZeroU32>) -> CommandResult {
-        let mut context = EditContext {
-            buffer: &mut self.buffer,
-            settings: &self.settings,
-            search: None,
-            language_indent_width: self.language_indent_width,
-            registers: &mut self.registers,
-        };
-        self.state
-            .apply(&mut context, &mut self.view, command, count)
+        self.compose(command, count, None)
     }
 
     fn apply_with_register(
@@ -63,6 +60,22 @@ impl Session {
         count: Option<NonZeroU32>,
         register: Option<char>,
     ) -> CommandOutcome {
+        self.compose(command, count, register).outcome()
+    }
+
+    /// Passes one command through the input owner to the editor.
+    fn compose(
+        &mut self,
+        command: Command,
+        count: Option<NonZeroU32>,
+        register: Option<char>,
+    ) -> CommandResult {
+        self.input
+            .set_context(InputContext::Mode(self.state.mode()));
+        let Reduction::Operation(operation) = self.input.apply(command, count, register).reduction
+        else {
+            panic!("a resolved command completes one operation");
+        };
         let mut context = EditContext {
             buffer: &mut self.buffer,
             settings: &self.settings,
@@ -70,9 +83,23 @@ impl Session {
             language_indent_width: self.language_indent_width,
             registers: &mut self.registers,
         };
-        self.state
-            .apply_with_register(&mut context, &mut self.view, command, count, register)
-            .outcome()
+        match operation.operator {
+            Some(operator) => self.state.apply_operator(
+                &mut context,
+                &mut self.view,
+                operator,
+                operation.command,
+                operation.count,
+                operation.register,
+            ),
+            None => self.state.apply_with_register(
+                &mut context,
+                &mut self.view,
+                operation.command,
+                operation.count,
+                operation.register,
+            ),
+        }
     }
 
     fn run(&mut self, commands: &[Command]) -> CommandOutcome {
@@ -235,12 +262,6 @@ fn place(session: &mut Session, line: usize, column: usize) {
     }
 }
 
-const OPERATOR_KEYS: &[(Command, Operator)] = &[
-    (Command::DeleteOverMotion, Operator::Delete),
-    (Command::ChangeOverMotion, Operator::Change),
-    (Command::YankOverMotion, Operator::Yank),
-];
-
 #[test]
 fn command_results_expose_only_the_current_incremental_effect() {
     let mut session = Session::new("alpha\n");
@@ -325,26 +346,71 @@ fn normal_commands_and_history_name_incremental_effects() {
 }
 
 #[test]
-fn an_operator_waits_for_a_motion_and_cannot_apply_alone() {
-    for (key, operator) in OPERATOR_KEYS {
+fn an_operator_key_alone_leaves_no_operator_in_the_editor() {
+    for command in [
+        Command::DeleteOverMotion,
+        Command::ChangeOverMotion,
+        Command::YankOverMotion,
+    ] {
         let mut session = Session::new("alpha beta\n");
-        assert_eq!(session.apply(*key, None), CommandOutcome::OperatorPending);
-        assert_eq!(session.state.pending_operator(), Some(*operator));
-        assert_eq!(session.text(), "alpha beta\n", "{key}");
-        assert_eq!(session.register(), None, "{key}");
+        let mut context = EditContext {
+            buffer: &mut session.buffer,
+            settings: &session.settings,
+            search: None,
+            language_indent_width: None,
+            registers: &mut session.registers,
+        };
+        let alone = session
+            .state
+            .apply(&mut context, &mut session.view, command, None);
+        assert_eq!(alone.outcome(), CommandOutcome::OperatorAborted);
+        let motion = session.state.apply(
+            &mut context,
+            &mut session.view,
+            Command::MoveNextWordStart,
+            None,
+        );
+        assert_eq!(motion.outcome(), CommandOutcome::Applied, "{command}");
+        assert_eq!(session.text(), "alpha beta\n", "{command}");
+        assert_eq!(session.register(), None, "{command}");
     }
 }
 
 #[test]
 fn an_operator_over_a_command_that_is_no_motion_changes_nothing() {
     let mut session = Session::new("alpha beta\n");
-    session.apply(Command::DeleteOverMotion, None);
-    assert_eq!(
-        session.apply(Command::SaveBuffer, None),
-        CommandOutcome::OperatorAborted
+    let mut context = EditContext {
+        buffer: &mut session.buffer,
+        settings: &session.settings,
+        search: None,
+        language_indent_width: None,
+        registers: &mut session.registers,
+    };
+    let delete = PendingOperator {
+        operator: Operator::Delete,
+        count: None,
+    };
+    let result = session.state.apply_operator(
+        &mut context,
+        &mut session.view,
+        delete,
+        Command::SaveBuffer,
+        None,
+        None,
     );
+    assert_eq!(result.outcome(), CommandOutcome::OperatorAborted);
     assert_eq!(session.text(), "alpha beta\n");
-    assert_eq!(session.state.pending_operator(), None);
+}
+
+#[test]
+fn the_input_owner_and_the_editor_agree_on_operator_targets() {
+    // The three kinds of target that `apply_operator` accepts.
+    for &command in Command::ALL {
+        let accepted = motion_kind(command).is_some()
+            || TextObject::of_command(command).is_some()
+            || Operator::of_command(command).is_some();
+        assert_eq!(command.targets_operator(), accepted, "{command}");
+    }
 }
 
 #[test]
@@ -438,7 +504,6 @@ fn an_operator_without_a_bracket_match_changes_nothing() {
         CommandOutcome::OperatorAborted
     );
     assert_eq!(session.text(), "call(alpha\n");
-    assert_eq!(session.state.pending_operator(), None);
 }
 
 #[test]
@@ -1718,7 +1783,6 @@ fn an_unmatched_delimiter_leaves_the_buffer_unchanged() {
         CommandOutcome::OperatorAborted
     );
     assert_eq!(session.text(), "call(alpha\n");
-    assert_eq!(session.state.pending_operator(), None);
     assert_eq!(session.register(), None);
 }
 
@@ -1918,7 +1982,7 @@ fn a_named_operator_keeps_its_register_until_its_motion_arrives() {
     let mut session = Session::new("alpha beta gamma\n");
     assert_eq!(
         session.apply_with_register(Command::DeleteOverMotion, None, Some('a')),
-        CommandOutcome::OperatorPending,
+        CommandOutcome::OperatorAborted,
     );
     assert_eq!(
         session.apply(Command::MoveNextWordStart, None),

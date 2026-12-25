@@ -1,11 +1,11 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use crate::{BindingScope, Command, InputContext, Mode, PromptKind, Registry};
+use crate::{BindingScope, Command, InputContext, Mode, Operator, PromptKind, Registry};
 use kvim_keymap::{Key, KeyCode, StepBack, UnboundInput};
 use kvim_settings::{InputSettings, WHICH_KEY_DELAY_DEFAULT};
 
-use super::{PromptEdit, Resolution, Resolver};
+use super::{PendingOperator, PromptEdit, Resolution, Resolver};
 
 const NOW: Duration = Duration::ZERO;
 
@@ -33,6 +33,20 @@ fn command(command: Command) -> Resolution {
         command,
         count: None,
         register: None,
+        operator: None,
+    }
+}
+
+/// The completion of a waiting delete operator.
+fn deleted(command: Command, count: Option<u32>) -> Resolution {
+    Resolution::Command {
+        command,
+        count: count.and_then(NonZeroU32::new),
+        register: None,
+        operator: Some(PendingOperator {
+            operator: Operator::Delete,
+            count: None,
+        }),
     }
 }
 
@@ -41,6 +55,7 @@ fn counted(command: Command, count: u32) -> Resolution {
         command,
         count: NonZeroU32::new(count),
         register: None,
+        operator: None,
     }
 }
 
@@ -276,17 +291,14 @@ fn an_operator_moves_the_keys_into_the_operator_pending_scope() {
             command: Command::DeleteOverMotion,
             count: None,
             register: None,
+            operator: None,
         }
     );
     // `i` reaches Insert mode in Normal mode, and a text object here.
     assert_eq!(resolver.resolve(ch('i'), NOW), Resolution::Pending);
     assert_eq!(
         resolver.resolve(ch(')'), NOW),
-        Resolution::Command {
-            command: Command::SelectInnerParen,
-            count: None,
-            register: None,
-        }
+        deleted(Command::SelectInnerParen, None)
     );
     // The completed command closes the scope, so `i` inserts again.
     assert_eq!(
@@ -295,6 +307,7 @@ fn an_operator_moves_the_keys_into_the_operator_pending_scope() {
             command: Command::InsertBeforeCursor,
             count: None,
             register: None,
+            operator: None,
         }
     );
 }
@@ -305,11 +318,7 @@ fn a_repeated_operator_key_closes_the_operator_pending_scope() {
     resolver.resolve(ch('d'), NOW);
     assert_eq!(
         resolver.resolve(ch('d'), NOW),
-        Resolution::Command {
-            command: Command::DeleteOverMotion,
-            count: None,
-            register: None,
-        }
+        deleted(Command::DeleteOverMotion, None)
     );
     assert_eq!(
         resolver.resolve(ch('i'), NOW),
@@ -317,6 +326,7 @@ fn a_repeated_operator_key_closes_the_operator_pending_scope() {
             command: Command::InsertBeforeCursor,
             count: None,
             register: None,
+            operator: None,
         }
     );
 }
@@ -328,11 +338,7 @@ fn a_count_still_reaches_a_waiting_operator() {
     assert_eq!(resolver.resolve(ch('2'), NOW), Resolution::Pending);
     assert_eq!(
         resolver.resolve(ch('w'), NOW),
-        Resolution::Command {
-            command: Command::MoveNextWordStart,
-            count: NonZeroU32::new(2),
-            register: None,
-        }
+        deleted(Command::MoveNextWordStart, Some(2))
     );
 }
 
@@ -376,7 +382,7 @@ fn every_line_and_bracket_key_reaches_a_waiting_operator() {
         resolver.resolve(ch('d'), NOW);
         assert_eq!(
             feed(&mut resolver, &keys),
-            command(expected),
+            deleted(expected, None),
             "a waiting operator must reach `{expected}`"
         );
     }
@@ -393,6 +399,7 @@ fn a_cancel_key_ends_a_waiting_operator() {
             command: Command::ReturnToNormal,
             count: None,
             register: None,
+            operator: None,
         },
         "the editor aborts its operator over a command that names no target"
     );
@@ -401,22 +408,25 @@ fn a_cancel_key_ends_a_waiting_operator() {
     let mut half = resolver();
     half.resolve(ch('d'), NOW);
     half.resolve(ch('i'), NOW);
-    assert_eq!(
-        half.resolve(escape, NOW),
-        Resolution::Command {
-            command: Command::ReturnToNormal,
-            count: None,
-            register: None,
-        }
-    );
-    assert_eq!(
-        half.resolve(ch('i'), NOW),
-        Resolution::Command {
-            command: Command::InsertBeforeCursor,
-            count: None,
-            register: None,
-        }
-    );
+    assert_eq!(half.resolve(escape, NOW), Resolution::Cancelled);
+    assert!(half.snapshot().phases.is_idle());
+}
+
+#[test]
+fn an_arrow_key_completes_a_waiting_operator() {
+    for (code, expected) in [
+        (KeyCode::Left, Command::MoveLeft),
+        (KeyCode::Down, Command::MoveDown),
+        (KeyCode::Up, Command::MoveUp),
+        (KeyCode::Right, Command::MoveRight),
+    ] {
+        let mut resolver = resolver();
+        resolver.resolve(ch('d'), NOW);
+        assert_eq!(
+            resolver.resolve(Key::plain(code), NOW),
+            deleted(expected, None)
+        );
+    }
 }
 
 #[test]
@@ -640,7 +650,15 @@ fn a_closed_confirmation_takes_no_key_of_a_mode_or_of_an_operator() {
     // The operator waits for its target, so the next key belongs to it.
     assert_eq!(
         resolver.resolve(ch('y'), NOW),
-        command(Command::YankOverMotion),
+        Resolution::Command {
+            command: Command::YankOverMotion,
+            count: None,
+            register: None,
+            operator: Some(PendingOperator {
+                operator: Operator::Yank,
+                count: None,
+            }),
+        },
         "the waiting operator keeps the repeated key"
     );
     assert_eq!(
@@ -780,13 +798,14 @@ fn registered(command: Command, count: Option<u32>, register: char) -> Resolutio
         command,
         count: count.and_then(NonZeroU32::new),
         register: Some(register),
+        operator: None,
     }
 }
 
 #[test]
 fn a_count_reaches_the_operator_and_the_motion_separately() {
     // `2d3w` deletes six words. The editor multiplies the two counts, so
-    // each one reaches it with its own command.
+    // each one reaches it apart from the other.
     let mut resolver = resolver();
     assert_eq!(feed(&mut resolver, &[ch('2')]), Resolution::Pending);
     assert_eq!(
@@ -796,7 +815,15 @@ fn a_count_reaches_the_operator_and_the_motion_separately() {
     assert_eq!(feed(&mut resolver, &[ch('3')]), Resolution::Pending);
     assert_eq!(
         resolver.resolve(ch('w'), NOW),
-        counted(Command::MoveNextWordStart, 3)
+        Resolution::Command {
+            command: Command::MoveNextWordStart,
+            count: NonZeroU32::new(3),
+            register: None,
+            operator: Some(PendingOperator {
+                operator: Operator::Delete,
+                count: NonZeroU32::new(2),
+            }),
+        }
     );
     assert!(resolver.snapshot().phases.is_idle());
 }
