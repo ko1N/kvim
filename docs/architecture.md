@@ -1091,6 +1091,8 @@ learn that it failed. See [`responsiveness.md`](responsiveness.md).
 
 ## Binding Documents
 
+- [`neovim-parity.md`](neovim-parity.md) owns the behavior choices that follow from
+  Neovim and the user's configuration.
 - [`text-model.md`](text-model.md) owns text coordinates, edit transactions,
   undo, encoding, size limits, and the indent policy.
 - [`input-actions.md`](input-actions.md) owns editor modes, semantic commands,

@@ -1,0 +1,339 @@
+# Audit Fixes And Dependency Update
+
+Status: Approved
+Target workflow: agent-orchestration
+
+## User Requirements
+
+- Find and fix bugs in the code and in the user flows.
+- Audit the architecture and make it clean.
+- Ground every limit in real use, and follow the new coding rules.
+- After the fixes, update all dependencies and add strict license and advisory checks.
+- Replicate Neovim and the user's configuration closely in one Rust program (D-007).
+
+## Constraints
+
+- `docs/decisions.md` and `docs/neovim-parity.md` are binding.
+- The plan runs on the branch `audit-fixes`. Nobody pushes it without a request.
+- The user agrees to each limit value before the slice that adds it.
+- Each fix has a regression test at the lowest layer that owns the behavior.
+- The macOS jobs must pass before the merge.
+
+## Non-Goals
+
+- The missing Neovim keys and plugin features. A separate plan covers them.
+- The agent loop. The user describes it after this work.
+
+## Relevant Context
+
+- Audit reports, reproductions, and patches: `/home/ko1N/.local/share/kvim-audit-2026-12-25`.
+- Audited revision: 85da65c. Line numbers in the reports refer to it.
+- The IDs in each slice name the findings in those reports.
+
+## Slice Plan
+
+### Safety checks first
+
+- [ ] Slice 1: Repair the checks that can pass without a check
+  Goal: The dependency script fails when `cargo tree` fails. The key table test reads whole files. The real language-server test cannot pass without a finding. CI runs doctests, nixfmt, and shellcheck.
+  Acceptance: Every finding is fixed: CONF-1, CONF-3, CONF-4, CONF-6, CONF-13.
+  Verification: Break each guard and see it fail. Run each repaired check.
+  Depends on: none
+  Parallel: yes - scripts, CI, and test files only
+
+- [ ] Slice 2: Inject one state directory
+  Goal: Undo and recovery take their directory from the caller. No library reads `HOME` or `XDG_STATE_HOME`. The test suite writes nothing into the real home.
+  Acceptance: Every finding is fixed: ARCH-5, CONF-2.
+  Verification: Embed and workspace tests with an empty `HOME` that stays empty.
+  Depends on: 1
+  Parallel: no - the recovery slice builds on it
+
+### Lost work, wrong edits, crashes, and security
+
+- [ ] Slice 3: Quit and focus follow D-003 and D-008
+  Goal: `:q`, `:q!`, `:qa`, `:qa!`, and `:wq` protect every buffer. After a close, the keys act on the visible window.
+  Acceptance: Every finding is fixed: TUI-2, TUI-5, FLOW-1, FLOW-2.
+  Verification: Session tests for each command with one and two windows, and a terminal run.
+  Depends on: 2
+  Parallel: no - session.rs
+
+- [ ] Slice 4: Give background work its origin
+  Goal: Each pending save, format, paste, jump, and question carries its buffer, window, and revision. An answer never acts on the active buffer by accident.
+  Acceptance: Every finding is fixed: TUI-3, TUI-4, TUI-14, TUI-15, TUI-16, TUI-17, TUI-18, TUI-22, TXT-19.
+  Verification: Session tests that deliver each answer after a buffer or window change.
+  Depends on: 3
+  Parallel: no - session.rs
+
+- [ ] Slice 5: Keep positions valid after every text change
+  Goal: Every window cursor, search match, and drag anchor stays inside the text after an edit, a format, and a reload.
+  Acceptance: Every finding is fixed: TUI-1, TUI-7, TUI-8.
+  Verification: Regression tests, and a seeded random session test with fixed bounds from the audit.
+  Depends on: 4
+  Parallel: no - session.rs
+
+- [ ] Slice 6: Make crash recovery usable
+  Goal: The standalone editor shows the D-005 dialog. No checkpoint replaces an undecided record. A rename keeps the record. A clean buffer deletes it.
+  Acceptance: Every finding is fixed: FLOW-3, TUI-10, TUI-11, WS-24.
+  Verification: A terminal run that kills kvim, reopens the file, and restores the text.
+  Depends on: 2, 4
+  Parallel: no - session.rs
+
+- [ ] Slice 7: Give the pending operator one owner
+  Goal: A cancelled operator never runs. The input reducer passes the operator with the completed command.
+  Acceptance: Every finding is fixed: TXT-1.
+  Verification: `dxj`, `dxG`, `d<Down>j`, and `d` with a click change nothing.
+  Depends on: 4
+  Parallel: no - session.rs
+
+- [ ] Slice 8: Correct operator ranges
+  Goal: Ranges respect empty lines, line ends, word ends, and grapheme clusters, as `docs/neovim-parity.md` states.
+  Acceptance: Every finding is fixed: TXT-3, TXT-4, TXT-5, TXT-9, TXT-10, TXT-20, TXT-21, TXT-23, TUI-23, FLOW-5.
+  Verification: Editor tests with expected values from a real `nvim` run.
+  Depends on: 7
+  Parallel: no - shares kvim-editor with 9 to 11
+
+- [ ] Slice 9: Use one definition of a line end
+  Goal: Only LF and CRLF end a line. A mixed file keeps each ending. A save ends text with a line ending. A format edit changes the correct line.
+  Acceptance: Every finding is fixed: LANG-4, TXT-11, TXT-16, WS-10, FLOW-15.
+  Verification: Core, workspace, and language tests with a form feed, U+2028, CRLF, and mixed files.
+  Depends on: 8
+  Parallel: no - core contract
+
+- [ ] Slice 10: Model one Insert session
+  Goal: Block insert, undo, `.`, a count, and the cursor after `Esc` act as Neovim does.
+  Acceptance: Every finding is fixed: TXT-2, TXT-18, FLOW-13, FLOW-16, FLOW-20, EMB-7.
+  Verification: Editor tests with expected values from a real `nvim` run.
+  Depends on: 9
+  Parallel: no - kvim-editor
+
+- [ ] Slice 11: Correct registers and the clipboard
+  Goal: A copied block keeps its shape. A paste never uses an older clipboard. A large yank does not panic. `Y` yanks to the line end.
+  Acceptance: Every finding is fixed: TXT-6, TXT-7, TXT-8, TXT-15, TXT-17, TXT-22.
+  Verification: Clipboard tests with a tool that stays alive, and one run with a real clipboard tool.
+  Depends on: 10
+  Parallel: no - kvim-editor
+
+- [ ] Slice 12: Stop Git reads from starting programs
+  Goal: No repository configuration starts a program when kvim opens a folder. A file with a filter shows as not checked (D-013).
+  Acceptance: Every finding is fixed: WS-1, WS-14.
+  Verification: A test repository with clean, process, and lazy-fetch commands leaves no marker file.
+  Depends on: 1
+  Parallel: yes - kvim-workspace git files only
+
+- [ ] Slice 13: Open and save files safely
+  Goal: A named pipe never blocks kvim. Private files stay private. `:w <path>` and `:w!` work. D-009 and D-010 apply. The command line uses clap and accepts any file name.
+  Acceptance: Every finding is fixed: WS-2, WS-8, WS-11, WS-15, WS-20, WS-23, FLOW-7, FLOW-8, FLOW-14, CONF-8.
+  Verification: Workspace tests, and terminal runs for the pipe, `:w!`, and an outside link.
+  Depends on: 9
+  Parallel: no - shares file.rs with 6 and 9
+
+- [ ] Slice 14: Protect prompts and questions
+  Goal: A pasted line break never enters a prompt. No key answers a question that is not visible.
+  Acceptance: Every finding is fixed: FLOW-4, FLOW-6, TUI-20, EMB-17.
+  Verification: Tests at 20x6 and 30x8 cells, and paste tests for each prompt.
+  Depends on: 6
+  Parallel: no - session.rs
+
+### Remaining bugs
+
+- [ ] Slice 15: Correct tree changes
+  Goal: A rename waits for a running save and acts on the entry that the prompt named. A case-only rename works.
+  Acceptance: Every finding is fixed: TUI-9, TUI-12, WS-5, WS-18, WS-19, FLOW-11, FLOW-12.
+  Verification: Workspace and session tests.
+  Depends on: 13
+  Parallel: no - session.rs
+
+- [ ] Slice 16: Correct language requests
+  Goal: Every request ends with one outcome. Equal numbers from two servers do not collide. A format at the end of a file works.
+  Acceptance: Every finding is fixed: LANG-1, LANG-2, LANG-3, LANG-8, LANG-9, LANG-13, LANG-14, LANG-16, FLOW-17.
+  Verification: Language tests with the mock server.
+  Depends on: 4, 9
+  Parallel: yes - kvim-language and kvim-lsp, after a check of session.rs edits
+
+- [ ] Slice 17: Make language processes robust
+  Goal: A server that stops reading never blocks kvim. An idle session answers its server. Formatters run in the workspace root.
+  Acceptance: Every finding is fixed: LANG-5, LANG-6, LANG-7, LANG-10, LANG-11, LANG-12, WS-21.
+  Verification: Language and runtime tests with a paused clock.
+  Depends on: 16
+  Parallel: no - same files as 16
+
+- [ ] Slice 18: Move search and analysis off the event loop
+  Goal: One edit never scans the whole text on the event loop. A failed analysis does not repeat. `n` reaches every match.
+  Acceptance: Every finding is fixed: ARCH-1, TXT-13, TXT-14, TUI-6, LANG-15.
+  Verification: Tests that count scanned lines, and one measurement at 4 MiB.
+  Depends on: 5, 9
+  Parallel: no - session.rs
+
+- [ ] Slice 19: Correct the file watcher and change detection
+  Goal: A recreated directory is watched. A new file is not reported as deleted. Ignore rules match by path component.
+  Acceptance: Every finding is fixed: WS-4, WS-7, WS-9, WS-16, FLOW-10.
+  Verification: Runtime and workspace tests.
+  Depends on: 12
+  Parallel: yes - watch.rs, walk.rs, request.rs
+
+- [ ] Slice 20: Correct the review
+  Goal: The diff follows the cursor. A merge conflict hides only itself. A capture failure never ends a save.
+  Acceptance: Every finding is fixed: WS-3, EMB-5, FLOW-9, TUI-13, TUI-19, TUI-21.
+  Verification: Review and workspace tests with a conflicted repository.
+  Depends on: 12
+  Parallel: no - session.rs and review.rs
+
+- [ ] Slice 21: Correct the pickers
+  Goal: A large result shows its first part and says so. The selection follows its entry.
+  Acceptance: Every finding is fixed: WS-6, WS-22, EMB-19.
+  Verification: Picker and selector tests.
+  Depends on: 18
+  Parallel: no - session.rs
+
+- [ ] Slice 22: Correct the terminal lifecycle
+  Goal: `Ctrl-Z` works. Skipped events never end the editor. A worker panic never leaves a broken screen.
+  Acceptance: Every finding is fixed: WS-12, WS-13, WS-17, FLOW-18.
+  Verification: Terminal tests, and a run in tmux and in one terminal with the kitty protocol.
+  Depends on: 13
+  Parallel: yes - kvim-terminal and the binary
+
+- [ ] Slice 23: Correct scrolling, lists, and search case
+  Goal: The rows in `docs/neovim-parity.md` hold.
+  Acceptance: Every finding is fixed: EMB-9, EMB-13, TXT-24, TXT-25.
+  Verification: Editor and interface tests.
+  Depends on: 18
+  Parallel: no - session.rs
+
+- [ ] Slice 24: Correct the embedded runtime
+  Goal: One owner type holds the private runtime. No call panics in a host with several threads. The recovery drain has a natural end.
+  Acceptance: Every finding is fixed: EMB-1, EMB-2, EMB-3, EMB-4, ARCH-10.
+  Verification: The audit reproductions as tests, in a host with one thread and with several threads.
+  Depends on: 6
+  Parallel: yes - kvim-runtime and kvim-embed
+
+- [ ] Slice 25: Correct the embedded surfaces
+  Goal: No comment is lost on reload. Drawing, resize, and view settings are correct.
+  Acceptance: Every finding is fixed: EMB-6, EMB-8, EMB-10, EMB-11, EMB-12, EMB-14, EMB-15, EMB-16, EMB-18.
+  Verification: The audit reproductions as tests.
+  Depends on: 24
+  Parallel: no - same crates as 24
+
+- [ ] Slice 26: Improve messages
+  Goal: The reason comes before a long path. An unknown command names the rejected text.
+  Acceptance: Every finding is fixed: FLOW-19.
+  Verification: Session tests, and screenshots for the user.
+  Depends on: 23
+  Parallel: no - session.rs
+
+### Limits
+
+- [ ] Slice 27: Limits for editing, keys, and settings (groups B and C)
+  Goal: Each limit has an agreed value, or it is gone. No limit fails silently.
+  Acceptance: Every finding is fixed: TXT-12.
+  Verification: Tests at and above each limit.
+  Depends on: 18
+  Parallel: no - session.rs
+
+- [ ] Slice 28: Limits for work, watcher, pickers, and file operations (groups D, E, F, G)
+  Goal: As slice 27.
+  Acceptance: The goal holds.
+  Verification: As slice 27, with one run on a large repository.
+  Depends on: 27
+  Parallel: no - shared settings
+
+- [ ] Slice 29: Limits for files, Git, highlighting, servers, and interface (groups A, H, I, J, K)
+  Goal: As slice 27. Related limits agree with each other.
+  Acceptance: The goal holds.
+  Verification: As slice 27, with memory and time at each new cap.
+  Depends on: 28
+  Parallel: no - shared settings
+
+### Architecture
+
+- [ ] Slice 30: Split `Session`: types, recovery, and pointer
+  Goal: Each part owns its state in its own type and file.
+  Acceptance: Every finding is fixed: ARCH-2.
+  Verification: All kvim-tui tests, with no changed expectation.
+  Depends on: 29
+  Parallel: no - session.rs
+
+- [ ] Slice 31: Split `Session`: source presentation and host command line
+  Goal: As slice 30.
+  Acceptance: The goal holds.
+  Verification: As slice 30.
+  Depends on: 30
+  Parallel: no - session.rs
+
+- [ ] Slice 32: Split `Session`: file operations and explicit states
+  Goal: Enums replace the flags that constrain each other.
+  Acceptance: Every finding is fixed: ARCH-3, CONF-9.
+  Verification: As slice 30, with tests of the legal transitions.
+  Depends on: 31
+  Parallel: no - session.rs
+
+- [ ] Slice 33: Remove copies and keep error causes
+  Goal: One owner for each helper. Errors keep their cause.
+  Acceptance: Every finding is fixed: ARCH-9, CONF-7, CONF-10, CONF-14.
+  Verification: Tests of each changed crate.
+  Depends on: 32
+  Parallel: no - many crates
+
+- [ ] Slice 34: Simplify the embedding interface
+  Goal: The duplicate types and the middle layer are gone. D-012 permits breaks with a migration note.
+  Acceptance: Every finding is fixed: ARCH-4, ARCH-8.
+  Verification: All consumer fixtures.
+  Depends on: 33
+  Parallel: no - public interface
+
+### Tests, rules, and dependencies
+
+- [ ] Slice 35: Remove real time from the tests
+  Goal: Tests wait for events or use a paused clock. Simulators cover saves, language sessions, and workers.
+  Acceptance: Every finding is fixed: ARCH-7, CONF-5, CONF-17, CONF-24.
+  Verification: Three copies of the suite at the same time pass.
+  Depends on: 33
+  Parallel: yes - test files only
+
+- [ ] Slice 36: Turn the rules into checks and correct the docs
+  Goal: The docs name the project goal first. CI checks the rules that a tool can check.
+  Acceptance: Every finding is fixed: ARCH-6, ARCH-11, CONF-11, CONF-12, CONF-15, CONF-16, CONF-18, CONF-19, CONF-20, CONF-21, CONF-22, CONF-23.
+  Verification: Break each new check and see it fail.
+  Depends on: 34, 35
+  Parallel: no - many files
+
+- [ ] Slice 37: Update the dependencies
+  Goal: Patches 1 to 4 are applied, adapted to the current code. D-011 holds.
+  Acceptance: The goal holds.
+  Verification: Workspace tests, Clippy, and `cargo deny check`.
+  Depends on: 36
+  Parallel: no - lock file
+
+- [ ] Slice 38: Add the supply-chain checks
+  Goal: Patch 5 is applied: `deny.toml`, the CI job, the daily job, and pinned actions.
+  Acceptance: The goal holds.
+  Verification: Each of the four checks fails on a deliberate violation.
+  Depends on: 37
+  Parallel: no - lock file
+
+- [ ] Slice 39: Closeout and cleanup
+  Goal: The full diff, the docs, and the ledger agree. Throwaway tests are gone. No changed file holds an implicit state machine.
+  Acceptance: The goal holds.
+  Verification: The full chain on Linux and macOS: format, Clippy, tests, doctests, examples, release build, MSRV, consumers, Nix build, `cargo deny check`.
+  Depends on: 38
+  Parallel: no - whole tree
+
+## Risks And Questions
+
+- The limit values in `audit-limits.md` are proposals. No value is agreed.
+- The findings that the main agent did not reproduce need a reproduction before a fix.
+- The dependency patches start from revision 85da65c, so they need an adaptation.
+
+## Handoff Notes
+
+- Work from top to bottom. Most slices touch `crates/kvim-tui/src/session.rs`, so few can
+  run in parallel.
+- A slice that grows above about 300 changed lines is split before the work continues.
+- The reproductions in the audit directories are throwaway code. Rewrite them as proper
+  tests.
+- `/tmp` holds the reproductions and is cleared on reboot.
+
+## Open Items / Follow-ups
+
+- Neovim parity plan: the missing keys and features in `docs/neovim-parity.md`.
+- Agent loop.
+- Review `smallvec` 1.16 (D-011).

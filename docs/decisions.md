@@ -40,3 +40,167 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
 - Consequences/constraints: Key, paste, resize, release, a lost target, and an
   overlay change still cancel the drag.
 - Owning architecture section: [Pointer input](input-actions.md)
+
+**D-007 - The user's Neovim behavior is the reference for editor behavior**
+- Status: Accepted
+- Decision: A choice about editor behavior follows the most Neovim-like way, based
+  on the user's Neovim configuration.
+- Alternatives considered: None recorded.
+- Rationale: "the idea of this project was to replicate my muscle memory motions
+  closely".
+- Consequences/constraints: This rule extends D-001, which names the same
+  reference for buffer and window keys. A recorded decision that differs from
+  Neovim stays binding until the user changes it.
+- Owning architecture section: [Input Actions](input-actions.md)
+- Amendment (2026-12-25, user): The Fable model decides most of these choices from
+  Neovim and the user's configuration. The user rules only where a ruling is
+  necessary. User: "Unless there's something I need to rule fable can decide most
+  of it".
+
+## Files
+
+**D-003 - A quit refuses while any open buffer holds unsaved changes**
+- Status: Accepted
+- Decision: The close of the last window refuses while any open buffer holds
+  unsaved changes, visible or hidden. kvim stays open and shows a message that
+  names the first unsaved file. The user saves or discards the changes, and then
+  quits again.
+- Alternatives considered: Ask one question that lists every unsaved file (the
+  recommended option). Ask one question for each file.
+- Rationale: The previous close asked for the visible buffer only, so a quit lost
+  the changes of a hidden buffer without a warning. On 2026-12-25 the user chose
+  "Refuse, like Vim".
+- Consequences/constraints: `:q`, `Space q`, and `Ctrl-Q` share this rule. The
+  quit confirmation for the visible buffer goes away. The user must approve the
+  exact message text before it ships.
+- Owning architecture section: [Saving](files.md#saving)
+
+**D-004 - A forced quit discards the visible buffer and asks for hidden ones**
+- Status: Superseded by D-008
+- Decision: `:q!` on the last window discards the unsaved changes of the visible
+  buffer without a question. If hidden buffers also hold unsaved changes, kvim
+  asks once and lists them.
+- Alternatives considered: Discard the changes of every open buffer at once.
+- Rationale: A user can forget a hidden buffer. On 2026-12-25 the user chose
+  "Discard visible, ask rest".
+- Consequences/constraints: The answer applies to the listed buffers only. The
+  user must approve the exact question text before it ships.
+- Owning architecture section: [Saving](files.md#saving)
+
+**D-005 - An open asks what to do with a recovery record**
+- Status: Accepted
+- Decision: When kvim opens a file that has a valid recovery record, a dialog
+  offers Restore (`r`), Discard (`d`), and Later (`l`). The dialog text is
+  "Unsaved changes from an earlier session were found for a.txt", with the real
+  file name. The record stays safe until the user decides.
+- Alternatives considered: Restore automatically. Show a message that names a
+  `:recover` command.
+- Rationale: The standalone editor wrote recovery records but had no way to
+  restore them, and the next edit replaced the record. On 2026-12-25 the user
+  chose "Ask when it opens".
+- Consequences/constraints: No checkpoint replaces an undecided record. This rule
+  also holds after the answer Later.
+- Owning architecture section: [Open And Lifecycle](files.md#open-and-lifecycle)
+
+**D-006 - `:w!` overwrites a file that changed on disk**
+- Status: Superseded by D-009
+- Decision: `:w` keeps its refusal when the file changed on disk, and its message
+  names `:w!`. `:w!` overwrites the version on disk.
+- Alternatives considered: Ask on `:w`. Offer both the question and `:w!`.
+- Rationale: The only way out was `:e!`, which discards the edits. On 2026-12-25
+  the user chose "Add `:w!`".
+- Consequences/constraints: `:w!` replaces the content that is on disk at the time
+  of the save. The user must approve the exact message text before it ships.
+- Owning architecture section: [External Change Detection](files.md#external-change-detection)
+
+**D-008 - `:q!` follows Neovim**
+- Status: Accepted
+- Decision: `:q!` on the last window discards the changes of the visible buffer. If
+  another buffer holds unsaved changes, kvim refuses to quit and shows that buffer.
+  A second `:q!` discards that buffer in the same way. `:qa!` quits at once and
+  discards every change.
+- Alternatives considered: Ask one question that lists the hidden buffers (D-004).
+- Rationale: On 2026-12-25 the user chose "Exactly like Neovim" when asked again
+  with the Neovim behavior in view.
+- Consequences/constraints: kvim gets `:qa` and `:qa!`. The refusal of D-003 also
+  shows the unsaved buffer, as Neovim does.
+- Owning architecture section: [Saving](files.md#saving)
+
+**D-009 - `:w` asks before it overwrites a file that changed on disk**
+- Status: Accepted
+- Decision: Plain `:w` asks the user to confirm with `y` or `n`. Only `y` overwrites
+  the version on disk. `:w!` overwrites without a question.
+- Alternatives considered: Refuse plain `:w` and name `:w!` (D-006).
+- Rationale: On 2026-12-25 the user chose "Ask, like Neovim" when asked again with
+  the Neovim behavior in view.
+- Consequences/constraints: The question applies to an external change only.
+- Owning architecture section: [External Change Detection](files.md#external-change-detection)
+
+**D-010 - A link can open a file outside the workspace**
+- Status: Accepted
+- Decision: kvim opens a link whose target is outside the workspace, and it shows the
+  real path. Delete, rename, and move act on the link itself.
+- Alternatives considered: Open the target read-only. Refuse the link.
+- Rationale: On 2026-12-25 the user chose "Open, show real path". Neovim opens such
+  links too.
+- Consequences/constraints: An untrusted project can point a link at a private file.
+  The visible real path is the protection.
+- Owning architecture section: [Worktree Paths](files.md#worktree-paths)
+
+## Dependencies
+
+**D-011 - Supply-chain policy**
+- Status: Accepted
+- Decision: The project uses these rules:
+  - A new release waits 14 days before adoption. A security fix does not wait.
+  - The check fails on vulnerable, unsound, unmaintained, and yanked crates, also
+    when they are indirect.
+  - The allowed licenses are MIT, Apache-2.0, ISC, CC0-1.0, Unicode-3.0, Zlib, and
+    BSL-1.0.
+  - The permitted duplicates are `io-lifetimes` 2 and `syn` 2.
+  - `smallvec` stays at 1.15.2 until a review of 1.16.
+  - Every workspace crate sets `publish = false`.
+  - A daily job checks for new advisories. Dependabot alerts are the second path.
+- Alternatives considered: Warn on unmaintained crates only. Change nothing yet.
+- Rationale: The lock file held ten advisories and four yanked releases, and no check
+  existed. On 2026-12-25 the user chose "Approve all".
+- Consequences/constraints: The update moves ratatui to 0.30. A host that embeds kvim
+  must move with it. The macOS jobs must pass before the merge.
+- Owning architecture section: [Dependency Ledger](architecture.md#dependency-ledger)
+
+## Embedding
+
+**D-012 - The embedding interface stays supported and can change**
+- Status: Accepted
+- Decision: Other applications can still embed kvim, and the consumer fixtures stay
+  tested. The interface can change when a change makes the code cleaner.
+- Alternatives considered: Keep the interface strictly stable. Drop the interface.
+- Rationale: On 2026-12-25 the user chose "Keep it, allow breaks". The main goal is an
+  editor that replicates Neovim (D-007).
+- Consequences/constraints: Each break has a short migration note.
+- Owning architecture section: [External Consumption](architecture.md#external-consumption)
+
+## Git
+
+**D-013 - Git filters never run**
+- Status: Accepted
+- Decision: kvim turns off every Git filter program. A file that uses a filter shows as
+  "not checked" and not as modified.
+- Alternatives considered: Show such files as modified. Ask once for each project and
+  keep a trust list.
+- Rationale: A filter in the configuration of an untrusted project ran a command when
+  kvim opened the folder. On 2026-12-25 the user chose "Off, mark as unknown".
+- Consequences/constraints: Files in Git Large File Storage show no change state.
+- Owning architecture section: [Git](git.md)
+
+## Process
+
+**D-014 - Plans are committed project records**
+- Status: Accepted
+- Decision: The files under `plans/` enter Git with the change that they belong to.
+- Alternatives considered: Keep plans as local files, as the earlier project rule said.
+- Rationale: The global rules and the project rule disagreed. On 2026-12-25 the user
+  chose "Follow the newer rules".
+- Consequences/constraints: `AGENTS.md` must state this rule. The user sees that edit
+  before it is made.
+- Owning architecture section: none; `AGENTS.md` owns the workflow rules.

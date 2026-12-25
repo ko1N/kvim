@@ -134,8 +134,11 @@ this fixed set only:
 | Command | Effect |
 |---|---|
 | `:w[rite]` | Save the active buffer |
-| `:q[uit]` | Close the focused window, after a confirmation of unsaved changes |
-| `:q[uit]!` | Close the focused window and discard unsaved changes |
+| `:w[rite]!` | Save the active buffer over a version that changed on disk |
+| `:q[uit]` | Close the focused window; the last window refuses while any buffer holds unsaved changes |
+| `:q[uit]!` | Close the focused window and discard its unsaved changes; the last window then shows the next unsaved buffer |
+| `:qa` | Quit; refuse while any buffer holds unsaved changes |
+| `:qa!` | Quit and discard every unsaved change |
 | `:wq` | Save the active buffer, then close the focused window |
 | `:e[dit] <path>` | Open one file in the focused window |
 | `:e[dit]` | Read the file of the focused window again, after a confirmation of unsaved changes |
@@ -171,13 +174,16 @@ list. See the Command Line Completion section below. The command line holds a
 bounded query length. `:w` and `:e` use the same save and open path as their
 bound keys. See [`files.md`](files.md).
 
-`:q` and `:e` destroy data only while the buffer holds unsaved changes, so each
-one asks only then. `:q` asks only while the focused window is the last window,
-because another open window keeps the buffer and its changes. The question names
-the buffer. The answer `y` performs the action, and every other answer keeps the
-buffer and its unsaved changes. `:q!` and `:e!` ask nothing, and `:wq` asks
-nothing, because the save keeps every change. See the Confirmation section below
-and [`files.md`](files.md).
+`:e` asks before it discards unsaved changes. The question names the buffer. The
+answer `y` performs the action, and every other answer keeps the buffer and its
+unsaved changes. `:e!` asks nothing.
+
+`:q` closes a window freely while another window stays open, because the buffer
+stays loaded. On the last window, `:q` refuses while any open buffer holds unsaved
+changes, and it names the first one (D-003). `:q!` discards the changes of the
+visible buffer. It then refuses and shows the next unsaved buffer, if one exists.
+`:qa!` discards every change and quits (D-008). `:wq` saves the active buffer and then follows the `:q` rule. See the
+Confirmation section below and [`files.md`](files.md).
 
 `:l[ogs]` opens one snapshot of the editor log in a new buffer. That buffer is an
 ordinary scratch buffer. The user reads it with the normal motions, searches it,
@@ -1352,8 +1358,8 @@ active buffer and closes the focused window after a current write succeeds, as
 
 `Space q` and `Ctrl-Q` close the focused window, exactly as `:q` does. The
 buffer stays loaded, so another window that shows it keeps showing it. The
-close of the last window ends the editor. That close asks first when the buffer
-holds unsaved changes. `Space x` unloads the active buffer instead, as `:bd` does.
+close of the last window ends the editor. That close refuses while any open
+buffer holds unsaved changes (D-003). `Space x` unloads the active buffer instead, as `:bd` does.
 The unload closes the other windows that show the buffer. The focused window
 shows the previously used buffer. The unload refuses a buffer that holds unsaved changes. After the last loaded buffer, it opens the scratch buffer and keeps the
 editor open. See [`files.md`](files.md).
@@ -1525,7 +1531,7 @@ exactly as a one-row move does.
 | `Ctrl-\` | Split the window with the inverse adaptive rule | Normal |
 
 `Space q` and `Ctrl-Q` close the focused window. `:q` and `:q!` reach the same
-path, and the close of the last window asks before it discards unsaved changes.
+path, and the close of the last window protects unsaved changes (D-003, D-008).
 See the Files And Buffers section above for the key that unloads a buffer.
 
 The terminal requests enhanced keyboard reporting so `Ctrl-Alt`, `Ctrl-Enter`,

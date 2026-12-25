@@ -148,7 +148,7 @@ buffer moves to the replacement and none closes. The two also differ in what the
 last loaded buffer does. The unload opens the scratch buffer and keeps the editor
 open. The close ends the editor instead, exactly as `:q` does, so kvim never
 holds a buffer list that a window cannot show. That last close runs through the
-window close, so the quit question owns the unsaved text and one path asks it.
+window close, so one path protects the unsaved text (D-003).
 Every other close refuses a buffer that holds unsaved changes, as the unload
 does. No key binds the plain buffer close.
 
@@ -208,14 +208,14 @@ starts no file operation. The run runs no formatter, because a format question
 names the active buffer alone and one question runs at a time. See
 [`input-actions.md`](input-actions.md).
 
-`:q` asks before it closes the last window while the buffer holds unsaved
-changes. The answer `y` closes the window and discards them, and every other
-answer keeps the buffer and the window. The question names the buffer, and the
-answer closes the window only while that named buffer still holds the focus,
-because an open that completes while the question waits makes another buffer
-active. `:q!` discards the changes without a question. `:wq` saves first and
-closes the window after a current save succeeds. A failed or stale save keeps
-the window open.
+`:q` refuses to close the last window while any open buffer holds unsaved
+changes, visible or hidden. kvim stays open and names the first unsaved file
+(D-003). It also shows that buffer. `:q!` discards the changes of the visible
+buffer. If another buffer holds unsaved changes, `:q!` then refuses and shows that
+buffer. `:qa!` discards every change and quits (D-008).
+`:wq` saves first and closes the window after a current save succeeds. The close
+of the last window then follows the `:q` rule for the other buffers. A failed or
+stale save keeps the window open.
 
 ## External Change Detection
 
@@ -239,9 +239,10 @@ it before it replaces a buffer. The comparison has three typed results:
 kvim reads no file content for this comparison, so the check stays cheap for a
 large file.
 
-A save refuses a changed file. The refusal is a typed conflict, not an error
-message string. kvim reports the conflict and does not overwrite the file. The
-buffer stays dirty and usable.
+A save of a changed file is a typed conflict, not an error message string. `:w`
+asks before it overwrites the version on disk, and only `y` overwrites it. `:w!`
+overwrites it without a question (D-009). Without an approval, the buffer stays
+dirty and usable.
 
 A save writes a missing file again, because that file holds no content to lose.
 
@@ -464,7 +465,8 @@ realized file-size limit. The first release uses a 4 MiB maximum for each.
 
 An off-loop file open reads and validates a candidate recovery record with the
 disk file. For a valid record, kvim opens disk text first and asks to restore,
-discard, or defer. It never replaces disk text automatically.
+discard, or defer (D-005). It never replaces disk text automatically. No
+checkpoint replaces a record that still waits for a decision.
 
 Restore applies recovered text as one undoable replacement transaction and
 keeps the buffer modified. Discard keeps disk text and deletes the record.

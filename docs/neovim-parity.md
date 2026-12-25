@@ -1,0 +1,100 @@
+# Neovim Parity
+
+## Purpose
+
+The goal of kvim is to replicate Neovim and the user's Neovim configuration closely
+in one Rust program. This document owns the behavior choices that follow from that
+goal. D-007 in [`decisions.md`](decisions.md) gives the rule and the delegation. The
+Fable model made each choice below on 2026-12-25. The user can overrule each one.
+
+A row describes the agreed behavior. The code can still differ from it. When a change
+implements a row, that change also updates the owning document.
+
+"Run" means that a real `nvim` 0.12 with the user's options and mappings showed the
+behavior. "Source" means that the installed plugin source shows it. "Known" means that
+it comes from knowledge of Neovim and was not run. "Chosen" means that Neovim gives no
+exact answer.
+
+## Editing
+
+| Topic | Behavior | Basis |
+|---|---|---|
+| Block insert | The first row shows the text while the user types. `Esc` applies it to every row as one undo step. | Run |
+| `cw` | On a word it acts as `ce`, also on the last character. On blanks it acts as `dw`. | Run |
+| `D`, `C` on an empty line | They never join lines. | Run |
+| `d2w` across a line end | It stops before the third word, on any line. | Run |
+| Empty delete or yank | It writes no register and no clipboard. Neovim stores an empty value in some cases. | Chosen |
+| `.` | It repeats the operator, the count, the register, and the typed text. A new count replaces the old one. | Run |
+| Paste that waits for the clipboard | Later keys wait in order until the paste ends. | Chosen |
+| `i(` on empty parentheses | Visual mode does not change. `c` enters Insert mode inside. `d` and `y` do nothing. | Run |
+| Block over a block | The paste replaces row by row and pads short rows. | Run |
+| Visual `p` | It keeps the register and replaces the text in place, also at a line end. | Chosen |
+| Undo step in Insert mode | One step covers one Insert session. Arrows, `Home`, `End`, a click, `Ctrl-O`, `Ctrl-W`, and `Ctrl-U` start a new step. | Run, `Ctrl-U` known |
+| `Esc` and `Ctrl-C` in Insert mode | The cursor moves one character to the left. | Run |
+| Count before an insert | `Esc` repeats the text. The result is one undo step. | Run |
+| `Y` | It yanks to the end of the line. | Run |
+| Very large edits | kvim never reports success for an edit that it dropped. | Known |
+
+## Files And Commands
+
+| Topic | Behavior | Basis |
+|---|---|---|
+| `:w <path>` | It names an unnamed buffer. It writes a copy for a named buffer. | Run |
+| Read-only file | `:w` refuses. `:w!` writes and keeps the mode. | Run |
+| Hard links and symlinks | A save keeps them. This path writes in place after a backup copy, so it is not atomic. | Chosen |
+| Final line ending | A save of text that is not empty always ends with a line ending. | Run |
+| Line ends | Only LF and CRLF end a line. A mixed file keeps the ending of each line. | Run, mixed files chosen |
+| Rename over an open file | The question stays. One buffer then owns the path, and the old clean buffer closes. | Chosen |
+| Rename during a save | The rename waits for the save. | Chosen |
+| Picker opened from the tree | The chosen file takes the focus. The tree stays open. | Source |
+| `Ctrl-Z` | It suspends kvim, except in Insert mode. The screen returns on resume. | Known |
+| New commands | `:x`, `:wa`, `:wqa`, `:xa`, and `:e #`. A missing path is a new file. | Known, in part run |
+
+## Search, Scrolling, And Prompts
+
+| Topic | Behavior | Basis |
+|---|---|---|
+| Case in `/` | The search is case-sensitive. Pickers keep smart case. | Run |
+| `n` and `N` | They follow the search direction and wrap. | Run |
+| Search highlight | `Esc` hides it and keeps the pattern. `n` shows it again. | Run |
+| `scrolloff` | Two rows, also after `zt` and `zb`. | Run |
+| Wheel | Three rows. A wheel down never moves the view up. The last line can reach the top row. | Run |
+| Motions in lists | Every motion brings the selection into view, also when it does not move. | Chosen |
+| Paste into a prompt | The prompt takes the first line only and never accepts by itself. | Run, pickers and tree chosen |
+| Tab in a prompt | The prompt draws it as `^I` in two cells. | Chosen |
+| Question in a small window | kvim asks in one line on the message row. If that does not fit, it refuses. No key answers a question that is not visible. | Chosen |
+
+## Message Texts
+
+| Case | Text |
+|---|---|
+| Quit with unsaved changes | `a.txt holds unsaved changes; save it with :w or discard it with :q!` |
+| Save without a name | `the buffer holds no file name; use :w <path> to name one` |
+| Save to an existing file | `cannot save b.txt: the file exists; use :w! b.txt to overwrite it` |
+| Save of a read-only file | `cannot save ro.txt: the file is read-only; use :w! to write it anyway` |
+| Window too small for a question | `the window is too small to ask; enlarge it and repeat` |
+
+## Missing Keys
+
+The list is in order of likely daily use.
+
+1. `x`, `X`, `r`, `s`
+2. `f`, `F`, `t`, `T`, `;`, `,`
+3. `>>`, `<<`, `>` and `<` with a motion, `=`, `==`
+4. `J` in Normal mode
+5. `*`, `#`, `?`
+6. `W`, `B`, `E`, `ge`, `{`, `}`, `H`, `M`, `L`
+7. `gv`, Visual `o`, `gu`, `gU`, `g~`, Visual `u` and `U`, block `p` and `P`
+8. `:s` and `:%s`
+9. Insert mode `Ctrl-U`, `Delete`, `Ctrl-R`, `Ctrl-O`, `Ctrl-T`, `Ctrl-D`
+10. `Ctrl-H`, `Ctrl-J`, `Ctrl-K`, `Ctrl-L` from Insert and Visual mode
+11. Text objects `ip`, `ap`, `it`, `at`, `ib`, `iB`
+12. Marks and macros
+13. `R`, `S`, `Ctrl-A`, `Ctrl-X`, `gJ`, `ZZ`, `Ctrl-^`, `&`
+14. Comment operators `Space /` with a motion, `gcc`, `gc`
+15. `:bd`, `:noh`, `:sort`, `:sp`, `:vs`, `:ToggleAutoformat`
+16. `Space fg`, `Space ca`, `Space E`, `Space ?`, `Space fh`, Visual `Space r` and `Space s`
+17. `K`, `grn`, `grr`, the `Ctrl-W` commands, `gx`
+
+Missing plugin features: completion, code action, language-server rename, references,
+signature help, a diagnostics list, and `:term`.
