@@ -506,3 +506,35 @@ fn this_binary_is_the_only_terminal_owner() {
     }
     assert!(found.len() > 1, "the check read the presentation modules");
 }
+
+#[test]
+fn only_this_binary_reads_the_state_and_home_directories() {
+    // A library that reads these variables writes into the real home of every
+    // consumer and every test. The binary resolves them and injects the values.
+    // See `docs/architecture.md`.
+    const AMBIENT_DIRECTORIES: [&str; 3] = ["\"XDG_STATE_HOME\"", "\"HOME\"", "home_dir("];
+    let body = loop_body();
+    for name in &AMBIENT_DIRECTORIES[..2] {
+        assert!(body.contains(name), "this binary must read {name}");
+    }
+
+    let binary = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut found = Vec::new();
+    for entry in fs::read_dir(repository_root().join("crates")).expect("the crates are readable") {
+        let directory = entry.expect("every crate entry is readable").path();
+        if directory.file_name() != binary.file_name() {
+            rust_sources(&directory, 0, &mut found);
+        }
+    }
+    assert!(found.len() > 1, "the check read the library sources");
+    for path in &found {
+        let source = fs::read_to_string(path).expect("every module is readable text");
+        for name in AMBIENT_DIRECTORIES {
+            assert!(
+                !source.contains(name),
+                "{} names {name}, but only the binary reads that directory",
+                path.display()
+            );
+        }
+    }
+}

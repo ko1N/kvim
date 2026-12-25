@@ -18,17 +18,12 @@ use super::file::{self, FileTarget, OpenError, SaveError};
 use super::recovery::{
     RecoveryBaseline, RecoveryRecord, recovery_record_path, write_recovery_record,
 };
-use super::request::{FileRequest, FileResult, OpenRequest, RecoveryCandidate, SaveRequest};
+use super::request::{
+    FileRequest, FileResult, OpenRequest, RecoveryCandidate, ReloadOutcome, ReloadRequest,
+    ReloadTarget, ReloadTrigger, SaveRequest,
+};
 use super::temp::TempDir;
 use super::undo_file::{self, UNDO_FILE_STEPS_MAX, UndoRecord};
-
-/// Returns settings that never touch the editor state directory.
-fn files() -> FileSettings {
-    FileSettings {
-        undo_file: false,
-        ..FileSettings::default()
-    }
-}
 
 /// Returns one buffer with the given text.
 fn buffer(text: &str) -> TextBuffer {
@@ -77,8 +72,8 @@ fn a_load_reports_the_text_and_the_file_identity() {
     let path = directory.write("main.rs", "fn main() {}\n");
     let root = root(&directory);
 
-    let loaded =
-        load_path(&root, &directory, &path, &files()).expect("the file is a small UTF-8 file");
+    let loaded = load_path(&root, &directory, &path, &FileSettings::default())
+        .expect("the file is a small UTF-8 file");
     assert_eq!(loaded.text, "fn main() {}\n");
     let identity = loaded.identity.expect("the file exists");
     assert_eq!(identity.len_bytes, 13);
@@ -88,8 +83,13 @@ fn a_load_reports_the_text_and_the_file_identity() {
 fn a_missing_path_loads_an_empty_buffer_without_an_identity() {
     let directory = TempDir::new("missing");
     let root = root(&directory);
-    let loaded = load_path(&root, &directory, &directory.join("new.rs"), &files())
-        .expect("a missing path is not a failure");
+    let loaded = load_path(
+        &root,
+        &directory,
+        &directory.join("new.rs"),
+        &FileSettings::default(),
+    )
+    .expect("a missing path is not a failure");
     assert_eq!(loaded.text, "");
     assert!(
         loaded.identity.is_none(),
@@ -103,18 +103,23 @@ fn a_load_rejects_every_unsupported_file() {
     let root = root(&directory);
     let child_directory = directory.dir("child");
     assert!(matches!(
-        load_path(&root, &directory, &child_directory, &files()),
+        load_path(
+            &root,
+            &directory,
+            &child_directory,
+            &FileSettings::default()
+        ),
         Err(OpenError::Directory)
     ));
 
     let binary = directory.join("binary.rs");
     fs::write(&binary, [0x66, 0x6e, 0xff, 0x0a]).expect("the directory is writable");
     assert!(matches!(
-        load_path(&root, &directory, &binary, &files()),
+        load_path(&root, &directory, &binary, &FileSettings::default()),
         Err(OpenError::NotUtf8 { valid_up_to: 2 })
     ));
 
-    let mut small = files();
+    let mut small = FileSettings::default();
     small.max_file_bytes = 4;
     let large = directory.write("large.rs", "123456");
     assert!(matches!(
@@ -132,7 +137,7 @@ fn a_load_rejects_every_unsupported_file() {
         let device = directory.join("device");
         symlink("/dev/null", &device).expect("the temporary directory supports links");
         assert!(matches!(
-            load_path(&root, &directory, &device, &files()),
+            load_path(&root, &directory, &device, &FileSettings::default()),
             Err(OpenError::Confinement(WorktreeConfinementError::Escape))
         ));
     }
@@ -143,7 +148,8 @@ fn a_save_replaces_the_file_and_keeps_its_permissions() {
     let directory = TempDir::new("save");
     let path = directory.write("main.rs", "old\n");
     let root = root(&directory);
-    let loaded = load_path(&root, &directory, &path, &files()).expect("the file is small");
+    let loaded =
+        load_path(&root, &directory, &path, &FileSettings::default()).expect("the file is small");
 
     #[cfg(unix)]
     {
@@ -153,8 +159,13 @@ fn a_save_replaces_the_file_and_keeps_its_permissions() {
         fs::set_permissions(&path, Permissions::from_mode(0o640)).expect("the file is owned");
     }
 
-    let saved = file::save(&loaded.target, "new content\n", loaded.identity, &files())
-        .expect("the recorded identity still matches");
+    let saved = file::save(
+        &loaded.target,
+        "new content\n",
+        loaded.identity,
+        &FileSettings::default(),
+    )
+    .expect("the recorded identity still matches");
     assert_eq!(
         fs::read_to_string(&path).expect("the file exists"),
         "new content\n"
@@ -178,8 +189,15 @@ fn a_save_leaves_no_temporary_file_behind() {
     let directory = TempDir::new("temporary");
     let path = directory.write("main.rs", "old\n");
     let root = root(&directory);
-    let loaded = load_path(&root, &directory, &path, &files()).expect("the file is small");
-    file::save(&loaded.target, "new\n", loaded.identity, &files()).expect("the save succeeds");
+    let loaded =
+        load_path(&root, &directory, &path, &FileSettings::default()).expect("the file is small");
+    file::save(
+        &loaded.target,
+        "new\n",
+        loaded.identity,
+        &FileSettings::default(),
+    )
+    .expect("the save succeeds");
 
     let entries: Vec<PathBuf> = fs::read_dir(&directory.path)
         .expect("the directory exists")
@@ -238,7 +256,8 @@ fn an_external_change_becomes_a_conflict_instead_of_an_overwrite() {
     let directory = TempDir::new("conflict");
     let path = directory.write("main.rs", "one\n");
     let root = root(&directory);
-    let loaded = load_path(&root, &directory, &path, &files()).expect("the file is small");
+    let loaded =
+        load_path(&root, &directory, &path, &FileSettings::default()).expect("the file is small");
 
     fs::write(&path, "another program wrote this\n").expect("the file is writable");
     assert!(matches!(
@@ -246,7 +265,7 @@ fn an_external_change_becomes_a_conflict_instead_of_an_overwrite() {
             &loaded.target,
             "kvim wrote this\n",
             loaded.identity,
-            &files()
+            &FileSettings::default()
         ),
         DurableOutcome::Unchanged(SaveError::Conflict)
     ));
@@ -262,8 +281,8 @@ fn a_file_that_appeared_after_the_open_becomes_a_conflict() {
     let directory = TempDir::new("appeared");
     let path = directory.join("new.rs");
     let root = root(&directory);
-    let loaded =
-        load_path(&root, &directory, &path, &files()).expect("a missing path is not a failure");
+    let loaded = load_path(&root, &directory, &path, &FileSettings::default())
+        .expect("a missing path is not a failure");
     assert!(loaded.identity.is_none());
 
     fs::write(&path, "another program created this\n").expect("the directory is writable");
@@ -272,7 +291,7 @@ fn a_file_that_appeared_after_the_open_becomes_a_conflict() {
             &loaded.target,
             "kvim wrote this\n",
             loaded.identity,
-            &files()
+            &FileSettings::default()
         ),
         DurableOutcome::Unchanged(SaveError::Conflict)
     ));
@@ -283,10 +302,16 @@ fn an_atomic_save_failure_after_rename_is_indeterminate() {
     let directory = TempDir::new("save-after-rename");
     let path = directory.write("main.rs", "old\n");
     let root = root(&directory);
-    let loaded = load_path(&root, &directory, &path, &files()).expect("the file loads");
+    let loaded =
+        load_path(&root, &directory, &path, &FileSettings::default()).expect("the file loads");
 
     inject_failure(FailurePoint::SaveAfterRename);
-    let outcome = file::save(&loaded.target, "new\n", loaded.identity, &files());
+    let outcome = file::save(
+        &loaded.target,
+        "new\n",
+        loaded.identity,
+        &FileSettings::default(),
+    );
 
     assert!(matches!(outcome, DurableOutcome::Indeterminate(_)));
     assert_eq!(
@@ -300,8 +325,9 @@ fn a_partial_direct_save_is_indeterminate() {
     let directory = TempDir::new("save-direct-partial");
     let path = directory.write("main.rs", "old\n");
     let root = root(&directory);
-    let loaded = load_path(&root, &directory, &path, &files()).expect("the file loads");
-    let mut settings = files();
+    let loaded =
+        load_path(&root, &directory, &path, &FileSettings::default()).expect("the file loads");
+    let mut settings = FileSettings::default();
     settings.atomic_save = false;
 
     inject_failure(FailurePoint::SaveDirectPartial);
@@ -319,8 +345,9 @@ fn a_direct_save_sync_failure_is_indeterminate_for_empty_content() {
     let directory = TempDir::new("save-direct-sync");
     let path = directory.write("main.rs", "old\n");
     let root = root(&directory);
-    let loaded = load_path(&root, &directory, &path, &files()).expect("the file loads");
-    let mut settings = files();
+    let loaded =
+        load_path(&root, &directory, &path, &FileSettings::default()).expect("the file loads");
+    let mut settings = FileSettings::default();
     settings.atomic_save = false;
 
     inject_failure(FailurePoint::SaveDirectSync);
@@ -342,7 +369,7 @@ fn a_non_atomic_save_can_create_a_new_file() {
         Arc::clone(&root),
         WorktreeRelativePath::new(Path::new("new.rs")).expect("the path is relative"),
     );
-    let mut settings = files();
+    let mut settings = FileSettings::default();
     settings.atomic_save = false;
 
     let outcome = file::save(&target, "new\n", None, &settings);
@@ -370,7 +397,11 @@ fn a_failed_save_keeps_the_original_file() {
     let target = blocker.join("main.rs");
 
     let root = root(&directory);
-    let failure = file::load(&root, &relative(&directory, &target), &files());
+    let failure = file::load(
+        &root,
+        &relative(&directory, &target),
+        &FileSettings::default(),
+    );
     assert!(matches!(failure, Err(OpenError::Confinement(_))));
     assert_eq!(
         fs::read_to_string(&blocker).expect("the file exists"),
@@ -389,9 +420,15 @@ fn a_save_through_a_symlink_replaces_the_target_file() {
     symlink(&target, &link).expect("the directory supports symlinks");
 
     let root = root(&directory);
-    let loaded = load_path(&root, &directory, &link, &files()).expect("the target is a small file");
-    let saved =
-        file::save(&loaded.target, "new\n", loaded.identity, &files()).expect("the save succeeds");
+    let loaded = load_path(&root, &directory, &link, &FileSettings::default())
+        .expect("the target is a small file");
+    let saved = file::save(
+        &loaded.target,
+        "new\n",
+        loaded.identity,
+        &FileSettings::default(),
+    )
+    .expect("the save succeeds");
 
     assert_eq!(
         fs::read_to_string(&target).expect("the target exists"),
@@ -421,7 +458,8 @@ fn open_reads_current_and_stale_recovery_without_replacing_disk_text() {
         let path = directory.write("main.rs", "disk\n");
         let root = root(&directory);
         let relative = relative(&directory, &path);
-        let loaded = file::load(&root, &relative, &files()).expect("the target resolves");
+        let loaded =
+            file::load(&root, &relative, &FileSettings::default()).expect("the target resolves");
         let record = RecoveryRecord::new(
             &loaded.target,
             RecoveryBaseline::saved("disk\n"),
@@ -445,8 +483,8 @@ fn open_reads_current_and_stale_recovery_without_replacing_disk_text() {
         let opened = FileRequest::Open(OpenRequest {
             root: Arc::clone(&root),
             path: relative,
-            files: files(),
-            recovery_state_directory: Some(state),
+            files: FileSettings::default(),
+            state_directory: Some(state),
         })
         .run();
         let FileResult::Opened { outcome, .. } = opened else {
@@ -468,7 +506,8 @@ fn open_ignores_malformed_and_configured_oversize_recovery() {
     let path = directory.write("main.rs", "disk\n");
     let root = root(&directory);
     let relative = relative(&directory, &path);
-    let loaded = file::load(&root, &relative, &files()).expect("the target resolves");
+    let loaded =
+        file::load(&root, &relative, &FileSettings::default()).expect("the target resolves");
     let state = directory.join("state");
     let record_path = recovery_record_path(&state, &loaded.target);
     fs::create_dir_all(record_path.parent().expect("the record has a directory"))
@@ -491,13 +530,13 @@ fn open_ignores_malformed_and_configured_oversize_recovery() {
                 DurableOutcome::Committed(())
             ));
         }
-        let mut settings = files();
+        let mut settings = FileSettings::default();
         settings.recovery_max_bytes = maximum;
         let opened = FileRequest::Open(OpenRequest {
             root: Arc::clone(&root),
             path: relative.clone(),
             files: settings,
-            recovery_state_directory: Some(state.clone()),
+            state_directory: Some(state.clone()),
         })
         .run();
         let FileResult::Opened { outcome, .. } = opened else {
@@ -518,8 +557,8 @@ fn an_open_request_builds_one_buffer_and_a_save_request_writes_it() {
     let opened = FileRequest::Open(OpenRequest {
         root,
         path: relative(&directory, &path),
-        files: files(),
-        recovery_state_directory: None,
+        files: FileSettings::default(),
+        state_directory: None,
     })
     .run();
     let FileResult::Opened { outcome, .. } = opened else {
@@ -539,7 +578,8 @@ fn an_open_request_builds_one_buffer_and_a_save_request_writes_it() {
         revision: file.text.revision(),
         expected: file.identity,
         snapshot: file.text.clone(),
-        files: files(),
+        files: FileSettings::default(),
+        state_directory: None,
     })
     .run();
     let FileResult::Saved { outcome, .. } = saved else {
@@ -550,6 +590,78 @@ fn an_open_request_builds_one_buffer_and_a_save_request_writes_it() {
     assert_eq!(
         fs::read_to_string(&path).expect("the file exists"),
         "// note\nfn main() {}\n"
+    );
+}
+
+#[test]
+fn the_undo_history_persists_only_under_a_given_state_directory() {
+    let directory = TempDir::new("request-undo");
+    let path = directory.write("main.rs", "one\n");
+    let state = directory.join("state");
+    let root = root(&directory);
+    let open = |state_directory: Option<PathBuf>| {
+        let FileResult::Opened { outcome, .. } = FileRequest::Open(OpenRequest {
+            root: Arc::clone(&root),
+            path: relative(&directory, &path),
+            files: FileSettings::default(),
+            state_directory,
+        })
+        .run() else {
+            panic!("an open request returns an open result");
+        };
+        outcome.expect("the file is a small UTF-8 file")
+    };
+    let save = |state_directory: Option<PathBuf>| {
+        let mut file = open(None);
+        edit(&mut file.text, 0, 0, "// note\n");
+        let FileResult::Saved { outcome, .. } = FileRequest::Save(SaveRequest {
+            buffer: super::BufferId::new(1),
+            target: file.target.clone(),
+            content: file::render_content(&file.text),
+            revision: file.text.revision(),
+            expected: file.identity,
+            snapshot: file.text.clone(),
+            files: FileSettings::default(),
+            state_directory,
+        })
+        .run() else {
+            panic!("a save request returns a save result");
+        };
+        outcome.expect("the recorded identity still matches");
+        file.target
+    };
+
+    let target = save(None);
+    assert!(
+        !state.exists(),
+        "a save without a directory writes no state"
+    );
+
+    save(Some(state.clone()));
+    assert!(undo_file::undo_file_path(&state, &target).is_file());
+    assert!(open(None).text.undo().is_none());
+    let mut opened = open(Some(state.clone()));
+
+    let FileResult::Reloaded { mut buffers } = FileRequest::Reload(ReloadRequest {
+        targets: vec![ReloadTarget {
+            buffer: super::BufferId::new(1),
+            target,
+            bytes_max: opened.text.bytes_max(),
+            trigger: ReloadTrigger::Read,
+        }],
+        files: FileSettings::default(),
+        state_directory: Some(state.clone()),
+    })
+    .run() else {
+        panic!("a reload request returns a reload result");
+    };
+    let Ok(ReloadOutcome::Loaded(mut reloaded)) = buffers.remove(0).outcome else {
+        panic!("a forced read loads the file");
+    };
+    assert!(opened.text.undo().is_some(), "an open restores the history");
+    assert!(
+        reloaded.text.undo().is_some(),
+        "a reload restores the history"
     );
 }
 
@@ -575,8 +687,8 @@ fn a_save_that_changes_nothing_writes_the_bytes_that_the_file_held() {
         let opened = FileRequest::Open(OpenRequest {
             root: Arc::clone(&root),
             path: relative(&directory, &path),
-            files: files(),
-            recovery_state_directory: None,
+            files: FileSettings::default(),
+            state_directory: None,
         })
         .run();
         let FileResult::Opened { outcome, .. } = opened else {
@@ -592,7 +704,8 @@ fn a_save_that_changes_nothing_writes_the_bytes_that_the_file_held() {
             revision: file.text.revision(),
             expected: file.identity,
             snapshot: file.text.clone(),
-            files: files(),
+            files: FileSettings::default(),
+            state_directory: None,
         })
         .run();
         let FileResult::Saved { outcome, .. } = saved else {
@@ -620,7 +733,7 @@ fn a_file_without_a_final_line_ending_keeps_that_end_through_an_edit() {
 
 #[test]
 fn one_path_reaches_one_buffer() {
-    let settings = files();
+    let settings = FileSettings::default();
     let (mut buffers, scratch) = Buffers::new(FileBuffer::scratch(&settings));
     let directory = TempDir::new("buffer-identity");
     let path = directory.write("kvim-example.rs", "one\n");
@@ -796,11 +909,11 @@ fn the_undo_file_lives_under_the_state_directory() {
         &first_root,
         &first,
         &first.join("kvim-example.rs"),
-        &files(),
+        &FileSettings::default(),
     )
     .expect("a new target is valid")
     .target;
-    let path = undo_file::undo_file_path_in(state, &first_target);
+    let path = undo_file::undo_file_path(state, &first_target);
 
     assert!(path.starts_with(state));
     assert!(path.extension().is_some_and(|value| value == "kvu"));
@@ -809,11 +922,16 @@ fn the_undo_file_lives_under_the_state_directory() {
             .is_some_and(|parent| parent.ends_with("kvim/undo"))
     );
     assert_ne!(
-        undo_file::undo_file_path_in(
+        undo_file::undo_file_path(
             state,
-            &load_path(&first_root, &first, &first.join("kvim-other.rs"), &files(),)
-                .expect("a new target is valid")
-                .target,
+            &load_path(
+                &first_root,
+                &first,
+                &first.join("kvim-other.rs"),
+                &FileSettings::default(),
+            )
+            .expect("a new target is valid")
+            .target,
         ),
         path,
         "two paths reach two undo files"
@@ -827,7 +945,9 @@ mod confinement {
 
     use kvim_path::WorktreeConfinementError;
 
-    use super::{file, files, load_path, relative, root};
+    use kvim_settings::FileSettings;
+
+    use super::{file, load_path, relative, root};
     use crate::temp::TempDir;
     use crate::{DurableOutcome, OpenError, SaveError, undo_file};
 
@@ -839,8 +959,10 @@ mod confinement {
         symlink("src/main.rs", &link).expect("the temporary directory supports links");
         let root = root(&directory);
 
-        let direct = load_path(&root, &directory, &target, &files()).expect("the file is valid");
-        let linked = load_path(&root, &directory, &link, &files()).expect("the link is contained");
+        let direct = load_path(&root, &directory, &target, &FileSettings::default())
+            .expect("the file is valid");
+        let linked = load_path(&root, &directory, &link, &FileSettings::default())
+            .expect("the link is contained");
 
         assert_eq!(direct.target, linked.target);
         assert_eq!(
@@ -865,17 +987,32 @@ mod confinement {
         let root = root(&directory);
 
         assert!(matches!(
-            load_path(&root, &directory, &directory.join("escape.rs"), &files()),
+            load_path(
+                &root,
+                &directory,
+                &directory.join("escape.rs"),
+                &FileSettings::default()
+            ),
             Err(OpenError::Confinement(WorktreeConfinementError::Escape))
         ));
         assert!(matches!(
-            load_path(&root, &directory, &directory.join("dangling.rs"), &files()),
+            load_path(
+                &root,
+                &directory,
+                &directory.join("dangling.rs"),
+                &FileSettings::default()
+            ),
             Err(OpenError::Confinement(
                 WorktreeConfinementError::DanglingLink
             ))
         ));
         assert!(matches!(
-            load_path(&root, &directory, &directory.join("loop-a.rs"), &files()),
+            load_path(
+                &root,
+                &directory,
+                &directory.join("loop-a.rs"),
+                &FileSettings::default()
+            ),
             Err(OpenError::Confinement(WorktreeConfinementError::LinkLoop))
         ));
     }
@@ -891,7 +1028,7 @@ mod confinement {
             &root,
             &directory,
             &directory.join("alias/nested/new.rs"),
-            &files(),
+            &FileSettings::default(),
         )
         .expect("the contained parent link is valid");
 
@@ -899,7 +1036,7 @@ mod confinement {
             loaded.target.relative_path().as_path(),
             std::path::Path::new("actual/nested/new.rs")
         );
-        file::save(&loaded.target, "new\n", None, &files())
+        file::save(&loaded.target, "new\n", None, &FileSettings::default())
             .expect("the validated existing parent accepts the new file");
         assert_eq!(
             fs::read_to_string(directory.join("actual/nested/new.rs"))
@@ -914,12 +1051,18 @@ mod confinement {
         let target = directory.write("target.rs", "original\n");
         let replacement = directory.write("replacement.rs", "replacement\n");
         let root = root(&directory);
-        let loaded = load_path(&root, &directory, &target, &files()).expect("the file is valid");
+        let loaded = load_path(&root, &directory, &target, &FileSettings::default())
+            .expect("the file is valid");
         fs::remove_file(&target).expect("the target can be replaced");
         symlink("replacement.rs", &target).expect("the temporary directory supports links");
 
         assert!(matches!(
-            file::save(&loaded.target, "editor\n", loaded.identity, &files()),
+            file::save(
+                &loaded.target,
+                "editor\n",
+                loaded.identity,
+                &FileSettings::default()
+            ),
             DurableOutcome::Unchanged(SaveError::Confinement(WorktreeConfinementError::Replaced))
         ));
         assert_eq!(
@@ -942,12 +1085,17 @@ mod confinement {
         let second_path = second.file("src/main.rs", "same\n");
         let first_root = root(&first);
         let second_root = root(&second);
-        let first_target = load_path(&first_root, &first, &first_path, &files())
+        let first_target = load_path(&first_root, &first, &first_path, &FileSettings::default())
             .expect("the first file is valid")
             .target;
-        let second_target = load_path(&second_root, &second, &second_path, &files())
-            .expect("the second file is valid")
-            .target;
+        let second_target = load_path(
+            &second_root,
+            &second,
+            &second_path,
+            &FileSettings::default(),
+        )
+        .expect("the second file is valid")
+        .target;
 
         assert_ne!(first_target, second_target);
         let expected_name = {
@@ -959,13 +1107,13 @@ mod confinement {
             format!("{hash:016x}.kvu")
         };
         assert_eq!(
-            undo_file::undo_file_path_in(std::path::Path::new("/state"), &first_target).file_name(),
+            undo_file::undo_file_path(std::path::Path::new("/state"), &first_target).file_name(),
             Some(std::ffi::OsStr::new(&expected_name)),
             "the undo key hashes the absolute target bytes"
         );
         assert_ne!(
-            undo_file::undo_file_path_in(std::path::Path::new("/state"), &first_target),
-            undo_file::undo_file_path_in(std::path::Path::new("/state"), &second_target)
+            undo_file::undo_file_path(std::path::Path::new("/state"), &first_target),
+            undo_file::undo_file_path(std::path::Path::new("/state"), &second_target)
         );
     }
 }

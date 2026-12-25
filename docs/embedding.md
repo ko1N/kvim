@@ -74,6 +74,13 @@ Explicit consuming `shutdown` is required to observe mandatory durable-work
 events. Drop cancels internal owners before it shuts down the executor. Drop is
 a best-effort fallback and does not promise durable event delivery.
 
+The facade reads no state directory and no home directory from the environment.
+`WorktreeEditorBuilder::state_directory` sets the absolute directory of the
+persistent undo files and the recovery records ([`files.md`](files.md)). Without
+it, the editor has neither, and all other behavior is the same.
+`WorktreeEditorBuilder::home_directory` sets the directory that the file-sidebar
+header shortens to `~`.
+
 The facade assigns each `WorktreeEditor` an opaque `WorktreeInstanceId`.
 Recovery uses a facade-owned `WorktreeRecoveryId` for each candidate from a
 file-backed buffer. `WorktreeEvent::RecoveryCandidate { id, path, status }`

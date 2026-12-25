@@ -41,7 +41,7 @@ Target workflow: agent-orchestration
   Depends on: none
   Parallel: yes - scripts, CI, and test files only
 
-- [ ] Slice 2: Inject one state directory
+- [x] Slice 2: Inject one state directory
   Goal: Undo and recovery take their directory from the caller. No library reads `HOME` or `XDG_STATE_HOME`. The test suite writes nothing into the real home.
   Acceptance: Every finding is fixed: ARCH-5, CONF-2.
   Verification: Embed and workspace tests with an empty `HOME` that stays empty.
@@ -340,6 +340,8 @@ Target workflow: agent-orchestration
   `strict-rust-analyzer-test.patch` and `rust-analyzer-trace` in the audit directory
   hold the test and the trace. The design must separate findings for the live text from
   findings for the file on disk.
+- A relative `XDG_STATE_HOME` stops kvim at the start. The XDG specification says to
+  ignore such a value. Neovim uses it relative to the working directory.
 - The dependency edge check does not fail for a workspace crate without a row in the
   layer table.
 - Neovim parity plan: the missing keys and features in `docs/neovim-parity.md`.

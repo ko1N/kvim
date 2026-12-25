@@ -15,7 +15,6 @@
 //! filesystem, Git, and clipboard meaning, and it hands that state one opaque
 //! identity for each row.
 
-use std::env;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::Arc;
 
@@ -351,11 +350,9 @@ pub(super) struct TreeSidebar {
     git_status: GitStatusPolicy,
     /// The published Git state of the workspace, while one read produced it.
     git: Option<GitStatusSnapshot>,
-    /// The home directory of the user, while the environment names one.
+    /// The home directory of the user, while the caller names one.
     ///
-    /// The header shortens the root path against this value. The sidebar reads
-    /// the environment once, at construction, so the render path stays free of
-    /// every ambient read.
+    /// The header shortens the root path against this value.
     home: Option<PathBuf>,
 }
 
@@ -373,13 +370,16 @@ impl TreeSidebar {
             git_outbox: None,
             git_status: GitStatusPolicy::Enabled,
             git: None,
-            home: env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute()),
+            home: None,
         };
         sidebar.pump();
         sidebar.request_git_status();
         sidebar
+    }
+
+    /// Names the home directory that the header shortens to `~`.
+    pub(super) fn set_home(&mut self, home: PathBuf) {
+        self.home = Some(home).filter(|path| path.is_absolute());
     }
 
     /// Returns the tree model.

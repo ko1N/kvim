@@ -845,7 +845,8 @@ pub struct EmbeddedEditorBuilder {
     git_status: bool,
     registry: Registry,
     presentation: EditorPresentation,
-    recovery_state_directory: Option<PathBuf>,
+    state_directory: Option<PathBuf>,
+    home_directory: Option<PathBuf>,
 }
 
 impl EmbeddedEditorBuilder {
@@ -937,11 +938,20 @@ impl EmbeddedEditorBuilder {
         self
     }
 
-    /// Sets the validated application state directory for crash recovery.
+    /// Sets the validated directory of the persistent undo files and the
+    /// crash-recovery records.
     #[doc(hidden)]
     #[must_use]
-    pub fn recovery_state_directory(mut self, directory: Option<PathBuf>) -> Self {
-        self.recovery_state_directory = directory.filter(|path| path.is_absolute());
+    pub fn state_directory(mut self, directory: Option<PathBuf>) -> Self {
+        self.state_directory = directory.filter(|path| path.is_absolute());
+        self
+    }
+
+    /// Sets the home directory that the sidebar header shortens to `~`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn home_directory(mut self, directory: Option<PathBuf>) -> Self {
+        self.home_directory = directory;
         self
     }
 
@@ -965,7 +975,8 @@ impl EmbeddedEditorBuilder {
             git_status,
             registry,
             presentation,
-            recovery_state_directory,
+            state_directory,
+            home_directory,
         } = self;
         if area.width == 0 || area.height == 0 {
             return Err(GeometryError::Empty { area }.into());
@@ -989,8 +1000,11 @@ impl EmbeddedEditorBuilder {
         .with_access(access)
         .with_clipboard(clipboard)
         .with_git_status(git_status);
-        if let Some(directory) = recovery_state_directory {
-            editor = editor.with_recovery_state_directory(directory);
+        if let Some(directory) = state_directory {
+            editor = editor.with_state_directory(directory);
+        }
+        if let Some(directory) = home_directory {
+            editor = editor.with_home_directory(directory);
         }
         if watcher_unavailable {
             let _ = editor.report_watch_unavailable();
@@ -1098,7 +1112,8 @@ impl EmbeddedEditor {
             git_status: true,
             registry: Registry::first_release(),
             presentation: EditorPresentation::default(),
-            recovery_state_directory: None,
+            state_directory: None,
+            home_directory: None,
         }
     }
 

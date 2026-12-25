@@ -226,41 +226,18 @@ impl UndoRecord {
     }
 }
 
-/// Returns the undo file of one target path.
+/// Returns the undo file of one target path under an injected state directory.
 ///
 /// The name is the hash of the target path, so a long path stays inside the
 /// file name limit of the filesystem. A hash collision cannot corrupt a buffer,
 /// because the content check rejects a record of another file.
-///
-/// Returns `None` when the platform reports no state directory.
 #[must_use]
-pub fn undo_file_path(target: &FileTarget) -> Option<PathBuf> {
-    Some(undo_file_path_in(&state_directory()?, target))
-}
-
-/// Returns the undo file of one target path under the given state directory.
-///
-/// The rule is deterministic, so a caller that holds its own state directory,
-/// such as a test, needs no environment variable.
-#[must_use]
-pub(crate) fn undo_file_path_in(state: &Path, target: &FileTarget) -> PathBuf {
+pub fn undo_file_path(state: &Path, target: &FileTarget) -> PathBuf {
     let name = format!(
         "{:016x}.{UNDO_FILE_EXTENSION}",
         content_hash(target.as_path().as_os_str().as_encoded_bytes())
     );
     state.join(UNDO_DIRECTORY).join(name)
-}
-
-/// Returns the directory that holds the editor state of this user.
-///
-/// The rule follows the XDG base directory specification, which the reference
-/// Neovim setup also follows.
-fn state_directory() -> Option<PathBuf> {
-    if let Some(state) = std::env::var_os("XDG_STATE_HOME").filter(|value| !value.is_empty()) {
-        return Some(PathBuf::from(state));
-    }
-    let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
-    Some(PathBuf::from(home).join(".local").join("state"))
 }
 
 /// Reads the undo record of one file.

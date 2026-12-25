@@ -2058,6 +2058,68 @@ async fn drive_until(editor: &mut WorktreeEditor, wanted: impl Fn(&WorktreeEvent
     drop(take_until(editor, wanted).await);
 }
 
+#[tokio::test]
+async fn a_save_keeps_its_undo_file_under_the_host_state_directory() {
+    let root = TestRoot::new("host-state");
+    let state = root.0.join("state");
+    fs::write(root.0.join("note.txt"), "hello\n").unwrap();
+    let mut editor = WorktreeEditor::builder(&root.0, Rect::new(0, 0, 40, 8))
+        .state_directory(&state)
+        .open()
+        .unwrap();
+    editor.open_file(WorktreeRelativePath::new("note.txt").unwrap());
+    drive_until(&mut editor, |event| {
+        matches!(event, WorktreeEvent::ActiveFileChanged { path: Some(_) })
+    })
+    .await;
+    editor
+        .command(Command::InsertBeforeCursor, None, None, Duration::ZERO)
+        .unwrap();
+    editor.literal("saved ", Duration::ZERO);
+    editor
+        .command(Command::ReturnToNormal, None, None, Duration::ZERO)
+        .unwrap();
+    editor
+        .command(Command::SaveBuffer, None, None, Duration::ZERO)
+        .unwrap();
+    drive_until(&mut editor, |event| {
+        matches!(event, WorktreeEvent::FileWritten { .. })
+    })
+    .await;
+
+    let undo_files = fs::read_dir(state.join("kvim/undo")).unwrap().count();
+    assert_eq!(undo_files, 1);
+    match editor.shutdown(Duration::from_secs(5)).await {
+        WorktreeShutdown::Finished { .. } => {}
+        WorktreeShutdown::Draining(drain) => drop(drain.complete().await),
+    }
+}
+
+#[tokio::test]
+async fn the_sidebar_header_shortens_the_home_directory_of_the_host() {
+    let home = TestRoot::new("host-home");
+    let root = home.0.join("w");
+    fs::create_dir(&root).unwrap();
+    let area = Rect::new(0, 0, 80, 12);
+    let mut editor = WorktreeEditor::builder(&root, area)
+        .home_directory(&home.0)
+        .open()
+        .unwrap();
+    editor
+        .command(Command::RevealInFileTree, None, None, Duration::ZERO)
+        .unwrap();
+
+    let mut cells = Buffer::empty(area);
+    editor.render(&mut cells).unwrap();
+    let screen: String = cells.content().iter().map(|cell| cell.symbol()).collect();
+    assert!(screen.contains("~/w"), "{screen}");
+
+    match editor.shutdown(Duration::from_secs(5)).await {
+        WorktreeShutdown::Finished { .. } => {}
+        WorktreeShutdown::Draining(drain) => drop(drain.complete().await),
+    }
+}
+
 #[test]
 fn source_change_constructors_enforce_published_bounds() {
     assert_eq!(
@@ -2428,7 +2490,7 @@ async fn recovery_event_is_bounded_addressed_and_rejects_wrong_or_stale_decision
     let area = Rect::new(0, 0, 30, 6);
 
     let mut writer = WorktreeEditor::builder(&root.0, area)
-        .recovery_state_directory(&state)
+        .state_directory(&state)
         .open()
         .unwrap();
     writer.open_file(path.clone());
@@ -2446,7 +2508,7 @@ async fn recovery_event_is_bounded_addressed_and_rejects_wrong_or_stale_decision
     }
 
     let mut owner = WorktreeEditor::builder(&root.0, area)
-        .recovery_state_directory(&state)
+        .state_directory(&state)
         .open()
         .unwrap();
     owner.open_file(path.clone());

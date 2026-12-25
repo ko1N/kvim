@@ -3030,7 +3030,6 @@ fn a_save_asks_for_the_repository_state_again() {
     let dir = TempDir::new("tree-git-save");
     let path = dir.write("main.rs", "one\n");
     let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
     settings.windows.file_tree_icons = FileTreeIcons::Hidden;
     let mut session = Session::new(
         Rect::new(0, 0, WIDTH, HEIGHT),
@@ -3070,8 +3069,7 @@ fn a_save_asks_for_the_repository_state_again() {
 fn disabled_git_status_stays_disabled_after_a_save() {
     let dir = TempDir::new("tree-git-disabled-save");
     let path = dir.write("main.rs", "one\n");
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
+    let settings = EditorSettings::default();
     let mut session = Session::new(
         Rect::new(0, 0, WIDTH, HEIGHT),
         settings,

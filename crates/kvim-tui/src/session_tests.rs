@@ -4080,16 +4080,11 @@ fn the_viewport_follows_the_text_area_instead_of_the_window_rectangle() {
     assert!(viewport.first_line() + 9 > 39);
 }
 
-/// Creates a session that keeps no persistent undo file.
-///
-/// The tests below save real files. The undo file would reach the editor state
-/// directory of the user, so these sessions keep it off.
+/// Creates a session over real files that has no state directory.
 fn file_session(root: &Path) -> Session {
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
     Session::new(
         Rect::new(0, 0, 80, 24),
-        settings,
+        EditorSettings::default(),
         test_root(root.to_path_buf()),
     )
 }
@@ -4202,8 +4197,7 @@ fn write_recovery_for_open_file(
     baseline: RecoveryBaseline,
     recovered: &str,
 ) -> PathBuf {
-    let mut first =
-        file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut first = file_session(&directory.path).with_state_directory(directory.join("state"));
     first.open_path(target_path.to_path_buf());
     run_file_request(&mut first);
     let target = first
@@ -4252,8 +4246,7 @@ fn current_recovery_restores_as_one_dirty_undoable_transaction() {
         RecoveryBaseline::saved("disk\n"),
         "recovered\n",
     );
-    let mut session =
-        file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
     session.open_path(path);
     run_file_request(&mut session);
     let identity = session
@@ -4285,7 +4278,7 @@ fn recovery_discard_deletes_in_order_and_defer_retains_the_record() {
             "recovered\n",
         );
         let mut session =
-            file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+            file_session(&directory.path).with_state_directory(directory.join("state"));
         session.open_path(path);
         run_file_request(&mut session);
         let identity = session.pending_recovery().unwrap();
@@ -4324,7 +4317,7 @@ fn changed_and_missing_recovery_baselines_never_restore_and_can_defer_or_discard
             std::fs::write(&path, "new\n").expect("the test changes the target");
         }
         let mut session =
-            file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+            file_session(&directory.path).with_state_directory(directory.join("state"));
         session.open_path(path);
         run_file_request(&mut session);
         let identity = session
@@ -4366,22 +4359,20 @@ fn recovery_open_refuses_configured_oversize_and_wrong_or_stale_decisions() {
         "recovered\n",
     );
     let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
     settings.files.recovery_max_bytes = 4;
     let mut bounded = Session::new(
         Rect::new(0, 0, 80, 24),
         settings,
         test_root(directory.path.clone()),
     )
-    .with_recovery_state_directory(directory.join("state"));
+    .with_state_directory(directory.join("state"));
     bounded.open_path(path.clone());
     run_file_request(&mut bounded);
     assert!(bounded.pending_recovery().is_none());
     assert_eq!(bounded.buffer().to_string(), "disk\n");
     assert!(record_path.exists());
 
-    let mut session =
-        file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
     session.open_path(path);
     run_file_request(&mut session);
     let identity = session.pending_recovery().unwrap();
@@ -4417,8 +4408,7 @@ fn recovery_open_refuses_configured_oversize_and_wrong_or_stale_decisions() {
 fn recovery_checkpoints_submit_once_and_coalesce_the_newest_pending_edit() {
     let directory = TempDir::new("session-recovery-coalescing");
     let path = directory.write("main.rs", "one\n");
-    let mut session =
-        file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
     session.open_path(path);
     run_file_request(&mut session);
 
@@ -4463,7 +4453,7 @@ fn lifecycle_cleanup_removes_records_only_after_current_save_or_destructive_disc
         let directory = TempDir::new("session-recovery-lifecycle-cleanup");
         let path = directory.write("main.rs", "one\n");
         let mut session =
-            file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+            file_session(&directory.path).with_state_directory(directory.join("state"));
         session.open_path(path);
         run_file_request(&mut session);
         press(&mut session, 'i');
@@ -4506,7 +4496,7 @@ fn cancelled_reload_and_quit_keep_the_recovery_record() {
         let directory = TempDir::new("session-recovery-lifecycle-cancel");
         let path = directory.write("main.rs", "one\n");
         let mut session =
-            file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+            file_session(&directory.path).with_state_directory(directory.join("state"));
         session.open_path(path);
         run_file_request(&mut session);
         press(&mut session, 'i');
@@ -4528,8 +4518,7 @@ fn cancelled_reload_and_quit_keep_the_recovery_record() {
 fn failed_save_preserves_the_committed_recovery_record() {
     let directory = TempDir::new("session-recovery-failed-save");
     let path = directory.write("main.rs", "one\n");
-    let mut session =
-        file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
     session.open_path(path.clone());
     run_file_request(&mut session);
     press(&mut session, 'i');
@@ -4551,8 +4540,7 @@ fn failed_save_preserves_the_committed_recovery_record() {
 fn stale_save_keeps_a_newer_checkpoint_instead_of_deleting_recovery() {
     let directory = TempDir::new("session-recovery-stale-save-cleanup");
     let path = directory.write("main.rs", "one\n");
-    let mut session =
-        file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
     session.open_path(path);
     run_file_request(&mut session);
     press(&mut session, 'i');
@@ -4580,8 +4568,7 @@ fn a_clean_window_close_does_not_discard_a_recovery_candidate() {
         RecoveryBaseline::saved("disk\n"),
         "recovered\n",
     );
-    let mut session =
-        file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
     session.open_path(path);
     run_file_request(&mut session);
 
@@ -4595,8 +4582,7 @@ fn a_clean_window_close_does_not_discard_a_recovery_candidate() {
 fn cleanup_failure_warns_without_changing_the_successful_save_fact() {
     let directory = TempDir::new("session-recovery-cleanup-failure");
     let path = directory.write("main.rs", "one\n");
-    let mut session =
-        file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
     session.open_path(path);
     run_file_request(&mut session);
     press(&mut session, 'i');
@@ -4616,8 +4602,7 @@ fn cleanup_failure_warns_without_changing_the_successful_save_fact() {
 fn save_keeps_an_active_checkpoint_as_the_barrier_for_a_newer_edit() {
     let directory = TempDir::new("session-recovery-save-barrier");
     let path = directory.write("main.rs", "one\n");
-    let mut session =
-        file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
     session.open_path(path);
     run_file_request(&mut session);
     press(&mut session, 'i');
@@ -4654,8 +4639,7 @@ fn save_keeps_an_active_checkpoint_as_the_barrier_for_a_newer_edit() {
 fn clean_save_suppresses_obsolete_work_after_the_active_completion() {
     let directory = TempDir::new("session-recovery-clean-save");
     let path = directory.write("main.rs", "one\n");
-    let mut session =
-        file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
     session.open_path(path);
     run_file_request(&mut session);
     press(&mut session, 'i');
@@ -4683,8 +4667,7 @@ fn path_retarget_keeps_the_active_checkpoint_as_the_new_target_barrier() {
     let directory = TempDir::new("session-recovery-retarget-barrier");
     let path = directory.write("main.rs", "one\n");
     let moved = directory.join("moved.rs");
-    let mut session =
-        file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
     session.open_path(path);
     run_file_request(&mut session);
     press(&mut session, 'i');
@@ -4723,8 +4706,7 @@ fn path_retarget_keeps_the_active_checkpoint_as_the_new_target_barrier() {
 fn unload_with_active_recovery_work_removes_bookkeeping_on_completion() {
     let directory = TempDir::new("session-recovery-unload-barrier");
     let path = directory.write("main.rs", "one\n");
-    let mut session =
-        file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
     session.open_path(path);
     run_file_request(&mut session);
     press(&mut session, 'i');
@@ -4751,8 +4733,7 @@ fn unload_with_active_recovery_work_removes_bookkeeping_on_completion() {
 fn cancelled_recovery_submission_preserves_successor_delete_intent() {
     let directory = TempDir::new("session-recovery-cancelled-delete");
     let path = directory.write("main.rs", "one\n");
-    let mut session =
-        file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
     session.open_path(path);
     run_file_request(&mut session);
     press(&mut session, 'i');
@@ -4773,8 +4754,7 @@ fn cancelled_recovery_submission_preserves_successor_delete_intent() {
 fn failed_recovery_job_preserves_successor_delete_intent() {
     let directory = TempDir::new("session-recovery-failed-delete");
     let path = directory.write("main.rs", "one\n");
-    let mut session =
-        file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
     session.open_path(path);
     run_file_request(&mut session);
     press(&mut session, 'i');
@@ -4796,8 +4776,7 @@ fn failed_recovery_job_preserves_successor_delete_intent() {
 fn saturated_recovery_checkpoint_stays_queued_for_a_later_dispatch() {
     let directory = TempDir::new("session-recovery-failure");
     let path = directory.write("main.rs", "one\n");
-    let mut session =
-        file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
     session.open_path(path);
     run_file_request(&mut session);
     press(&mut session, 'i');
@@ -4816,8 +4795,7 @@ fn saturated_recovery_checkpoint_stays_queued_for_a_later_dispatch() {
 fn recovery_completion_rejects_each_mismatched_checkpoint_identity() {
     let directory = TempDir::new("session-recovery-identity");
     let path = directory.write("main.rs", "one\n");
-    let mut session =
-        file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
     session.open_path(path);
     run_file_request(&mut session);
     press(&mut session, 'i');
@@ -4850,8 +4828,7 @@ fn recovery_checkpoints_are_independent_between_buffers() {
     let directory = TempDir::new("session-recovery-buffers");
     let first_path = directory.write("first.rs", "one\n");
     let second_path = directory.write("second.rs", "two\n");
-    let mut session =
-        file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
     session.open_path(first_path);
     run_file_request(&mut session);
     press(&mut session, 'i');
@@ -4875,8 +4852,7 @@ fn recovery_checkpoints_are_independent_between_buffers() {
 fn wrong_instance_recovery_completion_cannot_advance_checkpoint_state() {
     let directory = TempDir::new("session-recovery-instance");
     let path = directory.write("main.rs", "one\n");
-    let mut session =
-        file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
     session.open_path(path);
     run_file_request(&mut session);
     press(&mut session, 'i');
@@ -5147,8 +5123,7 @@ fn write_quit_saves_the_buffer_and_then_ends_the_editor() {
 fn write_quit_keeps_a_newer_edit_when_the_save_result_is_stale() {
     let directory = TempDir::new("session-stale-write-quit");
     let path = directory.write("main.rs", "one\n");
-    let mut session =
-        file_session(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
 
     session.open_path(path.clone());
     run_file_request(&mut session);
@@ -5738,7 +5713,7 @@ fn external(session: &Session) -> Option<ExternalChange> {
     session.active_buffer().external_change()
 }
 
-/// Opens one file in a session that keeps no persistent undo file.
+/// Opens one file in a session that has no state directory.
 fn opened_file(label: &str, name: &str, text: &str) -> (TempDir, PathBuf, Session) {
     let directory = TempDir::new(label);
     let path = directory.write(name, text);
@@ -6084,7 +6059,6 @@ fn a_file_that_grew_past_the_size_limit_keeps_its_buffer() {
     let directory = TempDir::new("session-reload-limit");
     let path = directory.write("main.rs", "one\n");
     let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
     settings.files.max_file_bytes = 8;
     let mut session = Session::new(
         Rect::new(0, 0, 80, 24),
@@ -6281,7 +6255,7 @@ fn highlights(session: &Session) -> usize {
     session.visible().highlights(session.active()).len()
 }
 
-/// Opens one file in a session that keeps no persistent undo file.
+/// Opens one file in a session that has no state directory.
 fn opened(name: &str, text: &str) -> (TempDir, Session) {
     let directory = TempDir::new("session-language");
     let path = directory.write(name, text);
@@ -6563,7 +6537,6 @@ fn the_tab_key_takes_the_width_of_the_language_or_of_the_settings() {
     let directory = TempDir::new("session-hard-tab");
     let path = directory.write("tab.nix", "a = 1;\n");
     let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
     settings.indent.expand_tab = false;
     let mut hard = Session::new(
         Rect::new(0, 0, 80, 24),

@@ -6,7 +6,7 @@ use kvim_embed::{
 };
 use ratatui::layout::Rect;
 
-use crate::editor::standalone_binary_preset;
+use crate::editor::{standalone_binary_preset, state_directory};
 
 use super::{CliAction, CliError, editor_start, host_report, parse_cli};
 
@@ -48,6 +48,22 @@ impl Drop for TestDirectory {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn the_state_directory_follows_the_xdg_rule() {
+    let home = Some(Path::new("/home/reader"));
+    assert_eq!(
+        state_directory(Some("/state".into()), home),
+        Some(PathBuf::from("/state"))
+    );
+    for unset in [None, Some("".into())] {
+        assert_eq!(
+            state_directory(unset, home),
+            Some(PathBuf::from("/home/reader/.local/state"))
+        );
+    }
+    assert_eq!(state_directory(None, None), None);
 }
 
 #[test]

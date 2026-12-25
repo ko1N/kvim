@@ -12,8 +12,10 @@
 //! performs no filesystem, process, Git, language-server, formatter, or syntax
 //! work. See `docs/responsiveness.md` and `docs/embedding.md`.
 
+use std::env;
+use std::ffi::OsString;
 use std::io::{self, stdout};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ratatui::Terminal;
@@ -126,8 +128,16 @@ async fn drive<C: TerminalControl>(
         .capabilities(capabilities)
         .binding_mode(binding_mode)
         .presentation(presentation);
-    if let Some(directory) = recovery_state_directory() {
-        builder = builder.recovery_state_directory(directory);
+    // This binary is the only reader of these two variables. Every library
+    // receives the directories as values.
+    let home = env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    if let Some(directory) = state_directory(env::var_os("XDG_STATE_HOME"), home.as_deref()) {
+        builder = builder.state_directory(directory);
+    }
+    if let Some(home) = home {
+        builder = builder.home_directory(home);
     }
     let mut editor = builder.open().map_err(EditorError::Open)?;
     if let Some(path) = path {
@@ -203,11 +213,18 @@ async fn drive<C: TerminalControl>(
     Ok(())
 }
 
-fn recovery_state_directory() -> Option<PathBuf> {
-    if let Some(directory) = std::env::var_os("XDG_STATE_HOME").filter(|value| !value.is_empty()) {
-        return Some(PathBuf::from(directory));
+/// Returns the directory that holds the editor state of this user.
+///
+/// The rule follows the XDG base directory specification: a non-empty
+/// `XDG_STATE_HOME`, else `.local/state` under the home directory.
+pub(super) fn state_directory(
+    state_home: Option<OsString>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    match state_home.filter(|value| !value.is_empty()) {
+        Some(directory) => Some(PathBuf::from(directory)),
+        None => home.map(|home| home.join(".local/state")),
     }
-    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
 }
 
 fn dispatch(editor: &mut WorktreeEditor) -> WorktreeUpdate {

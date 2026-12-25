@@ -5,7 +5,7 @@
 //! candidate, so the event loop applies it as one transition. See
 //! `docs/responsiveness.md`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kvim_core::{BufferBytesMax, BufferRevision, LoadError, TextBuffer};
@@ -28,8 +28,10 @@ pub struct OpenRequest {
     pub path: WorktreeRelativePath,
     /// The load and save policy of this editor.
     pub files: FileSettings,
-    /// The injected state directory that can hold one crash-recovery record.
-    pub recovery_state_directory: Option<PathBuf>,
+    /// The state directory that the caller injects. It holds the persistent
+    /// undo files and the crash-recovery records. Without it, the open reads
+    /// neither.
+    pub state_directory: Option<PathBuf>,
 }
 
 /// One buffer to write over its file.
@@ -49,6 +51,9 @@ pub struct SaveRequest {
     pub snapshot: TextBuffer,
     /// The load and save policy of this editor.
     pub files: FileSettings,
+    /// The state directory that the caller injects. Without it, the save writes
+    /// no persistent undo file.
+    pub state_directory: Option<PathBuf>,
 }
 
 /// The largest number of buffers that one reload request checks.
@@ -96,6 +101,9 @@ pub struct ReloadRequest {
     pub targets: Vec<ReloadTarget>,
     /// The load and save policy of this editor.
     pub files: FileSettings,
+    /// The state directory that the caller injects. Without it, a reloaded
+    /// buffer has no persistent undo history.
+    pub state_directory: Option<PathBuf>,
 }
 
 /// One blocking file operation.
@@ -216,6 +224,7 @@ impl FileRequest {
     /// let reload = FileRequest::Reload(ReloadRequest {
     ///     targets: Vec::new(),
     ///     files: FileSettings::default(),
+    ///     state_directory: None,
     /// });
     /// assert!(!reload.commits());
     /// ```
@@ -265,7 +274,7 @@ fn reload(request: &ReloadRequest) -> Vec<ReloadedBuffer> {
         .take(RELOAD_TARGETS_MAX)
         .map(|target| ReloadedBuffer {
             buffer: target.buffer,
-            outcome: check(target, &request.files),
+            outcome: check(target, &request.files, request.state_directory.as_deref()),
             target: target.target.clone(),
         })
         .collect()
@@ -276,7 +285,11 @@ fn reload(request: &ReloadRequest) -> Vec<ReloadedBuffer> {
 /// The read takes the same path as an ordinary open, so a reloaded buffer holds
 /// exactly what an open of that file would hold, including its restored
 /// persistent undo history.
-fn check(target: &ReloadTarget, files: &FileSettings) -> Result<ReloadOutcome, OpenError> {
+fn check(
+    target: &ReloadTarget,
+    files: &FileSettings,
+    state_directory: Option<&Path>,
+) -> Result<ReloadOutcome, OpenError> {
     let current = file::identity(&target.target)?;
     if current.is_none() {
         // A file that no longer exists carries no text to read. The buffer holds
@@ -300,9 +313,10 @@ fn check(target: &ReloadTarget, files: &FileSettings) -> Result<ReloadOutcome, O
                     root: target.target.root_handle(),
                     path: target.target.relative_path().clone(),
                     files: *files,
-                    recovery_state_directory: None,
+                    state_directory: state_directory.map(Path::to_path_buf),
                 },
                 target.bytes_max,
+                RecoveryLookup::Skip,
             )?;
             if opened.target != target.target {
                 return Err(OpenError::Confinement(WorktreeConfinementError::Replaced));
@@ -316,16 +330,30 @@ fn check(target: &ReloadTarget, files: &FileSettings) -> Result<ReloadOutcome, O
 fn open(request: &OpenRequest) -> Result<OpenedFile, OpenError> {
     let bytes_max = BufferBytesMax::new(request.files.max_file_bytes)
         .expect("settings are realized before file requests run");
-    open_with_limit(request, bytes_max)
+    open_with_limit(request, bytes_max, RecoveryLookup::Read)
+}
+
+/// Whether one load looks for a crash-recovery record.
+#[derive(Clone, Copy)]
+enum RecoveryLookup {
+    /// An open of a file asks for the record of that file.
+    Read,
+    /// A reload replaces a live buffer, which already owns its recovery state.
+    Skip,
 }
 
 fn open_with_limit(
     request: &OpenRequest,
     bytes_max: BufferBytesMax,
+    lookup: RecoveryLookup,
 ) -> Result<OpenedFile, OpenError> {
     let loaded = file::load(&request.root, &request.path, &request.files)?;
+    let recovery_state = match lookup {
+        RecoveryLookup::Read => request.state_directory.as_ref(),
+        RecoveryLookup::Skip => None,
+    };
     let recovery = if request.files.recovery_enabled {
-        request.recovery_state_directory.as_ref().and_then(|state| {
+        recovery_state.and_then(|state| {
             let path = recovery_record_path(state, &loaded.target);
             read_recovery_record(
                 &path,
@@ -349,7 +377,13 @@ fn open_with_limit(
     let text = TextBuffer::from_text(&loaded.text, bytes_max).map_err(|error| match error {
         LoadError::TooLarge { bytes, max_bytes } => OpenError::TooLarge { bytes, max_bytes },
     })?;
-    let text = restore_undo(text, &loaded.text, &loaded.target, &request.files);
+    let text = restore_undo(
+        text,
+        &loaded.text,
+        &loaded.target,
+        &request.files,
+        request.state_directory.as_deref(),
+    );
     Ok(OpenedFile {
         target: loaded.target,
         text,
@@ -367,13 +401,12 @@ fn restore_undo(
     content: &str,
     target: &FileTarget,
     files: &FileSettings,
+    state_directory: Option<&Path>,
 ) -> TextBuffer {
-    if !files.undo_file {
-        return text;
-    }
-    let Some(undo_path) = undo_file::undo_file_path(target) else {
+    let Some(state_directory) = state_directory.filter(|_| files.undo_file) else {
         return text;
     };
+    let undo_path = undo_file::undo_file_path(state_directory, target);
     undo_file::read_record(&undo_path, content)
         .and_then(|record| record.restore(content, &text))
         .unwrap_or(text)
@@ -391,16 +424,18 @@ fn write(request: SaveRequest) -> DurableOutcome<SavedBuffer, SaveError> {
         DurableOutcome::Indeterminate(report) => return DurableOutcome::Indeterminate(report),
         DurableOutcome::Committed(saved) => saved,
     };
-    if request.files.undo_file {
+    if let Some(state_directory) = request
+        .state_directory
+        .as_deref()
+        .filter(|_| request.files.undo_file)
+    {
         // The undo file is an accelerator, not part of the save. A failure here
         // leaves the saved file correct.
-        if let Some(undo_path) = undo_file::undo_file_path(&saved.target) {
-            undo_file::write_record(
-                &undo_path,
-                &UndoRecord::capture(&request.snapshot),
-                &request.content,
-            );
-        }
+        undo_file::write_record(
+            &undo_file::undo_file_path(state_directory, &saved.target),
+            &UndoRecord::capture(&request.snapshot),
+            &request.content,
+        );
     }
     let bytes = request.content.len() as u64;
     DurableOutcome::Committed(SavedBuffer {

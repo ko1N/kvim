@@ -132,8 +132,7 @@ impl Editor {
         let mut server = servers.remove(0);
         server.handshake().await;
 
-        let mut settings = EditorSettings::default();
-        settings.files.undo_file = false;
+        let settings = EditorSettings::default();
         Self {
             session: Session::new(AREA, settings, test_root(root.clone())),
             harness,
@@ -1709,8 +1708,7 @@ fn open_log(session: &mut Session) -> Vec<String> {
 #[tokio::test]
 async fn the_log_names_the_cause_of_a_server_that_cannot_start() {
     let directory = TempDir::new("log_broken_server");
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
+    let settings = EditorSettings::default();
     let mut session = Session::new(AREA, settings, test_root(directory.path.clone()));
     // The child repeats the failure that this capture exists for. It is no
     // language server: it names its cause on the standard error and exits.

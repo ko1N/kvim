@@ -133,6 +133,9 @@ limits. Recovery records therefore cannot retain more text than the buffer can
 hold. The recovery setting applies only to file-backed `WorktreeEditor` buffers.
 It has no effect on `MemoryEditor`.
 
+The persistent undo file and recovery settings have an effect only when the
+caller supplies a state directory.
+
 [`files.md`](files.md) owns saving, conflicts, persistent undo files, and
 unsaved-edit recovery. Format
 on save is the default for each new buffer. The per-buffer toggle does not

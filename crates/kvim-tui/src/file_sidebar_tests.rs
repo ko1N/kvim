@@ -41,15 +41,13 @@ const READS_MAX: usize = 32;
 
 /// Creates one editor over one temporary workspace.
 fn editor(root: &Path) -> Session {
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
+    let settings = EditorSettings::default();
     Session::new(AREA, settings, test_root(root.to_path_buf()))
 }
 
 /// Creates one editor whose host owns the file-sidebar presentation.
 fn host_sidebar_editor(root: &Path) -> Session {
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
+    let settings = EditorSettings::default();
     Session::new_with_registry_and_presentation(
         AREA,
         settings,

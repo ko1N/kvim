@@ -50,8 +50,7 @@ const DRAIN_STEPS_MAX: usize = 64;
 
 /// Creates one editor over one temporary workspace.
 fn editor(root: &Path) -> Session {
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
+    let settings = EditorSettings::default();
     Session::new(AREA, settings, test_root(root.to_path_buf()))
 }
 
@@ -127,8 +126,7 @@ fn run_tree_prompt(session: &mut Session, command: Command, text: &str) {
 fn a_non_zero_origin_paints_only_inside_the_editor_rectangle() {
     let directory = TempDir::new("embed-origin");
     let area = Rect::new(3, 2, 40, 12);
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
+    let settings = EditorSettings::default();
     let session = Session::new(area, settings, test_root(directory.path.clone()));
 
     let empty = CellBuffer::empty(Rect::new(0, 0, 60, 20));
@@ -163,8 +161,7 @@ fn a_non_zero_origin_paints_only_inside_the_editor_rectangle() {
 fn an_out_of_buffer_rectangle_returns_a_typed_error_and_changes_no_cell() {
     let directory = TempDir::new("embed-outside");
     let area = Rect::new(40, 1, 40, 12);
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
+    let settings = EditorSettings::default();
     let session = Session::new(area, settings, test_root(directory.path.clone()));
 
     let empty = CellBuffer::empty(Rect::new(0, 0, 60, 20));
@@ -1066,8 +1063,7 @@ const PROCESSES: usize = 4;
 /// A shared pool would let the work of one editor wait for the work of
 /// another, so every test below names its own capacity.
 fn embedded(root: &Path, area: Rect) -> EmbeddedEditor {
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
+    let settings = EditorSettings::default();
     let limits = RuntimeLimits::new(RESULT_QUEUE, WORKER_CONCURRENCY_LIMIT_MAX, PROCESSES)
         .expect("every capacity is nonzero");
     EmbeddedEditor::builder(test_root(root.to_path_buf()), area)

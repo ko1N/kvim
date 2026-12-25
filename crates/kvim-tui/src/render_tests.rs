@@ -300,7 +300,6 @@ const TREE_READS_MAX: usize = 32;
 /// the sidebar can select.
 fn session_over(directory: &TempDir, width: u16, height: u16) -> Session {
     let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
     settings.windows.file_tree_icons = FileTreeIcons::Hidden;
     Session::new(
         Rect::new(0, 0, width, height),
@@ -444,8 +443,7 @@ fn the_winbar_marks_a_modified_buffer_only_after_a_change() {
 fn the_winbar_names_an_open_file_relative_to_the_directory_that_kvim_started_in() {
     let directory = TempDir::new("render-winbar-path");
     let path = directory.file("src/main.rs", "one\ntwo\nthree\nfour\nfive\nsix\n");
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
+    let settings = EditorSettings::default();
     // The session starts in the temporary directory, so the winbar strips that
     // prefix from the path of the buffer.
     let mut session = Session::new(
@@ -505,8 +503,7 @@ fn the_statusline_shows_the_format_on_save_state_of_the_focused_buffer() {
     let directory = TempDir::new("render-format-state");
     let first = directory.write("first.rs", "fn first() {}\n");
     let second = directory.write("second.rs", "fn second() {}\n");
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
+    let settings = EditorSettings::default();
     let mut session = Session::new(
         Rect::new(0, 0, 60, 8),
         settings,
@@ -538,8 +535,7 @@ fn the_statusline_reports_no_format_on_save_state_without_a_formatter() {
     let directory = TempDir::new("render-format-state-absent");
     let data = directory.write("data.txt", "plain text\n");
     let code = directory.write("code.rs", "fn code() {}\n");
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
+    let settings = EditorSettings::default();
     let mut session = Session::new(
         Rect::new(0, 0, 60, 8),
         settings,
@@ -578,8 +574,7 @@ fn the_statusline_reports_no_format_on_save_state_without_a_formatter() {
 fn the_format_on_save_toggle_reports_a_buffer_that_no_formatter_serves() {
     let directory = TempDir::new("render-format-toggle-absent");
     let data = directory.write("data.txt", "plain text\n");
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
+    let settings = EditorSettings::default();
     let mut session = Session::new(
         Rect::new(0, 0, 60, 8),
         settings,
@@ -604,8 +599,7 @@ fn a_narrow_statusline_drops_the_format_on_save_state_before_the_cursor_position
     // Only a buffer that a formatter can format reports a state, so the drop
     // order needs a Rust buffer.
     let narrow = |width: u16| {
-        let mut settings = EditorSettings::default();
-        settings.files.undo_file = false;
+        let settings = EditorSettings::default();
         let mut session = Session::new(
             Rect::new(0, 0, width, 6),
             settings,
@@ -1026,8 +1020,7 @@ fn two_splits_paint_two_different_buffers() {
     let directory = TempDir::new("render-splits");
     let first = directory.write("first.rs", "fn first() {}\n");
     let second = directory.write("second.rs", "fn second() {}\n");
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
+    let settings = EditorSettings::default();
     // The session starts in the directory that holds both files, so each winbar
     // names its buffer relative to that directory.
     let mut session = Session::new(
@@ -2023,8 +2016,7 @@ fn a_later_attempt_clears_the_rows_of_the_attempt_that_failed() {
 /// asked for. `root` holds the file that the test saves, because the session
 /// opens and writes no path outside its own worktree root.
 fn save_session(width: u16, height: u16, root: &Path) -> Session {
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
+    let settings = EditorSettings::default();
     Session::new(
         Rect::new(0, 0, width, height),
         settings,
@@ -2361,8 +2353,7 @@ fn the_statusline_shows_no_part_while_a_list_is_open() {
     // alone would otherwise survive beside a narrow list.
     let directory = TempDir::new("render-completion-hides-statusline");
     let code = directory.write("code.rs", "fn code() {}\n");
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
+    let settings = EditorSettings::default();
     let mut session = Session::new(
         Rect::new(0, 0, 80, 24),
         settings,

@@ -42,14 +42,13 @@ const WATCH_MISSING_NOTE: &str =
 async fn recovery_uses_capacity_independent_from_a_saturated_normal_worker_lane() {
     let directory = TempDir::new("driver-recovery-lane");
     let path = directory.write("main.rs", ORIGINAL);
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
+    let settings = EditorSettings::default();
     let mut editor = Session::new(
         Rect::new(0, 0, 80, 24),
         settings,
         test_root(directory.path.clone()),
     )
-    .with_recovery_state_directory(directory.join("state"));
+    .with_state_directory(directory.join("state"));
     let _ = editor.open_path(path);
     let request = editor.take_file_request().unwrap();
     let _ = editor.apply_file_result(request.run());
@@ -91,8 +90,7 @@ async fn recovery_uses_capacity_independent_from_a_saturated_normal_worker_lane(
 async fn one_dispatch_hands_a_refused_format_and_the_save_behind_it_to_their_services() {
     let directory = TempDir::new("driver-dispatch-save");
     let path = directory.write("main.rs", "one\n");
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
+    let settings = EditorSettings::default();
     let root = path
         .parent()
         .expect("the temporary file holds a parent directory")
@@ -146,8 +144,7 @@ async fn one_dispatch_runs_the_external_formatter_and_the_save_behind_it() {
     // The Nix adapter declares an external formatter, so the save reaches
     // the bounded process service instead of a language server.
     let path = directory.write("flake.nix", "{  }\n");
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
+    let settings = EditorSettings::default();
     let root = path
         .parent()
         .expect("the temporary file holds a parent directory")
@@ -317,8 +314,7 @@ fn production_modules() -> Vec<PathBuf> {
 
 /// Creates one editor over one temporary workspace.
 fn editor_at(root: &Path) -> Session {
-    let mut settings = EditorSettings::default();
-    settings.files.undo_file = false;
+    let settings = EditorSettings::default();
     Session::new(
         Rect::new(0, 0, 80, 24),
         settings,
@@ -478,8 +474,7 @@ async fn the_driver_submits_every_syntax_request_through_the_caller_spawner() {
 async fn shutdown_drains_a_checkpoint_and_its_ordered_cleanup_successor() {
     let directory = TempDir::new("driver-shutdown-recovery-drain");
     let path = directory.write("main.rs", ORIGINAL);
-    let mut editor =
-        editor_at(&directory.path).with_recovery_state_directory(directory.join("state"));
+    let mut editor = editor_at(&directory.path).with_state_directory(directory.join("state"));
     let (spawner, results) = Runtime::<EditorWork>::new();
     let mut driver = EditorDriver::new(editor.instance(), spawner, results);
     open_through(&mut driver, &mut editor, path).await;

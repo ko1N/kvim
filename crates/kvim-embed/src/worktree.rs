@@ -2273,7 +2273,8 @@ pub struct WorktreeEditorBuilder {
     binding_mode: WorktreeBindingMode,
     presentation: WorktreePresentation,
     command_surface: Option<WorktreeCommandSurface>,
-    recovery_state_directory: Option<PathBuf>,
+    state_directory: Option<PathBuf>,
+    home_directory: Option<PathBuf>,
 }
 
 impl WorktreeEditorBuilder {
@@ -2319,10 +2320,51 @@ impl WorktreeEditorBuilder {
         self.command_surface = Some(capability);
         self
     }
-    /// Sets an absolute application state directory for crash recovery.
+    /// Sets the absolute directory of the editor state on disk.
+    ///
+    /// The editor keeps persistent undo files in `kvim/undo` and crash-recovery
+    /// records in `kvim/recovery` under this directory. Without this setting,
+    /// the editor writes and reads neither, and all other behavior is the same.
+    /// The editor never takes this directory from the environment.
+    /// [`Self::open`] rejects a relative path.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kvim_embed::WorktreeEditor;
+    /// use ratatui::layout::Rect;
+    ///
+    /// let root = std::env::current_dir().expect("the process holds a working directory");
+    /// let state = std::env::temp_dir().join("host-editor-state");
+    /// let builder = WorktreeEditor::builder(&root, Rect::new(0, 0, 80, 24))
+    ///     .state_directory(state);
+    /// # drop(builder);
+    /// ```
     #[must_use]
-    pub fn recovery_state_directory(mut self, directory: impl Into<PathBuf>) -> Self {
-        self.recovery_state_directory = Some(directory.into());
+    pub fn state_directory(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.state_directory = Some(directory.into());
+        self
+    }
+    /// Sets the home directory that the file-sidebar header shortens to `~`.
+    ///
+    /// Without this setting, the header shows the complete root path. The editor
+    /// never takes this directory from the environment, and it ignores a
+    /// relative path.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kvim_embed::WorktreeEditor;
+    /// use ratatui::layout::Rect;
+    ///
+    /// let root = std::env::current_dir().expect("the process holds a working directory");
+    /// let builder = WorktreeEditor::builder(&root, Rect::new(0, 0, 80, 24))
+    ///     .home_directory("/home/reader");
+    /// # drop(builder);
+    /// ```
+    #[must_use]
+    pub fn home_directory(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.home_directory = Some(directory.into());
         self
     }
     /// Opens the editor and its private executor.
@@ -2337,14 +2379,14 @@ impl WorktreeEditorBuilder {
             ));
         }
         if self
-            .recovery_state_directory
+            .state_directory
             .as_ref()
             .is_some_and(|path| !path.is_absolute())
         {
             return Err(WorktreeOpenError::new(
                 WorktreeOpenErrorKind::Settings,
                 None,
-                WorktreeRecoveryPathError,
+                WorktreeStatePathError,
             ));
         }
         let valid_ownership = matches!(
@@ -2400,7 +2442,8 @@ impl WorktreeEditorBuilder {
                 self.presentation.file_sidebar_ownership() == SurfaceOwnership::Embedded,
             ))
             .settings(self.settings)
-            .recovery_state_directory(self.recovery_state_directory)
+            .state_directory(self.state_directory)
+            .home_directory(self.home_directory)
             .access(match self.access {
                 WorktreeAccess::ReadWrite => TuiEditorAccess::ReadWrite,
                 WorktreeAccess::ViewOnly => TuiEditorAccess::ViewOnly,
@@ -2481,8 +2524,8 @@ impl WorktreeEditorBuilder {
 }
 
 #[derive(Clone, Copy, Debug, Error)]
-#[error("the recovery state directory must be absolute")]
-struct WorktreeRecoveryPathError;
+#[error("the state directory must be absolute")]
+struct WorktreeStatePathError;
 
 #[derive(Clone, Copy, Debug, Error)]
 enum WorktreePresentationError {
@@ -2551,7 +2594,8 @@ impl WorktreeEditor {
             binding_mode: WorktreeBindingMode::default(),
             presentation: WorktreePresentation::default(),
             command_surface: None,
-            recovery_state_directory: None,
+            state_directory: None,
+            home_directory: None,
         }
     }
     #[cfg(test)]

@@ -338,11 +338,18 @@ survives a restart.
 
 ### Location
 
-Undo files live in one directory of the user state:
+Undo files live in one directory under the state directory:
 
 ```
-${XDG_STATE_HOME:-$HOME/.local/state}/kvim/undo/
+<state directory>/kvim/undo/
 ```
+
+The caller of the editor supplies the state directory. The same value also
+holds the recovery records. No library crate reads `HOME` or `XDG_STATE_HOME`.
+The `kvim` binary reads them once. It uses a non-empty `XDG_STATE_HOME`, and
+else `$HOME/.local/state` with a non-empty `HOME`. A `WorktreeEditor` host sets
+the value with `WorktreeEditorBuilder::state_directory`
+([`embedding.md`](embedding.md)).
 
 The name of one undo file is the 64-bit FNV-1a hash of the absolute target
 path, in lowercase hexadecimal digits, with the `.kvu` extension. A hash keeps
@@ -350,8 +357,8 @@ every name inside the name limit of the filesystem, which a long encoded path
 would pass. A hash collision cannot corrupt a buffer, because the invalidation
 rule below rejects a record of another content.
 
-kvim writes no undo file when the platform reports neither `XDG_STATE_HOME` nor
-`HOME`.
+Without a state directory, kvim writes and reads no undo file. All other editor
+behavior is the same.
 
 ### Format
 
@@ -419,13 +426,13 @@ restore unnamed scratch buffers because they have no stable persistent identity.
 Recovery records live in:
 
 ```
-${XDG_STATE_HOME:-$HOME/.local/state}/kvim/recovery/
+<state directory>/kvim/recovery/
 ```
 
-kvim writes no recovery record when the platform reports neither
-`XDG_STATE_HOME` nor `HOME`. One record name is a stable hash of the absolute
-target path. The record also stores the complete target path. A collision
-therefore cannot select a record for another target.
+The state directory is the one that [Persistent Undo Files](#location)
+describes. Without it, kvim writes and reads no recovery record. One record name
+is a stable hash of the absolute target path. The record also stores the complete
+target path. A collision therefore cannot select a record for another target.
 
 A version 2 record stores the `KVIMRECV` magic, complete target path, disk
 baseline, buffer revision, recovered text length and hash, and complete UTF-8

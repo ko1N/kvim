@@ -302,7 +302,6 @@ enum RecoverySuccessor {
 /// The bounded checkpoint states of loaded buffers.
 #[derive(Debug, Default)]
 struct RecoveryCheckpoints {
-    state_directory: Option<PathBuf>,
     buffers: BTreeMap<BufferId, RecoveryState>,
     pending: BTreeMap<BufferId, PendingRecovery>,
 }
@@ -1717,6 +1716,9 @@ pub struct Session {
     /// second one.
     analysis_pending: Option<AnalysisTarget>,
     recovery: RecoveryCheckpoints,
+    /// The injected directory of the persistent undo files and the recovery
+    /// records. A session without it writes and reads neither.
+    state_directory: Option<PathBuf>,
     /// The language-server requests, diagnostics, and per-buffer settings.
     ///
     /// The session never speaks the protocol. It builds bounded requests, and
@@ -1892,6 +1894,7 @@ impl Session {
             analysis: BTreeMap::new(),
             analysis_pending: None,
             recovery: RecoveryCheckpoints::default(),
+            state_directory: None,
             language: LanguageState::default(),
             source_change_emphasis: None,
             source_change_generation: SourceChangeGeneration::new(),
@@ -1923,8 +1926,15 @@ impl Session {
     }
 
     #[must_use]
-    pub(super) fn with_recovery_state_directory(mut self, directory: PathBuf) -> Self {
-        self.recovery.state_directory = Some(directory);
+    pub(super) fn with_state_directory(mut self, directory: PathBuf) -> Self {
+        self.state_directory = Some(directory);
+        self
+    }
+
+    /// Names the home directory that the sidebar header shortens to `~`.
+    #[must_use]
+    pub(super) fn with_home_directory(mut self, directory: PathBuf) -> Self {
+        self.tree.set_home(directory);
         self
     }
 
@@ -2276,7 +2286,7 @@ impl Session {
                 root: Arc::clone(&self.root),
                 path,
                 files,
-                recovery_state_directory: self.recovery.state_directory.clone(),
+                state_directory: self.state_directory.clone(),
             }),
             pending,
         );
@@ -2643,6 +2653,7 @@ impl Session {
                         trigger: ReloadTrigger::Refresh(identity),
                     }],
                     files: self.settings.files,
+                    state_directory: self.state_directory.clone(),
                 }),
                 PendingFile::SourceChangeReload {
                     target: PendingReload {
@@ -2666,7 +2677,7 @@ impl Session {
                 root: Arc::clone(&self.root),
                 path,
                 files,
-                recovery_state_directory: self.recovery.state_directory.clone(),
+                state_directory: self.state_directory.clone(),
             }),
             PendingFile::SourceChangeOpen {
                 emphasis,
@@ -2750,7 +2761,7 @@ impl Session {
                 root: Arc::clone(&self.root),
                 path,
                 files,
-                recovery_state_directory: self.recovery.state_directory.clone(),
+                state_directory: self.state_directory.clone(),
             }),
             PendingFile::SourcePresentation(presentation),
         );
@@ -4330,10 +4341,9 @@ impl Session {
         if !file.is_modified() {
             return;
         }
-        let (Some(state_directory), Some(target)) = (
-            self.recovery.state_directory.as_ref(),
-            file.target().cloned(),
-        ) else {
+        let (Some(state_directory), Some(target)) =
+            (self.state_directory.as_ref(), file.target().cloned())
+        else {
             return;
         };
         let revision = file.text().revision();
@@ -4460,7 +4470,7 @@ impl Session {
 
     fn recovery_cleanup(&self, buffer: BufferId) -> Option<RecoveryCheckpoint> {
         let file = self.buffers.get(buffer)?;
-        let state_directory = self.recovery.state_directory.as_ref()?;
+        let state_directory = self.state_directory.as_ref()?;
         let target = file.target()?.clone();
         Some(RecoveryCheckpoint {
             instance: self.instance,
@@ -7981,6 +7991,7 @@ impl Session {
                     trigger: ReloadTrigger::Read,
                 }],
                 files: self.settings.files,
+                state_directory: self.state_directory.clone(),
             }),
             PendingFile::Reload {
                 targets: vec![PendingReload {
@@ -8050,6 +8061,7 @@ impl Session {
             FileRequest::Reload(ReloadRequest {
                 targets,
                 files: self.settings.files,
+                state_directory: self.state_directory.clone(),
             }),
             PendingFile::Reload {
                 targets: pending,
@@ -8192,6 +8204,7 @@ impl Session {
                 expected: file.identity(),
                 snapshot: file.text().clone(),
                 files: self.settings.files,
+                state_directory: self.state_directory.clone(),
                 target,
             })
         });
@@ -8561,7 +8574,7 @@ impl Session {
     }
 
     fn queue_recovery_delete(&mut self, buffer: BufferId, pending: &PendingRecovery) {
-        let Some(state_directory) = self.recovery.state_directory.as_ref() else {
+        let Some(state_directory) = self.state_directory.as_ref() else {
             return;
         };
         let checkpoint = RecoveryCheckpoint {

@@ -95,6 +95,12 @@ fails by a property of the host that runs it. Three rules hold:
   value. It never reads `HOME` or `XDG_STATE_HOME`, and it never returns early
   when the host reports no state directory.
 
+The product follows the same rule. The `kvim` binary is the only reader of
+`HOME` and `XDG_STATE_HOME`. It passes the state directory and the home
+directory to the editor as values, so no library and no test writes into the
+real home by default. `crates/kvim/tests/repository_policy.rs` fails when
+another crate names one of these variables.
+
 The build sandbox of `nix flake check` holds the same test suite, but it holds
 another environment. Do not use it to find the cause of a test that fails there
 and passes on a developer machine, because each run rebuilds every crate.
@@ -570,6 +576,17 @@ final public names are known.
 From that release, a breaking facade change requires a workspace minor-version
 increase, a migration note, updated rustdoc, and an updated dedicated example. A
 patch release must not intentionally break a documented public facade.
+
+### Migration Notes
+
+- `WorktreeEditorBuilder::recovery_state_directory` is now
+  `WorktreeEditorBuilder::state_directory`. The directory holds the persistent
+  undo files and the recovery records. A host that sets no directory now gets
+  no persistent undo. Before, the editor took the undo location from the
+  environment. To keep existing undo files, pass the directory that the
+  [location rule](files.md#location) of the `kvim` binary selects (D-012).
+- The file-sidebar header no longer reads `HOME`. A host that wants the `~`
+  abbreviation sets `WorktreeEditorBuilder::home_directory` (D-012).
 
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays
