@@ -311,8 +311,39 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   such an anchor needs no question to the user. The user said: "The limits can be chosen by
   consulting fable and the rule is clear, no need to consult me on those limits if they are
   anchored". A limit without an anchor still needs the user.
+- Amendment (2026-12-26, user): Some limits can go away only after a large design change,
+  for example the 4 MiB file limit. These changes get their own plan after the audit fixes.
+  Until then the present value stays, and a comment marks it as temporary. No new value
+  without an anchor enters the code. The user chose "Own plan afterwards".
 - Owning architecture section: none; the constants and the tables in `docs/` state the
   anchors.
+
+**D-023 - `Ctrl-C` stops slow work, and time limits go away**
+- Status: Accepted
+- Decision: Background work runs until it finishes, until the user presses `Ctrl-C`, or
+  until a newer request replaces it. After 1 second kvim shows what it waits for. A read of
+  the clipboard keeps its 10 seconds.
+- Alternatives considered: Keep the time limits, although they have no anchor.
+- Rationale: No anchor exists for the present deadlines (D-022). Neovim lets the user stop
+  slow work with `Ctrl-C`. The clipboard code of Neovim for terminals waits for 10 seconds.
+  On 2026-12-26 the user chose "Ctrl-C instead".
+- Consequences/constraints: This changes the rule in `AGENTS.md` that each background
+  request has a deadline. `Ctrl-C` never waits behind held input, and it drops the held
+  input. The present deadlines stay until the code has this way out. This replaces the
+  waits of 10 and 40 seconds in D-017.
+- Owning architecture section: [Responsiveness](responsiveness.md)
+
+**D-024 - `Ctrl-C` quits kvim during a save that does not end**
+- Status: Accepted
+- Decision: When a quit waits for a save that does not end, `Ctrl-C` quits at once.
+- Alternatives considered: Keep waiting, so that the user must stop kvim from another
+  terminal.
+- Rationale: A save on a network drive that does not answer can wait without an end. On
+  2026-12-26 the user chose "Quit at once".
+- Consequences/constraints: The last save can be missing. A normal save replaces the file
+  by a rename, so the old file stays complete. A save of a file with hard links or symlinks
+  writes in place, so kvim prints the path of the backup copy at its exit.
+- Owning architecture section: [Responsiveness](responsiveness.md)
 
 ## Agent Integration
 

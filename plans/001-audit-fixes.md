@@ -137,6 +137,13 @@ Target workflow: agent-orchestration
   Depends on: 9
   Parallel: no - shares file.rs with 6 and 9
 
+- [ ] Slice 13b: Stop waiting work with `Ctrl-C`
+  Goal: D-023 and D-024 apply to file operations, formatters, and quits. A wait of more than 1 second shows its reason. Each later slice uses the same mechanism for its own work.
+  Acceptance: No open, reload, format, or save can lock the user in. `Ctrl-C` during `:wq` stops as Neovim does, from a real run. The user approves the message texts.
+  Verification: Tests with a paused clock and a file operation that never ends, and terminal runs.
+  Depends on: 13
+  Parallel: no - session.rs
+
 - [ ] Slice 14: Protect prompts and questions
   Goal: A pasted line break never enters a prompt. No key answers a question that is not visible.
   Acceptance: Every finding is fixed: FLOW-4, FLOW-6, TUI-20, EMB-17.
@@ -239,8 +246,10 @@ Target workflow: agent-orchestration
   bases many proposed values on measurements of one machine. Use it for the list and the
   failure behavior only. Fable chooses each value and its anchor, in `limit-decisions.md`
   of the audit directory. Ask the user only about a limit without an anchor.
-  Check the values of D-017, D-018, and D-021 too. The rule also applies to slices 28 and
-  29, and to each new limit of an earlier slice.
+  The rule also applies to slices 28 and 29, and to each new limit of an earlier slice. The
+  file also names the limits that belong to an earlier slice, and the new values for D-017,
+  D-018, and D-021. A limit that needs one of its large design changes stays, with a comment
+  that marks it as temporary. The plan "Remove the remaining limits" owns it.
   Verification: Tests at and above each limit.
   Depends on: 18
   Parallel: no - session.rs
@@ -350,6 +359,13 @@ Target workflow: agent-orchestration
 
 ## Open Items / Follow-ups
 
+- Plan "Remove the remaining limits", after this plan (D-022): the design changes DC-3 to
+  DC-13 in `limit-decisions.md` that no slice of this plan makes. They include files up to
+  2 GiB, lists that load more rows while the user scrolls, and recovery and undo files that
+  store only changes. The file states the gate for the file limit.
+- Two visible defaults differ from the user's setup, by the source of the plugins: the
+  which-key delay (500 ms, the plugin has 200 ms) and the width of the tree (40, the plugin
+  has 30). Show both to the user before the change.
 - A server answer in UTF-8 with a column behind the end of its line loses the complete
   answer. The protocol says that such a column means the line end. A column that points
   behind the line end characters is read as the next line. Repair it in the slice "Correct

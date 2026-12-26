@@ -63,7 +63,7 @@
 - Keep the terminal event loop free from filesystem, process, Git, language server, formatting, and Tree-sitter work.
 - Keep visible editor state under one event-loop owner.
 - Bound queues, buffers, files, searches, previews, protocol messages, retries, processes, worker jobs, and caches.
-- Give every background request an explicit identity, cancellation owner, deadline, and buffer version.
+- Give every background request an explicit identity, cancellation owner, and buffer version. The user or a newer request can always stop it. Set a deadline only when its value has an anchor (D-022, D-023).
 - Reject obsolete picker, preview, analysis, formatting, and language server results.
 - Represent text changes as deterministic edit transactions and apply them as undoable units.
 - Stage fallible file and workspace mutations before changing live editor state.
