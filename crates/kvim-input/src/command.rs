@@ -783,8 +783,11 @@ impl Command {
     /// Reports whether a waiting operator takes the command as its target.
     ///
     /// A motion, a text object, and an operator command are targets. Another
-    /// operator command than the waiting one aborts both, as `dy` does. Every
-    /// other command is no target: it drops the waiting operator and then runs.
+    /// operator command than the waiting one aborts both, as `dy` does. The
+    /// half-page and full-page moves are targets too, although they name no
+    /// range: the operator takes them and aborts, so nothing moves, as in Vim.
+    /// Every other command is no target: it drops the waiting operator and then
+    /// runs.
     ///
     /// ```
     /// use kvim_input::Command;

@@ -324,11 +324,10 @@ pub(super) fn move_previous_word_start(
 
 /// Returns the end of an operator range over `w`.
 ///
-/// Vim ends the operated text at the end of the last word that the motion moved
-/// over, when that word ends at the end of its line. `dw` on the last word of a
-/// line therefore removes that word and keeps the line. The plain `w` motion
-/// stops on the last character of the line instead, because Normal mode holds
-/// the cursor on a character, so an operator needs its own end.
+/// The last step of the count stops at a line end, so `dw` on the last word of a
+/// line keeps the line break. The plain `w` motion stops on the last character
+/// of the line instead, because Normal mode holds the cursor on a character, so
+/// an operator needs its own end.
 ///
 /// The returned cursor can stand after the last character of its line, which
 /// an exclusive range needs to reach that character.
@@ -338,41 +337,57 @@ pub(super) fn operator_next_word_start(
     count: usize,
 ) -> Cursor {
     let mut walker = WordWalker::new(buffer);
-    let start = WalkPosition {
-        line: cursor.line().get(),
-        column: cursor.column().get(),
-    };
-    let mut position = start;
-    for _ in 0..count {
-        let next = walker.next_word_start(position);
+    let mut position = walker.position_of(cursor);
+    for step in 1..=count {
+        let stop = if step == count {
+            WalkStop::LineEnd
+        } else {
+            WalkStop::WordStart
+        };
+        let next = walker.next_word_start_until(position, stop);
         if next == position {
             break;
         }
         position = next;
     }
-    let end = |line: usize, column: usize| {
-        Cursor::clamped(buffer, line, column, ColumnLimit::AfterLastCharacter)
-    };
-    if position.line == start.line {
-        return end(position.line, position.column);
-    }
+    let column = walker.column_of(position);
+    Cursor::clamped(
+        buffer,
+        position.line,
+        column,
+        ColumnLimit::AfterLastCharacter,
+    )
+}
 
-    // The walk left the line, so the range stops after the last non-blank
-    // character that the walk passed.
-    let mut back = position;
-    while let Some(previous) = walker.previous(back) {
-        back = previous;
-        if back == start {
+/// Returns the inclusive end of `cw` on a non-blank character.
+///
+/// The change ends at a word end, as `ce` does. It differs on the last
+/// character of a word: that character already ends the first word.
+pub(super) fn operator_change_word_end(
+    buffer: &TextBuffer,
+    cursor: Cursor,
+    count: usize,
+) -> Cursor {
+    let mut walker = WordWalker::new(buffer);
+    let mut position = walker.position_of(cursor);
+    let class = walker.class_at(position);
+    let at_word_end = walker
+        .next(position)
+        .is_none_or(|next| next.line != position.line || walker.class_at(next) != class);
+    for _ in usize::from(at_word_end)..count {
+        let next = walker.next_word_end(position);
+        if next == position {
             break;
         }
-        if walker.class_at(back) != CharClass::Blank {
-            let content_end = walker.line_len(back.line);
-            return end(back.line, content_end);
-        }
+        position = next;
     }
-    // The walk passed blanks alone, so it moved over no word and the plain
-    // motion target is the end.
-    end(position.line, position.column)
+    let column = walker.column_of(position);
+    Cursor::clamped(
+        buffer,
+        position.line,
+        column,
+        ColumnLimit::AfterLastCharacter,
+    )
 }
 
 /// Reports whether the cursor stands on a blank character.
@@ -446,10 +461,7 @@ fn repeat_walk<'a>(
     step: fn(&mut WordWalker<'a>, WalkPosition) -> WalkPosition,
 ) -> Cursor {
     let mut walker = WordWalker::new(buffer);
-    let mut position = WalkPosition {
-        line: cursor.line().get(),
-        column: cursor.column().get(),
-    };
+    let mut position = walker.position_of(cursor);
     for _ in 0..count {
         let next = step(&mut walker, position);
         if next == position {
@@ -457,18 +469,29 @@ fn repeat_walk<'a>(
         }
         position = next;
     }
-    Cursor::clamped(buffer, position.line, position.column, limit)
+    let column = walker.column_of(position);
+    Cursor::clamped(buffer, position.line, column, limit)
 }
 
-/// One position in the character stream of the buffer.
+/// One position in the cluster stream of the buffer.
 ///
-/// The column at the line length is the line terminator. On the last line it is
-/// the end of the buffer. The walker needs that extra slot, because a word run
-/// must stop at a line break.
+/// `cluster` counts the grapheme clusters of its line, so one step never enters
+/// a cluster. The count of clusters names the line terminator. On the last line
+/// that is the end of the buffer. The walker needs that extra slot, because a
+/// word run must stop at a line break.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct WalkPosition {
     line: usize,
-    column: usize,
+    cluster: usize,
+}
+
+/// Where one step over a word start ends.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WalkStop {
+    /// At the next word start, also on a later line.
+    WordStart,
+    /// At the next word start or at the first line end, whichever comes first.
+    LineEnd,
 }
 
 /// A character reader for the word motions.
@@ -479,7 +502,14 @@ struct WordWalker<'a> {
     buffer: &'a TextBuffer,
     line_count: usize,
     cached_line: Option<usize>,
-    cached_chars: Vec<char>,
+    cached_clusters: Vec<Cluster>,
+    cached_len_chars: usize,
+}
+
+/// The source column and the class of one grapheme cluster.
+struct Cluster {
+    column: usize,
+    class: CharClass,
 }
 
 impl<'a> WordWalker<'a> {
@@ -488,30 +518,65 @@ impl<'a> WordWalker<'a> {
             buffer,
             line_count: buffer.line_count(),
             cached_line: None,
-            cached_chars: Vec::new(),
+            cached_clusters: Vec::new(),
+            cached_len_chars: 0,
         }
     }
 
-    fn chars(&mut self, line: usize) -> &[char] {
+    fn clusters(&mut self, line: usize) -> &[Cluster] {
         if self.cached_line != Some(line) {
             let index = self
                 .buffer
                 .line_index(line)
                 .expect("the walker never leaves the buffer lines");
-            self.cached_chars = self.buffer.line_text(index).chars().collect();
+            let text = self.buffer.line_text(index);
+            let mut column = 0;
+            self.cached_clusters = grapheme::clusters(&text)
+                .map(|cluster| {
+                    let start = column;
+                    column += cluster.chars().count();
+                    Cluster {
+                        column: start,
+                        class: cluster
+                            .chars()
+                            .next()
+                            .map_or(CharClass::Blank, CharClass::of),
+                    }
+                })
+                .collect();
+            self.cached_len_chars = column;
             self.cached_line = Some(line);
         }
-        &self.cached_chars
+        &self.cached_clusters
+    }
+
+    /// Returns the walk position of one cursor, which stands on a boundary.
+    fn position_of(&mut self, cursor: Cursor) -> WalkPosition {
+        let line = cursor.line().get();
+        let column = cursor.column().get();
+        let cluster = self
+            .clusters(line)
+            .partition_point(|cluster| cluster.column < column);
+        WalkPosition { line, cluster }
+    }
+
+    /// Returns the source column of one walk position.
+    fn column_of(&mut self, position: WalkPosition) -> usize {
+        let column = self
+            .clusters(position.line)
+            .get(position.cluster)
+            .map(|cluster| cluster.column);
+        column.unwrap_or(self.cached_len_chars)
     }
 
     fn line_len(&mut self, line: usize) -> usize {
-        self.chars(line).len()
+        self.clusters(line).len()
     }
 
     fn class_at(&mut self, position: WalkPosition) -> CharClass {
-        self.chars(position.line)
-            .get(position.column)
-            .map_or(CharClass::Blank, |character| CharClass::of(*character))
+        self.clusters(position.line)
+            .get(position.cluster)
+            .map_or(CharClass::Blank, |cluster| cluster.class)
     }
 
     /// Reports whether the position is the only slot of an empty line.
@@ -522,67 +587,63 @@ impl<'a> WordWalker<'a> {
     }
 
     fn next(&mut self, position: WalkPosition) -> Option<WalkPosition> {
-        if position.column < self.line_len(position.line) {
+        if position.cluster < self.line_len(position.line) {
             return Some(WalkPosition {
                 line: position.line,
-                column: position.column + 1,
+                cluster: position.cluster + 1,
             });
         }
         if position.line + 1 < self.line_count {
             return Some(WalkPosition {
                 line: position.line + 1,
-                column: 0,
+                cluster: 0,
             });
         }
         None
     }
 
     fn previous(&mut self, position: WalkPosition) -> Option<WalkPosition> {
-        if position.column > 0 {
+        if position.cluster > 0 {
             return Some(WalkPosition {
                 line: position.line,
-                column: position.column - 1,
+                cluster: position.cluster - 1,
             });
         }
         if position.line > 0 {
             let line = position.line - 1;
             return Some(WalkPosition {
                 line,
-                column: self.line_len(line),
+                cluster: self.line_len(line),
             });
         }
         None
     }
 
-    fn last(&mut self) -> WalkPosition {
-        let line = self.line_count - 1;
-        WalkPosition {
-            line,
-            column: self.line_len(line),
-        }
+    fn next_word_start(&mut self, from: WalkPosition) -> WalkPosition {
+        self.next_word_start_until(from, WalkStop::WordStart)
     }
 
-    fn next_word_start(&mut self, from: WalkPosition) -> WalkPosition {
+    fn next_word_start_until(&mut self, from: WalkPosition, stop: WalkStop) -> WalkPosition {
         let start_class = self.class_at(from);
+        let mut in_start_word = start_class != CharClass::Blank;
         let mut position = from;
-        if start_class != CharClass::Blank {
-            while let Some(next) = self.next(position) {
-                if self.class_at(next) != start_class {
-                    break;
-                }
-                position = next;
-            }
-        }
-        let Some(mut position) = self.next(position) else {
-            return self.last();
-        };
         loop {
-            if self.class_at(position) != CharClass::Blank || self.is_empty_line(position) {
+            let Some(next) = self.next(position) else {
+                return position;
+            };
+            position = next;
+            // The first column is a new line, and the line length is its end.
+            if stop == WalkStop::LineEnd
+                && (position.cluster == 0 || position.cluster == self.line_len(position.line))
+            {
                 return position;
             }
-            match self.next(position) {
-                Some(next) => position = next,
-                None => return position,
+            if in_start_word && self.class_at(position) == start_class {
+                continue;
+            }
+            in_start_word = false;
+            if self.class_at(position) != CharClass::Blank || self.is_empty_line(position) {
+                return position;
             }
         }
     }

@@ -89,7 +89,7 @@ Target workflow: agent-orchestration
   Depends on: 4
   Parallel: no - session.rs
 
-- [ ] Slice 8: Correct operator ranges
+- [x] Slice 8: Correct operator ranges
   Goal: Ranges respect empty lines, line ends, word ends, and grapheme clusters, as `docs/neovim-parity.md` states.
   Acceptance: Every finding is fixed: TXT-3, TXT-4, TXT-5, TXT-9, TXT-10, TXT-20, TXT-21, TXT-23, TUI-23, FLOW-5.
   Seed 172 of the random session test panics in a Visual operator ("would remove the final
@@ -355,15 +355,10 @@ Target workflow: agent-orchestration
   layer table.
 - A close after `:wq` and a quit through `execute_addressed_command` send no
   `CloseRequested` event to a host. The slice "Correct the embedded surfaces" repairs it.
-- The random session test (`session_random_tests.rs`) is ignored for two reasons. The
-  approved 600 sequences take about 6.5 minutes in a debug build. Sequence 397 reaches a
-  defect: a Visual delete that ends on an empty last line panics (`v`, `j`, `d` on the lines
-  `ab` and an empty line). The slice "Correct operator ranges" repairs the defect and
-  removes the exclusions for empty buffers. The slice that gives prompts a rule for line
-  breaks removes the other exclusion. Agree a daily number of sequences with the user. The
-  first 40 take 30 seconds and reach every required state.
+- The random session test does not paste a line break into a prompt. The slice "Protect
+  prompts and questions" removes that exclusion.
 - Neovim moves the entries of the jump list with the text. kvim only clamps them.
-- Seeds 311, 354, 408 and 515 of the random session test fail an assertion of the prompt
+- Seeds 188, 311, 354, 408, 515 and 561 of the random session test fail an assertion of the prompt
   geometry (`chrome.rs`). The slice for prompts and questions fixes this.
 - An `Esc` byte that arrives in one read with the next key is an `Alt` chord for kvim, and
   kvim drops it. Neovim runs `Esc` and then the key. Fast typing over a slow connection can
@@ -430,7 +425,12 @@ Target workflow: agent-orchestration
   slice "Update the dependencies" asks the user before it takes this version.
 - `docs/language-services.md` names a wrong path for the vendored HCL query. The file is in
   `crates/kvim-syntax/queries/hcl/`.
-- Neovim parity plan: the missing keys and features in `docs/neovim-parity.md`.
+- Neovim parity plan: the missing keys and features in `docs/neovim-parity.md`. Add these
+  differences, which the comparison of operator ranges found:
+  - Visual `$` selects the line break in Neovim, so `v$d` joins two lines.
+  - `daw` on an empty line, `d2i"`, and `vi(` over several lines differ.
+  - A block selection uses character columns. Neovim uses display columns, so rows with wide
+    characters do not line up in kvim.
 - Agent integration plan. The Maschine session relayed this rule of the user from
   2026-12-25: "It's also important that kvim does not reinvent things like how skills are
   loaded or how the core loop behaves or what tools do (kvim should not implement its own

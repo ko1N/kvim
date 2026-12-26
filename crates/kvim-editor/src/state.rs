@@ -31,7 +31,8 @@ use super::operator::{MotionKind, OperatorRange, motion_kind, plan_operator};
 use super::register::Registers;
 use super::search::{SearchDirection, SearchQuery};
 use super::selection::{AnchorPoint, ModeState, Selection};
-use super::text_object::TextObject;
+use super::span;
+use super::text_object::{DelimiterShape, TextObject, TextObjectKind};
 use super::viewport::ViewportAlignment;
 use super::window::WindowState;
 
@@ -1001,22 +1002,30 @@ impl EditingState {
         let effective = operator_motion_count(command, pending.count, count);
         let before = window.cursor;
         // Vim reads `w` after an operator by two rules of its own, which
-        // `docs/input-actions.md` records. `cw` on a non-blank changes to the
-        // end of the word, exactly as `ce` does, so the blanks after the word
-        // stay. Every other operator ends at the end of the last word that the
-        // motion moved over, when that word ends at the end of its line.
+        // `docs/input-actions.md` records. `cw` on a non-blank changes to a
+        // word end, so the blanks after the word stay. Every other operator
+        // stops its last step at a line end.
         let word_start = command == Command::MoveNextWordStart;
         let (kind, motion) = if word_start
             && pending.operator == Operator::Change
             && !motion::is_blank_at(context.buffer, before)
         {
-            (
-                MotionKind::Inclusive,
-                self.motion_target(&context.read(), window, Command::MoveNextWordEnd, effective),
-            )
+            let target =
+                motion::operator_change_word_end(context.buffer, before, repeat_count(effective));
+            (MotionKind::Inclusive, MotionResult::Moved(target))
         } else if word_start {
             let target =
                 motion::operator_next_word_start(context.buffer, before, repeat_count(effective));
+            (kind, MotionResult::Moved(target))
+        } else if command == Command::MoveRight {
+            // An operator can take the last character, so this target can
+            // stand behind it.
+            let target = motion::move_right(
+                context.buffer,
+                before,
+                ColumnLimit::AfterLastCharacter,
+                repeat_count(effective),
+            );
             (kind, MotionResult::Moved(target))
         } else {
             (
@@ -1027,8 +1036,24 @@ impl EditingState {
         let MotionResult::Moved(after) = motion else {
             return CommandOutcome::OperatorAborted;
         };
+        // A vertical motion at the buffer limit, and `b` at the buffer start,
+        // cannot move. They abort the operator instead of naming a range.
+        let stuck = match command {
+            Command::MoveDown | Command::MoveUp => after.line() == before.line(),
+            Command::MovePreviousWordStart => {
+                after.position(context.buffer) == before.position(context.buffer)
+            }
+            Command::MoveLineEnd | Command::MoveLastNonBlank => {
+                passes_last_line(context.buffer, before, repeat_count(effective))
+            }
+            _ => false,
+        };
+        if stuck {
+            return CommandOutcome::OperatorAborted;
+        }
 
-        let range = OperatorRange::from_motion(context.buffer, before, after, kind);
+        let range =
+            OperatorRange::from_motion(context.buffer, pending.operator, before, after, kind);
         let plan = plan_operator(
             context.buffer,
             context.indent(),
@@ -1073,7 +1098,7 @@ impl EditingState {
             context.indent(),
             window.cursor,
             pending.operator,
-            OperatorRange::Characterwise(range),
+            OperatorRange::characterwise(context.buffer, pending.operator, range),
         );
         let outcome = self.commit(context, window, plan);
         self.record(
@@ -1102,15 +1127,34 @@ impl EditingState {
         if window.anchor.is_none() {
             return CommandOutcome::Unhandled;
         }
-        let Some(range) = object.range(context.buffer, window.cursor, repeat_count(count)) else {
+        let Some(mut range) = object.range(context.buffer, window.cursor, repeat_count(count))
+        else {
             return CommandOutcome::OperatorAborted;
         };
+        if range.len_chars() == 0 {
+            // Vim selects the two quotes of an empty quoted text. Every other
+            // empty object leaves the selection unchanged.
+            let TextObjectKind::Delimiter(delimiter) = object.kind() else {
+                return CommandOutcome::Applied;
+            };
+            if !matches!(delimiter.shape(), DelimiterShape::Flat { .. }) {
+                return CommandOutcome::Applied;
+            }
+            let quote = |at: usize| {
+                context
+                    .buffer
+                    .char_position(at)
+                    .expect("a quote pair stands around the empty range")
+            };
+            range = CharRange::new(quote(range.start().get() - 1), quote(range.end().get() + 1))
+                .expect("the opening quote precedes the closing quote");
+        }
         let start = range.start();
         // A Visual selection is inclusive, so the cursor sits on the last
-        // character of the range. An empty range keeps both ends together.
+        // character of the range.
         let last = context
             .buffer
-            .char_position(range.end().get().saturating_sub(1).max(start.get()))
+            .char_position(range.end().get() - 1)
             .expect("the range comes from this buffer, so both ends stay inside it");
         self.restore_anchor(
             context.buffer,
@@ -1138,7 +1182,7 @@ impl EditingState {
                 context.indent(),
                 window.cursor,
                 operator,
-                OperatorRange::from_selection(selection),
+                OperatorRange::from_selection(context.buffer, selection),
             );
             return self.commit(context, window, plan);
         }
@@ -1153,6 +1197,9 @@ impl EditingState {
         lines: usize,
     ) -> CommandOutcome {
         debug_assert!(lines > 0, "the resolver rejects a zero count");
+        if passes_last_line(context.buffer, window.cursor, lines) {
+            return CommandOutcome::OperatorAborted;
+        }
         let first = window.cursor.line();
         let last = context
             .buffer
@@ -1177,9 +1224,17 @@ impl EditingState {
         count: Option<NonZeroU32>,
     ) -> CommandOutcome {
         let lines = repeat_count(count);
+        if passes_last_line(context.buffer, window.cursor, lines) {
+            return CommandOutcome::OperatorAborted;
+        }
         let last = motion::move_line_end(context.buffer, window.cursor, self.column_limit(), lines);
-        let range =
-            OperatorRange::from_motion(context.buffer, window.cursor, last, MotionKind::Inclusive);
+        let range = OperatorRange::from_motion(
+            context.buffer,
+            operator,
+            window.cursor,
+            last,
+            MotionKind::Inclusive,
+        );
         let plan = plan_operator(
             context.buffer,
             context.indent(),
@@ -1238,9 +1293,10 @@ impl EditingState {
         // The mode and the anchor change together: Insert mode holds none.
         self.mode = Mode::Insert;
         window.anchor = None;
+        let columns = span::covered_columns(context.buffer, first_line, left.get(), right.get());
         let column = match edge {
-            BlockEdge::Left => left.get(),
-            BlockEdge::Right => right.get() + 1,
+            BlockEdge::Left => columns.start,
+            BlockEdge::Right => columns.end,
         };
         self.place(
             context.buffer,
@@ -1635,6 +1691,14 @@ fn plan_replacement_bytes(plan: &EditPlan) -> usize {
             .map(|change| change.replacement().len())
             .sum()
     })
+}
+
+/// Reports whether a count of lines cannot move down from the cursor line.
+///
+/// Vim aborts `2dd` and `2D` on the last line. A larger count elsewhere stops
+/// at the last line.
+fn passes_last_line(buffer: &TextBuffer, cursor: Cursor, lines: usize) -> bool {
+    lines > 1 && cursor.line().get() + 1 == buffer.line_count()
 }
 
 /// Converts an optional count into a bounded number of repetitions.

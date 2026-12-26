@@ -12,8 +12,8 @@ use std::borrow::Cow;
 
 use icu_casemap::{CaseMapper, CaseMapperBorrowed};
 use kvim_core::{
-    CharPosition, CharRange, EditTransaction, IndentPolicy, LineEnding, LineIndex, ShiftDirection,
-    TextBuffer, TextChange,
+    CharPosition, CharRange, EditTransaction, FinalLineEnding, IndentPolicy, LineEnding, LineIndex,
+    ShiftDirection, TextBuffer, TextChange,
 };
 use kvim_input::Command;
 
@@ -22,6 +22,7 @@ use super::grapheme;
 use super::motion;
 use super::register::{RegisterShape, RegisterValue};
 use super::selection::Selection;
+use super::span;
 
 const CASE_MAPPER: CaseMapperBorrowed<'static> = CaseMapper::new();
 
@@ -237,6 +238,18 @@ pub(super) fn linewise_delete_range(
     last: LineIndex,
 ) -> CharRange {
     let start = buffer.line_start(first).get();
+    // A file without a final line ending must end with the line ending of the
+    // buffer. Where the line before the removed lines holds another one, the
+    // delete takes it and keeps the last one.
+    if last.get() + 1 == buffer.line_count()
+        && first.get() > 0
+        && buffer.final_line_ending() == FinalLineEnding::Absent
+    {
+        let previous = line_content_end(buffer, line_at(buffer, first.get() - 1));
+        if start - previous != buffer.line_ending().as_str().len() {
+            return char_range(buffer, previous, line_content_end(buffer, last));
+        }
+    }
     let end = if last.get() + 1 < buffer.line_count() {
         buffer.line_start(line_at(buffer, last.get() + 1)).get()
     } else if start == 0 {
@@ -428,8 +441,9 @@ pub(super) fn plan_toggle_case(
                 }
                 let line = line_at(buffer, index);
                 let text = buffer.line_text(line);
+                let columns = span::covered_columns(buffer, line, left.get(), right.get());
                 for (column, character) in text.chars().enumerate() {
-                    if column >= left.get() && column <= right.get() {
+                    if columns.contains(&column) {
                         push_toggled_case(&mut replacement, character);
                     } else {
                         replacement.push(character);
@@ -454,7 +468,8 @@ pub(super) fn plan_toggle_case(
             let line = cursor.line();
             let start = cursor_before.get();
             let line_end = line_content_end(buffer, line);
-            let end = (start + count).min(line_end);
+            let column = grapheme::column_right(buffer, line, cursor.column().get(), count);
+            let end = (buffer.line_start(line).get() + column).min(line_end);
             let range = char_range(buffer, start, end);
             let cursor_after = if end == line_end {
                 end.saturating_sub(1).max(start)
@@ -692,9 +707,10 @@ pub(super) fn plan_block_insert(
         if len_chars < block.left {
             continue;
         }
+        let columns = span::covered_columns(buffer, line, block.left, block.right);
         let column = match block.edge {
-            BlockEdge::Left => block.left,
-            BlockEdge::Right => (block.right + 1).min(len_chars),
+            BlockEdge::Left => columns.start,
+            BlockEdge::Right => columns.end,
         };
         if index == block.first_line {
             cursor_column = column;
@@ -930,10 +946,17 @@ pub(super) fn plan_visual_paste(
                 next_mode: NextMode::Normal,
             }
         }
-        Selection::Characterwise(range) => {
+        Selection::Characterwise(selected) => {
+            let range = span::keeping_final_line_break(buffer, selected);
             // A linewise value keeps its own lines, so the replacement opens a
             // new line before the pasted lines and leaves the rest behind them.
+            // Where the selection reaches the final line break, that break
+            // already ends the last pasted line.
             let text = match value.shape() {
+                RegisterShape::Linewise if range != selected => format!(
+                    "{ending}{}",
+                    value.text().strip_suffix(ending).unwrap_or(value.text())
+                ),
                 RegisterShape::Linewise => format!("{ending}{}", value.text()),
                 RegisterShape::Characterwise | RegisterShape::Blockwise => value.text().to_owned(),
             };
@@ -962,8 +985,9 @@ pub(super) fn plan_visual_paste(
                 if len_chars < left.get() {
                     continue;
                 }
-                let start = buffer.line_start(line).get() + left.get();
-                let end = buffer.line_start(line).get() + (right.get() + 1).min(len_chars);
+                let columns = span::covered_columns(buffer, line, left.get(), right.get());
+                let start = buffer.line_start(line).get() + columns.start;
+                let end = buffer.line_start(line).get() + columns.end;
                 let range = char_range(buffer, start, end);
                 if written {
                     if range.len_chars() > 0 {
@@ -990,6 +1014,15 @@ pub(super) fn plan_visual_paste(
     }
 }
 
+/// Returns the column where a paste beside the cursor inserts.
+fn paste_column(buffer: &TextBuffer, cursor: Cursor, placement: PastePlacement) -> usize {
+    let column = cursor.column().get();
+    match placement {
+        PastePlacement::Before => column,
+        PastePlacement::After => grapheme::boundary_at_or_after(buffer, cursor.line(), column + 1),
+    }
+}
+
 fn plan_characterwise_paste(
     buffer: &TextBuffer,
     cursor: Cursor,
@@ -997,11 +1030,7 @@ fn plan_characterwise_paste(
     placement: PastePlacement,
 ) -> EditPlan {
     let line = cursor.line();
-    let len_chars = buffer.line_len_chars(line);
-    let column = match placement {
-        PastePlacement::Before => cursor.column().get(),
-        PastePlacement::After => (cursor.column().get() + 1).min(len_chars),
-    };
+    let column = paste_column(buffer, cursor, placement);
     let at = position(buffer, buffer.line_start(line).get() + column);
     let end = at.get() + value.text().chars().count();
     EditPlan {
@@ -1066,11 +1095,7 @@ fn plan_blockwise_paste(
 ) -> EditPlan {
     let ending = buffer.line_ending().as_str();
     let line_count = buffer.line_count();
-    let len_chars = buffer.line_len_chars(cursor.line());
-    let column = match placement {
-        PastePlacement::Before => cursor.column().get(),
-        PastePlacement::After => (cursor.column().get() + 1).min(len_chars),
-    };
+    let column = paste_column(buffer, cursor, placement);
 
     let mut changes = Vec::new();
     let mut appended = String::new();
@@ -1086,8 +1111,7 @@ fn plan_blockwise_paste(
             continue;
         }
         let line = line_at(buffer, index);
-        let line_len = buffer.line_len_chars(line);
-        let insert_column = column.min(line_len);
+        let insert_column = grapheme::boundary_at_or_after(buffer, line, column);
         let padding = " ".repeat(column - insert_column);
         let at = position(buffer, buffer.line_start(line).get() + insert_column);
         changes.push(TextChange::insert(at, format!("{padding}{block_line}")));
@@ -1177,7 +1201,7 @@ fn line_at(buffer: &TextBuffer, index: usize) -> LineIndex {
 }
 
 fn line_content_end(buffer: &TextBuffer, line: LineIndex) -> usize {
-    buffer.line_start(line).get() + buffer.line_len_chars(line)
+    span::content_end(buffer, line).get()
 }
 
 fn line_slice(buffer: &TextBuffer, line: LineIndex, start: usize, end: usize) -> String {

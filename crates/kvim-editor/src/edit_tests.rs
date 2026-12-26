@@ -404,12 +404,18 @@ fn an_operator_over_a_command_that_is_no_motion_changes_nothing() {
 
 #[test]
 fn the_input_owner_and_the_editor_agree_on_operator_targets() {
-    // The three kinds of target that `apply_operator` accepts.
+    // The input owner decides which commands an operator takes, and the editor
+    // decides what each of them names: one of three kinds of target, or, for a
+    // page move, nothing.
     for &command in Command::ALL {
-        let accepted = motion_kind(command).is_some()
+        let names_a_target = motion_kind(command).is_some()
             || TextObject::of_command(command).is_some()
             || Operator::of_command(command).is_some();
-        assert_eq!(command.targets_operator(), accepted, "{command}");
+        assert_eq!(
+            command.targets_operator(),
+            names_a_target || PAGE_MOVES.contains(&command),
+            "{command}"
+        );
     }
 }
 
@@ -2085,3 +2091,324 @@ fn a_change_over_the_word_motion_keeps_the_blanks_after_the_word() {
     blank.run(&[Command::ChangeOverMotion, Command::MoveNextWordStart]);
     assert_eq!(blank.text(), "alphabeta\n");
 }
+
+/// Returns the commands that the keys of one range case name.
+///
+/// `d`, `c`, and `y` name the operator command of the active mode. `^V` is
+/// written as `\x16`.
+fn commands(keys: &str, mut mode: Mode) -> Vec<Command> {
+    let mut commands = Vec::new();
+    let mut counts = keys.chars().peekable();
+    while let Some(key) = counts.next() {
+        let visual = matches!(mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock);
+        let command = match key {
+            'h' => Command::MoveLeft,
+            'j' => Command::MoveDown,
+            'k' => Command::MoveUp,
+            'l' => Command::MoveRight,
+            'w' => Command::MoveNextWordStart,
+            'b' => Command::MovePreviousWordStart,
+            'e' => Command::MoveNextWordEnd,
+            '$' => Command::MoveLineEnd,
+            'G' => Command::MoveLastLine,
+            '%' => Command::MoveMatchingBracket,
+            'v' => Command::EnterVisual,
+            'V' => Command::EnterVisualLine,
+            '\x16' => Command::EnterVisualBlock,
+            'd' if visual => Command::DeleteSelection,
+            'c' if visual => Command::ChangeSelection,
+            'y' if visual => Command::YankSelection,
+            'd' => Command::DeleteOverMotion,
+            'c' => Command::ChangeOverMotion,
+            'y' => Command::YankOverMotion,
+            'D' => Command::DeleteToLineEnd,
+            'C' => Command::ChangeToLineEnd,
+            'p' => Command::PasteAfter,
+            '~' => Command::ToggleCase,
+            'I' => Command::BlockInsertBefore,
+            'A' => Command::BlockInsertAfter,
+            '.' => Command::RepeatChange,
+            'i' | 'a' => match (key, counts.next()) {
+                ('i', Some('w')) => Command::SelectInnerWord,
+                ('a', Some('w')) => Command::SelectAroundWord,
+                ('i', Some('(')) => Command::SelectInnerParen,
+                ('a', Some('(')) => Command::SelectAroundParen,
+                ('i', Some('"')) => Command::SelectInnerDoubleQuote,
+                other => panic!("the case names no text object: {other:?}"),
+            },
+            other => panic!("the case names no command: {other:?}"),
+        };
+        mode = match command {
+            Command::EnterVisual | Command::EnterVisualLine | Command::EnterVisualBlock => {
+                Mode::Visual
+            }
+            Command::DeleteSelection | Command::ChangeSelection | Command::YankSelection => {
+                Mode::Normal
+            }
+            _ => mode,
+        };
+        commands.push(command);
+    }
+    commands
+}
+
+/// Feeds the keys of one range case, with their counts.
+fn type_keys(session: &mut Session, keys: &str) {
+    let mut rest = keys;
+    while !rest.is_empty() {
+        let digits = rest.len()
+            - rest
+                .trim_start_matches(|key: char| key.is_ascii_digit())
+                .len();
+        let repeat = rest[..digits].parse().ok().map(count).unwrap_or(None);
+        rest = &rest[digits..];
+        let end = if rest.starts_with(['i', 'a']) { 2 } else { 1 };
+        for command in commands(&rest[..end], session.state.mode()) {
+            session.apply(command, repeat);
+        }
+        rest = &rest[end..];
+    }
+}
+
+/// One range case: the text, the keys, the text afterwards, and the unnamed
+/// register afterwards.
+type RangeCase = (
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<(&'static str, RegisterShape)>,
+);
+
+fn assert_ranges(cases: &[RangeCase]) {
+    for &(text, keys, expected, register) in cases {
+        let mut session = Session::new(text);
+        type_keys(&mut session, keys);
+        assert_eq!(session.text(), expected, "text of {keys:?} on {text:?}");
+        assert_eq!(
+            session.register(),
+            register,
+            "register of {keys:?} on {text:?}"
+        );
+    }
+}
+
+// The expected values of the range tables come from Neovim 0.12. An empty range
+// writes no register, where Neovim sometimes stores an empty text.
+use RegisterShape::{Blockwise as Block, Characterwise as Chars, Linewise as Lines};
+
+#[test]
+fn an_inclusive_end_never_takes_a_line_break_from_a_motion() {
+    assert_ranges(&[
+        ("aaa\n\nccc\n", "jD", "aaa\n\nccc\n", None),
+        ("aaa\n\nccc\n", "jC", "aaa\n\nccc\n", None),
+        ("aaa\n\nccc\n", "jd$", "aaa\n\nccc\n", None),
+        ("aaa\r\n\r\nccc\r\n", "jD", "aaa\r\n\r\nccc\r\n", None),
+        ("\n", "C", "\n", None),
+        ("a\n\n", "jde", "a\n\n", None),
+        ("abc\n\ndef\n", "l2D", "a\ndef\n", Some(("bc\n", Chars))),
+        (
+            "abc\n\ndef\n",
+            "2y$",
+            "abc\n\ndef\n",
+            Some(("abc\n", Chars)),
+        ),
+    ]);
+}
+
+#[test]
+fn an_operator_over_w_stops_its_last_step_at_a_line_end() {
+    assert_ranges(&[
+        ("foo\nbar baz\n", "d2w", "baz\n", Some(("foo\nbar ", Chars))),
+        ("foo bar\nbaz\n", "wdw", "foo \nbaz\n", Some(("bar", Chars))),
+        ("foo\n  bar\n", "dw", "\n  bar\n", Some(("foo", Chars))),
+        ("a\n\nfoo\n", "jdw", "a\nfoo\n", Some(("\n", Lines))),
+        ("foo\n\n\nbar\n", "d2w", "\nbar\n", Some(("foo\n\n", Lines))),
+        ("foo\nbar\n", "d9w", "\n", Some(("foo\nbar\n", Lines))),
+        ("foo\nbar\n", "jdb", "bar\n", Some(("foo\n", Lines))),
+        (
+            "abc\ndef\nghi\n",
+            "2D",
+            "ghi\n",
+            Some(("abc\ndef\n", Lines)),
+        ),
+    ]);
+}
+
+#[test]
+fn a_change_over_w_ends_at_a_word_end() {
+    assert_ranges(&[
+        ("a b c\n", "cw", " b c\n", Some(("a", Chars))),
+        ("foo bar\n", "llcw", "fo bar\n", Some(("o", Chars))),
+        ("foo bar baz\n", "2cw", " baz\n", Some(("foo bar", Chars))),
+        (
+            "foo\nbar baz\n",
+            "ll2cw",
+            "fo baz\n",
+            Some(("o\nbar", Chars)),
+        ),
+        ("foo  bar\n", "3lcw", "foobar\n", Some(("  ", Chars))),
+        ("a\n\nfoo\n", "jcw", "a\n\nfoo\n", Some(("\n", Lines))),
+    ]);
+}
+
+#[test]
+fn an_operator_that_cannot_move_changes_nothing() {
+    assert_ranges(&[
+        ("aa\nbb\n", "jdj", "aa\nbb\n", None),
+        ("aa\nbb\n", "dk", "aa\nbb\n", None),
+        ("aa\nbb\n", "jyj", "aa\nbb\n", None),
+        ("aa\nbb\n", "ck", "aa\nbb\n", None),
+        ("abc\n", "cb", "abc\n", None),
+        ("abc\ndef\n", "j2dd", "abc\ndef\n", None),
+        ("abc\ndef\n", "j2D", "abc\ndef\n", None),
+        // A count that starts above the last line stops there.
+        ("aa\nbb\ncc\n", "j5dj", "aa\n", Some(("bb\ncc\n", Lines))),
+        // An empty buffer holds nothing to remove.
+        ("\n", "dd", "\n", None),
+        ("\n", "dG", "\n", None),
+        ("\n", "de", "\n", None),
+        ("\n", "vd", "\n", None),
+        ("\n", "Vd", "\n", None),
+        ("\n", "v~", "\n", None),
+    ]);
+}
+
+#[test]
+fn an_operator_takes_the_last_character_of_a_line() {
+    assert_ranges(&[
+        ("ab\n", "ldl", "a\n", Some(("b", Chars))),
+        ("abc\n", "l9dl", "a\n", Some(("bc", Chars))),
+    ]);
+}
+
+#[test]
+fn a_visual_selection_takes_the_break_of_an_empty_line_but_not_the_last_one() {
+    assert_ranges(&[
+        ("ab\n\ncd\n", "vjd", "cd\n", Some(("ab\n\n", Chars))),
+        ("ab\n\n", "vjd", "\n", Some(("ab\n", Chars))),
+        ("ab\ncd\n\n", "jvjd", "ab\n\n", Some(("cd\n", Chars))),
+        ("ab\n\n", "jvd", "ab\n\n", None),
+        (
+            "ab\r\n\r\ncd\r\n",
+            "vjd",
+            "cd\r\n",
+            Some(("ab\r\n\r\n", Chars)),
+        ),
+        ("ab\r\n\r\n", "vjd", "\r\n", Some(("ab\r\n", Chars))),
+        ("ab\n\n", "vj~", "AB\n\n", None),
+    ]);
+}
+
+#[test]
+fn a_linewise_delete_at_the_end_of_a_mixed_file_keeps_a_final_terminator() {
+    assert_ranges(&[
+        ("a\r\nb\nc", "Gdd", "a\r\nb\r\n", Some(("c\r\n", Lines))),
+        ("a\nb\r\nc", "Gdd", "a\nb\n", Some(("c\n", Lines))),
+    ]);
+}
+
+#[test]
+fn no_range_splits_a_grapheme_cluster() {
+    assert_ranges(&[
+        (
+            "cafe\u{301} x\n",
+            "dw",
+            "x\n",
+            Some(("cafe\u{301} ", Chars)),
+        ),
+        (
+            "cafe\u{301} x\n",
+            "de",
+            " x\n",
+            Some(("cafe\u{301}", Chars)),
+        ),
+        ("e\u{301} foo\n", "de", "\n", Some(("e\u{301} foo", Chars))),
+        ("abe\u{301}\n", "llD", "ab\n", Some(("e\u{301}", Chars))),
+        (
+            "abe\u{301} c\n",
+            "llvd",
+            "ab c\n",
+            Some(("e\u{301}", Chars)),
+        ),
+        (
+            "cafe\u{301} x\n",
+            "diw",
+            " x\n",
+            Some(("cafe\u{301}", Chars)),
+        ),
+        ("e\u{301}\n", "ldl", "\n", Some(("e\u{301}", Chars))),
+        (
+            "e\u{301}x\n",
+            "vyp",
+            "e\u{301}e\u{301}x\n",
+            Some(("e\u{301}", Chars)),
+        ),
+        ("e\u{301}e\u{301}\n", "2~", "E\u{301}E\u{301}\n", None),
+        (
+            "ae\u{301}c\nxyz\n",
+            "l\x16jd",
+            "ac\nxz\n",
+            Some(("e\u{301}\ny", Block)),
+        ),
+    ]);
+
+    // A block insert after a cluster stands behind the whole cluster.
+    let mut session = Session::new("ae\u{301}c\nxyz\n");
+    type_keys(&mut session, "l\x16jA");
+    session.insert_text("Q");
+    assert_eq!(session.text(), "ae\u{301}Qc\nxyQz\n");
+}
+
+#[test]
+fn an_empty_text_object_removes_nothing_and_a_count_names_the_outer_pair() {
+    assert_ranges(&[
+        ("f()x\n", "ldi(", "f()x\n", None),
+        ("f()x\n", "lyi(", "f()x\n", None),
+        // Visual mode keeps its one character, so `d` removes that character.
+        ("f()x\n", "lvi(d", "f)x\n", Some(("(", Chars))),
+        // Vim selects the two quotes of an empty quoted text.
+        ("a\"\"b\n", "lvi\"d", "ab\n", Some(("\"\"", Chars))),
+        ("f(g()(x))\n", "6l2di(", "f()\n", Some(("g()(x)", Chars))),
+        ("f(g()(x))\n", "6l2da(", "f\n", Some(("(g()(x))", Chars))),
+        ("f(g()(x))\n", "6l3di(", "f(g()(x))\n", None),
+    ]);
+}
+
+#[test]
+fn a_linewise_paste_over_a_selected_final_line_break_adds_no_line() {
+    let mut session = Session::new("\n");
+    session.run(&[Command::YankLine, Command::EnterVisual, Command::PasteAfter]);
+    assert_eq!(session.text(), "\n\n");
+}
+
+#[test]
+fn a_page_move_after_an_operator_aborts_and_moves_nothing() {
+    let text = "a\nb\nc\nd\n";
+    for command in PAGE_MOVES {
+        for operator in [
+            Command::DeleteOverMotion,
+            Command::ChangeOverMotion,
+            Command::YankOverMotion,
+        ] {
+            let mut session = Session::new(text);
+            session.apply(Command::MoveDown, None);
+            session.apply(operator, None);
+            assert_eq!(
+                session.apply(command, None),
+                CommandOutcome::OperatorAborted,
+                "{operator:?} {command:?}"
+            );
+            assert_eq!(session.text(), text, "{operator:?} {command:?}");
+            assert_eq!(session.position(), (1, 0), "{operator:?} {command:?}");
+            assert_eq!(session.register(), None, "{operator:?} {command:?}");
+            assert_eq!(session.state.mode(), Mode::Normal);
+        }
+    }
+}
+
+const PAGE_MOVES: [Command; 4] = [
+    Command::MoveHalfPageDown,
+    Command::MoveHalfPageUp,
+    Command::MoveFullPageDown,
+    Command::MoveFullPageUp,
+];

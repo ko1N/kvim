@@ -9,16 +9,18 @@ use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, SystemTime};
 
-use kvim_input::Phase;
 use kvim_language::{FormatterFailure, FormatterRequest};
 use kvim_workspace::FileBuffer;
 
 use super::*;
 use crate::session::PointerDragState;
 
-/// The number of seeds. It is the bound of the crate audit of this session,
-/// which the user approved for this test.
+/// The number of seeds of the complete run. It is the bound of the crate audit
+/// of this session, which the user approved for this test.
 const SEQUENCES: u64 = 600;
+/// The number of seeds that the normal test run executes, which the user chose
+/// (D-021).
+const SEQUENCES_NORMAL: u64 = 40;
 /// A sequence holds `STEPS_MIN` steps and up to `STEPS_SPAN - 1` more. Both
 /// values come from the same audit run.
 const STEPS_MIN: usize = 20;
@@ -55,22 +57,7 @@ enum Reached {
 
 const FILES: [&str; 3] = ["a.nix", "b.txt", "c.txt"];
 
-/// Feeds one key, unless it completes one of the excluded inputs.
 fn key(session: &mut Session, key: Key, now: Duration) {
-    // An empty buffer fails a debug assertion of the editor on `de` and on a
-    // delete or a paste over its Visual selection.
-    let empty = session.buffer().len_chars() <= 1;
-    let visual = matches!(
-        session.mode(),
-        Mode::Visual | Mode::VisualLine | Mode::VisualBlock
-    );
-    if empty
-        && ((visual && matches!(key.code(), KeyCode::Char('c' | 'd' | 'p' | 'P')))
-            || (session.input_context().phases.operator == Phase::Pending
-                && key.code() == KeyCode::Char('e')))
-    {
-        return;
-    }
     let _ = session.handle_event(TerminalEvent::Key(key), now);
 }
 
@@ -321,13 +308,11 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
     }
 }
 
-#[test]
-#[ignore = "takes about 7 minutes in a debug build, and it reaches two editor defects: \
-            a Visual delete that ends on an empty last line panics (seed 172), and a prompt \
-            line fails an assertion of its geometry (seed 311)"]
-fn random_sessions_keep_every_position_inside_its_text() {
+/// Runs the seeds `1..=seeds`, replays one of them, and checks that the set
+/// reached every state.
+fn run_seeds(seeds: u64) {
     let mut reached = BTreeSet::new();
-    for seed in 1..=SEQUENCES {
+    for seed in 1..=seeds {
         let mut trace = Vec::new();
         let outcome = catch_unwind(AssertUnwindSafe(|| run(seed, &mut trace, &mut reached)));
         assert!(
@@ -355,4 +340,16 @@ fn random_sessions_keep_every_position_inside_its_text() {
         ]),
         "the seeds reach every state that this test exists for"
     );
+}
+
+#[test]
+fn the_first_random_sessions_keep_every_position_inside_its_text() {
+    run_seeds(SEQUENCES_NORMAL);
+}
+
+#[test]
+#[ignore = "takes about 7 minutes in a debug build, and seeds 188, 311, 354, 408, 515, \
+            and 561 fail an assertion of the prompt line geometry"]
+fn all_random_sessions_keep_every_position_inside_its_text() {
+    run_seeds(SEQUENCES);
 }

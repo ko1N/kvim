@@ -63,6 +63,7 @@ mod operator;
 mod register;
 mod search;
 mod selection;
+mod span;
 mod state;
 mod text_object;
 mod viewport;

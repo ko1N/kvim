@@ -8,6 +8,7 @@ use kvim_core::{CharPosition, CharRange, LineIndex, SourceColumn, TextBuffer};
 use kvim_input::Mode;
 
 use super::cursor::{ColumnLimit, Cursor};
+use super::span::{self, LineBreak};
 
 /// The point where one Visual selection started.
 ///
@@ -129,10 +130,8 @@ impl ModeState {
                 let first = anchor.min(head);
                 let last = anchor.max(head);
                 // The Visual selection is inclusive, so the range ends after the
-                // last selected character.
-                let end = buffer
-                    .char_position((last.get() + 1).min(buffer.len_chars()))
-                    .expect("the clamp keeps the position inside the buffer");
+                // last selected cluster, or after the break of an empty line.
+                let end = span::inclusive_end(buffer, last, LineBreak::Taken);
                 let range = CharRange::new(first, end)
                     .expect("the smaller position never follows the larger position");
                 Some(Selection::Characterwise(range))
@@ -183,7 +182,8 @@ impl ModeState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Selection {
     /// A run of characters, from the first selected character to the position
-    /// after the last selected character.
+    /// after the last selected character. On an empty line that character is
+    /// the line break, also the final one, which no operator removes.
     Characterwise(CharRange),
     /// Complete lines, from the first line to the last line.
     Linewise {

@@ -138,6 +138,12 @@ operator range reaches one of them, so no cursor stands between a letter and its
 combining mark. One horizontal step passes one whole cluster, and one backward
 delete removes one whole cluster.
 
+A range keeps the same rule. One module of `editor` turns cursor positions into
+character ranges, so an inclusive end, a Visual selection, a rectangle, and a
+paste position never stop inside a cluster. A rectangle names character columns,
+so it widens to whole clusters on each line. The word motions and the word
+objects give a cluster the class of its first character.
+
 The rule bounds its own cost. `core` reports whether one line holds ASCII
 characters only, and an ASCII line needs no segmentation, because every ASCII
 character is its own cluster. A line that holds other characters is segmented,
@@ -171,7 +177,11 @@ save writes an empty file again.
 
 A buffer always holds at least one line, so a delete of every line keeps one
 empty line. Every planned edit keeps the terminator of the last line, because a
-buffer text without it would lose the last line of the file.
+buffer text without it would lose the last line of the file. A selection that
+reaches behind the last line therefore removes the text in front of that
+terminator only. A file without a final line ending must keep the line ending of
+the buffer there, so a delete of its last lines removes the terminator of the
+line before them when that one differs.
 
 ## Size Limits
 

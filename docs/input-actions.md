@@ -1173,16 +1173,35 @@ the pair and the text between them.
 
 An operator reads `w` by two rules that the plain motion does not follow.
 
-1. An operator ends at the end of the last word that the motion moved over, when
-   that word ends at the end of its line. `dw` on the last word of a line
-   therefore removes that word and keeps the line, and `d2w` over a line
-   boundary stops at the end of the second word.
-2. `cw` on a non-blank changes to the end of the word, exactly as `ce` does, so
-   the blanks after the word stay. `cw` on a blank follows the plain motion and
-   removes the blanks.
+1. The last step of the count stops at a line end. `dw` on the last word of a
+   line therefore removes that word and keeps the line. `d2w` across one line
+   end removes both words and the line break.
+2. `cw` on a non-blank changes to a word end, so the blanks after the word stay.
+   On the last character of a word, that character ends the first word. `cw` on
+   a blank follows rule 1.
 
 The plain `w` motion keeps its own rule, so `w` on the last word of a line still
 moves to the last character of that line.
+
+### Operator Ranges
+
+An operator range follows these rules of the reference Vim.
+
+- An inclusive motion takes the complete grapheme cluster at its end. On an
+  empty line it takes nothing, so `D` and `C` there never join lines.
+- An exclusive motion that ends at the first column of a later line stops at the
+  end of the previous line. It takes whole lines when it also starts inside the
+  indent.
+- A delete over several lines that leaves only blanks around it removes the
+  whole lines. A change and a yank keep the character range.
+- `l` under an operator takes the last character of a line.
+- A Visual selection takes the line break of an empty line. No operator removes
+  the final line break of the buffer.
+- `j` and the down arrow on the last line, `k` and the up arrow on the first
+  line, and `b` at the start of the buffer abort the operator. A count for
+  `dd`, `cc`, `yy`, `D`, `C`, `$`, or `g_` also aborts on the last line.
+- An empty range writes no register and no clipboard. A delete or a change of an
+  empty buffer writes none either.
 
 macOS sends the `Option` chord as the `Alt` modifier, so `Option-Left` and
 `Option-Right` arrive as `Alt-Left` and `Alt-Right`. The `terminal` module folds
@@ -1257,7 +1276,10 @@ register are dropped, and the command then runs. This rule serves a host command
 such as a save. A key with no binding in the operator-pending table aborts the
 operator and runs nothing, so `dx` changes nothing and the next key acts in
 Normal mode. The four arrow keys are motions there, so `d` with `Down` deletes as
-`dj` does. `Ctrl-Left` and `Ctrl-Right` abort. A host command reaches a waiting
+`dj` does. `Ctrl-Left` and `Ctrl-Right` abort. `Ctrl-D`, `Ctrl-U`, `Ctrl-F`,
+and `Ctrl-B` are no motions after an operator: the operator takes the key and
+aborts, so the cursor and the view stay, as in the reference Vim. In the Visual
+modes they extend the selection. A host command reaches a waiting
 operator exactly as a key does.
 
 Visual paste replaces the selection and preserves the source register.
@@ -1377,6 +1399,10 @@ the cursor line pair from its first column, and a count above one names nothing.
 A word object stays inside the cursor line, because a line break separates two
 runs. `aw` takes the blanks behind the word, or the blanks before it when none
 follow.
+
+An empty inner object, such as `i(` on `()`, removes nothing. `c` enters Insert
+mode inside the pair. Visual mode keeps its selection, except on an empty quoted
+text, where it selects the two quotes.
 
 A pair that does not close, a count without an outer pair, and a line without a
 quote pair all leave the buffer unchanged. Every accepted object applies one edit

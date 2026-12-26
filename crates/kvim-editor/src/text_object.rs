@@ -10,6 +10,7 @@ use kvim_core::{CharRange, TextBuffer};
 use kvim_input::Command;
 
 use super::cursor::Cursor;
+use super::grapheme;
 use super::motion::CharClass;
 
 /// The largest number of characters that one delimiter scan reads in one
@@ -360,12 +361,11 @@ fn balanced_bounds(
     let from = cursor.position(buffer).get();
     let mut pair = enclosing_pair(&mut reader, len_chars, from, open, close)?;
     for _ in 1..count {
-        let outside = pair.0.checked_sub(1)?;
-        let outer = enclosing_pair(&mut reader, len_chars, outside, open, close)?;
-        if outer.0 >= pair.0 || outer.1 <= pair.1 {
-            return None;
-        }
-        pair = outer;
+        // Both scans start outside the pair, so they pass every complete pair
+        // beside it and stop on the delimiters of the outer one.
+        let open_index = scan_backward(&mut reader, pair.0.checked_sub(1)?, open, close)?;
+        let close_index = scan_forward(&mut reader, len_chars, pair.1 + 1, open, close)?;
+        pair = (open_index, close_index);
     }
     let (open_index, close_index) = pair;
     Some(match scope {
@@ -513,7 +513,7 @@ fn word_bounds(
 ) -> Option<(usize, usize)> {
     let line = cursor.line();
     let line_start = buffer.line_start(line).get();
-    let chars: Vec<char> = buffer.line_text(line).chars().collect();
+    let chars = grapheme::cluster_bases(&buffer.line_text(line));
     let Some(last_column) = chars.len().checked_sub(1) else {
         return Some((line_start, line_start));
     };

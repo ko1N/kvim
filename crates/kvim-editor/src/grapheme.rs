@@ -25,6 +25,37 @@ pub(super) fn snapped_column(buffer: &TextBuffer, line: LineIndex, column: usize
     boundary_at(&text, cluster_index(&text, column))
 }
 
+/// Returns the smallest cluster boundary at or after `column`.
+///
+/// The result stops at the end of the line.
+pub(super) fn boundary_at_or_after(buffer: &TextBuffer, line: LineIndex, column: usize) -> usize {
+    let column = column.min(buffer.line_len_chars(line));
+    let start = snapped_column(buffer, line, column);
+    if start == column {
+        column
+    } else {
+        column_right(buffer, line, start, 1)
+    }
+}
+
+/// Returns the clusters of one line in order.
+pub(super) fn clusters(text: &str) -> impl Iterator<Item = &str> {
+    text.graphemes(true)
+}
+
+/// Returns, for each character of a line, the first character of its cluster.
+///
+/// A word rule classifies these characters, so a combining mark takes the class
+/// of its letter and never ends a word.
+pub(super) fn cluster_bases(text: &str) -> Vec<char> {
+    text.graphemes(true)
+        .flat_map(|cluster| {
+            let base = cluster.chars().next();
+            cluster.chars().filter_map(move |_| base)
+        })
+        .collect()
+}
+
 /// Returns the column `count` clusters before `column`.
 ///
 /// The walk stops at the first column of the line.
