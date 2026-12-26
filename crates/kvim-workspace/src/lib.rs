@@ -41,6 +41,8 @@ mod hash;
 #[cfg(feature = "services")]
 mod mutation;
 #[cfg(feature = "services")]
+mod open;
+#[cfg(feature = "services")]
 mod picker;
 #[cfg(feature = "services")]
 mod picker_request;
@@ -99,8 +101,8 @@ pub use durable::{
 };
 #[cfg(feature = "services")]
 pub use file::{
-    FileChange, FileIdentity, FileTarget, LoadedFile, OpenError, SaveError, SavedFile, identity,
-    load, render_content, save,
+    FileChange, FileIdentity, FileTarget, LoadedFile, OpenError, SaveError, SaveIntent, SavedFile,
+    identity, load, render_content, save,
 };
 // The workspace crate uses the domain-neutral selector for picker ranking. It
 // does not re-export the lower-level fuzzy API. See `docs/files.md`.

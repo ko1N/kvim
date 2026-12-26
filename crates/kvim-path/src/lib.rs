@@ -210,6 +210,103 @@ impl WorktreeRoot {
         })
     }
 
+    /// Resolves the directories above one entry, and not the entry itself.
+    ///
+    /// A delete, a rename, and a move act on an entry, so a symbolic link in
+    /// the last name stays a link, also when its target is missing or lies
+    /// outside the root. A link above the entry resolves as every link does, so
+    /// it cannot move the operation out of the root. The result records the
+    /// identity of a link that the entry is.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed confinement failure for a parent path that escapes,
+    /// dangles, loops, is inaccessible, or holds no directory.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::fs;
+    /// use std::os::unix::fs::symlink;
+    ///
+    /// use kvim_path::{ResolvedTargetState, WorktreeRelativePath, WorktreeRoot};
+    ///
+    /// let path = std::env::temp_dir().join(format!("kvim-doc-entry-{}", std::process::id()));
+    /// fs::create_dir_all(&path)?;
+    /// symlink("/no/such/target", path.join("link"))?;
+    /// let root = WorktreeRoot::open(&path)?;
+    /// let link = WorktreeRelativePath::new("link")?;
+    ///
+    /// assert!(root.resolve(&link).is_err());
+    /// let entry = root.resolve_entry(&link)?;
+    /// assert_eq!(entry.state(), ResolvedTargetState::Existing);
+    /// root.revalidate_entry(&link, &entry)?;
+    ///
+    /// fs::remove_dir_all(&path)?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn resolve_entry(
+        &self,
+        requested: &WorktreeRelativePath,
+    ) -> Result<ResolvedWorktreePath, WorktreeConfinementError> {
+        let path = requested.as_path();
+        let name = path
+            .file_name()
+            .expect("a contained relative path ends with one ordinary component");
+        let parent = match path.parent().map(WorktreeRelativePath::new) {
+            Some(Ok(parent)) => WorktreeDirectoryPath::Relative(parent),
+            // The entry lies directly below the root.
+            Some(Err(_)) | None => WorktreeDirectoryPath::Root,
+        };
+        let parent = self.resolve_directory(&parent)?;
+        let mut links = parent.links;
+        let entry = match &parent.path {
+            WorktreeDirectoryPath::Root => PathBuf::from(name),
+            WorktreeDirectoryPath::Relative(directory) => directory.as_path().join(name),
+        };
+        let state = match self.directory.symlink_metadata(&entry) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    let target = self
+                        .directory
+                        .read_link_contents(&entry)
+                        .map_err(|source| WorktreeConfinementError::Access { source })?;
+                    links.push(LinkIdentity::new(entry.clone(), target, &metadata));
+                }
+                ResolvedTargetState::Existing
+            }
+            Err(source) if source.kind() == io::ErrorKind::NotFound => ResolvedTargetState::Missing,
+            Err(source) if source.kind() == io::ErrorKind::NotADirectory => {
+                return Err(WorktreeConfinementError::NotDirectory);
+            }
+            Err(source) => return Err(WorktreeConfinementError::Access { source }),
+        };
+        Ok(ResolvedWorktreePath {
+            path: validated_resolved_path(entry)?,
+            state,
+            links,
+        })
+    }
+
+    /// Confirms that an entry still has the identity of
+    /// [`WorktreeRoot::resolve_entry`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorktreeConfinementError::Replaced`] when the identity changed.
+    /// Other typed resolution failures remain intact.
+    pub fn revalidate_entry(
+        &self,
+        requested: &WorktreeRelativePath,
+        expected: &ResolvedWorktreePath,
+    ) -> Result<(), WorktreeConfinementError> {
+        if &self.resolve_entry(requested)? == expected {
+            Ok(())
+        } else {
+            Err(WorktreeConfinementError::Replaced)
+        }
+    }
+
     /// Resolves one root-or-relative target for directory traversal.
     ///
     /// Unlike [`WorktreeRoot::resolve`], this operation can represent a

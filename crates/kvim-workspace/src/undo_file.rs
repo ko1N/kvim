@@ -18,6 +18,7 @@ use kvim_core::{CharRange, EditTransaction, LineEnding, TextBuffer, TextChange};
 
 use super::file::FileTarget;
 use super::hash::content_hash;
+use crate::open::{create_private_directories, read_bounded, replace_private_file};
 
 /// The first bytes of every undo file.
 const UNDO_FILE_MAGIC: [u8; 8] = *b"KVIMUNDO";
@@ -247,11 +248,7 @@ pub fn undo_file_path(state: &Path, target: &FileTarget) -> PathBuf {
 /// invalidated undo file must never fail the open.
 #[must_use]
 pub fn read_record(undo_path: &Path, content: &str) -> Option<UndoRecord> {
-    let metadata = fs::metadata(undo_path).ok()?;
-    if !metadata.is_file() || metadata.len() > UNDO_FILE_BYTES_MAX {
-        return None;
-    }
-    let bytes = fs::read(undo_path).ok()?;
+    let bytes = read_bounded(undo_path, UNDO_FILE_BYTES_MAX).ok()?;
     UndoRecord::decode(&bytes, content)
 }
 
@@ -271,10 +268,10 @@ pub fn write_record(undo_path: &Path, record: &UndoRecord, content: &str) {
     let Some(directory) = undo_path.parent() else {
         return;
     };
-    if fs::create_dir_all(directory).is_err() {
+    if create_private_directories(directory).is_err() {
         return;
     }
-    let _ = fs::write(undo_path, bytes);
+    let _ = replace_private_file(undo_path, &bytes);
 }
 
 /// Returns the change that leads from the older text to the newer text.

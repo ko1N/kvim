@@ -781,6 +781,7 @@ dependencies = [
  "kvim-runtime",
  "kvim-settings",
  "kvim-ui",
+ "rustix 1.1.4",
  "thiserror",
  "tokio",
  "tokio-util",

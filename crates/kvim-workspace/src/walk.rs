@@ -23,6 +23,7 @@ use kvim_path::{ResolvedTargetState, WorktreeDirectoryPath, WorktreeRelativePath
 
 use super::picker::PICKER_CANDIDATES_MAX;
 use super::tree::{EntryKind, Truncation, read_directory};
+use crate::open::open_regular;
 
 /// The largest number of files that one walk collects.
 pub const WALK_FILES_MAX: usize = PICKER_CANDIDATES_MAX;
@@ -214,10 +215,11 @@ fn read_rules(root: &WorktreeRoot, directory: &Directory) -> RulesRead {
     if metadata.len() > IGNORE_FILE_BYTES_MAX {
         return RulesRead::truncated(directory);
     }
-    let Ok(file) = root.directory().open(resolved.path().as_path()) else {
-        return RulesRead::truncated(directory);
-    };
-    let Ok(opened) = file.metadata() else {
+    let Ok((file, opened)) = open_regular(
+        root.directory(),
+        resolved.path().as_path(),
+        cap_std::fs::OpenOptions::new().read(true),
+    ) else {
         return RulesRead::truncated(directory);
     };
     let opened = metadata_identity(&opened);

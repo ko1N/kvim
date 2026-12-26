@@ -9,13 +9,18 @@
 //! any step leaves the original file and the dirty buffer unchanged. See
 //! `docs/files.md`.
 
+use std::ffi::{OsStr, OsString};
 use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::{PermissionsExt as _, fchown};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
+use cap_std::fs::{MetadataExt as _, OpenOptionsExt as _};
+use rustix::fs::{Access, AtFlags, accessat};
+use rustix::io::Errno;
 use thiserror::Error;
 
 use kvim_core::TextBuffer;
@@ -29,6 +34,14 @@ use crate::durable::{
     DurableOutcome, FailurePoint, Indeterminate, RecoveryAction, RecoveryFailure, directory_synced,
     fail_at,
 };
+use crate::hash::content_hash;
+use crate::open::{
+    OpenRefusal, PRIVATE_FILE_MODE, accept_mode, close_state_directory, create_private_directories,
+    open_regular,
+};
+
+/// The directory of the backup copies below the state directory.
+const BACKUP_DIRECTORY: &str = "kvim/backup";
 
 /// The counter that keeps two temporary file names of one process apart.
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -115,7 +128,11 @@ pub enum OpenError {
     #[error("the path is not a regular file")]
     UnsupportedKind,
     /// The file is larger than the configured maximum file size.
-    #[error("the file holds {bytes} bytes; the limit is {max_bytes} bytes")]
+    #[error(
+        "{} is more than the {} that one buffer holds",
+        size_text(*.bytes),
+        size_text(*.max_bytes)
+    )]
     TooLarge {
         /// The size of the rejected file, in bytes.
         bytes: u64,
@@ -139,6 +156,29 @@ pub enum SaveError {
     /// The target did not remain confined to its worktree root.
     #[error("the file target is not confined to the worktree")]
     Confinement(#[from] WorktreeConfinementError),
+    /// The path names a directory.
+    #[error("the path is a directory")]
+    Directory,
+    /// The path names a device, a socket, or another special file.
+    #[error("the path is not a regular file")]
+    UnsupportedKind,
+    /// The user has no write permission for the file.
+    ///
+    /// Only [`SaveIntent::Force`] writes such a file.
+    #[error("the file is read-only; use :w! to write it")]
+    ReadOnly,
+    /// The backup copy of an in-place save could not be written.
+    #[error("the backup copy of the file could not be written")]
+    Backup(#[source] io::Error),
+    /// An in-place save failed after it began to write.
+    #[error("the file is only partly written; the old text is in {}", .backup.display())]
+    Partial {
+        /// The backup copy that holds the old content.
+        backup: PathBuf,
+        /// The failure of the write.
+        #[source]
+        source: io::Error,
+    },
     /// The file changed after kvim loaded or last saved it.
     #[error("the file changed on disk; the buffer keeps every unsaved change")]
     Conflict,
@@ -151,6 +191,38 @@ pub enum SaveError {
     /// The temporary file could not replace the target file.
     #[error("the temporary file could not replace the target")]
     Replace(#[source] io::Error),
+}
+
+/// Which refusals one save passes over.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SaveIntent {
+    /// A plain `:w`. It refuses a file that changed on disk, and a file that
+    /// the user cannot write.
+    #[default]
+    Checked,
+    /// The user approved the question about a file that changed on disk. The
+    /// save still refuses a file that the user cannot write (D-009).
+    OverwriteExternalChange,
+    /// `:w!`. It writes a changed file and a read-only file, and it keeps the
+    /// mode of the file. It also writes in place without a backup copy when
+    /// no backup copy can be made, as Neovim does.
+    Force,
+}
+
+/// Returns one size in the largest unit that keeps it at one or more.
+///
+/// The value rounds up to one decimal place, so a size above a bound never
+/// reads like the bound.
+fn size_text(bytes: u64) -> String {
+    let units = [(1_u64 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")];
+    let Some((unit, name)) = units.into_iter().find(|(unit, _)| bytes >= *unit) else {
+        return format!("{bytes} bytes");
+    };
+    let tenths = (u128::from(bytes) * 10).div_ceil(u128::from(unit));
+    match tenths % 10 {
+        0 => format!("{} {name}", tenths / 10),
+        rest => format!("{}.{rest} {name}", tenths / 10),
+    }
 }
 
 /// One file that the worker read.
@@ -253,17 +325,16 @@ pub fn load(
             identity: None,
         });
     }
-    let mut file = root
-        .directory()
-        .open(resolved.path().as_path())
-        .map_err(|error| replaced_or_open_error(error, &resolved))?;
-    let metadata = file.metadata().map_err(OpenError::Read)?;
-    if metadata.is_dir() {
-        return Err(OpenError::Directory);
-    }
-    if !metadata.is_file() {
-        return Err(OpenError::UnsupportedKind);
-    }
+    let (mut file, metadata) = open_regular(
+        root.directory(),
+        resolved.path().as_path(),
+        cap_std::fs::OpenOptions::new().read(true),
+    )
+    .map_err(|refusal| match refusal {
+        OpenRefusal::Directory => OpenError::Directory,
+        OpenRefusal::Special => OpenError::UnsupportedKind,
+        OpenRefusal::Io(error) => replaced_or_open_error(error, &resolved),
+    })?;
     // Reject the size before the read, so an oversized file never enters memory.
     if metadata.len() > files.max_file_bytes {
         return Err(OpenError::TooLarge {
@@ -273,12 +344,18 @@ pub fn load(
     }
 
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(OpenError::Read)?;
+    Read::by_ref(&mut file)
+        .take(files.max_file_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(OpenError::Read)?;
     // The file can grow between the metadata read and the content read.
-    let read_bytes = bytes.len() as u64;
-    if read_bytes > files.max_file_bytes {
+    if bytes.len() as u64 > files.max_file_bytes {
         return Err(OpenError::TooLarge {
-            bytes: read_bytes,
+            bytes: file
+                .metadata()
+                .map_err(OpenError::Read)?
+                .len()
+                .max(bytes.len() as u64),
             max_bytes: files.max_file_bytes,
         });
     }
@@ -349,25 +426,39 @@ pub struct SavedFile {
 ///
 /// The `expected` identity is the state that kvim observed at load time or
 /// after the last save. A different current state is a conflict, so the save
-/// changes nothing.
+/// changes nothing. [`SaveIntent`] states which refusals the save passes over.
+///
+/// A file with several hard links, a file whose owner or group a new file
+/// cannot take, and a file in a directory that refuses writes, is written in
+/// place after a backup copy. Every other file is replaced by a rename. The
+/// backup copy lies beside the file, or below `state_directory` when the
+/// directory of the file takes none.
 ///
 /// # Errors
 ///
-/// Returns [`SaveError::Conflict`] for an external change, and the write or
-/// replace failure of the staged replacement. Every failure leaves the original
-/// file unchanged.
+/// Returns [`SaveError::Conflict`] for an external change,
+/// [`SaveError::ReadOnly`] for a file without write permission, and the write
+/// or replace failure. An unchanged outcome leaves the original file as it was.
 pub fn save(
     target: &FileTarget,
     content: &str,
     expected: Option<FileIdentity>,
+    intent: SaveIntent,
     files: &FileSettings,
+    state_directory: Option<&Path>,
 ) -> DurableOutcome<SavedFile, SaveError> {
-    match save_inner(target, content, expected, files) {
+    match save_inner(target, content, expected, intent, files, state_directory) {
         Ok(saved) => DurableOutcome::Committed(saved),
         Err(SaveFailure::Unchanged(error)) => DurableOutcome::Unchanged(error),
-        Err(SaveFailure::Indeterminate { primary, recovery }) => DurableOutcome::Indeterminate(
-            Indeterminate::from_operation(primary, recovery, vec![target.as_path().to_path_buf()]),
-        ),
+        Err(SaveFailure::Indeterminate { primary, recovery }) => {
+            let mut affected = vec![target.as_path().to_path_buf()];
+            if let SaveError::Partial { backup, .. } = &primary {
+                affected.push(backup.clone());
+            }
+            DurableOutcome::Indeterminate(Indeterminate::from_operation(
+                primary, recovery, affected,
+            ))
+        }
     }
 }
 
@@ -389,7 +480,9 @@ fn save_inner(
     target: &FileTarget,
     content: &str,
     expected: Option<FileIdentity>,
+    intent: SaveIntent,
     files: &FileSettings,
+    state_directory: Option<&Path>,
 ) -> Result<SavedFile, SaveFailure> {
     let resolved = validate_stored_target(target).map_err(SaveError::from)?;
     let parent_path = resolved
@@ -413,54 +506,55 @@ fn save_inner(
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(SaveError::Write(error).into()),
     };
-    require_expected_identity(expected, existing.as_ref().map(FileIdentity::from_metadata))?;
-
-    if files.atomic_save {
-        write_staged(
-            target,
-            &resolved,
-            &parent,
-            name,
-            content,
-            existing.as_ref(),
-            expected,
-        )?;
-    } else {
-        target
-            .root()
-            .revalidate(target.relative_path(), &resolved)
-            .map_err(SaveError::from)?;
-        require_expected_identity(
-            expected,
-            current_identity(&parent, name).map_err(SaveError::Write)?,
-        )?;
-        let mut options = cap_std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        let mut file = parent.open_with(name, &options).map_err(SaveError::Write)?;
-        let bytes = content.as_bytes();
-        let split = bytes.len().min(1);
-        file.write_all(&bytes[..split])
-            .map_err(|source| SaveFailure::Indeterminate {
-                primary: SaveError::Write(source),
-                recovery: Vec::new(),
-            })?;
-        if let Err(source) = fail_at(FailurePoint::SaveDirectPartial) {
-            return Err(SaveFailure::Indeterminate {
-                primary: SaveError::Write(source),
-                recovery: Vec::new(),
-            });
+    let mut writable = true;
+    if let Some(metadata) = &existing {
+        if metadata.is_dir() {
+            return Err(SaveError::Directory.into());
         }
-        file.write_all(&bytes[split..])
-            .map_err(|source| SaveFailure::Indeterminate {
-                primary: SaveError::Write(source),
-                recovery: Vec::new(),
-            })?;
-        fail_at(FailurePoint::SaveDirectSync)
-            .and_then(|()| file.sync_all())
-            .map_err(|source| SaveFailure::Indeterminate {
-                primary: SaveError::Write(source),
-                recovery: Vec::new(),
-            })?;
+        if !metadata.is_file() {
+            return Err(SaveError::UnsupportedKind.into());
+        }
+        writable = is_writable(&parent, name, metadata.mode()).map_err(SaveError::Write)?;
+        if !writable && intent != SaveIntent::Force {
+            return Err(SaveError::ReadOnly.into());
+        }
+    }
+    let current = existing.as_ref().map(FileIdentity::from_metadata);
+    // An approved overwrite replaces the state that is there now. The later
+    // checks still refuse a change that arrives while the save runs.
+    let expected = match intent {
+        SaveIntent::Checked => {
+            require_expected_identity(expected, current)?;
+            expected
+        }
+        SaveIntent::OverwriteExternalChange | SaveIntent::Force => current,
+    };
+    let job = Job {
+        target,
+        resolved: &resolved,
+        directory: &parent,
+        name,
+        content,
+        existing: existing.as_ref(),
+        expected,
+        intent,
+        state_directory,
+    };
+
+    if !files.atomic_save {
+        write_in_place(&job, Backup::Off)?;
+    } else {
+        let linked = existing
+            .as_ref()
+            .is_some_and(|metadata| metadata.nlink() > 1);
+        let replacement = if linked {
+            Replacement::NeedsInPlace
+        } else {
+            write_staged(&job, writable)?
+        };
+        if replacement == Replacement::NeedsInPlace {
+            write_in_place(&job, Backup::Keep)?;
+        }
     }
     // The recovery record goes after this outcome, so the new name must be
     // durable before the save counts as committed.
@@ -503,63 +597,345 @@ fn sync_directory(_directory: &cap_std::fs::Dir) -> io::Result<()> {
     Ok(())
 }
 
-/// Writes the content beside the target and renames it over the target.
-fn write_staged(
-    target: &FileTarget,
-    resolved: &ResolvedWorktreePath,
-    directory: &cap_std::fs::Dir,
-    name: &std::ffi::OsStr,
-    content: &str,
-    existing: Option<&cap_std::fs::Metadata>,
+/// The checked input of one write.
+struct Job<'a> {
+    target: &'a FileTarget,
+    resolved: &'a ResolvedWorktreePath,
+    directory: &'a cap_std::fs::Dir,
+    name: &'a OsStr,
+    content: &'a str,
+    existing: Option<&'a cap_std::fs::Metadata>,
     expected: Option<FileIdentity>,
-) -> Result<(), SaveFailure> {
-    let temporary = temporary_name(Path::new(name));
-    let temporary_path = Path::new(&temporary);
-    let mut file = create_temporary(directory, temporary_path).map_err(SaveFailure::from)?;
-    let prepared = write_temporary(&mut file, content).and_then(|()| apply_mode(&file, existing));
+    intent: SaveIntent,
+    state_directory: Option<&'a Path>,
+}
+
+impl Job<'_> {
+    /// Confirms that the target and its file are still those that the save
+    /// checked.
+    fn revalidate(&self) -> Result<(), SaveError> {
+        self.target
+            .root()
+            .revalidate(self.target.relative_path(), self.resolved)?;
+        current_identity(self.directory, self.name)
+            .map_err(SaveError::Write)
+            .and_then(|current| require_expected_identity(self.expected, current))
+    }
+}
+
+/// How a staged replacement ended without a failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Replacement {
+    /// The new file has the target name.
+    Done,
+    /// A new file cannot take the owner and group of the target, or the
+    /// directory takes no new file. Only a write in place saves the content.
+    /// Nothing changed.
+    NeedsInPlace,
+}
+
+/// Writes the content beside the target and renames it over the target.
+///
+/// The temporary file is private until it holds the complete content. It then
+/// takes the mode of the replaced file, or the mode that the umask gives a new
+/// file, before the rename.
+fn write_staged(job: &Job<'_>, writable: bool) -> Result<Replacement, SaveFailure> {
+    let mode = if job.existing.is_some() {
+        StagingMode::Private
+    } else {
+        StagingMode::Ordinary
+    };
+    let (temporary, mut file, new_mode) = match create_staging(job.directory, mode) {
+        Ok(staged) => staged,
+        Err(error)
+            if job.existing.is_some()
+                && matches!(
+                    error.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+                ) =>
+        {
+            return Ok(Replacement::NeedsInPlace);
+        }
+        Err(error) => return Err(SaveError::Write(error).into()),
+    };
+    let prepared = take_owner(&file, job.existing).and_then(|owner| {
+        // A forced save of a file that the user cannot write replaces it,
+        // also when the owner changes, as Neovim does.
+        if owner == Owner::Differs && writable {
+            return Ok(Replacement::NeedsInPlace);
+        }
+        write_temporary(&mut file, job.content, job.existing, new_mode)?;
+        job.revalidate()?;
+        job.directory
+            .rename(&temporary, job.directory, job.name)
+            .map_err(SaveError::Replace)?;
+        Ok(Replacement::Done)
+    });
     drop(file);
-    if let Err(error) = prepared {
-        let recovery = remove_temporary(directory, temporary_path, target);
-        return if recovery.is_empty() {
+    if matches!(prepared, Ok(Replacement::Done)) {
+        return Ok(Replacement::Done);
+    }
+    let recovery = remove_temporary(job.directory, Path::new(&temporary), job.target);
+    match prepared {
+        Ok(replacement) if recovery.is_empty() => Ok(replacement),
+        Ok(_) => Err(SaveFailure::Indeterminate {
+            primary: SaveError::Write(io::Error::other("the temporary file stayed")),
+            recovery,
+        }),
+        Err(error) if recovery.is_empty() => Err(SaveFailure::Unchanged(error)),
+        Err(error) => Err(SaveFailure::Indeterminate {
+            primary: error,
+            recovery,
+        }),
+    }
+}
+
+/// Whether the staged file has the owner and group of the replaced file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Owner {
+    Kept,
+    Differs,
+}
+
+/// Gives the staged file the owner and group of the replaced file.
+///
+/// A new owner or group would let other users read a private file.
+fn take_owner(
+    file: &cap_std::fs::File,
+    existing: Option<&cap_std::fs::Metadata>,
+) -> Result<Owner, SaveError> {
+    let Some(existing) = existing else {
+        return Ok(Owner::Kept);
+    };
+    let staged = file.metadata().map_err(SaveError::Write)?;
+    if staged.uid() == existing.uid() && staged.gid() == existing.gid() {
+        return Ok(Owner::Kept);
+    }
+    Ok(
+        match fchown(file, Some(existing.uid()), Some(existing.gid())) {
+            Ok(()) => Owner::Kept,
+            // The system refused the change, so only a write in place keeps them.
+            Err(_) => Owner::Differs,
+        },
+    )
+}
+
+/// Whether a write in place first copies the old content.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Backup {
+    /// The atomic save setting is off.
+    Off,
+    /// The save keeps the file itself, with its links and its owner.
+    Keep,
+}
+
+/// Writes the content into the file itself, so it keeps its links, its owner,
+/// and its group, and needs no new entry in its directory.
+///
+/// The write is not atomic. The backup copy is durable before the first byte
+/// of the target changes, and it stays when the write fails or the process
+/// stops.
+fn write_in_place(job: &Job<'_>, backup: Backup) -> Result<(), SaveFailure> {
+    job.revalidate()?;
+    let copy = match (backup, job.existing) {
+        (Backup::Keep, Some(_)) => match keep_backup(job) {
+            Ok(copy) => Some(copy),
+            Err(_) if job.intent == SaveIntent::Force => None,
+            Err(error) => return Err(SaveError::Backup(error).into()),
+        },
+        (Backup::Off, _) | (Backup::Keep, None) => None,
+    };
+    // Only a forced save reaches a file without the write bit of its owner.
+    let read_only = job
+        .existing
+        .map(|metadata| metadata.mode() & 0o7777)
+        .filter(|mode| job.intent == SaveIntent::Force && mode & 0o200 == 0);
+    let written = match read_only {
+        Some(mode) => set_mode_at(job, mode | 0o200)
+            .map_err(|error| SaveError::Write(error).into())
+            .and_then(|()| {
+                let written = overwrite(job);
+                match set_mode_at(job, mode) {
+                    Ok(()) => written,
+                    Err(error) => Err(SaveFailure::Indeterminate {
+                        primary: SaveError::Write(error),
+                        recovery: Vec::new(),
+                    }),
+                }
+            }),
+        None => overwrite(job),
+    };
+    let Some(copy) = copy else {
+        return written;
+    };
+    match written {
+        Ok(()) => {
+            let recovery = remove_temporary(&copy.directory, Path::new(&copy.name), job.target);
+            if recovery.is_empty() {
+                Ok(())
+            } else {
+                Err(SaveFailure::Indeterminate {
+                    primary: SaveError::Write(io::Error::other("the backup copy stayed")),
+                    recovery,
+                })
+            }
+        }
+        Err(SaveFailure::Unchanged(error)) => {
+            // The target holds its old content, so the copy has no use.
+            let _ = copy.directory.remove_file(&copy.name);
             Err(SaveFailure::Unchanged(error))
-        } else {
+        }
+        Err(SaveFailure::Indeterminate { primary, recovery }) => {
+            let source = match primary {
+                SaveError::Write(source) => source,
+                other => io::Error::other(other),
+            };
             Err(SaveFailure::Indeterminate {
-                primary: error,
+                primary: SaveError::Partial {
+                    backup: copy.path,
+                    source,
+                },
                 recovery,
             })
-        };
+        }
     }
-    if let Err(error) = target.root().revalidate(target.relative_path(), resolved) {
-        let primary = SaveError::Confinement(error);
-        let recovery = remove_temporary(directory, temporary_path, target);
-        return if recovery.is_empty() {
-            Err(SaveFailure::Unchanged(primary))
-        } else {
-            Err(SaveFailure::Indeterminate { primary, recovery })
-        };
+}
+
+/// One backup copy of the old content.
+struct BackupCopy {
+    /// The directory that holds the copy.
+    directory: cap_std::fs::Dir,
+    name: OsString,
+    /// The complete path, for the message of a failed write.
+    path: PathBuf,
+}
+
+/// Copies the old content to a private backup file.
+///
+/// The copy lies beside the target. A directory that takes no file there sends
+/// it below the state directory, as the `backupdir` list of Neovim does.
+/// Without a state directory, the failure beside the target stands.
+fn keep_backup(job: &Job<'_>) -> io::Result<BackupCopy> {
+    keep_beside(job).or_else(|beside| match job.state_directory {
+        Some(state) => keep_in_state(job, state),
+        None => Err(beside),
+    })
+}
+
+/// Copies the old content to `<name>~`, the name that Neovim chooses.
+///
+/// A file that holds that name already stays as it is, and a name of kvim takes
+/// its place.
+fn keep_beside(job: &Job<'_>) -> io::Result<BackupCopy> {
+    let mut named = job.name.to_os_string();
+    named.push("~");
+    let (name, copy) = match create_temporary(job.directory, Path::new(&named)) {
+        Ok(copy) => (named, copy),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::AlreadyExists | io::ErrorKind::InvalidFilename
+            ) =>
+        {
+            create_named(job.directory, "bak")?
+        }
+        Err(error) => return Err(error),
+    };
+    let path = job.target.as_path().with_file_name(&name);
+    fill_backup(job, job.directory.try_clone()?, name, path, copy)
+}
+
+/// Copies the old content below the state directory.
+///
+/// The name is the hash of the complete target path, as for an undo file. A
+/// name that exists holds the old text of an earlier failed save, or of
+/// another path with the same hash, so a number makes the next name.
+fn keep_in_state(job: &Job<'_>, state: &Path) -> io::Result<BackupCopy> {
+    let path = state.join(BACKUP_DIRECTORY);
+    create_private_directories(&path)?;
+    close_state_directory(state);
+    let directory = cap_std::fs::Dir::open_ambient_dir(&path, cap_std::ambient_authority())?;
+    let hash = content_hash(job.target.as_path().as_os_str().as_encoded_bytes());
+    let mut number: u64 = 1;
+    loop {
+        let name = OsString::from(match number {
+            1 => format!("{hash:016x}~"),
+            _ => format!("{hash:016x}-{number}~"),
+        });
+        match create_temporary(&directory, Path::new(&name)) {
+            Ok(copy) => {
+                let path = path.join(&name);
+                return fill_backup(job, directory, name, path, copy);
+            }
+            // The directory holds finitely many names.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => number += 1,
+            Err(error) => return Err(error),
+        }
     }
-    if let Err(error) = current_identity(directory, name)
-        .map_err(SaveError::Write)
-        .and_then(|current| require_expected_identity(expected, current))
-    {
-        let primary = error;
-        let recovery = remove_temporary(directory, temporary_path, target);
-        return if recovery.is_empty() {
-            Err(SaveFailure::Unchanged(primary))
-        } else {
-            Err(SaveFailure::Indeterminate { primary, recovery })
-        };
+}
+
+/// Writes the old content into one new backup file and makes it durable.
+fn fill_backup(
+    job: &Job<'_>,
+    directory: cap_std::fs::Dir,
+    name: OsString,
+    path: PathBuf,
+    mut copy: cap_std::fs::File,
+) -> io::Result<BackupCopy> {
+    let copied = open_regular(
+        job.directory,
+        Path::new(job.name),
+        cap_std::fs::OpenOptions::new().read(true),
+    )
+    .map_err(io::Error::from)
+    .and_then(|(mut source, _)| io::copy(&mut source, &mut copy))
+    .and_then(|_| copy.sync_all())
+    .and_then(|()| sync_directory(&directory));
+    if let Err(error) = copied {
+        // A partial copy protects nothing.
+        let _ = directory.remove_file(&name);
+        return Err(error);
     }
-    if let Err(error) = directory.rename(&temporary, directory, name) {
-        let primary = SaveError::Replace(error);
-        let recovery = remove_temporary(directory, temporary_path, target);
-        return if recovery.is_empty() {
-            Err(SaveFailure::Unchanged(primary))
-        } else {
-            Err(SaveFailure::Indeterminate { primary, recovery })
-        };
-    }
-    Ok(())
+    Ok(BackupCopy {
+        directory,
+        name,
+        path,
+    })
+}
+
+/// Sets the permission bits of the target.
+fn set_mode_at(job: &Job<'_>, mode: u32) -> io::Result<()> {
+    job.directory.set_permissions(
+        job.name,
+        cap_std::fs::Permissions::from_std(std::fs::Permissions::from_mode(mode)),
+    )
+}
+
+/// Truncates the target and writes the content into it.
+fn overwrite(job: &Job<'_>) -> Result<(), SaveFailure> {
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.write(true).create(job.existing.is_none());
+    let (mut file, _) =
+        open_regular(job.directory, Path::new(job.name), &mut options).map_err(|refusal| {
+            match refusal {
+                OpenRefusal::Directory => SaveError::Directory,
+                OpenRefusal::Special => SaveError::UnsupportedKind,
+                OpenRefusal::Io(error) => SaveError::Write(error),
+            }
+        })?;
+    let partial = |source| SaveFailure::Indeterminate {
+        primary: SaveError::Write(source),
+        recovery: Vec::new(),
+    };
+    file.set_len(0).map_err(partial)?;
+    let bytes = job.content.as_bytes();
+    let split = bytes.len().min(1);
+    file.write_all(&bytes[..split]).map_err(partial)?;
+    fail_at(FailurePoint::SaveDirectPartial).map_err(partial)?;
+    file.write_all(&bytes[split..]).map_err(partial)?;
+    fail_at(FailurePoint::SaveDirectSync)
+        .and_then(|()| file.sync_all())
+        .map_err(partial)
 }
 
 fn remove_temporary(
@@ -577,62 +953,139 @@ fn remove_temporary(
     }
 }
 
-/// Creates one owned temporary file without following or replacing an entry.
+/// The mode that a staged file has while it receives its content.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum StagingMode {
+    /// Only the owner can read the file.
+    Private,
+    /// The file takes the mode that the umask gives a new file. The caller
+    /// still receives it private, together with that mode.
+    Ordinary,
+}
+
+/// Creates one staged file under a free temporary name.
+///
+/// Returns the name, the private file, and the mode that the file had when the
+/// system created it.
+pub(super) fn create_staging(
+    directory: &cap_std::fs::Dir,
+    mode: StagingMode,
+) -> io::Result<(OsString, cap_std::fs::File, u32)> {
+    let requested = match mode {
+        StagingMode::Private => PRIVATE_FILE_MODE,
+        StagingMode::Ordinary => 0o666,
+    };
+    loop {
+        let name = temporary_name();
+        match create_new(directory, Path::new(&name), requested) {
+            Ok(file) => {
+                let created = file.metadata()?.mode() & 0o7777;
+                // A restrictive umask must not take the access of the owner,
+                // and an ordinary file is private until its content is there.
+                set_mode(&file, PRIVATE_FILE_MODE)?;
+                return Ok((name.into(), file, created));
+            }
+            // A stopped process with this process number left the name. The
+            // counter moves on, and the directory holds finitely many names.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Creates one private file with a name of kvim and the given extension.
+fn create_named(
+    directory: &cap_std::fs::Dir,
+    extension: &str,
+) -> io::Result<(OsString, cap_std::fs::File)> {
+    loop {
+        let name = OsString::from(temporary_name().replace(".tmp", &format!(".{extension}")));
+        match create_temporary(directory, Path::new(&name)) {
+            Ok(file) => return Ok((name, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Creates one owned private file without following or replacing an entry.
 pub(super) fn create_temporary(
     directory: &cap_std::fs::Dir,
     temporary: &Path,
-) -> Result<cap_std::fs::File, SaveError> {
-    let mut options = cap_std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    directory
-        .open_with(temporary, &options)
-        .map_err(SaveError::Write)
+) -> io::Result<cap_std::fs::File> {
+    let file = create_new(directory, temporary, PRIVATE_FILE_MODE)?;
+    set_mode(&file, PRIVATE_FILE_MODE)?;
+    Ok(file)
 }
 
-/// Writes and flushes the temporary file with the mode of the target file.
-fn write_temporary(file: &mut cap_std::fs::File, content: &str) -> Result<(), SaveError> {
+fn create_new(
+    directory: &cap_std::fs::Dir,
+    path: &Path,
+    mode: u32,
+) -> io::Result<cap_std::fs::File> {
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(mode);
+    directory.open_with(path, &options)
+}
+
+/// Gives one file that kvim just created its mode.
+fn set_mode(file: &cap_std::fs::File, mode: u32) -> io::Result<()> {
+    accept_mode(
+        fail_at(FailurePoint::ModeChange).and_then(|()| {
+            let permissions = std::fs::Permissions::from_mode(mode);
+            file.set_permissions(cap_std::fs::Permissions::from_std(permissions))
+        }),
+        || Ok(file.metadata()?.mode()),
+        mode,
+        PRIVATE_FILE_MODE,
+    )
+}
+
+/// Writes the staged file, gives it its target mode, and flushes it.
+fn write_temporary(
+    file: &mut cap_std::fs::File,
+    content: &str,
+    existing: Option<&cap_std::fs::Metadata>,
+    new_mode: u32,
+) -> Result<(), SaveError> {
     file.write_all(content.as_bytes())
         .map_err(SaveError::Write)?;
+    // The write clears the set-user-ID bit, so the mode comes after it.
+    set_mode(
+        file,
+        existing.map_or(new_mode, |metadata| metadata.mode() & 0o7777),
+    )
+    .map_err(SaveError::Write)?;
     // The rename must publish complete content, so the bytes reach the device
     // before the rename runs.
     file.sync_all().map_err(SaveError::Write)
 }
 
-/// Copies the permissions of the replaced file onto the temporary file.
-#[cfg(unix)]
-fn apply_mode(
-    file: &cap_std::fs::File,
-    existing: Option<&cap_std::fs::Metadata>,
-) -> Result<(), SaveError> {
-    let Some(metadata) = existing else {
-        return Ok(());
-    };
-    file.set_permissions(metadata.permissions())
-        .map_err(SaveError::Write)
-}
-
-/// Keeps the default permissions on a platform without a file mode.
-#[cfg(not(unix))]
-fn apply_mode(
-    _file: &cap_std::fs::File,
-    _existing: Option<&cap_std::fs::Metadata>,
-) -> Result<(), SaveError> {
-    Ok(())
-}
-
-/// Returns the temporary file name for one target.
+/// Reports whether the user has write permission for one file, as Neovim does.
 ///
-/// The name stays inside the target directory, so the rename never crosses a
-/// filesystem boundary. The process identifier and the counter keep two saves
-/// and two staged workspace mutations apart. The name starts with a full stop,
-/// so the default hidden-entry policy of the file tree keeps it out of view.
-pub(super) fn temporary_name(target: &Path) -> String {
-    let name = target.file_name().map_or_else(
-        || "buffer".to_owned(),
-        |name| name.to_string_lossy().into_owned(),
-    );
+/// A file without any write bit is read-only, also for a user that the system
+/// lets write it.
+fn is_writable(directory: &cap_std::fs::Dir, name: &OsStr, mode: u32) -> io::Result<bool> {
+    if mode & 0o222 == 0 {
+        return Ok(false);
+    }
+    match accessat(directory, name, Access::WRITE_OK, AtFlags::empty()) {
+        Ok(()) | Err(Errno::NOENT) => Ok(true),
+        Err(Errno::ACCESS | Errno::PERM | Errno::ROFS) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Returns one temporary file name.
+///
+/// The name holds no part of the target name, so it fits every file system
+/// that holds the target (a name can be as long as the system allows). The
+/// process identifier and the counter keep two saves and two staged workspace
+/// mutations apart. The name starts with a full stop, so the default
+/// hidden-entry policy of the file tree keeps it out of view.
+pub(super) fn temporary_name() -> String {
     let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!(".{name}.kvim-{}-{counter}.tmp", std::process::id())
+    format!(".kvim-{}-{counter}.tmp", std::process::id())
 }
 
 fn validate_stored_target(
@@ -687,3 +1140,7 @@ fn replaced_or_open_error(error: io::Error, resolved: &ResolvedWorktreePath) -> 
 pub fn render_content(buffer: &TextBuffer) -> String {
     buffer.file_content()
 }
+
+#[cfg(test)]
+#[path = "file_tests.rs"]
+mod tests;

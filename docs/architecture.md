@@ -904,6 +904,12 @@ imperative boundary.
   - Cost: compile time and descriptor-relative system calls. The security
     benefit is that file access cannot escape its supplied worktree root through
     path traversal or symbolic-link replacement.
+- `rustix`
+  - Replaces: local system call declarations, which need `unsafe` code.
+  - May run: behind `kvim-workspace` file boundaries. It asks whether the user
+    can write a file and which user runs the process, it clears `O_NONBLOCK`
+    after an open, and on macOS it clones a copied file.
+  - Cost: no new package. `cap-std` already depends on it.
 
 ### Review Identity
 

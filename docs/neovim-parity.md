@@ -58,7 +58,10 @@ D-003 and D-008 own the refusal of a quit. The rows below complete them.
 |---|---|---|
 | `:w <path>` | It names an unnamed buffer. It writes a copy for a named buffer. | Run |
 | Read-only file | `:w` refuses. `:w!` writes and keeps the mode. | Run |
-| Hard links and symlinks | A save keeps them. This path writes in place after a backup copy, so it is not atomic. | Chosen |
+| Hard links and symlinks | A save keeps them. A save through a symlink replaces the target by a rename. | Chosen |
+| Write in place | A file with hard links, with an owner that a new file cannot take, or in a directory without write permission is written in place after a backup copy. The copy is `<name>~` beside the file, or a file below the state directory. This path is not atomic. | Run |
+| State directory | Only the user can read it, as for Neovim. | Run |
+| Copy of a link | The copy is a link with the same content. | Chosen |
 | Final line ending | A save of text that is not empty always ends with a line ending. | Run |
 | Line ends | Only LF and CRLF end a line. A mixed file keeps the ending of each line. | Run, mixed files chosen |
 | Rename over an open file | The question stays. One buffer then owns the path, and the old clean buffer closes. | Chosen |

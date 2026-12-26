@@ -14,8 +14,9 @@ use super::durable::{
     DurableOutcome, FailurePoint, Indeterminate, RecoveryAction, RecoveryFailure, directory_synced,
     fail_at,
 };
-use super::file::{FileTarget, create_temporary, temporary_name};
+use super::file::{FileTarget, StagingMode, create_staging};
 use super::hash::content_hash;
+use crate::open::{create_private_directories, open_directory, read_bounded};
 
 mod slot;
 
@@ -310,11 +311,7 @@ pub fn read_recovery_record(
     recovery_max_bytes: u64,
     file_max_bytes: u64,
 ) -> Option<RecoveryRecord> {
-    let metadata = fs::metadata(path).ok()?;
-    if !metadata.is_file() || metadata.len() > RECOVERY_RECORD_BYTES_MAX {
-        return None;
-    }
-    let bytes = fs::read(path).ok()?;
+    let bytes = read_bounded(path, RECOVERY_RECORD_BYTES_MAX).ok()?;
     RecoveryRecord::decode(&bytes, target, recovery_max_bytes, file_max_bytes)
 }
 
@@ -393,7 +390,7 @@ fn write_recovery_record_inner(path: &Path, bytes: &[u8]) -> Result<(), Recovery
     // `create_dir_all` can create a prefix before it reports an error. It can
     // also create this directory before a later pre-commit failure. Neither
     // case can prove that durable state remained unchanged.
-    if let Err(source) = fs::create_dir_all(directory_path) {
+    if let Err(source) = create_private_directories(directory_path) {
         return Err(indeterminate(
             RecoveryError::Write(source),
             Vec::new(),
@@ -410,24 +407,16 @@ fn write_recovery_record_inner(path: &Path, bytes: &[u8]) -> Result<(), Recovery
                 )
             },
         )?;
-    let temporary = temporary_name(Path::new(name));
+    let (temporary, mut file, _) =
+        create_staging(&directory, StagingMode::Private).map_err(|source| {
+            indeterminate(
+                RecoveryError::Write(source),
+                Vec::new(),
+                vec![directory_path.to_path_buf()],
+            )
+        })?;
     let temporary_path = Path::new(&temporary);
     let temporary_absolute = directory_path.join(&temporary);
-    let mut file = create_temporary(&directory, temporary_path).map_err(|error| {
-        indeterminate(
-            match error {
-                super::file::SaveError::Write(source) => RecoveryError::Write(source),
-                super::file::SaveError::Replace(source) => RecoveryError::Replace(source),
-                super::file::SaveError::NoDirectory
-                | super::file::SaveError::Conflict
-                | super::file::SaveError::Confinement(_) => {
-                    unreachable!("recovery temporary creation only returns a write error")
-                }
-            },
-            Vec::new(),
-            vec![directory_path.to_path_buf()],
-        )
-    })?;
     if let Err(source) = fail_at(FailurePoint::RecoveryWrite)
         .and_then(|()| file.write_all(bytes))
         .and_then(|()| file.sync_all())
@@ -498,7 +487,7 @@ fn write_recovery_record_inner(path: &Path, bytes: &[u8]) -> Result<(), Recovery
 
 #[cfg(unix)]
 fn sync_directory(path: &Path) -> io::Result<()> {
-    let handle = fs::File::open(path)?;
+    let handle = open_directory(path)?;
     directory_synced(handle.sync_all())
 }
 

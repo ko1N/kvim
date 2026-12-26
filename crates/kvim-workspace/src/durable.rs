@@ -18,6 +18,8 @@ pub const INDETERMINATE_PATHS_MAX: usize = 128;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FailurePoint {
     SaveAfterRename,
+    /// Refuses every change of a mode until the next injected failure.
+    ModeChange,
     SaveDirectPartial,
     SaveDirectSync,
     MutationAfterRename,
@@ -72,6 +74,9 @@ pub(crate) fn inject_failure(point: FailurePoint) {
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn fail_at(point: FailurePoint) -> io::Result<()> {
+    if point == FailurePoint::ModeChange && FAILURE_POINT.with(Cell::get) == Some(point) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     FAILURE_POINT.with(|current| {
         if point == FailurePoint::SaveDirectorySync
             && current.get() == Some(FailurePoint::SaveDirectorySyncUnsupported)

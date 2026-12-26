@@ -29,10 +29,11 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cap_std::fs::Dir;
+use cap_std::fs::{Dir, DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use thiserror::Error;
 
 use kvim_path::{
@@ -47,6 +48,7 @@ use crate::durable::{
 use super::buffer::BufferId;
 use super::file::temporary_name;
 use super::tree::EntryKind;
+use crate::open::{PRIVATE_DIRECTORY_MODE, PRIVATE_FILE_MODE, accept_mode, open_regular};
 
 /// The largest number of paths that one mutation names.
 pub const MUTATION_PATHS_MAX: usize = 128;
@@ -310,14 +312,17 @@ struct StagedPath {
 }
 
 impl StagedPath {
-    /// Resolves one contained path and records its identity.
+    /// Resolves one contained entry and records its identity.
+    ///
+    /// Every mutation acts on the entry, so a link in the last name stays a
+    /// link and its target stays as it is (D-010).
     fn stage(root: &WorktreeRoot, requested: &WorktreeRelativePath) -> Result<Self, MutationError> {
-        let resolved = root
-            .resolve(requested)
-            .map_err(|source| MutationError::Confinement {
-                path: display_path(root, requested.as_path()),
-                source,
-            })?;
+        let resolved =
+            root.resolve_entry(requested)
+                .map_err(|source| MutationError::Confinement {
+                    path: display_path(root, requested.as_path()),
+                    source,
+                })?;
         Ok(Self {
             requested: requested.clone(),
             resolved,
@@ -326,11 +331,19 @@ impl StagedPath {
 
     /// Confirms that the path still names the entry that the staging approved.
     fn revalidate(&self, root: &WorktreeRoot) -> Result<(), MutationError> {
-        root.revalidate(&self.requested, &self.resolved)
+        root.revalidate_entry(&self.requested, &self.resolved)
             .map_err(|source| MutationError::Confinement {
                 path: self.display_path(root),
                 source,
             })
+    }
+
+    /// Returns the path of the entry without a link above its name.
+    ///
+    /// A loaded buffer holds such a path, so only this path finds the buffers
+    /// of an entry that a linked directory reaches.
+    fn entry(&self) -> &Path {
+        self.resolved.path().as_path()
     }
 
     /// Returns the path that the capability directory receives.
@@ -622,7 +635,7 @@ fn stage_delete(
         let path = StagedPath::stage(root, path)?;
         check_exists(root, &path)?;
         // A removed file must never discard unsaved work.
-        check_clean_subtree(root, path.as_path(), buffers)?;
+        check_clean_subtree(root, path.entry(), buffers)?;
         changed.push(display_path(root, parent_of(path.as_path())));
         staged.push(path);
     }
@@ -789,13 +802,13 @@ fn buffer_updates(
             let Ok(relative) = buffer
                 .path
                 .as_path()
-                .strip_prefix(relocation.origin.as_path())
+                .strip_prefix(relocation.origin.entry())
             else {
                 continue;
             };
             updates.push(BufferPathUpdate {
                 buffer: buffer.id,
-                path: display_path(root, &relocation.destination.as_path().join(relative)),
+                path: display_path(root, &relocation.destination.entry().join(relative)),
             });
         }
     }
@@ -896,7 +909,7 @@ fn check_destination(
         return Ok(false);
     };
     // The destination loses its entry, so it follows the rule of a removal.
-    check_clean_subtree(root, destination.as_path(), buffers)?;
+    check_clean_subtree(root, destination.entry(), buffers)?;
     let taken = TakenDestination {
         path: destination.requested.clone(),
         kind,
@@ -1158,14 +1171,17 @@ impl<'a> StagedTransfer<'a> {
             .revalidate(self.root)
             .map_err(MutationFailure::from)?;
         let destination = relocation.destination.as_path();
-        let temporary = parent_of(destination).join(temporary_name(destination));
+        let temporary =
+            free_temporary_path(self.root, destination).map_err(MutationFailure::from)?;
         let directory = self.root.directory();
         match self.mode {
             TransferMode::Copy => {
                 if let Err(primary) = copy_tree(self.root, relocation.origin.as_path(), &temporary)
                 {
+                    // A refused copy can stop before it creates the entry.
                     let recovery: Vec<RecoveryFailure> = remove_tree(directory, &temporary)
                         .err()
+                        .filter(|error| error.kind() != io::ErrorKind::NotFound)
                         .map(|source| {
                             RecoveryFailure::new(
                                 display_path(self.root, &temporary),
@@ -1318,12 +1334,33 @@ impl Drop for StagedTransfer<'_> {
     }
 }
 
+/// Returns a temporary name beside one entry that no entry holds.
+///
+/// A rename replaces the entry at its destination. A stopped process with the
+/// same process number can have left an entry there, which must not get lost.
+fn free_temporary_path(root: &WorktreeRoot, beside: &Path) -> Result<PathBuf, MutationError> {
+    loop {
+        let candidate = parent_of(beside).join(temporary_name());
+        match root.directory().symlink_metadata(&candidate) {
+            // The counter moves on, and the directory holds finitely many names.
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(candidate),
+            Err(source) => {
+                return Err(MutationError::Filesystem {
+                    path: display_path(root, &candidate),
+                    source,
+                });
+            }
+        }
+    }
+}
+
 /// Renames the entry of one destination to a temporary name beside itself.
 ///
 /// The parked entry keeps the complete content of the destination, so the
 /// unwind can put it back. A destination that holds no entry parks nothing.
 fn park(root: &WorktreeRoot, destination: &Path) -> Result<Option<PathBuf>, MutationError> {
-    let parked = parent_of(destination).join(temporary_name(destination));
+    let parked = free_temporary_path(root, destination)?;
     let directory = root.directory();
     match directory.rename(destination, directory, &parked) {
         Ok(()) => Ok(Some(parked)),
@@ -1370,7 +1407,7 @@ impl<'a> StagedDiscard<'a> {
         // that the staging observed.
         path.revalidate(self.root)?;
         let origin = path.as_path();
-        let temporary = parent_of(origin).join(temporary_name(origin));
+        let temporary = free_temporary_path(self.root, origin)?;
         let directory = self.root.directory();
         directory
             .rename(origin, directory, &temporary)
@@ -1448,6 +1485,8 @@ fn copy_tree(root: &WorktreeRoot, source: &Path, target: &Path) -> Result<(), Mu
     let directory = root.directory();
     let mut stack = vec![(source.to_path_buf(), target.to_path_buf(), 0usize)];
     let mut visited = 0usize;
+    // Each copied directory stays private until the walk filled it.
+    let mut directories: Vec<(PathBuf, cap_std::fs::Permissions)> = Vec::new();
     while let Some((from, to, depth)) = stack.pop() {
         visited += 1;
         if visited > COPY_ENTRIES_MAX {
@@ -1472,20 +1511,18 @@ fn copy_tree(root: &WorktreeRoot, source: &Path, target: &Path) -> Result<(), Mu
             continue;
         }
         if !metadata.is_dir() {
-            directory
-                .copy(&from, directory, &to)
-                .map_err(|source| MutationError::Filesystem {
-                    path: display_path(root, &from),
-                    source,
-                })?;
-            continue;
-        }
-        directory
-            .create_dir(&to)
-            .map_err(|source| MutationError::Filesystem {
-                path: display_path(root, &to),
+            copy_file(directory, &from, &to).map_err(|source| MutationError::Filesystem {
+                path: display_path(root, &from),
                 source,
             })?;
+            continue;
+        }
+        create_private_directory(directory, &to).map_err(|source| MutationError::Filesystem {
+            path: display_path(root, &to),
+            source,
+        })?;
+        let mode = metadata.permissions().mode() | PRIVATE_DIRECTORY_MODE;
+        directories.push((to.clone(), mode_permissions(mode)));
         let reader = directory
             .read_dir(&from)
             .map_err(|source| MutationError::Filesystem {
@@ -1501,7 +1538,86 @@ fn copy_tree(root: &WorktreeRoot, source: &Path, target: &Path) -> Result<(), Mu
             stack.push((from.join(&name), to.join(&name), depth + 1));
         }
     }
+    // The deepest directory comes first, while the ones above it are private.
+    for (path, permissions) in directories.into_iter().rev() {
+        set_copied_mode(
+            &directory,
+            &path,
+            permissions.mode(),
+            PRIVATE_DIRECTORY_MODE,
+        )
+        .map_err(|source| MutationError::Filesystem {
+            path: display_path(root, &path),
+            source,
+        })?;
+    }
     Ok(())
+}
+
+fn mode_permissions(mode: u32) -> cap_std::fs::Permissions {
+    cap_std::fs::Permissions::from_std(std::fs::Permissions::from_mode(mode))
+}
+
+/// Creates one directory that only its owner can enter.
+fn create_private_directory(directory: &Dir, path: &Path) -> io::Result<()> {
+    let mut builder = cap_std::fs::DirBuilder::new();
+    builder.mode(PRIVATE_DIRECTORY_MODE);
+    directory.create_dir_with(path, &builder)?;
+    // A restrictive umask must not stop the copy of the content.
+    set_copied_mode(
+        directory,
+        path,
+        PRIVATE_DIRECTORY_MODE,
+        PRIVATE_DIRECTORY_MODE,
+    )
+}
+
+/// Gives one entry that this copy created its mode.
+fn set_copied_mode(directory: &Dir, path: &Path, mode: u32, private: u32) -> io::Result<()> {
+    accept_mode(
+        fail_at(FailurePoint::ModeChange)
+            .and_then(|()| directory.set_permissions(path, mode_permissions(mode))),
+        || Ok(directory.symlink_metadata(path)?.permissions().mode()),
+        mode & 0o7777,
+        private,
+    )
+}
+
+/// Copies one regular file and its permissions to a new name.
+///
+/// The open of the source never blocks, and the new file is private until it
+/// holds the content.
+fn copy_file(directory: &Dir, source: &Path, target: &Path) -> io::Result<()> {
+    let (file, metadata) = open_regular(
+        directory,
+        source,
+        cap_std::fs::OpenOptions::new().read(true),
+    )?;
+    // A clone keeps the extended attributes and the access list of the source.
+    #[cfg(target_vendor = "apple")]
+    {
+        let parent = match target.parent().filter(|path| !path.as_os_str().is_empty()) {
+            Some(parent) => directory.open_dir(parent)?,
+            None => directory.try_clone()?,
+        };
+        let name = target.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        // A file system without clones copies the bytes below.
+        if rustix::fs::fclonefileat(&file, &parent, name, rustix::fs::CloneFlags::empty()).is_ok() {
+            return Ok(());
+        }
+    }
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(PRIVATE_FILE_MODE);
+    let mut copy = directory.open_with(target, &options)?.into_std();
+    io::copy(&mut file.into_std(), &mut copy)?;
+    let mode = metadata.permissions().mode() & 0o7777;
+    accept_mode(
+        fail_at(FailurePoint::ModeChange)
+            .and_then(|()| copy.set_permissions(std::fs::Permissions::from_mode(mode))),
+        || Ok(copy.metadata()?.permissions().mode()),
+        mode,
+        PRIVATE_FILE_MODE,
+    )
 }
 
 /// Recreates one symbolic link at the target path.
@@ -1544,3 +1660,7 @@ fn remove_tree(directory: &Dir, path: &Path) -> io::Result<()> {
         directory.remove_file(path)
     }
 }
+
+#[cfg(test)]
+#[path = "mutation_tests.rs"]
+mod tests;

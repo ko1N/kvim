@@ -380,6 +380,13 @@ Target workflow: agent-orchestration
   that raises `COUNT_MAX` to 999,999,999 must first calculate the size of the result, so
   that `999999999ix` refuses at once.
 - `.` does not repeat a Visual paste. Neovim does.
+- Order of the next plans: "Remove the remaining limits" comes directly after this plan,
+  because it brings the large files that the user asked for, with Sublime Text as the model
+  (D-026). Compare Sublime Text and Neovim first: load with progress, colors, search, undo.
+  Evaluate `syntect` first for the colors: the start in the middle of a file without the
+  state of the lines before it, saved states for a later start, the pure Rust regex engine,
+  the speed on long lines, the size of the syntax files, their licenses, and the rule that
+  decides between it and Tree-sitter. It can also cover languages without a grammar.
 - Plan "Remove the remaining limits", after this plan (D-022): the design changes DC-3 to
   DC-13 in `limit-decisions.md` that no slice of this plan makes. They include files up to
   2 GiB, lists that load more rows while the user scrolls, and recovery and undo files that
@@ -420,6 +427,9 @@ Target workflow: agent-orchestration
   with the user in the slice for language processes.
 - A held host input cannot return `OpenCommandLine` or `FocusBoundary` to its caller. The
   slice "Correct the embedded surfaces" delivers these requests as events after the replay.
+- The message of a partly written file names the only copy of the old text. The wrap of long
+  messages (D-016) must show this path completely.
+- A save by a rename does not keep access lists and extended attributes. Neovim keeps them.
 - The recovery question in one line needs 92 columns for `a.txt`, and up to 119 for a changed
   file. A narrower, short window gets the "too small" message. Wrap the question over more
   rows together with the wrap of long messages (D-016).

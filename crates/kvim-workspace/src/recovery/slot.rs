@@ -38,6 +38,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
 use std::io;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -51,6 +52,10 @@ use super::{
 };
 use crate::durable::{DurableOutcome, FailurePoint, fail_at};
 use crate::hash::content_hash;
+use crate::open::{
+    PRIVATE_FILE_MODE, close_state_directory, create_private_directories, open_regular_ambient,
+    read_bounded,
+};
 
 /// The largest number of recovery records that one file holds.
 ///
@@ -125,14 +130,19 @@ fn lock_name(path: PathBuf, closing: &Arc<AtomicBool>) -> io::Result<Attempt> {
         });
     }
     if let Some(directory) = path.parent() {
-        fs::create_dir_all(directory)?;
+        create_private_directories(directory)?;
     }
-    let file = File::options()
+    let mut options = File::options();
+    options
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(&path)?;
+        .mode(PRIVATE_FILE_MODE);
+    let (file, _) = open_regular_ambient(&path, &mut options)?;
+    // The mode above applies to a new lock file alone, and the umask narrows
+    // it. A file system without file modes keeps its own.
+    let _ = file.set_permissions(fs::Permissions::from_mode(PRIVATE_FILE_MODE));
     let locked = match fail_at(FailurePoint::RecoveryLock)
         .map_err(TryLockError::Error)
         .and_then(|()| file.try_lock())
@@ -212,7 +222,7 @@ fn read_name(path: &Path, target: &Path) -> io::Result<Option<(RecoveryRecord, S
     if !metadata.is_file() || metadata.len() > RECOVERY_RECORD_BYTES_MAX {
         return Ok(None);
     }
-    let bytes = fs::read(path)?;
+    let bytes = read_bounded(path, RECOVERY_RECORD_BYTES_MAX)?;
     let written = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
     Ok(
         RecoveryRecord::decode_of(&bytes, target, u64::MAX, u64::MAX)
@@ -418,6 +428,7 @@ impl RecoveryHandle {
     /// Returns the error of a lock file that could not be opened.
     pub fn claim(&self, text_max_bytes: u64) -> io::Result<RecoveryScan> {
         let shared = &*self.0;
+        close_state_directory(&shared.state);
         let mut owned = self.owned();
         let mut own = None;
         let mut scan = RecoveryScan::default();
@@ -474,6 +485,7 @@ impl RecoveryHandle {
     fn name<'a>(&self, owned: &'a mut Owned) -> io::Result<Option<&'a mut OwnName>> {
         let replaced = matches!(&owned.own, Own::Name(name) if name.was_replaced(&owned.target));
         if replaced || matches!(owned.own, Own::Unclaimed) {
+            close_state_directory(&self.0.state);
             owned.own = take_free(&self.0.state, &owned.target, &self.0.closing)?
                 .map_or(Own::Exhausted, Own::Name);
         }
@@ -714,7 +726,9 @@ fn move_record(
 ) -> DurableOutcome<Option<u64>, RecoveryError> {
     let read = fs::metadata(from)
         .and_then(|metadata| metadata.modified())
-        .and_then(|written| fs::read(from).map(|bytes| (bytes, written)));
+        .and_then(|written| {
+            read_bounded(from, RECOVERY_RECORD_BYTES_MAX).map(|bytes| (bytes, written))
+        });
     let (bytes, written) = match read {
         Ok(read) => read,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -732,10 +746,9 @@ fn move_record(
     }
     // The order of the records comes from this time. A file system that
     // refuses it only changes the order of the list.
-    let _ = File::options()
-        .write(true)
-        .open(to)
-        .and_then(|file| file.set_modified(written));
+    let _ = open_regular_ambient(to, File::options().write(true))
+        .map_err(io::Error::from)
+        .and_then(|(file, _)| file.set_modified(written));
     match delete_recovery_record(from) {
         DurableOutcome::Committed(()) => {
             DurableOutcome::Committed(Some(content_hash(&record.encode())))

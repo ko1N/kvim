@@ -163,7 +163,9 @@ fn a_save_replaces_the_file_and_keeps_its_permissions() {
         &loaded.target,
         "new content\n",
         loaded.identity,
+        file::SaveIntent::Checked,
         &FileSettings::default(),
+        None,
     )
     .expect("the recorded identity still matches");
     assert_eq!(
@@ -195,7 +197,9 @@ fn a_save_leaves_no_temporary_file_behind() {
         &loaded.target,
         "new\n",
         loaded.identity,
+        file::SaveIntent::Checked,
         &FileSettings::default(),
+        None,
     )
     .expect("the save succeeds");
 
@@ -224,7 +228,7 @@ fn a_temporary_collision_never_follows_truncates_or_removes_the_entry() {
         .expect("the collision file is writable");
     assert!(matches!(
         file::create_temporary(&capability, temporary),
-        Err(SaveError::Write(error)) if error.kind() == std::io::ErrorKind::AlreadyExists
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists
     ));
     assert_eq!(
         fs::read_to_string(directory.join(temporary_name)).expect("the collision file remains"),
@@ -237,7 +241,7 @@ fn a_temporary_collision_never_follows_truncates_or_removes_the_entry() {
         .expect("the temporary directory supports links");
     assert!(matches!(
         file::create_temporary(&capability, temporary),
-        Err(SaveError::Write(error)) if error.kind() == std::io::ErrorKind::AlreadyExists
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists
     ));
     assert!(
         fs::symlink_metadata(directory.join(temporary_name))
@@ -265,7 +269,9 @@ fn an_external_change_becomes_a_conflict_instead_of_an_overwrite() {
             &loaded.target,
             "kvim wrote this\n",
             loaded.identity,
-            &FileSettings::default()
+            file::SaveIntent::Checked,
+            &FileSettings::default(),
+            None,
         ),
         DurableOutcome::Unchanged(SaveError::Conflict)
     ));
@@ -291,7 +297,9 @@ fn a_file_that_appeared_after_the_open_becomes_a_conflict() {
             &loaded.target,
             "kvim wrote this\n",
             loaded.identity,
-            &FileSettings::default()
+            file::SaveIntent::Checked,
+            &FileSettings::default(),
+            None,
         ),
         DurableOutcome::Unchanged(SaveError::Conflict)
     ));
@@ -310,7 +318,9 @@ fn an_atomic_save_failure_after_rename_is_indeterminate() {
         &loaded.target,
         "new\n",
         loaded.identity,
+        file::SaveIntent::Checked,
         &FileSettings::default(),
+        None,
     );
 
     assert!(matches!(outcome, DurableOutcome::Indeterminate(_)));
@@ -331,7 +341,14 @@ fn a_partial_direct_save_is_indeterminate() {
     settings.atomic_save = false;
 
     inject_failure(FailurePoint::SaveDirectPartial);
-    let outcome = file::save(&loaded.target, "new\n", loaded.identity, &settings);
+    let outcome = file::save(
+        &loaded.target,
+        "new\n",
+        loaded.identity,
+        file::SaveIntent::Checked,
+        &settings,
+        None,
+    );
 
     assert!(matches!(outcome, DurableOutcome::Indeterminate(_)));
     assert_eq!(
@@ -351,7 +368,14 @@ fn a_direct_save_sync_failure_is_indeterminate_for_empty_content() {
     settings.atomic_save = false;
 
     inject_failure(FailurePoint::SaveDirectSync);
-    let outcome = file::save(&loaded.target, "", loaded.identity, &settings);
+    let outcome = file::save(
+        &loaded.target,
+        "",
+        loaded.identity,
+        file::SaveIntent::Checked,
+        &settings,
+        None,
+    );
 
     assert!(matches!(outcome, DurableOutcome::Indeterminate(_)));
     assert_eq!(
@@ -372,7 +396,14 @@ fn a_non_atomic_save_can_create_a_new_file() {
     let mut settings = FileSettings::default();
     settings.atomic_save = false;
 
-    let outcome = file::save(&target, "new\n", None, &settings);
+    let outcome = file::save(
+        &target,
+        "new\n",
+        None,
+        file::SaveIntent::Checked,
+        &settings,
+        None,
+    );
 
     assert!(matches!(outcome, DurableOutcome::Committed(_)));
     assert_eq!(fs::read_to_string(path).expect("the file exists"), "new\n");
@@ -426,7 +457,9 @@ fn a_save_through_a_symlink_replaces_the_target_file() {
         &loaded.target,
         "new\n",
         loaded.identity,
+        file::SaveIntent::Checked,
         &FileSettings::default(),
+        None,
     )
     .expect("the save succeeds");
 
@@ -576,6 +609,7 @@ fn an_open_request_builds_one_buffer_and_a_save_request_writes_it() {
         content: file.text.to_string(),
         revision: file.text.revision(),
         expected: file.identity,
+        intent: file::SaveIntent::Checked,
         snapshot: file.text.clone(),
         files: FileSettings::default(),
         state_directory: None,
@@ -620,6 +654,7 @@ fn the_undo_history_persists_only_under_a_given_state_directory() {
             content: file::render_content(&file.text),
             revision: file.text.revision(),
             expected: file.identity,
+            intent: file::SaveIntent::Checked,
             snapshot: file.text.clone(),
             files: FileSettings::default(),
             state_directory,
@@ -709,6 +744,7 @@ fn a_save_that_changes_nothing_keeps_every_byte_and_ends_the_last_line() {
             content: file::render_content(&file.text),
             revision: file.text.revision(),
             expected: file.identity,
+            intent: file::SaveIntent::Checked,
             snapshot: file.text.clone(),
             files: FileSettings::default(),
             state_directory: None,
@@ -1031,8 +1067,15 @@ mod confinement {
             loaded.target.relative_path().as_path(),
             std::path::Path::new("actual/nested/new.rs")
         );
-        file::save(&loaded.target, "new\n", None, &FileSettings::default())
-            .expect("the validated existing parent accepts the new file");
+        file::save(
+            &loaded.target,
+            "new\n",
+            None,
+            file::SaveIntent::Checked,
+            &FileSettings::default(),
+            None,
+        )
+        .expect("the validated existing parent accepts the new file");
         assert_eq!(
             fs::read_to_string(directory.join("actual/nested/new.rs"))
                 .expect("the new file exists"),
@@ -1056,7 +1099,9 @@ mod confinement {
                 &loaded.target,
                 "editor\n",
                 loaded.identity,
-                &FileSettings::default()
+                file::SaveIntent::Checked,
+                &FileSettings::default(),
+                None,
             ),
             DurableOutcome::Unchanged(SaveError::Confinement(WorktreeConfinementError::Replaced))
         ));
@@ -1129,7 +1174,9 @@ fn a_save_that_cannot_sync_its_directory_is_not_committed() {
         &loaded.target,
         "new\n",
         loaded.identity,
+        file::SaveIntent::Checked,
         &FileSettings::default(),
+        None,
     );
 
     // The new text is in place, but a power loss can still undo the rename.
@@ -1168,4 +1215,79 @@ fn an_undo_record_of_a_buffer_without_a_line_restores_it() {
     assert_eq!(restored.file_content(), "");
     restored.undo();
     assert_eq!(restored.file_content(), "one\n");
+}
+
+#[test]
+fn every_state_file_is_closed_to_other_users() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = TempDir::new("state-modes");
+    let path = directory.write("main.rs", "disk\n");
+    let root = root(&directory);
+    let state = directory.join("state");
+    let files = FileSettings::default();
+    let loaded = load_path(&root, &directory, &path, &files).expect("the file loads");
+
+    // One save writes the undo file, and one checkpoint writes the record.
+    let mut snapshot = buffer("disk\n");
+    edit(&mut snapshot, 0, 4, "new");
+    let undo_path = undo_file::undo_file_path(&state, &loaded.target);
+    fs::create_dir_all(undo_path.parent().expect("the file has a directory"))
+        .expect("the directory is writable");
+    fs::write(&undo_path, "older").expect("the directory is writable");
+    fs::set_permissions(&undo_path, fs::Permissions::from_mode(0o644)).expect("the test owns it");
+    let saved = FileRequest::Save(SaveRequest {
+        buffer: super::buffer::BufferId::new(1),
+        target: loaded.target.clone(),
+        content: "new\n".to_owned(),
+        revision: snapshot.revision(),
+        expected: loaded.identity,
+        intent: file::SaveIntent::Checked,
+        snapshot,
+        files,
+        state_directory: Some(state.clone()),
+    })
+    .run();
+    assert!(matches!(saved, FileResult::Saved { .. }));
+    let opened = FileRequest::Open(OpenRequest {
+        root: Arc::clone(&root),
+        path: relative(&directory, &path),
+        files,
+        state_directory: Some(state.clone()),
+        recovery: RecoveryLookup::Claim,
+    })
+    .run();
+    let record = RecoveryRecord::new(
+        &loaded.target,
+        RecoveryBaseline::saved("new\n"),
+        kvim_core::BufferRevision::from_parts(1, 2),
+        "recovered\n".to_owned(),
+        1024,
+        1024,
+    )
+    .expect("the recovery text fits");
+    let record_path = recovery_record_path(&state, &loaded.target);
+    assert!(matches!(
+        write_recovery_record(&record_path, &record),
+        DurableOutcome::Committed(())
+    ));
+
+    // The open result still holds the lock of the record name.
+    let lock_path = record_path.with_extension("lock");
+    for (file, expected) in [
+        (undo_path.as_path(), 0o600),
+        (record_path.as_path(), 0o600),
+        (lock_path.as_path(), 0o600),
+        (
+            record_path.parent().expect("the file has a directory"),
+            0o700,
+        ),
+    ] {
+        let mode = fs::metadata(file)
+            .unwrap_or_else(|error| panic!("{}: {error}", file.display()))
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, expected, "{}", file.display());
+    }
+    drop(opened);
 }

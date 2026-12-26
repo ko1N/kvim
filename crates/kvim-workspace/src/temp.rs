@@ -254,3 +254,26 @@ impl TempRepository {
         self.git(&["commit", "--message", message]);
     }
 }
+
+/// Runs one call that a named pipe could block, inside its own bound.
+///
+/// The bound only ends a failing test. A call that returns ends the wait at
+/// once.
+#[cfg(test)]
+pub(crate) fn bounded<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(call()));
+    result
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the call returns without a peer at the named pipe")
+}
+
+/// Creates one named pipe. The `mkfifo` utility is part of every POSIX system.
+#[cfg(test)]
+pub(crate) fn make_fifo(path: &Path) {
+    let made = Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "mkfifo creates {}", path.display());
+}

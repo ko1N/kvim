@@ -82,9 +82,10 @@ use kvim_workspace::{
     GitStatusRequest, MutationError, MutationOutcome, OpenError, OpenRequest, OpenedFile,
     Overwrite, PICKER_QUERY_CHARS_MAX, PickerKind, PickerRequest, PickerResult, PickerSlot,
     PreviewKey, RELOAD_TARGETS_MAX, RecoveryLookup, ReloadOutcome, ReloadRequest, ReloadTarget,
-    ReloadTrigger, ReloadedBuffer, SCRATCH_BUFFER_NAME, SaveApplyOutcome, SaveError, SaveRequest,
-    SavedBuffer, TREE_SEARCH_CHARS_MAX, TakenDestination, TransferMode, WorkspaceRequest,
-    WorkspaceResult, WorktreeDiffFailure, WorktreeDiffRead, WorktreeDiffRequest, render_content,
+    ReloadTrigger, ReloadedBuffer, SCRATCH_BUFFER_NAME, SaveApplyOutcome, SaveError, SaveIntent,
+    SaveRequest, SavedBuffer, TREE_SEARCH_CHARS_MAX, TakenDestination, TransferMode,
+    WorkspaceRequest, WorkspaceResult, WorktreeDiffFailure, WorktreeDiffRead, WorktreeDiffRequest,
+    render_content,
 };
 
 use super::buffer_view::text_surface_geometry;
@@ -8428,6 +8429,7 @@ impl Session {
                 content: render_content(file.text()),
                 revision: file.text().revision(),
                 expected: file.identity(),
+                intent: SaveIntent::Checked,
                 snapshot: file.text().clone(),
                 files: self.settings.files,
                 state_directory: self.state_directory.clone(),
@@ -8979,10 +8981,16 @@ impl Session {
                 self.publish_save_reconciliation(slot, relative);
                 self.tree.refresh_all();
                 self.reload_due = true;
-                self.set_message(
-                    format!("cannot prove save of {}: {report}", requested.display()),
-                    MessageLevel::Error,
-                );
+                let text = match report.primary() {
+                    // The file on disk is damaged, and the text names the way back.
+                    SaveError::Partial { backup, .. } => format!(
+                        "{} is only partly written; the old text is in {}",
+                        requested.display(),
+                        backup.display()
+                    ),
+                    _ => format!("cannot prove save of {}: {report}", requested.display()),
+                };
+                self.set_message(text, MessageLevel::Error);
                 return Redraw::Needed;
             }
         };

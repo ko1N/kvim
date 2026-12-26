@@ -216,6 +216,22 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   before the implementation. Until then, the present reload rule stays.
 - Owning architecture section: [Reload](files.md#reload)
 
+**D-026 - Large files work as in Sublime Text**
+- Status: Accepted
+- Decision: Support for large files follows directly after the audit fixes. Sublime Text is
+  the model.
+- Alternatives considered: Keep the 4 MiB bound until the end of the other plans.
+- Rationale: On 2026-12-26 the user said: "I think we should also have large file support
+  as a close follow up similar to sublime".
+- Consequences/constraints: The plan "Remove the remaining limits" (D-022) owns this work.
+  The user sees its design before the implementation: how a large file opens while it still
+  loads, and which features change for it.
+- Amendment (2026-12-26, user): Large files get their own syntax highlighting. The user
+  said: "His however requires custom syntax highlighting (there's a crate we can use for
+  large / partial files that's based on sublimed regexws)". The crate is probably
+  `syntect`; the design confirms it with the user.
+- Owning architecture section: [Text Model](text-model.md)
+
 ## Dependencies
 
 **D-011 - Supply-chain policy**
@@ -355,8 +371,8 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
 - Rationale: A save on a network drive that does not answer can wait without an end. On
   2026-12-26 the user chose "Quit at once".
 - Consequences/constraints: The last save can be missing. A normal save replaces the file
-  by a rename, so the old file stays complete. A save of a file with hard links or symlinks
-  writes in place, so kvim prints the path of the backup copy at its exit.
+  by a rename, so the old file stays complete. Some saves write in place, for example of a
+  file with hard links, so kvim prints the path of the backup copy at its exit.
 - Owning architecture section: [Responsiveness](responsiveness.md)
 
 ## Agent Integration

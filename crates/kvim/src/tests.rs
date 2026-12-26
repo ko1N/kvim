@@ -153,8 +153,21 @@ fn an_argument_that_names_the_root_itself_opens_no_file() {
 }
 
 #[test]
+fn a_file_name_that_is_not_utf_8_selects_that_file() {
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let name = std::ffi::OsString::from_vec(vec![b'a', 0xff]);
+    assert_eq!(
+        parse_cli([name.clone()]),
+        Ok(CliAction::Edit {
+            path: Some(PathBuf::from(name))
+        })
+    );
+}
+
+#[test]
 fn no_argument_selects_an_empty_buffer() {
-    let action = parse_cli(Vec::<String>::new()).expect("no argument is valid");
+    let action = parse_cli(Vec::<std::ffi::OsString>::new()).expect("no argument is valid");
     assert_eq!(action, CliAction::Edit { path: None });
 }
 

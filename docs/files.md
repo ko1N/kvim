@@ -22,6 +22,16 @@ A `cap-std` capability directory owns access below one root. Existing symbolic
 links are usable only when their resolved target remains below that root. A new
 target resolves through its nearest existing parent below the root. Tree and
 picker traversal never crosses the root and never loops through links.
+
+A delete, a rename, and a move act on the last name of a path itself (D-010).
+`WorktreeRoot::resolve_entry` resolves the directories above that name and keeps
+a link there unresolved, also when its target is missing or lies outside the
+root. A link above the last name resolves as every link does, so it cannot move
+an operation out of the root. A copy of a link copies the link itself, with its
+exact content, wherever its target lies and also without one. A relative content
+then resolves from the new place. A link inside a copied directory is copied in
+the same way.
+
 Watcher registration reads through the same capability. Only the final
 platform watch call receives the canonical absolute path required by `notify`.
 
@@ -57,6 +67,17 @@ A missing directory inside the argument ends no run. The editor opens one new
 buffer, and a later save reports the missing directory, exactly as it reports
 any other refused write. A directory that the binary cannot open as a root ends
 the run, and the message names that directory.
+
+## Opening A File
+
+A repository or the user can name a path that is no regular file. A plain open
+of a named pipe without a peer waits without an end. Each open of such a path
+therefore passes `O_NONBLOCK`, checks the kind on the open descriptor, and then
+clears the flag, so a later read waits for its data as usual. One function of
+`kvim-workspace` owns this rule. It serves the load, the reload, the preview,
+the ignore files, the review, the tree copy, the in-place save, and the state
+files. A directory, a named pipe, a socket, and a device give a typed refusal.
+An open that waits for a network drive is not part of this rule.
 
 ## File Operations
 
@@ -137,10 +158,11 @@ constructor rejects collections above `RECOVERY_FAILURES_MAX` or
 
 Atomic save becomes committed when the directory that holds the renamed file is
 synchronized. A failure of that synchronization, or a metadata or readback
-failure after the rename, is indeterminate. Direct save becomes indeterminate when truncating open
-succeeds, including empty-content and synchronization failures. Temporary
-cleanup failure also makes the result indeterminate because kvim cannot prove
-the staging state was removed.
+failure after the rename, is indeterminate. A write in place, which a direct
+save and a save of a linked file use, becomes indeterminate when it starts to
+truncate the file, including empty-content and synchronization failures.
+Temporary cleanup failure also makes the result indeterminate because kvim
+cannot prove the staging state was removed.
 
 Workspace mutation staging remains reversible. A failure before any durable
 change returns `Unchanged`. A failure after one commit rename, failed rollback,
@@ -216,10 +238,10 @@ loaded buffer, so a window always shows text.
 kvim saves through a staged atomic replacement where the platform supports it.
 The save procedure is:
 
-1. Check the file for an external change.
-2. Write the complete buffer content to a temporary file in the target
+1. Check the kind of the file, the write permission, and an external change.
+2. Write the complete buffer content to a private temporary file in the target
    directory.
-3. Flush the temporary file.
+3. Give the temporary file its target mode and flush it.
 4. Rename the temporary file over the target path.
 5. Synchronize the directory of the target, where the platform supports it.
 6. Record the new file metadata with the buffer.
@@ -236,7 +258,73 @@ follows the same rule, and one function owns it for both.
 
 The rename replaces the file in one step, so a reader never observes a partial
 file. kvim preserves the existing file permissions and resolves a symlink to its
-target before it replaces the file.
+target before it replaces the file, so the link stays. A symbolic link never
+causes a write in place. Only the cases of [Write In Place](#write-in-place)
+do: a hard link, an owner or a group that a new file cannot take, and a
+directory that takes no new file.
+
+### Permissions
+
+The temporary file has mode 0600 while it receives the content. It then takes
+the mode of the replaced file, before the rename. A new file takes the mode
+that the umask gives. The staged file also takes the owner and the group of the
+replaced file, so no other user can read it after the save.
+
+A file without write permission is read-only, as in Neovim. A file has no write
+permission when its mode holds no write bit, or when the system refuses a write
+to the user. A privileged user therefore also meets the refusal for a mode
+without a write bit. A directory that refuses writes does not make a file
+read-only. It takes no temporary file, so kvim writes such a file in place.
+
+Each save states which refusals it passes over:
+
+| Intent | File changed on disk | Read-only file |
+|---|---|---|
+| Plain save | refused | refused |
+| Approved overwrite (D-009) | written | refused |
+| Forced save, `:w!` | written | written, and the mode stays |
+
+A forced save of a read-only file of another user in a writable directory
+replaces the file, so the new file belongs to the writer, as in Neovim.
+
+Some file systems hold no file modes. They give each entry the mode of the
+mount. The Linux FAT and exFAT drivers accept a mode change there and ignore it,
+but they refuse it to a user that does not own the entry. A network or user
+space file system can also refuse it. A refused change of the mode of an entry
+that kvim just created therefore stops nothing when the entry has that mode
+already, or when its mode shows that the file system ignored the mode of the
+create. Every other refusal stops the operation, because the entry would be more
+open or less open than asked.
+
+### Write In Place
+
+A rename would separate the other names of a hard-linked file. It would also
+change the owner or the group of a file when the system refuses to give them to
+the temporary file. A directory without write permission takes no temporary file
+at all. kvim writes such a file in place, as Neovim does:
+
+1. Copy the old content to a backup file, with mode 0600.
+2. Flush the backup file and its directory.
+3. Truncate the target, write the new content, and flush it.
+4. Remove the backup file.
+
+The backup file lies beside the target, with the name `<name>~`. When a file
+already holds that name, or the name is too long, the backup takes a name of the
+form `.kvim-<process>-<counter>.bak`.
+
+A directory that takes no backup file sends it to `<state>/kvim/backup/`, as
+the `backupdir` list of Neovim does. kvim creates that directory with mode 0700.
+The name is the hash of the absolute target path, as for an
+[undo file](#location), followed by `~`. When a file already holds that name,
+the name takes a number before the `~`, from 2 up. kvim never replaces an
+existing file with a backup copy. A forced save of a
+read-only file adds the write bit of the owner for the write, and then it
+restores the mode.
+
+A write in place is not atomic. When it fails after step 2, or the process
+stops, the backup file stays and holds the old content. The message of a failed
+write names it. When no backup copy can be made, a plain save changes nothing,
+and a forced save writes without one.
 
 A save failure at any step leaves the buffer dirty and usable. The user keeps
 every unsaved change and can retry the save. A failed save never discards buffer
@@ -267,11 +355,14 @@ is unavailable, the save returns `Saturated` before it writes. See
 [`embedding.md`](embedding.md).
 
 The temporary file stays in the directory of the target, so the rename never
-crosses a filesystem boundary. Its name holds the target name, the process
-identifier, and a counter, so two saves never use one temporary file.
+crosses a filesystem boundary. Its name is `.kvim-<process>-<counter>.tmp`, so
+two saves never use one temporary file. The name holds no part of the target
+name, so a target name near the limit of the filesystem saves too. A stopped
+process can leave such a file. It starts with a full stop, so the file tree
+hides it, and a later save passes over its name.
 
 The `atomic save` setting selects this procedure. A disabled setting writes the
-target file directly. See [`settings.md`](settings.md).
+target file directly, without a backup copy. See [`settings.md`](settings.md).
 
 A save of every modified buffer writes one buffer at a time, because the editor
 runs one file operation at a time. The command collects the modified file-backed
@@ -450,6 +541,17 @@ else `$HOME/.local/state` with a non-empty `HOME`. It ignores a relative
 a warning to the editor log. A `WorktreeEditor` host sets
 the value with `WorktreeEditorBuilder::state_directory`
 ([`embedding.md`](embedding.md)).
+
+An undo file holds the text of the edited file. kvim therefore writes each undo
+file with mode 0600, through a temporary file and a rename, and it creates each
+missing state directory with mode 0700. The recovery records and their lock
+files follow the same rule.
+
+`<state directory>/kvim` itself is closed to other users. When kvim uses it, and
+it belongs to the user and grants any access to the group or to others, kvim
+gives it mode 0700. The modes of the files below it stay, because the closed
+directory protects them. kvim never changes the state directory itself or
+another directory that exists. A refused change is no error.
 
 The name of one undo file is the 64-bit FNV-1a hash of the absolute target
 path, in lowercase hexadecimal digits, with the `.kvu` extension. A hash keeps
@@ -1223,6 +1325,11 @@ A buffer of a moved or renamed entry follows that entry and keeps its identity.
 A buffer of a removed entry stays loaded, so the user keeps the content. kvim
 refuses to remove an entry whose buffer holds unsaved changes.
 
+A buffer belongs to the entry that its path names without a link. A removal, an
+overwrite, and a move through a linked directory therefore meet the buffers of
+that entry. A mutation of a link itself meets no buffer of its target, because
+the target stays.
+
 A removal destroys data, so kvim asks the user before it removes an entry. The
 question names the entry, or the number of entries. A cancelled question removes
 nothing and changes no workspace state. kvim stages the removal when the answer
@@ -1269,9 +1376,13 @@ workspace watch above.
 A copy or a move writes every entry under a temporary name beside its
 destination first. The commit then renames the temporary names, which is one
 cheap step inside one directory. A failure at any step undoes every staged step,
-so a paste of several paths never leaves half a result. The temporary name holds
-the target name, the process identifier, and a counter, as the save procedure
-above does.
+so a paste of several paths never leaves half a result. The temporary name has
+the form that the save procedure above uses.
+
+A copy keeps the permissions of each entry. A copied file is private until it
+holds its content, and a copied directory is private until it holds its
+entries. A copied directory always keeps the access of its owner. A named pipe,
+a socket, or a device refuses the copy.
 
 A removal renames every entry to a temporary name beside itself, which is the
 visible removal, and then removes the temporary names. A failed rename restores

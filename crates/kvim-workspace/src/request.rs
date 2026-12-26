@@ -19,6 +19,8 @@ use super::buffer::{BUFFERS_MAX, BufferId};
 use super::file::{self, FileChange, FileIdentity, FileTarget, OpenError, SaveError};
 use super::recovery::{RecoveryHandle, RecoveryScan};
 use super::undo_file::{self, UndoRecord};
+use crate::file::SaveIntent;
+use crate::open::close_state_directory;
 
 /// One file to load into a new buffer.
 #[derive(Clone, Debug)]
@@ -61,6 +63,8 @@ pub struct SaveRequest {
     pub revision: BufferRevision,
     /// The file state that kvim observed at load time or after the last save.
     pub expected: Option<FileIdentity>,
+    /// Which refusals the save passes over.
+    pub intent: SaveIntent,
     /// The buffer copy that produces the persistent undo file.
     pub snapshot: TextBuffer,
     /// The load and save policy of this editor.
@@ -398,6 +402,7 @@ fn restore_undo(
     let Some(state_directory) = state_directory.filter(|_| files.undo_file) else {
         return text;
     };
+    close_state_directory(state_directory);
     let undo_path = undo_file::undo_file_path(state_directory, target);
     undo_file::read_record(&undo_path, content)
         .and_then(|record| record.restore(content, &text))
@@ -410,7 +415,9 @@ fn write(request: SaveRequest) -> DurableOutcome<SavedBuffer, SaveError> {
         &request.target,
         &request.content,
         request.expected,
+        request.intent,
         &request.files,
+        request.state_directory.as_deref(),
     ) {
         DurableOutcome::Unchanged(error) => return DurableOutcome::Unchanged(error),
         DurableOutcome::Indeterminate(report) => return DurableOutcome::Indeterminate(report),
@@ -421,6 +428,7 @@ fn write(request: SaveRequest) -> DurableOutcome<SavedBuffer, SaveError> {
         .as_deref()
         .filter(|_| request.files.undo_file)
     {
+        close_state_directory(state_directory);
         // The undo file is an accelerator, not part of the save. A failure here
         // leaves the saved file correct.
         undo_file::write_record(

@@ -17,6 +17,7 @@ services = [
   "dep:kvim-runtime",
   "dep:kvim-settings",
   "dep:kvim-ui",
+  "dep:rustix",
   "dep:tokio-util",
 ]
 # Publishes the temporary-directory helper of the `temp` module.
@@ -40,6 +41,7 @@ thiserror.workspace = true
 
 # Filesystem confinement
 cap-std = { workspace = true, optional = true }
+rustix = { workspace = true, optional = true }
 
 # Review identity
 blake3.workspace = true

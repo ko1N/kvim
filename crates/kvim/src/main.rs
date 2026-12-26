@@ -11,6 +11,7 @@
 mod editor;
 
 use std::error::Error;
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
@@ -64,7 +65,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
-    let action = parse_cli(std::env::args().skip(1)).map_err(|error| error.to_string())?;
+    let action = parse_cli(std::env::args_os().skip(1)).map_err(|error| error.to_string())?;
     match action {
         CliAction::Help => {
             print!("{}", help_text());
@@ -281,9 +282,9 @@ fn describe(error: &dyn Error) -> String {
 fn parse_cli<I, S>(arguments: I) -> Result<CliAction, CliError>
 where
     I: IntoIterator<Item = S>,
-    S: Into<String>,
+    S: Into<OsString>,
 {
-    let arguments: Vec<String> = arguments.into_iter().map(Into::into).collect();
+    let arguments: Vec<OsString> = arguments.into_iter().map(Into::into).collect();
     let [argument] = arguments.as_slice() else {
         return if arguments.is_empty() {
             Ok(CliAction::Edit { path: None })
@@ -291,16 +292,17 @@ where
             Err(CliError::TooManyArguments)
         };
     };
-    match argument.as_str() {
-        "-h" | "--help" => Ok(CliAction::Help),
-        "-V" | "--version" => Ok(CliAction::Version),
-        "--diagnostics" => Ok(CliAction::Diagnostics),
-        "" => Err(CliError::EmptyPath),
-        option if option.starts_with('-') => Err(CliError::UnknownOption {
-            option: option.to_owned(),
+    // A file name can hold any bytes, so only an option must be UTF-8 text.
+    match argument.to_str() {
+        Some("-h" | "--help") => Ok(CliAction::Help),
+        Some("-V" | "--version") => Ok(CliAction::Version),
+        Some("--diagnostics") => Ok(CliAction::Diagnostics),
+        Some("") => Err(CliError::EmptyPath),
+        _ if argument.as_encoded_bytes().starts_with(b"-") => Err(CliError::UnknownOption {
+            option: argument.to_string_lossy().into_owned(),
         }),
-        path => Ok(CliAction::Edit {
-            path: Some(PathBuf::from(path)),
+        _ => Ok(CliAction::Edit {
+            path: Some(PathBuf::from(argument)),
         }),
     }
 }

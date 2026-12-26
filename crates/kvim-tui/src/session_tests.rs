@@ -5363,6 +5363,45 @@ fn an_indeterminate_save_keeps_dirty_state_and_queues_reconciliation() {
 }
 
 #[test]
+fn a_partly_written_file_names_the_copy_of_its_old_text() {
+    let (directory, path, mut session) = opened_file("session-partial-save", "main.rs", "one\n");
+    press(&mut session, 'i');
+    type_keys(&mut session, "x");
+    press_code(&mut session, KeyCode::Esc);
+    session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char('s'))), NOW);
+    refuse_language_requests(&mut session);
+    let Some(FileRequest::Save(request)) = session.take_file_request() else {
+        panic!("the request is a save");
+    };
+    let requested = request.target.as_path().to_path_buf();
+    let backup = directory.path.join("main.rs~");
+    let report = kvim_workspace::Indeterminate::new(
+        SaveError::Partial {
+            backup: backup.clone(),
+            source: std::io::Error::other("the disk is full"),
+        },
+        Vec::new(),
+        vec![path],
+    )
+    .expect("the report stays inside its collection bounds");
+    let _ = session.apply_file_result(FileResult::Saved {
+        buffer: request.buffer,
+        requested: request.target,
+        outcome: DurableOutcome::Indeterminate(report),
+    });
+
+    assert_eq!(
+        message(&session),
+        format!(
+            "{} is only partly written; the old text is in {}",
+            requested.display(),
+            backup.display()
+        )
+    );
+    assert!(session.buffer().is_modified());
+}
+
+#[test]
 fn write_quit_keeps_an_undone_stale_save_dirty_and_open() {
     let directory = TempDir::new("session-undone-stale-write-quit");
     let path = directory.write("main.rs", "one\n");

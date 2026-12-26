@@ -21,6 +21,7 @@ use kvim_runtime::{ProcessOutput, ProcessRequest};
 use super::picker::{Candidate, PreviewTarget};
 use super::ripgrep::{RIPGREP_DEADLINE, parse_matches, ripgrep_command};
 use super::walk::walk_files;
+use crate::open::{OpenRefusal, open_regular};
 
 /// The largest number of bytes that one preview reads.
 pub const PREVIEW_BYTES_MAX: usize = 128 * 1024;
@@ -267,14 +268,15 @@ pub fn read_preview(
     line: usize,
 ) -> Result<Preview, PreviewError> {
     let resolved = root.resolve(path)?;
-    let file = root
-        .directory()
-        .open(resolved.path().as_path())
-        .map_err(PreviewError::Read)?;
-    let opened = file.metadata().map_err(PreviewError::Read)?;
-    if !opened.is_file() {
-        return Err(PreviewError::Unsupported);
-    }
+    let (file, opened) = open_regular(
+        root.directory(),
+        resolved.path().as_path(),
+        cap_std::fs::OpenOptions::new().read(true),
+    )
+    .map_err(|refusal| match refusal {
+        OpenRefusal::Directory | OpenRefusal::Special => PreviewError::Unsupported,
+        OpenRefusal::Io(error) => PreviewError::Read(error),
+    })?;
     let opened = metadata_identity(&opened);
     let mut bytes = Vec::new();
     file.take(bytes_limit())

@@ -1,7 +1,7 @@
 use kvim_path::{WorktreeConfinementError, WorktreeRelativePath, WorktreeRoot};
 
 use super::{PREVIEW_CONTEXT_LINES, PREVIEW_LINES_MAX, PreviewError, read_preview};
-use crate::temp::TempDir;
+use crate::temp::{TempDir, bounded, make_fifo};
 
 fn preview(dir: &TempDir, path: &str, line: usize) -> Result<super::Preview, PreviewError> {
     let root = WorktreeRoot::open(&dir.path).expect("the fixture root exists");
@@ -135,4 +135,17 @@ fn escaping_dangling_and_looping_preview_links_are_rejected() {
             WorktreeConfinementError::LinkLoop
         ))
     ));
+}
+
+#[test]
+fn a_named_pipe_has_no_preview_and_holds_no_worker() {
+    let dir = TempDir::new("preview-pipe");
+    make_fifo(&dir.join("pipe"));
+
+    let result = bounded(move || preview(&dir, "pipe", 0).map(drop));
+
+    assert!(
+        matches!(result, Err(PreviewError::Unsupported)),
+        "{result:?}"
+    );
 }

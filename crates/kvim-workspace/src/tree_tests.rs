@@ -1595,34 +1595,6 @@ fn a_directory_cannot_move_into_its_own_descendant() {
     assert!(root.join("src").join("inner").is_dir());
 }
 
-#[cfg(unix)]
-#[test]
-fn a_mutation_refuses_a_source_that_a_link_moves_outside_the_workspace() {
-    let directory = TempDir::new("mutate-outside");
-    let outside = directory.file("outside.rs", "kept");
-    let root = directory.dir("workspace");
-    std::os::unix::fs::symlink(&outside, root.join("beyond.rs"))
-        .expect("the temporary directory supports links");
-
-    let error = MutationPlan::stage(
-        &FileOperation::Delete {
-            paths: vec![relative("beyond.rs")],
-        },
-        &worktree(&root),
-        &[],
-    )
-    .expect_err("the source leaves the workspace");
-
-    assert!(
-        matches!(error, MutationError::Confinement { .. }),
-        "a link out of the workspace names no removable entry: {error}"
-    );
-    assert_eq!(
-        fs::read_to_string(&outside).expect("the target survived"),
-        "kept"
-    );
-}
-
 #[test]
 fn the_path_bound_refuses_an_oversized_operation() {
     let directory = TempDir::new("mutate-bound");

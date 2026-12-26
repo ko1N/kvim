@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{
-    UnsupportedPathComponent, WORKTREE_PATH_BYTES_MAX, WORKTREE_PATH_COMPONENTS_MAX,
-    WorktreeConfinementError, WorktreeDirectoryPath, WorktreeRelativePath,
-    WorktreeRelativePathError, WorktreeRoot, WorktreeRootError,
+    ResolvedTargetState, UnsupportedPathComponent, WORKTREE_PATH_BYTES_MAX,
+    WORKTREE_PATH_COMPONENTS_MAX, WorktreeConfinementError, WorktreeDirectoryPath,
+    WorktreeRelativePath, WorktreeRelativePathError, WorktreeRoot, WorktreeRootError,
 };
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -261,4 +261,55 @@ fn relative_path_rejects_component_limit_exhaustion() {
         WorktreeRelativePath::new(path),
         Err(WorktreeRelativePathError::PathComponentsLimit { .. })
     ));
+}
+
+#[test]
+fn an_entry_resolves_its_parents_and_keeps_a_final_link() {
+    use std::os::unix::fs::symlink;
+
+    let base = std::env::temp_dir().join(format!("kvim-path-entry-{}", std::process::id()));
+    let inside = base.join("root");
+    std::fs::create_dir_all(inside.join("real")).expect("the directories are creatable");
+    std::fs::write(inside.join("file"), "x").expect("the file is writable");
+    for (target, link) in [
+        ("real", "alias"),
+        ("/no/such/target", "dangling"),
+        ("..", "outside"),
+    ] {
+        symlink(target, inside.join(link)).expect("links are supported");
+    }
+    let root = WorktreeRoot::open(&inside).expect("the root exists");
+    let entry = |path: &str| {
+        root.resolve_entry(&WorktreeRelativePath::new(path).expect("the path is relative"))
+    };
+
+    for (requested, resolved, state) in [
+        ("dangling", "dangling", ResolvedTargetState::Existing),
+        ("outside", "outside", ResolvedTargetState::Existing),
+        ("alias/new", "real/new", ResolvedTargetState::Missing),
+        ("absent/new", "absent/new", ResolvedTargetState::Missing),
+    ] {
+        let found = entry(requested).expect("the entry resolves");
+        assert_eq!(found.path().as_path(), std::path::Path::new(resolved));
+        assert_eq!(found.state(), state, "{requested}");
+    }
+    assert!(matches!(
+        entry("outside/root"),
+        Err(WorktreeConfinementError::Escape)
+    ));
+    assert!(matches!(
+        entry("file/below"),
+        Err(WorktreeConfinementError::NotDirectory)
+    ));
+
+    // A link that another program replaced is another entry.
+    let link = WorktreeRelativePath::new("dangling").expect("the path is relative");
+    let before = entry("dangling").expect("the link resolves");
+    std::fs::remove_file(inside.join("dangling")).expect("the link exists");
+    symlink("other", inside.join("dangling")).expect("links are supported");
+    assert!(matches!(
+        root.revalidate_entry(&link, &before),
+        Err(WorktreeConfinementError::Replaced)
+    ));
+    std::fs::remove_dir_all(&base).expect("the test owns the directory");
 }

@@ -45,6 +45,7 @@ use crate::git_filter::{ATTRIBUTE_ARGUMENTS, FilterDrivers, write_paths};
 use crate::git_submodule::{
     SubmoduleReading, SubmoduleReadings, SubmoduleState, SubmoduleStep, SubmoduleWalk,
 };
+use crate::open::open_regular;
 
 /// The largest number of capture attempts of one request.
 ///
@@ -1443,7 +1444,12 @@ fn untracked_file(root: &WorktreeRoot, path: &WorktreeRelativePath) -> Option<Fi
 /// A file above [`DIFF_SOURCE_BYTES_MAX`] returns `None`, so no part of an
 /// oversized file reaches a review that cannot show the rest of it.
 fn read_source(root: &WorktreeRoot, path: &WorktreeRelativePath) -> Option<Vec<u8>> {
-    let file = root.directory().open(path.as_path()).ok()?;
+    let (file, _) = open_regular(
+        root.directory(),
+        path.as_path(),
+        cap_std::fs::OpenOptions::new().read(true),
+    )
+    .ok()?;
     // One byte above the bound proves that the file passed it.
     let limit = u64::try_from(DIFF_SOURCE_BYTES_MAX).ok()?.checked_add(1)?;
     let mut bytes = Vec::new();
