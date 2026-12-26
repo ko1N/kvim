@@ -20,6 +20,23 @@ fn the_fixed_command_set_parses() {
         ("quit!", CommandLineCommand::QuitDiscard),
         ("wq", CommandLineCommand::WriteQuit),
         ("  w  ", CommandLineCommand::Write),
+        ("w!", CommandLineCommand::WriteForce),
+        ("write!", CommandLineCommand::WriteForce),
+        ("w out.txt", CommandLineCommand::WriteTo("out.txt".into())),
+        // A blank inside the path belongs to the name, and no character is an
+        // escape.
+        (
+            "write  a b\\ c ",
+            CommandLineCommand::WriteTo("a b\\ c".into()),
+        ),
+        (
+            "w! out.txt",
+            CommandLineCommand::WriteToForce("out.txt".into()),
+        ),
+        (
+            "wq out.txt",
+            CommandLineCommand::WriteQuitTo("out.txt".into()),
+        ),
         ("  quit  ", CommandLineCommand::Quit),
         (
             "e src/main.rs",
@@ -123,6 +140,20 @@ fn the_declared_minimum_of_write_resolves_the_prefix_that_wq_shares() {
         ("writ", CommandLineCommand::Write),
         ("write", CommandLineCommand::Write),
         ("wq", CommandLineCommand::WriteQuit),
+        ("wq!", CommandLineCommand::WriteQuitForce),
+        (
+            "wq! out.txt",
+            CommandLineCommand::WriteQuitForceTo("out.txt".into()),
+        ),
+        ("wa", CommandLineCommand::WriteAll),
+        ("wa!", CommandLineCommand::WriteAllForce),
+        ("wqa", CommandLineCommand::WriteQuitAll),
+        ("x", CommandLineCommand::Exit),
+        ("x!", CommandLineCommand::ExitForce),
+        ("xa", CommandLineCommand::WriteQuitAll),
+        // An escaped blank at the end belongs to the name.
+        (r"w a\  ", CommandLineCommand::WriteTo(r"a\ ".into())),
+        (r"w a\\  ", CommandLineCommand::WriteTo(r"a\\".into())),
     ];
     for (input, expected) in cases {
         assert_eq!(
@@ -135,7 +166,7 @@ fn the_declared_minimum_of_write_resolves_the_prefix_that_wq_shares() {
 
 #[test]
 fn the_name_source_offers_a_full_name_that_the_parser_accepts() {
-    let cases: [(&str, &[&str]); 26] = [
+    let cases: [(&str, &[&str]); 27] = [
         // A text without a `!` offers no `!` variant, so no cycle of that
         // text writes a command that discards unsaved changes.
         (
@@ -147,8 +178,12 @@ fn the_name_source_offers_a_full_name_that_the_parser_accepts() {
                 "qa",
                 "quit",
                 "recover",
+                "wa",
                 "wq",
+                "wqa",
                 "write",
+                "x",
+                "xa",
             ],
         ),
         ("d", &["diagnostics"]),
@@ -169,15 +204,16 @@ fn the_name_source_offers_a_full_name_that_the_parser_accepts() {
         ("q!", &["qa!", "quit!"]),
         ("qu!", &["quit!"]),
         ("quit!", &["quit!"]),
-        // Neither `wq` nor `write` is a `!` variant, so `w` offers both.
-        ("w", &["wq", "write"]),
+        // No name is a `!` variant, so `w` offers all four.
+        ("w", &["wa", "wq", "wqa", "write"]),
         ("wr", &["write"]),
-        ("wq", &["wq"]),
-        // `write` and `wq` have no `!` variant, and `!` is no name.
-        ("w!", &[]),
-        ("wq!", &[]),
+        ("wq", &["wq", "wqa"]),
+        // `wqa` has no `!` variant, and `!` is no name.
+        ("w!", &["wa!", "wq!", "write!"]),
+        ("wq!", &["wq!"]),
         ("!", &[]),
-        ("x", &[]),
+        ("x", &["x", "xa"]),
+        ("x!", &["x!"]),
         ("42", &[]),
         (" q", &[]),
         ("e src/ma", &[]),
@@ -220,30 +256,50 @@ fn every_other_line_is_a_typed_rejection() {
             CommandLineError::LineNumberOutOfRange { max: u32::MAX },
         ),
         // A text longer than the full name names no command.
-        ("quitt", CommandLineError::Unknown),
-        ("edits", CommandLineError::Unknown),
-        // Only `edit` carries an argument, and only `quit` and `edit`
-        // carry a `!`.
-        ("write foo", CommandLineError::Unknown),
-        ("quit foo", CommandLineError::Unknown),
-        ("log foo", CommandLineError::Unknown),
-        ("log!", CommandLineError::Unknown),
-        ("diagnostics foo", CommandLineError::Unknown),
-        ("diagnostics!", CommandLineError::Unknown),
-        ("e! src/main.rs", CommandLineError::Unknown),
-        ("edit! src/main.rs", CommandLineError::Unknown),
-        ("w!", CommandLineError::Unknown),
-        ("write!", CommandLineError::Unknown),
-        ("wq!", CommandLineError::Unknown),
-        ("e!!", CommandLineError::Unknown),
-        ("wqa", CommandLineError::Unknown),
-        ("q!!", CommandLineError::Unknown),
-        ("!", CommandLineError::Unknown),
-        ("W", CommandLineError::Unknown),
-        (":w", CommandLineError::Unknown),
-        ("s/a/b/", CommandLineError::Unknown),
-        ("12a", CommandLineError::Unknown),
-        ("12 a", CommandLineError::Unknown),
+        ("quitt", CommandLineError::Unknown("quitt".to_owned())),
+        ("edits", CommandLineError::Unknown("edits".to_owned())),
+        ("e!!", CommandLineError::Unknown("e!!".to_owned())),
+        ("q!!", CommandLineError::Unknown("q!!".to_owned())),
+        ("!", CommandLineError::Unknown("!".to_owned())),
+        ("W", CommandLineError::Unknown("W".to_owned())),
+        (":w", CommandLineError::Unknown(":w".to_owned())),
+        ("s/a/b/", CommandLineError::Unknown("s/a/b/".to_owned())),
+        ("12a", CommandLineError::Unknown("12a".to_owned())),
+        ("wqall", CommandLineError::Unknown("wqall".to_owned())),
+        // A known command with an argument or a `!` that it does not take.
+        ("quit foo", CommandLineError::TakesNoPath("quit".to_owned())),
+        ("log foo", CommandLineError::TakesNoPath("log".to_owned())),
+        (
+            "diagnostics foo",
+            CommandLineError::TakesNoPath("diagnostics".to_owned()),
+        ),
+        (
+            "e! src/main.rs",
+            CommandLineError::TakesNoPath("e!".to_owned()),
+        ),
+        (
+            "edit! src/main.rs",
+            CommandLineError::TakesNoPath("edit!".to_owned()),
+        ),
+        ("q! x", CommandLineError::TakesNoPath("q!".to_owned())),
+        ("x out", CommandLineError::TakesNoPath("x".to_owned())),
+        ("x! out", CommandLineError::TakesNoPath("x!".to_owned())),
+        ("wa out", CommandLineError::TakesNoPath("wa".to_owned())),
+        ("wa! out", CommandLineError::TakesNoPath("wa!".to_owned())),
+        ("wqa out", CommandLineError::TakesNoPath("wqa".to_owned())),
+        ("xa out", CommandLineError::TakesNoPath("xa".to_owned())),
+        ("rec x", CommandLineError::TakesNoPath("rec".to_owned())),
+        ("12 a", CommandLineError::TakesNoPath("12".to_owned())),
+        ("log!", CommandLineError::TakesNoBang("log".to_owned())),
+        (
+            "diagnostics!",
+            CommandLineError::TakesNoBang("diagnostics".to_owned()),
+        ),
+        ("rec!", CommandLineError::TakesNoBang("rec".to_owned())),
+        ("wqa!", CommandLineError::TakesNoBang("wqa".to_owned())),
+        ("xa!", CommandLineError::TakesNoBang("xa".to_owned())),
+        ("12!", CommandLineError::TakesNoBang("12".to_owned())),
+        ("rec! x", CommandLineError::TakesNoBang("rec".to_owned())),
     ];
     for (input, expected) in cases {
         assert_eq!(

@@ -51,6 +51,7 @@ kvim-ui = { path = "crates/kvim-ui" }
 kvim-workspace = { path = "crates/kvim-workspace", default-features = false }
 
 # Basics
+clap = { version = "4.6", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
 thiserror = "2.0"
 
 # Filesystem confinement

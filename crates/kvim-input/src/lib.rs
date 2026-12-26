@@ -58,6 +58,7 @@ mod command;
 mod command_line;
 mod edited_line;
 mod mode;
+mod path_expansion;
 mod profile;
 mod reducer;
 mod registry;
@@ -74,6 +75,7 @@ pub use kvim_keymap::{
     PasteText, Phase, SemanticPhases, StepBack, TextFallback, TypedText,
 };
 pub use mode::{BindingScope, InputContext, Mode, PromptKind, TreePrompt};
+pub use path_expansion::{PathExpansionError, escape_path, expand_path};
 pub use profile::{
     BINDING_MANIFEST_ENTRIES_MAX, BINDING_OVERRIDES_MAX, BINDING_REPLACEMENTS_MAX,
     BindingInterruptionPolicy, BindingManifest, BindingManifestEntry, BindingOverride,

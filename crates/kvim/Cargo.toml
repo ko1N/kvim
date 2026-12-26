@@ -17,6 +17,7 @@ kvim-settings.workspace = true
 kvim-terminal.workspace = true
 
 # Basics
+clap.workspace = true
 thiserror.workspace = true
 
 # Terminal

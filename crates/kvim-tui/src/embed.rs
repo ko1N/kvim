@@ -25,6 +25,7 @@
 //! [`Session`]: super::session::Session
 
 use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::num::NonZeroU64;
@@ -868,6 +869,7 @@ pub struct EmbeddedEditorBuilder {
     presentation: EditorPresentation,
     state_directory: Option<PathBuf>,
     home_directory: Option<PathBuf>,
+    variables: Option<fn(&str) -> Option<OsString>>,
 }
 
 impl EmbeddedEditorBuilder {
@@ -976,6 +978,14 @@ impl EmbeddedEditorBuilder {
         self
     }
 
+    /// Sets the lookup that a `$NAME` in a typed path reads.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn variables(mut self, variables: Option<fn(&str) -> Option<OsString>>) -> Self {
+        self.variables = variables;
+        self
+    }
+
     /// Builds the model and the driver of one independent editor.
     ///
     /// # Errors
@@ -998,6 +1008,7 @@ impl EmbeddedEditorBuilder {
             presentation,
             state_directory,
             home_directory,
+            variables,
         } = self;
         if area.width == 0 || area.height == 0 {
             return Err(GeometryError::Empty { area }.into());
@@ -1026,6 +1037,9 @@ impl EmbeddedEditorBuilder {
         }
         if let Some(directory) = home_directory {
             editor = editor.with_home_directory(directory);
+        }
+        if let Some(variables) = variables {
+            editor = editor.with_variables(variables);
         }
         if watcher_unavailable {
             let _ = editor.report_watch_unavailable();
@@ -1135,6 +1149,7 @@ impl EmbeddedEditor {
             presentation: EditorPresentation::default(),
             state_directory: None,
             home_directory: None,
+            variables: None,
         }
     }
 

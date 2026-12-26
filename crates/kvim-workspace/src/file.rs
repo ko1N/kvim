@@ -181,7 +181,17 @@ pub enum SaveError {
     },
     /// The file changed after kvim loaded or last saved it.
     #[error("the file changed on disk; the buffer keeps every unsaved change")]
-    Conflict,
+    Conflict {
+        /// The state that the save found. A save with this state as its
+        /// expected identity replaces exactly this content (D-009).
+        found: FileIdentity,
+    },
+    /// A save to a named path found a file there.
+    #[error("the file exists")]
+    Exists,
+    /// A save to a named path found another buffer that holds the file.
+    #[error("the file is loaded in another buffer")]
+    LoadedElsewhere,
     /// The target path holds no parent directory.
     #[error("the target path holds no directory")]
     NoDirectory,
@@ -200,9 +210,6 @@ pub enum SaveIntent {
     /// the user cannot write.
     #[default]
     Checked,
-    /// The user approved the question about a file that changed on disk. The
-    /// save still refuses a file that the user cannot write (D-009).
-    OverwriteExternalChange,
     /// `:w!`. It writes a changed file and a read-only file, and it keeps the
     /// mode of the file. It also writes in place without a backup copy when
     /// no backup copy can be made, as Neovim does.
@@ -527,7 +534,7 @@ fn save_inner(
             require_expected_identity(expected, current)?;
             expected
         }
-        SaveIntent::OverwriteExternalChange | SaveIntent::Force => current,
+        SaveIntent::Force => current,
     };
     let job = Job {
         target,
@@ -1113,12 +1120,12 @@ fn require_expected_identity(
     expected: Option<FileIdentity>,
     current: Option<FileIdentity>,
 ) -> Result<(), SaveError> {
-    match FileIdentity::compare(expected, current) {
+    match (FileIdentity::compare(expected, current), current) {
         // A file that another program changed, or that appeared after kvim
         // opened a path without a file, must not be overwritten.
-        FileChange::Changed => Err(SaveError::Conflict),
+        (FileChange::Changed, Some(found)) => Err(SaveError::Conflict { found }),
         // A file that another program removed carries no content to lose.
-        FileChange::Unchanged | FileChange::Missing => Ok(()),
+        (FileChange::Changed | FileChange::Unchanged | FileChange::Missing, _) => Ok(()),
     }
 }
 

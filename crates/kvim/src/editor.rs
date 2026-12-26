@@ -127,7 +127,9 @@ async fn drive<C: TerminalControl>(
         .settings(settings)
         .capabilities(capabilities)
         .binding_mode(binding_mode)
-        .presentation(presentation);
+        .presentation(presentation)
+        // A typed path reads its variables through this binary alone.
+        .variables(|name| env::var_os(name));
     // This binary is the only reader of these two variables. Every library
     // receives the directories as values.
     let home = env::var_os("HOME")

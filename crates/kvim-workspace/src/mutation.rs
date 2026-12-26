@@ -172,6 +172,11 @@ pub struct MutationOutcome {
     pub changed: Vec<PathBuf>,
     /// The entry that the tree selects after the refresh.
     pub selection: Option<PathBuf>,
+    /// The old and the new path of every entry that a move or a rename took.
+    ///
+    /// The paths name the entries with the links above them resolved, as the
+    /// path of a loaded file does.
+    pub moved: Vec<(PathBuf, PathBuf)>,
 }
 
 /// A rejected workspace mutation.
@@ -398,6 +403,7 @@ pub struct MutationPlan {
     updates: Vec<BufferPathUpdate>,
     changed: Vec<PathBuf>,
     selection: Option<PathBuf>,
+    moved: Vec<(PathBuf, PathBuf)>,
 }
 
 impl MutationPlan {
@@ -495,6 +501,7 @@ impl MutationPlan {
                 updates: self.updates,
                 changed: self.changed,
                 selection: self.selection,
+                moved: self.moved,
             }),
             Err(failure) if !failure.indeterminate && failure.recovery.is_empty() => {
                 DurableOutcome::Unchanged(failure.primary)
@@ -595,6 +602,7 @@ fn stage_create(
         changed,
         work: PlannedWork::Create(entries),
         updates: Vec::new(),
+        moved: Vec::new(),
     })
 }
 
@@ -645,6 +653,7 @@ fn stage_delete(
         root: Arc::clone(root),
         work: PlannedWork::Discard(staged),
         updates: Vec::new(),
+        moved: Vec::new(),
         changed,
         selection: None,
     })
@@ -692,7 +701,9 @@ fn stage_relocations(
                 path: destination.display_path(root),
             });
         }
-        if kind == EntryKind::Directory && destination.as_path().starts_with(origin.as_path()) {
+        // The resolved entries show a destination that a link leads into the
+        // source.
+        if kind == EntryKind::Directory && destination.entry().starts_with(origin.entry()) {
             return Err(MutationError::IntoDescendant {
                 path: destination.display_path(root),
             });
@@ -720,6 +731,18 @@ fn stage_relocations(
         TransferMode::Copy => Vec::new(),
         TransferMode::Move => buffer_updates(root, &planned, buffers),
     };
+    let moved = match mode {
+        TransferMode::Copy => Vec::new(),
+        TransferMode::Move => planned
+            .iter()
+            .map(|relocation| {
+                (
+                    display_path(root, relocation.origin.entry()),
+                    display_path(root, relocation.destination.entry()),
+                )
+            })
+            .collect(),
+    };
     let selection = planned
         .first()
         .map(|relocation| relocation.destination.display_path(root));
@@ -731,6 +754,7 @@ fn stage_relocations(
         root: Arc::clone(root),
         work,
         updates,
+        moved,
         changed,
         selection,
     })

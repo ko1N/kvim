@@ -36,11 +36,14 @@
 //!
 //! See `docs/input-actions.md` and `docs/windows.md`.
 
+use std::ffi::OsString;
+use std::path::PathBuf;
+
 use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::Rect;
 
 use kvim_fuzzy::rank;
-use kvim_input::CommandLineCommand;
+use kvim_input::{CommandLineCommand, escape_path, expand_path};
 use kvim_ui::ListViewport;
 use kvim_workspace::{Candidate, PICKER_QUERY_CHARS_MAX};
 
@@ -518,15 +521,22 @@ fn completion_first_row(candidates: usize, selected: usize, shown: usize) -> usi
 /// cancelled or timed out walk, so the completion then offers no path and the
 /// command line stays usable. Every file comes from a walk of the workspace
 /// root, so no candidate reaches outside that root. See `docs/files.md`.
-pub(super) fn command_line_candidates(line: &str, files: &[Candidate]) -> Vec<String> {
+pub(super) fn command_line_candidates(
+    line: &str,
+    files: &[Candidate],
+    paths: Option<&PathContext>,
+) -> Vec<String> {
     let Some(argument) = CommandLineCommand::path_argument(line) else {
         return CommandLineCommand::names_matching(line);
     };
-    let query: String = argument
-        .typed
-        .chars()
-        .take(PICKER_QUERY_CHARS_MAX)
-        .collect();
+    let typed = match paths {
+        Some(paths) => match paths.query(argument.typed) {
+            Some(query) => query,
+            None => return Vec::new(),
+        },
+        None => argument.typed.to_owned(),
+    };
+    let query: String = typed.chars().take(PICKER_QUERY_CHARS_MAX).collect();
     rank(
         &query,
         files
@@ -538,8 +548,51 @@ pub(super) fn command_line_candidates(line: &str, files: &[Candidate]) -> Vec<St
     // offers the best candidates instead of an unbounded set.
     .take(COMPLETION_CANDIDATES_MAX)
     .filter_map(|index| files.get(index))
-    .map(|candidate| format!("{} {}", argument.name, candidate.relative_path().display()))
+    .map(|candidate| {
+        let path = candidate.relative_path().display().to_string();
+        // A candidate that the command expands must still name its file.
+        let path = match paths {
+            Some(_) => escape_path(&path),
+            None => path,
+        };
+        format!("{} {path}", argument.name)
+    })
     .collect()
+}
+
+/// The values that a typed path expands with.
+#[derive(Debug)]
+pub(super) struct PathContext {
+    /// The root of the workspace, which every candidate lies below.
+    pub(super) root: PathBuf,
+    /// The file of the active buffer below that root, for `%`.
+    pub(super) current: Option<PathBuf>,
+    /// The home directory, for `~`.
+    pub(super) home: Option<PathBuf>,
+    /// The value of one environment variable.
+    pub(super) variable: fn(&str) -> Option<OsString>,
+}
+
+impl PathContext {
+    /// Returns the search text of one typed path, or `None` when it names no
+    /// file.
+    fn query(&self, typed: &str) -> Option<String> {
+        let path = expand_path(
+            typed,
+            self.current.as_deref(),
+            self.home.as_deref(),
+            self.variable,
+        )
+        .ok()?;
+        let path = path.strip_prefix(&self.root).unwrap_or(&path);
+        let path = path.strip_prefix(".").unwrap_or(path);
+        let mut query = path.to_str()?.to_owned();
+        // `Path` drops a separator at the end, and the search needs it.
+        if typed.ends_with('/') && !query.is_empty() && !query.ends_with('/') {
+            query.push('/');
+        }
+        Some(query)
+    }
 }
 
 #[cfg(test)]

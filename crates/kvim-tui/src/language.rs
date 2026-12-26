@@ -24,8 +24,9 @@ use kvim_language::{
     LanguageServerHandle, LanguageServerId, LspError, MarkupDocument, MarkupKind, MarkupText,
     ServerFormatting, SourceLocation,
 };
+use kvim_path::WorktreeRelativePath;
 use kvim_ui::WindowId;
-use kvim_workspace::BufferId;
+use kvim_workspace::{BufferId, SaveIntent};
 
 /// The requests that the session holds for the event loop.
 ///
@@ -306,6 +307,25 @@ pub(super) enum AfterSave {
     CloseWindow(WindowId),
 }
 
+/// What one save of a buffer to its own file does, carried across its format.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct OwnSave {
+    /// The step that follows the save.
+    pub(super) then: AfterSave,
+    /// The refusals that the save passes over.
+    pub(super) intent: SaveIntent,
+}
+
+/// The path that one save gives to a buffer without a file, carried across the
+/// format before that save.
+#[derive(Debug)]
+pub(super) struct NamedPath {
+    /// The contained path that the save writes.
+    pub(super) path: WorktreeRelativePath,
+    /// The path text of the user, which every message shows.
+    pub(super) typed: PathBuf,
+}
+
 /// Where one piece of background work started.
 ///
 /// The answer of that work arrives later, when another buffer or window can be
@@ -328,7 +348,7 @@ pub(super) enum QueryPurpose {
     /// Show the hover text of the symbol under the cursor.
     Hover,
     /// Format the buffer, then save it and run the step after the save.
-    FormatBeforeSave(AfterSave),
+    FormatBeforeSave(OwnSave),
 }
 
 /// The answer that one server gave to one question.
@@ -520,7 +540,9 @@ pub(super) struct PendingFormat {
     /// The buffer that the formatter formats.
     pub(super) buffer: BufferId,
     /// The step that follows the save.
-    pub(super) then: AfterSave,
+    pub(super) save: OwnSave,
+    /// The path that names the buffer, when the save gives it one.
+    pub(super) name: Option<NamedPath>,
     /// How far the run progressed.
     stage: FormatStage,
 }
@@ -1109,7 +1131,8 @@ impl LanguageState {
     pub(super) fn start_format(
         &mut self,
         buffer: BufferId,
-        then: AfterSave,
+        save: OwnSave,
+        name: Option<NamedPath>,
         request: FormatterRequest,
     ) {
         debug_assert!(
@@ -1118,7 +1141,8 @@ impl LanguageState {
         );
         self.format = Some(PendingFormat {
             buffer,
-            then,
+            save,
+            name,
             stage: FormatStage::Queued(request),
         });
     }
@@ -1130,10 +1154,10 @@ impl LanguageState {
 
     /// Returns the buffer and the step of the save that waits for the external
     /// format.
-    pub(super) fn save_behind_format(&self) -> Option<(BufferId, AfterSave)> {
+    pub(super) fn save_behind_format(&self) -> Option<(BufferId, OwnSave)> {
         self.format
             .as_ref()
-            .map(|format| (format.buffer, format.then))
+            .map(|format| (format.buffer, format.save))
     }
 
     /// Takes the formatter run that the event loop must submit.

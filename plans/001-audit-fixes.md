@@ -137,15 +137,22 @@ Target workflow: agent-orchestration
   Depends on: 12
   Parallel: no - the status read and the diff capture
 
-- [ ] Slice 13: Open and save files safely
+- [x] Slice 13: Open and save files safely
   Goal: A named pipe never blocks kvim. Private files stay private. `:w <path>` and `:w!` work. D-009 and D-010 apply. The command line uses clap and accepts any file name.
   Acceptance: Every finding is fixed: WS-2, WS-8, WS-11, WS-15, WS-20, WS-23, FLOW-7, FLOW-8, FLOW-14, CONF-8.
   Verification: Workspace tests, and terminal runs for the pipe, `:w!`, and an outside link.
   Depends on: 9
   Parallel: no - shares file.rs with 6 and 9
 
+- [ ] Slice 13c: Open and save files outside the workspace
+  Goal: `:e`, `:w`, and links reach every file that the user names (D-010, D-027). The host of an embedded editor can keep the border.
+  Acceptance: Undo, recovery, outside changes, and language servers have a recorded rule for an outside file. The tree, the search, and the Git marks stay inside the workspace.
+  Verification: Workspace and session tests with two roots, consumer check, and terminal runs against Neovim.
+  Depends on: 13
+  Parallel: no - session.rs and the file target
+
 - [ ] Slice 13b: Stop waiting work with `Ctrl-C`
-  Goal: D-023 and D-024 apply to file operations, formatters, and quits. A wait of more than 1 second shows its reason. Each later slice uses the same mechanism for its own work.
+  Goal: D-023 and D-024 apply to file operations, formatters, and quits. A wait of more than 1 second shows its reason. Each later slice uses the same mechanism for its own work. `:wa` continues after a failed write, and names it, as `docs/neovim-parity.md` states.
   Acceptance: No open, reload, format, or save can lock the user in. `Ctrl-C` during `:wq` stops as Neovim does, from a real run. The user approves the message texts.
   Verification: Tests with a paused clock and a file operation that never ends, and terminal runs.
   Depends on: 13
@@ -427,6 +434,9 @@ Target workflow: agent-orchestration
   with the user in the slice for language processes.
 - A held host input cannot return `OpenCommandLine` or `FocusBoundary` to its caller. The
   slice "Correct the embedded surfaces" delivers these requests as events after the replay.
+- The command catalog of `kvim-embed` has no identity for `:wq!`, `:x`, `:wa`, and `:wqa`. The
+  present bound of 16 entries has no anchor. Bound the catalog by the number of commands, and
+  add the four, in the slice "Correct the embedded surfaces".
 - The message of a partly written file names the only copy of the old text. The wrap of long
   messages (D-016) must show this path completely.
 - A save by a rename does not keep access lists and extended attributes. Neovim keeps them.

@@ -646,7 +646,7 @@ fn the_message_line_marks_only_a_warning_and_a_failure() {
     session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char('s'))), NOW);
     assert_eq!(
         row(&session, 5),
-        "the buffer holds no file name; use :e <path> to name one"
+        "the buffer holds no file name; use :w <path> to name one"
     );
     assert_eq!(style_at(&session, 0, 5).fg, Some(ERROR));
 }
@@ -2150,15 +2150,19 @@ const SURFACE: Color = Color::Rgb(0x16, 0x1a, 0x20);
 ///
 /// The line holds no `!`, so the list holds no `!` variant. See
 /// `docs/input-actions.md`.
-const COMMAND_CANDIDATES: [&str; 8] = [
+const COMMAND_CANDIDATES: [&str; 12] = [
     "diagnostics",
     "edit",
     "logs",
     "qa",
     "quit",
     "recover",
+    "wa",
     "wq",
+    "wqa",
     "write",
+    "x",
+    "xa",
 ];
 
 /// Opens the command line of one session and offers its candidates.
@@ -2189,9 +2193,12 @@ fn the_command_line_lists_its_candidates_above_the_chrome() {
     // directly above the command line. The statusline shows no part while the
     // list is open, so its row holds the list alone and nothing survives
     // beside it, even on this eighty-cell row.
-    let first = 23 - u16::try_from(COMMAND_CANDIDATES.len()).expect("the list is short");
+    // The list holds more candidates than its eight rows, so its last row is
+    // the note.
+    let first = 23 - 8;
     let last = 22;
-    for (offset, candidate) in COMMAND_CANDIDATES.iter().enumerate() {
+    assert_eq!(row(&session, last), " ...");
+    for (offset, candidate) in COMMAND_CANDIDATES.iter().take(7).enumerate() {
         let y = first + u16::try_from(offset).expect("the list is short");
         // The list is decoration over the window, so a candidate row inside the
         // text band keeps the reserved scrollbar column of that window. The
@@ -2241,12 +2248,12 @@ fn the_command_line_lists_its_candidates_above_the_chrome() {
 #[test]
 fn one_candidate_completes_the_command_line_without_a_list() {
     let mut session = session(80, 24);
-    type_keys(&mut session, ":wq");
+    type_keys(&mut session, ":wqa");
     press_code(&mut session, KeyCode::Tab);
 
-    // `wq` names one command, so the line completes and no row of the body
+    // `wqa` names one command, so the line completes and no row of the body
     // shows a list.
-    assert_eq!(row(&session, 23), ":wq");
+    assert_eq!(row(&session, 23), ":wqa");
     assert_eq!(selected_row(&session), None);
     for y in 2..22u16 {
         assert_eq!(
@@ -2302,7 +2309,7 @@ fn the_candidate_list_covers_the_notification_overlay() {
     // over the overlay. See `docs/windows.md`.
     let overlay_row = row(&session, 21);
     assert!(
-        overlay_row.starts_with(" wq") && overlay_row.ends_with(&format!("rust-analyzer ⠋{TRACK}")),
+        overlay_row.starts_with(" wa") && overlay_row.ends_with(&format!("rust-analyzer ⠋{TRACK}")),
         "the list covers the left cells of the overlay row: {overlay_row}"
     );
     assert!(row(&session, 20).starts_with(" recover"));
@@ -2325,12 +2332,11 @@ fn a_narrow_terminal_keeps_the_command_line_readable() {
     }
     // The list takes the last rows of the body and the statusline together,
     // so its first row holds the first candidate and its last row, the
-    // statusline row, holds the last one. The statusline shows no part while
+    // statusline row, holds the note. The statusline shows no part while
     // the list is open, so nothing survives past the end of the list on that
     // twenty-cell row.
-    let first = 9 - u16::try_from(COMMAND_CANDIDATES.len()).expect("the list is short");
-    assert_eq!(row(&session, first), text_row(20, " diagnostics", TRACK));
-    assert_eq!(row(&session, 8), " write");
+    assert_eq!(row(&session, 1), text_row(20, " diagnostics", TRACK));
+    assert_eq!(row(&session, 8), " ...");
 }
 
 #[test]

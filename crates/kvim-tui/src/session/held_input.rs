@@ -15,7 +15,7 @@ use kvim_terminal::{PasteText, TerminalEvent};
 
 use super::{
     AfterSave, BlockingFile, ClipboardActivity, ClipboardWork, MessageLevel, PendingFile, Redraw,
-    ReloadOrigin, RunState, Session, Waiting,
+    ReloadOrigin, RunEnd, RunState, Session, Waiting,
 };
 
 /// The largest number of held inputs.
@@ -109,6 +109,7 @@ impl Session {
                     | BlockingFile::RemoveBuffer { .. } => InputWait::ClosingSave,
                 });
             }
+            Some(Waiting::Write(write)) if write.quits() => return Some(InputWait::ClosingSave),
             // A plain write makes no input wait.
             Some(Waiting::Write(_)) | None => {}
         }
@@ -121,6 +122,9 @@ impl Session {
                     ..
                 },
             ) => return Some(InputWait::FileLoad),
+            Some(PendingFile::Save { run: Some(run), .. }) if run.end == RunEnd::Quit => {
+                return Some(InputWait::ClosingSave);
+            }
             Some(PendingFile::Save { then, .. }) => Some(*then),
             // A background check, and a file that the host presents, make no
             // input wait.
@@ -133,7 +137,7 @@ impl Session {
             | None => None,
         };
         // A format can run beside a file operation, so both name their step.
-        [save, self.save_behind_format().map(|(_, then)| then)]
+        [save, self.save_behind_format().map(|(_, save)| save.then)]
             .into_iter()
             .any(|then| matches!(then, Some(AfterSave::CloseWindow(_))))
             .then_some(InputWait::ClosingSave)
@@ -142,9 +146,11 @@ impl Session {
     /// Reports whether new input must wait.
     ///
     /// Input also waits while older input still waits, so no input overtakes
-    /// another one.
+    /// another one. The question about a changed file is the one exception:
+    /// it takes the new keys, which the user pressed to answer it, and the
+    /// older input stays behind it.
     pub(super) fn holds_input(&self) -> bool {
-        self.input_wait().is_some() || !self.hold.inputs.is_empty()
+        !self.asks_overwrite() && (self.input_wait().is_some() || !self.hold.inputs.is_empty())
     }
 
     /// Reports whether a held input runs now.
@@ -182,7 +188,8 @@ impl Session {
     /// never recurses: the queue leaves the session while its input runs.
     #[must_use]
     pub(crate) fn run_held_input(&mut self) -> bool {
-        if self.input_wait().is_some() {
+        // Input that was read before the question never answers it.
+        if self.asks_overwrite() || self.input_wait().is_some() {
             return false;
         }
         let mut waiting = mem::take(&mut self.hold.inputs);

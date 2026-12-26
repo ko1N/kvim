@@ -137,16 +137,11 @@ fn only_a_forced_save_writes_a_read_only_file() {
     set_mode_of(&path, 0o444);
     let loaded = load_name(&directory, "ro");
 
-    for intent in [SaveIntent::Checked, SaveIntent::OverwriteExternalChange] {
-        assert!(
-            matches!(
-                save_loaded(&loaded, "new\n", intent),
-                DurableOutcome::Unchanged(SaveError::ReadOnly)
-            ),
-            "{intent:?}"
-        );
-        assert_eq!(text_of(&path), "old\n");
-    }
+    assert!(matches!(
+        save_loaded(&loaded, "new\n", SaveIntent::Checked),
+        DurableOutcome::Unchanged(SaveError::ReadOnly)
+    ));
+    assert_eq!(text_of(&path), "old\n");
     save_loaded(&loaded, "new\n", SaveIntent::Force).expect("a forced save writes");
     assert_eq!(text_of(&path), "new\n");
     assert_eq!(mode_of(&path), 0o444);
@@ -170,11 +165,7 @@ fn a_write_bit_of_another_user_gives_no_write_permission() {
 
 #[test]
 fn each_intent_states_which_changed_file_it_writes() {
-    for (intent, writes) in [
-        (SaveIntent::Checked, false),
-        (SaveIntent::OverwriteExternalChange, true),
-        (SaveIntent::Force, true),
-    ] {
+    for (intent, writes) in [(SaveIntent::Checked, false), (SaveIntent::Force, true)] {
         let directory = TempDir::new("intent-conflict");
         let path = directory.write("a", "old\n");
         let loaded = load_name(&directory, "a");
@@ -196,6 +187,31 @@ fn each_intent_states_which_changed_file_it_writes() {
             }
         );
     }
+}
+
+#[test]
+fn an_approved_state_replaces_that_content_and_no_later_one() {
+    let directory = TempDir::new("approved-state");
+    let path = directory.write("a", "old\n");
+    let mut loaded = load_name(&directory, "a");
+    fs::write(&path, "from another program\n").expect("the file is writable");
+    let DurableOutcome::Unchanged(SaveError::Conflict { found }) =
+        save_loaded(&loaded, "new\n", SaveIntent::Checked)
+    else {
+        panic!("a changed file is a conflict");
+    };
+    loaded.identity = Some(found);
+    // A second change after the question is another conflict.
+    fs::write(&path, "a second change of another program\n").expect("the file is writable");
+    let DurableOutcome::Unchanged(SaveError::Conflict { found: second }) =
+        save_loaded(&loaded, "new\n", SaveIntent::Checked)
+    else {
+        panic!("a second change is a conflict again");
+    };
+    assert_ne!(found, second);
+    loaded.identity = Some(second);
+    save_loaded(&loaded, "new\n", SaveIntent::Checked).expect("the approved state is replaced");
+    assert_eq!(text_of(&path), "new\n");
 }
 
 #[test]

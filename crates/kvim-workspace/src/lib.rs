@@ -140,7 +140,7 @@ pub use recovery::{
 pub use request::{
     FileRequest, FileResult, OpenRequest, OpenedFile, OpenedRecovery, RELOAD_TARGETS_MAX,
     RecoveryLookup, ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger, ReloadedBuffer,
-    SaveRequest, SavedBuffer,
+    SaveAsRequest, SaveRequest, SavedBuffer,
 };
 pub use review::{
     HunkStep, REVIEW_EVENTS_MAX, ReviewCursor, ReviewEvent, ReviewRow, ReviewSelectError,

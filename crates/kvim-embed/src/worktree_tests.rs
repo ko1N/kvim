@@ -1655,7 +1655,7 @@ fn host_owned_command_line_opens_without_internal_prompt_and_completes_names() {
     assert_ne!(session.get(), 0);
 
     let completion = editor.command_catalog().complete_names("wr");
-    assert_eq!(completion.candidates(), &["write"]);
+    assert_eq!(completion.candidates(), &["write", "write!"]);
 }
 
 #[test]
@@ -1795,10 +1795,8 @@ fn addressed_command_catalog_tracks_state_and_rejects_wrong_or_stale_routes() {
         .find(|entry| entry.id() == EditorCommandId::Write)
         .copied()
         .unwrap();
-    assert_eq!(
-        write.availability(),
-        EditorCommandAvailability::RequiresFile
-    );
+    // A buffer without a file takes `write <path>`.
+    assert_eq!(write.availability(), EditorCommandAvailability::Available);
     assert_eq!(write.qualified_name(), "editor.write");
 
     let quit = generated.address(EditorCommandId::Quit);

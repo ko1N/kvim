@@ -28,6 +28,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsString;
 use std::mem;
 use std::num::NonZeroU8;
 use std::num::NonZeroU16;
@@ -51,7 +52,7 @@ use kvim_editor::{
 use kvim_input::{
     BindingScope, COMMAND_LINE_CHARS_MAX, Command, CommandAuthority, CommandLineCommand,
     EditedLine, InputContextSnapshot, LineChange, Mode, PasteText, PendingOperator, PromptEdit,
-    PromptKind, Registry, Resolution, Resolver, StepBack, TreePrompt, WhichKeyRow,
+    PromptKind, Registry, Resolution, Resolver, StepBack, TreePrompt, WhichKeyRow, expand_path,
 };
 use kvim_language::{
     Analysis, AnalysisError, AnalysisInput, BufferSyntax, Diagnostic, DiagnosticSet,
@@ -82,8 +83,8 @@ use kvim_workspace::{
     GitStatusRequest, MutationError, MutationOutcome, OpenError, OpenRequest, OpenedFile,
     Overwrite, PICKER_QUERY_CHARS_MAX, PickerKind, PickerRequest, PickerResult, PickerSlot,
     PreviewKey, RELOAD_TARGETS_MAX, RecoveryLookup, ReloadOutcome, ReloadRequest, ReloadTarget,
-    ReloadTrigger, ReloadedBuffer, SCRATCH_BUFFER_NAME, SaveApplyOutcome, SaveError, SaveIntent,
-    SaveRequest, SavedBuffer, TREE_SEARCH_CHARS_MAX, TakenDestination, TransferMode,
+    ReloadTrigger, ReloadedBuffer, SCRATCH_BUFFER_NAME, SaveApplyOutcome, SaveAsRequest, SaveError,
+    SaveIntent, SaveRequest, SavedBuffer, TREE_SEARCH_CHARS_MAX, TakenDestination, TransferMode,
     WorkspaceRequest, WorkspaceResult, WorktreeDiffFailure, WorktreeDiffRead, WorktreeDiffRequest,
     render_content,
 };
@@ -93,7 +94,7 @@ use super::changes::ChangeSection;
 use super::chrome::shell_areas;
 use super::clipboard::{ClipboardAccess, ClipboardStep, SessionClipboard, register_value};
 use super::completion::{
-    CompletionCycle, CompletionOutcome, LineCompletion, command_line_candidates,
+    CompletionCycle, CompletionOutcome, LineCompletion, PathContext, command_line_candidates,
     completion_menu_layout,
 };
 use super::diagnostics::{HOST_BUFFER_NAME, HostReportRequest, HostWorkspace};
@@ -110,9 +111,9 @@ use super::file_sidebar::{
 use super::jumps::{JumpDirection, JumpEntry, JumpStep};
 use super::language::{
     AcceptedQuery, AfterSave, Answer, DiagnosticJump, Float, FormatOnSave, LanguageNotice,
-    LanguageQuery, LanguageRequest, LanguageRequestKind, LanguageState, Origin, PendingPosition,
-    PendingQuery, QueryPurpose, QueryState, Refusal as LanguageRefusal, formatter, has_formatter,
-    jump_target,
+    LanguageQuery, LanguageRequest, LanguageRequestKind, LanguageState, NamedPath, Origin, OwnSave,
+    PendingPosition, PendingQuery, QueryPurpose, QueryState, Refusal as LanguageRefusal, formatter,
+    has_formatter, jump_target,
 };
 use super::log::{EditorLog, LOG_BUFFER_NAME, LogSource};
 use super::notify::NotificationBoard;
@@ -338,6 +339,8 @@ enum PendingFile {
         format: FormatBeforeSave,
         /// The write of every modified buffer that this save belongs to.
         run: Option<SaveAllRun>,
+        /// What the save writes.
+        goal: SaveGoal,
     },
     /// Loaded buffers are checked against their files.
     Reload {
@@ -367,9 +370,30 @@ enum WaitingWrite {
     Buffer {
         buffer: BufferId,
         format: FormatBeforeSave,
+        goal: SaveGoal,
+        run: Option<SaveAllRun>,
     },
     /// The write of every modified buffer.
-    All,
+    All { intent: SaveIntent, end: RunEnd },
+}
+
+impl WaitingWrite {
+    /// Reports whether the editor quits after this write.
+    pub(super) fn quits(&self) -> bool {
+        matches!(
+            self,
+            Self::All {
+                end: RunEnd::Quit,
+                ..
+            } | Self::Buffer {
+                run: Some(SaveAllRun {
+                    end: RunEnd::Quit,
+                    ..
+                }),
+                ..
+            }
+        )
+    }
 }
 
 /// One operation that waits for a file operation or a save, and that input
@@ -419,13 +443,42 @@ enum OpenTarget {
     },
 }
 
-/// The step that a waiting save starts with.
+/// Where the path of one command line came from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PathSyntax {
+    /// The user typed it, so its forms expand.
+    Typed,
+    /// A host passed the command in a call, so the path names itself.
+    Literal,
+}
+
+/// The step that a waiting save starts with.
+#[derive(Clone, Debug, Eq, PartialEq)]
 enum SaveStep {
     /// The save formats first when its buffer asks.
-    Format,
-    /// The format already ended with this state.
-    Write(FormatBeforeSave),
+    Format(SaveIntent),
+    /// No format runs, or it already ended with this state.
+    Write(FormatBeforeSave, SaveGoal),
+}
+
+/// What one save writes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum SaveGoal {
+    /// The file of the buffer, as `:w` and `:w!` ask.
+    Own(SaveIntent),
+    /// The file of the buffer, over exactly the content that the user
+    /// approved to lose (D-009).
+    Approved(FileIdentity),
+    /// The path that `:w <path>` named.
+    Path {
+        path: WorktreeRelativePath,
+        /// The path text of the user, which every message shows.
+        typed: PathBuf,
+        intent: SaveIntent,
+        /// Whether the format before this save already ran or has nothing to
+        /// do.
+        formatted: bool,
+    },
 }
 
 /// The write of every modified buffer, which runs one save at a time.
@@ -433,12 +486,34 @@ enum SaveStep {
 /// The editor runs one file operation at a time, so the run keeps the buffers
 /// that still wait for their save. The buffer list bounds itself at
 /// [`BUFFERS_MAX`] entries, so the queue needs no bound of its own.
-#[derive(Debug, Eq, PartialEq)]
-struct SaveAllRun {
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct SaveAllRun {
     /// The buffers that still wait for their save, in queue order.
     remaining: Vec<BufferId>,
     /// The buffers that the run wrote.
     written: usize,
+    /// The refusals that each write passes over.
+    intent: SaveIntent,
+    /// What follows the run.
+    end: RunEnd,
+}
+
+/// What follows the write of every modified buffer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum RunEnd {
+    /// The editor stays, as for `:wa`.
+    Stay,
+    /// The editor quits as `:qa` does, as for `:wqa`. Input waits for such a
+    /// run (D-017).
+    Quit,
+}
+
+/// Whether one save of a write of every modified buffer wrote its file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SaveRun {
+    Written,
+    /// The user kept the file that changed on disk.
+    Kept,
 }
 
 /// What the save report names about the format that ran before it.
@@ -449,7 +524,7 @@ struct SaveAllRun {
 /// note qualifies a message that every save writes, so it adds no message and
 /// repeats none. See `docs/language-services.md`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum FormatBeforeSave {
+pub(super) enum FormatBeforeSave {
     /// The save reports its own result alone.
     ///
     /// The formatter produced the content that the save writes, the buffer
@@ -862,6 +937,9 @@ pub struct Message {
     pub(super) text: String,
     /// The severity of the message.
     pub(super) level: MessageLevel,
+    /// Whether the message reports a finished save, which a normal language
+    /// state never replaces.
+    save_report: bool,
 }
 
 impl Message {
@@ -870,6 +948,7 @@ impl Message {
         Self {
             text: clip_message_line(text),
             level,
+            save_report: false,
         }
     }
 
@@ -1078,6 +1157,18 @@ pub(super) enum ConfirmedAction {
         /// The destinations that the question named, with the kind that the
         /// staging observed.
         destinations: Vec<TakenDestination>,
+    },
+    /// Replace a file that changed on disk with the buffer text (D-009).
+    ///
+    /// Only the `y` key answers yes. Every other answer keeps the file.
+    OverwriteChanged {
+        buffer: BufferId,
+        /// The state of the file that the question is about.
+        found: FileIdentity,
+        /// The step that follows the save, also after the answer no.
+        then: AfterSave,
+        format: FormatBeforeSave,
+        run: Option<SaveAllRun>,
     },
     /// Read the file of the named buffer again and lose its changes.
     DiscardOnReload {
@@ -1738,6 +1829,10 @@ pub struct Session {
     /// the bounded worker service. The completion then filters the collected
     /// files while the user types. See `docs/files.md`.
     completion_walk: CompletionWalk,
+    /// The value of one environment variable, for a typed path.
+    variables: fn(&str) -> Option<OsString>,
+    /// The home directory, for a `~` in a typed path.
+    home_directory: Option<PathBuf>,
     /// Monotonic identity of the newest host-owned command line.
     host_command_session: u64,
     /// Whether the newest host-owned command line remains open.
@@ -1895,6 +1990,8 @@ impl Session {
             prompt: None,
             confirmation: None,
             completion_walk: CompletionWalk::Unasked,
+            variables: no_variable,
+            home_directory: None,
             host_command_session: 0,
             host_command_session_open: false,
             host_probe: HostProbe::Unasked,
@@ -1921,9 +2018,18 @@ impl Session {
         self
     }
 
-    /// Names the home directory that the sidebar header shortens to `~`.
+    /// Sets the lookup that a `$NAME` in a typed path reads.
+    #[must_use]
+    pub(super) fn with_variables(mut self, variables: fn(&str) -> Option<OsString>) -> Self {
+        self.variables = variables;
+        self
+    }
+
+    /// Names the home directory that the sidebar header shortens to `~`, and
+    /// that a `~` in a typed path names.
     #[must_use]
     pub(super) fn with_home_directory(mut self, directory: PathBuf) -> Self {
+        self.home_directory = Some(directory.clone());
         self.tree.set_home(directory);
         self
     }
@@ -2495,6 +2601,13 @@ impl Session {
         // The question owns the keys above the prompt, so it closes first and
         // the prompt below it closes next.
         match &self.confirmation {
+            // A cancel is not the answer no, which lets a closing save close
+            // its window. It drops the question and keeps the file.
+            Some(OpenQuestion::Confirm(_)) if self.asks_overwrite() => {
+                self.confirmation = None;
+                self.sync_context();
+                redraw = self.start_waiting().or(Redraw::Needed);
+            }
             Some(OpenQuestion::Confirm(_)) => {
                 redraw = self.answer_confirmation(YesNo::No).or(redraw);
             }
@@ -4061,11 +4174,21 @@ impl Session {
             Command::OpenSearchPrompt => return self.open_prompt(PromptKind::Search),
             // The file and buffer commands reach the same paths as `:w`, `:q`,
             // and the buffer list, so both entry points behave alike.
-            Command::SaveBuffer => return self.save_active(AfterSave::Stay).or(cleared),
-            Command::SaveBufferAndClose => {
-                return self.save_active(self.close_after_save()).or(cleared);
+            Command::SaveBuffer => {
+                return self
+                    .save_active(AfterSave::Stay, SaveIntent::Checked)
+                    .or(cleared);
             }
-            Command::SaveAllBuffers => return self.save_all_buffers().or(cleared),
+            Command::SaveBufferAndClose => {
+                return self
+                    .save_active(self.close_after_save(), SaveIntent::Checked)
+                    .or(cleared);
+            }
+            Command::SaveAllBuffers => {
+                return self
+                    .save_all_buffers(SaveIntent::Checked, RunEnd::Stay)
+                    .or(cleared);
+            }
             Command::UnloadBuffer => return self.unload_active().or(cleared),
             Command::CloseBuffer => return self.close_active().or(cleared),
             Command::CloseWindow => {
@@ -4749,6 +4872,25 @@ impl Session {
 
     /// Drives one portable key through the generic dialog.
     fn drive_confirmation_key(&mut self, key: DialogKey) -> Redraw {
+        if let Some(OpenQuestion::Confirm(confirmation)) = &self.confirmation
+            && matches!(
+                confirmation.action,
+                ConfirmedAction::OverwriteChanged { .. }
+            )
+        {
+            // The answer writes over work of another program, so it follows
+            // Neovim: only `y` writes, and no focus and no `Enter` answers. A
+            // key that was read before the first frame of the question never
+            // writes.
+            let drawn = confirmation.placement.borrow().is_some();
+            return match key {
+                DialogKey::Char('y' | 'Y') if drawn => self.answer_confirmation(YesNo::Yes),
+                DialogKey::Char('n' | 'N') | DialogKey::Esc | DialogKey::CtrlC => {
+                    self.answer_confirmation(YesNo::No)
+                }
+                _ => Redraw::Skipped,
+            };
+        }
         let outcome = match self.confirmation.as_mut() {
             Some(OpenQuestion::Confirm(confirmation)) => confirmation.dialog.drive_key(key),
             Some(OpenQuestion::Recovery(question)) => {
@@ -4805,11 +4947,100 @@ impl Session {
             return Redraw::Skipped;
         };
         self.sync_context();
-        match answer {
-            YesNo::No => Redraw::Needed,
-            YesNo::Yes => self
-                .perform_confirmed(confirmation.action)
-                .or(Redraw::Needed),
+        match (answer, confirmation.action) {
+            (
+                answer,
+                ConfirmedAction::OverwriteChanged {
+                    buffer,
+                    found,
+                    then,
+                    format,
+                    run,
+                },
+            ) => {
+                let redraw = match answer {
+                    YesNo::Yes => {
+                        self.start_buffer_save(buffer, then, format, run, SaveGoal::Approved(found))
+                    }
+                    YesNo::No => self.keep_changed_file(buffer, then, run),
+                };
+                // The operations that waited for this save run now.
+                self.start_waiting().or(redraw).or(Redraw::Needed)
+            }
+            (YesNo::No, _) => Redraw::Needed,
+            (YesNo::Yes, action) => self.perform_confirmed(action).or(Redraw::Needed),
+        }
+    }
+
+    /// Reports whether the question about a changed file is open.
+    fn asks_overwrite(&self) -> bool {
+        matches!(
+            &self.confirmation,
+            Some(OpenQuestion::Confirm(Confirmation {
+                action: ConfirmedAction::OverwriteChanged { .. },
+                ..
+            }))
+        )
+    }
+
+    /// Continues after a save that leaves a changed file as it is.
+    ///
+    /// A closing save then acts as `:q`, as Neovim does, and a write of every
+    /// modified buffer goes on with the next buffer.
+    fn keep_changed_file(
+        &mut self,
+        buffer: BufferId,
+        then: AfterSave,
+        run: Option<SaveAllRun>,
+    ) -> Redraw {
+        if let Some(run) = run {
+            return self.advance_save_all(run, SaveRun::Kept);
+        }
+        match then {
+            AfterSave::Stay => Redraw::Needed,
+            AfterSave::CloseWindow(window) => self.close_saved_window(window, buffer),
+        }
+    }
+
+    /// Asks before a save replaces a file that changed on disk (D-009).
+    fn ask_overwrite_changed(
+        &mut self,
+        buffer: BufferId,
+        found: FileIdentity,
+        then: AfterSave,
+        format: FormatBeforeSave,
+        run: Option<SaveAllRun>,
+    ) -> Redraw {
+        let Some(name) = self.buffers.get(buffer).map(|file| file.name().to_owned()) else {
+            return Redraw::Skipped;
+        };
+        // The record of a recovery question stays undecided, so kvim asks
+        // about it again after this answer.
+        if matches!(self.confirmation, Some(OpenQuestion::Recovery(_))) {
+            self.confirmation = None;
+        }
+        // A half-typed key sequence ends here, so it cannot run after the
+        // answer.
+        let _ = self.resolver.cancel();
+        let action = ConfirmedAction::OverwriteChanged {
+            buffer,
+            found,
+            then,
+            format,
+            run: run.clone(),
+        };
+        let question = format!("{name} changed on disk. Overwrite it? (y/n)");
+        if self.open_confirmation(question, action) == ConfirmationRequest::Opened {
+            return Redraw::Needed;
+        }
+        // Another question owns the keys, so kvim keeps the file.
+        self.set_message(
+            format!("cannot save {name}: the file changed on disk; use :w! to overwrite it"),
+            MessageLevel::Error,
+        );
+        match run {
+            Some(run) => self.advance_save_all(run, SaveRun::Kept),
+            None => Redraw::Needed,
         }
     }
 
@@ -4850,6 +5081,13 @@ impl Session {
             // that the question named, never of the focused window.
             ConfirmedAction::DiscardOnReload { buffer } => {
                 self.reload_buffer(buffer, UnsavedText::Discard)
+            }
+            ConfirmedAction::OverwriteChanged { .. } => {
+                debug_assert!(
+                    false,
+                    "the answer handles the question about a changed file"
+                );
+                Redraw::Skipped
             }
             #[cfg(test)]
             ConfirmedAction::Report => {
@@ -5062,7 +5300,12 @@ impl Session {
         else {
             unreachable!("the preceding match validates a finished host completion");
         };
-        Some((session, request, command_line_candidates(&line, &files)))
+        // The line of a host is no typed text, so nothing in it expands.
+        Some((
+            session,
+            request,
+            command_line_candidates(&line, &files, None),
+        ))
     }
 
     /// Reports whether one host-owned session is current.
@@ -5243,6 +5486,7 @@ impl Session {
     /// The producer reads the collected workspace files and no directory, so
     /// the key never waits for the filesystem.
     fn complete_prompt(&mut self, cycle: CompletionCycle) -> Redraw {
+        let paths = self.path_context();
         let Self {
             prompt,
             completion_walk,
@@ -5259,7 +5503,7 @@ impl Session {
             return Redraw::Skipped;
         }
         let outcome = prompt.complete(
-            |line| command_line_candidates(line, completion_walk.files()),
+            |line| command_line_candidates(line, completion_walk.files(), Some(&paths)),
             cycle,
         );
         match outcome {
@@ -5295,7 +5539,7 @@ impl Session {
         if self.holds_input() {
             return self.hold_input(HeldInput::CommandLine(command));
         }
-        self.run_parsed_command_line(command)
+        self.run_parsed_command_line(command, PathSyntax::Literal)
     }
 
     /// Runs one parsed command line.
@@ -5307,14 +5551,107 @@ impl Session {
                 return Redraw::Needed;
             }
         };
-        self.run_parsed_command_line(command)
+        self.run_parsed_command_line(command, PathSyntax::Typed)
     }
 
-    fn run_parsed_command_line(&mut self, command: CommandLineCommand) -> Redraw {
+    /// Returns the path that one command names, or reports the refusal.
+    fn command_path(
+        &mut self,
+        syntax: PathSyntax,
+        given: &Path,
+        verb: &str,
+    ) -> Result<PathBuf, Redraw> {
+        // The parser builds every path of a typed line from its text.
+        let (PathSyntax::Typed, Some(typed)) = (syntax, given.to_str()) else {
+            return Ok(given.to_path_buf());
+        };
+        let paths = self.path_context();
+        expand_path(
+            typed,
+            paths.current.as_deref(),
+            paths.home.as_deref(),
+            paths.variable,
+        )
+        .map_err(|error| {
+            self.set_message(
+                format!("cannot {verb} {typed}: {error}"),
+                MessageLevel::Error,
+            );
+            Redraw::Needed
+        })
+    }
+
+    /// Returns the values that a typed path expands with.
+    fn path_context(&self) -> PathContext {
+        let root = self.root.as_path().to_path_buf();
+        let current = self
+            .active_buffer()
+            .path()
+            .map(|path| path.strip_prefix(&root).unwrap_or(path).to_path_buf());
+        PathContext {
+            root,
+            current,
+            home: self.home_directory.clone(),
+            variable: self.variables,
+        }
+    }
+
+    /// Runs `:x`, which writes a modified buffer only and then acts as `:q`.
+    fn exit_active(&mut self, intent: SaveIntent) -> Redraw {
+        if self.active_buffer().is_modified() {
+            return self.save_active(self.close_after_save(), intent);
+        }
+        self.close_window(UnsavedChanges::Protect)
+    }
+
+    fn run_parsed_command_line(
+        &mut self,
+        command: CommandLineCommand,
+        syntax: PathSyntax,
+    ) -> Redraw {
         match command {
-            CommandLineCommand::Write => return self.save_active(AfterSave::Stay),
-            CommandLineCommand::WriteQuit => return self.save_active(self.close_after_save()),
+            CommandLineCommand::Write => {
+                return self.save_active(AfterSave::Stay, SaveIntent::Checked);
+            }
+            CommandLineCommand::WriteForce => {
+                return self.save_active(AfterSave::Stay, SaveIntent::Force);
+            }
+            CommandLineCommand::WriteTo(path) => {
+                return self.save_to(path, syntax, SaveIntent::Checked, AfterSave::Stay);
+            }
+            CommandLineCommand::WriteToForce(path) => {
+                return self.save_to(path, syntax, SaveIntent::Force, AfterSave::Stay);
+            }
+            CommandLineCommand::WriteQuit => {
+                return self.save_active(self.close_after_save(), SaveIntent::Checked);
+            }
+            CommandLineCommand::WriteQuitTo(path) => {
+                let then = self.close_after_save();
+                return self.save_to(path, syntax, SaveIntent::Checked, then);
+            }
+            CommandLineCommand::WriteQuitForce => {
+                return self.save_active(self.close_after_save(), SaveIntent::Force);
+            }
+            CommandLineCommand::WriteQuitForceTo(path) => {
+                let then = self.close_after_save();
+                return self.save_to(path, syntax, SaveIntent::Force, then);
+            }
+            CommandLineCommand::Exit => return self.exit_active(SaveIntent::Checked),
+            CommandLineCommand::ExitForce => return self.exit_active(SaveIntent::Force),
+            CommandLineCommand::WriteAll => {
+                return self.save_all_buffers(SaveIntent::Checked, RunEnd::Stay);
+            }
+            CommandLineCommand::WriteAllForce => {
+                return self.save_all_buffers(SaveIntent::Force, RunEnd::Stay);
+            }
+            CommandLineCommand::WriteQuitAll => {
+                return self.save_all_buffers(SaveIntent::Checked, RunEnd::Quit);
+            }
             CommandLineCommand::Edit(path) => {
+                let path = match self.command_path(syntax, &path, "open") {
+                    Ok(path) => path,
+                    Err(redraw) => return redraw,
+                };
                 return match self.contained_path(&path) {
                     Ok(relative) => self.open_now(relative, None),
                     Err(redraw) => redraw,
@@ -5486,12 +5823,24 @@ impl Session {
 
     /// Turns one typed path into a contained path, or reports the refusal.
     fn contained_path(&mut self, path: &Path) -> Result<WorktreeRelativePath, Redraw> {
+        self.contain(path).map_err(|error| {
+            self.set_message(
+                format!("cannot open {}: {error}", path.display()),
+                MessageLevel::Error,
+            );
+            Redraw::Needed
+        })
+    }
+
+    /// Turns one typed path into a contained path, or returns the reason of the
+    /// refusal. `:e <path>` and `:w <path>` share this one rule.
+    fn contain(&self, path: &Path) -> Result<WorktreeRelativePath, String> {
         let relative = if path.is_absolute() {
             path.strip_prefix(self.root.as_path())
         } else {
             Ok(path)
         };
-        match relative
+        relative
             .map_err(|_| "the path is outside the worktree".to_owned())
             .map(|path| {
                 path.components()
@@ -5502,16 +5851,6 @@ impl Session {
                     .collect::<PathBuf>()
             })
             .and_then(|path| WorktreeRelativePath::new(path).map_err(|error| error.to_string()))
-        {
-            Ok(relative) => Ok(relative),
-            Err(error) => {
-                self.set_message(
-                    format!("cannot open {}: {error}", path.display()),
-                    MessageLevel::Error,
-                );
-                Err(Redraw::Needed)
-            }
-        }
     }
 
     /// Takes the file request that the event loop must submit.
@@ -5970,12 +6309,15 @@ impl Session {
             return Redraw::Skipped;
         }
         // A normal state never takes the message line from a warning or an
-        // error. The log alone holds it then.
-        if self
-            .message
-            .as_ref()
-            .is_some_and(|shown| shown.level != MessageLevel::Info)
-        {
+        // error, and a missing server never takes it from the report of a
+        // save. The log alone holds the state then.
+        let missing = matches!(
+            notice,
+            LanguageNotice::NoServer | LanguageNotice::NotInstalled
+        );
+        if self.message.as_ref().is_some_and(|shown| {
+            shown.level != MessageLevel::Info || (missing && shown.save_report)
+        }) {
             self.log.record(
                 self.clock,
                 LogSource::MessageLine,
@@ -6020,8 +6362,8 @@ impl Session {
     /// therefore reports its own result alone.
     fn release_query(&mut self, pending: &PendingQuery) -> Redraw {
         match pending.purpose {
-            QueryPurpose::FormatBeforeSave(then) => {
-                self.finish_format(pending.origin.buffer, then, FormatBeforeSave::Silent)
+            QueryPurpose::FormatBeforeSave(save) => {
+                self.finish_format(pending.origin.buffer, save, None, FormatBeforeSave::Silent)
             }
             QueryPurpose::Definition | QueryPurpose::Hover => Redraw::Skipped,
         }
@@ -6088,7 +6430,7 @@ impl Session {
             }
             QueryPurpose::Definition => self.follow_definition(pending),
             QueryPurpose::Hover => self.show_hover(pending),
-            QueryPurpose::FormatBeforeSave(then) => {
+            QueryPurpose::FormatBeforeSave(save) => {
                 let (redraw, format) = match pending.formatting() {
                     Some(edits) => (
                         self.apply_format_edits(pending.origin.buffer, edits),
@@ -6099,7 +6441,7 @@ impl Session {
                     // save report names that the file holds that content.
                     None => (Redraw::Skipped, FormatBeforeSave::Failed),
                 };
-                self.finish_format(pending.origin.buffer, then, format)
+                self.finish_format(pending.origin.buffer, save, None, format)
                     .or(redraw)
             }
         }
@@ -6678,7 +7020,9 @@ impl Session {
                 let staged = self.tree.stage_paste();
                 return self.start_tree_mutation(staged);
             }
-            Command::SaveBuffer => return self.save_active(AfterSave::Stay),
+            Command::SaveBuffer => {
+                return self.save_active(AfterSave::Stay, SaveIntent::Checked);
+            }
             Command::CloseWindow
             | Command::FocusWindowLeft
             | Command::FocusWindowDown
@@ -7166,7 +7510,7 @@ impl Session {
                 (Redraw::Skipped, FormatBeforeSave::of(failure))
             }
         };
-        self.finish_format(pending.buffer, pending.then, format)
+        self.finish_format(pending.buffer, pending.save, pending.name, format)
             .or(formatted)
     }
 
@@ -7350,9 +7694,7 @@ impl Session {
         for (buffer, from) in previous {
             self.queue_recovery_rename(buffer, from);
         }
-        if let Some(operation) = &operation {
-            self.move_unloaded_recovery(operation, &outcome.updates);
-        }
+        self.move_unloaded_recovery(&outcome.moved, &outcome.updates);
         for path in closed {
             self.queue_language(LanguageRequest::Close { path });
         }
@@ -7365,34 +7707,14 @@ impl Session {
     }
 
     /// Moves the recovery records of renamed files that no buffer holds.
-    fn move_unloaded_recovery(&mut self, operation: &FileOperation, loaded: &[BufferPathUpdate]) {
-        let root = self.root.as_path().to_path_buf();
-        let moves: Vec<(PathBuf, PathBuf)> = match operation {
-            FileOperation::Rename { from, to } => {
-                vec![(root.join(from.as_path()), root.join(to.as_path()))]
-            }
-            FileOperation::Transfer {
-                mode: TransferMode::Move,
-                sources,
-                destination,
-            } => sources
-                .iter()
-                .filter_map(|source| {
-                    let name = source.as_path().file_name()?;
-                    let to = destination.display_path(&self.root).join(name);
-                    Some((root.join(source.as_path()), to))
-                })
-                .collect(),
-            FileOperation::Create { .. }
-            | FileOperation::Delete { .. }
-            | FileOperation::Transfer {
-                mode: TransferMode::Copy,
-                ..
-            } => Vec::new(),
-        };
-        for (from, to) in moves {
-            if !loaded.iter().any(|update| update.path == to) {
-                self.queue_recovery_move(from, to);
+    fn move_unloaded_recovery(
+        &mut self,
+        moved: &[(PathBuf, PathBuf)],
+        loaded: &[BufferPathUpdate],
+    ) {
+        for (from, to) in moved {
+            if !loaded.iter().any(|update| update.path == *to) {
+                self.queue_recovery_move(from.clone(), to.clone());
             }
         }
     }
@@ -7559,15 +7881,22 @@ impl Session {
                     Redraw::Needed
                 }
             },
+            FileResult::FormatFirst { buffer, target } => {
+                self.format_before_path_save(buffer, target, pending)
+            }
             FileResult::Saved {
                 buffer,
                 requested,
                 outcome,
             } => {
-                let (then, format, run) = match pending {
+                let (then, format, run, goal) = match pending {
                     Some(PendingFile::Save {
-                        then, format, run, ..
-                    }) => (then, format, run),
+                        then,
+                        format,
+                        run,
+                        goal,
+                        ..
+                    }) => (then, format, run, goal),
                     Some(
                         PendingFile::Open { .. }
                         | PendingFile::InitialOpen { .. }
@@ -7576,9 +7905,22 @@ impl Session {
                         | PendingFile::SourcePresentation(_)
                         | PendingFile::Reload { .. },
                     )
-                    | None => (AfterSave::Stay, FormatBeforeSave::Silent, None),
+                    | None => (
+                        AfterSave::Stay,
+                        FormatBeforeSave::Silent,
+                        None,
+                        SaveGoal::Own(SaveIntent::Checked),
+                    ),
                 };
-                self.publish_save(buffer, requested.as_path(), outcome, then, format, run)
+                self.publish_save(
+                    buffer,
+                    requested.as_path(),
+                    outcome,
+                    then,
+                    format,
+                    run,
+                    goal,
+                )
             }
             FileResult::Reloaded { buffers } => {
                 if let Some(PendingFile::SourceChangeReload {
@@ -7954,7 +8296,7 @@ impl Session {
     /// it replaces that one. The caller refuses every other second write.
     fn wait_write(&mut self, write: WaitingWrite) -> Redraw {
         debug_assert!(
-            !self.write_waits() || write == WaitingWrite::All,
+            !self.write_waits() || matches!(write, WaitingWrite::All { .. }),
             "only a write of every buffer replaces a waiting write"
         );
         self.waiting = Some(match self.waiting.take() {
@@ -7992,7 +8334,11 @@ impl Session {
             self.waiting,
             Some(Waiting::Blocking(BlockingFile::CloseSave { .. }))
         );
-        if self.file_pending.is_some() || (needs_format_slot && self.closing_save_blocked()) {
+        // A save that asks about a changed file is not finished.
+        if self.asks_overwrite()
+            || self.file_pending.is_some()
+            || (needs_format_slot && self.closing_save_blocked())
+        {
             return Redraw::Skipped;
         }
         match self.waiting.take() {
@@ -8011,10 +8357,13 @@ impl Session {
     /// Starts one write that waited.
     fn start_write(&mut self, write: WaitingWrite) -> Redraw {
         match write {
-            WaitingWrite::Buffer { buffer, format } => {
-                self.save_formatted(buffer, AfterSave::Stay, format)
-            }
-            WaitingWrite::All => self.save_all_buffers(),
+            WaitingWrite::Buffer {
+                buffer,
+                format,
+                goal,
+                run,
+            } => self.start_buffer_save(buffer, AfterSave::Stay, format, run, goal),
+            WaitingWrite::All { intent, end } => self.save_all_buffers(intent, end),
         }
     }
 
@@ -8041,11 +8390,17 @@ impl Session {
             } => {
                 let then = AfterSave::CloseWindow(window);
                 match step {
-                    SaveStep::Format if self.formats_before_save(buffer) => {
-                        self.request_format(buffer, then)
+                    SaveStep::Format(intent) if self.formats_before_save(buffer) => {
+                        self.request_format(buffer, OwnSave { then, intent })
                     }
-                    SaveStep::Format => self.save_formatted(buffer, then, FormatBeforeSave::Silent),
-                    SaveStep::Write(format) => self.save_formatted(buffer, then, format),
+                    SaveStep::Format(intent) => self.save_formatted(
+                        buffer,
+                        OwnSave { then, intent },
+                        FormatBeforeSave::Silent,
+                    ),
+                    SaveStep::Write(format, goal) => {
+                        self.start_buffer_save(buffer, then, format, None, goal)
+                    }
                 }
             }
         }
@@ -8055,19 +8410,38 @@ impl Session {
     fn finish_format(
         &mut self,
         buffer: BufferId,
-        then: AfterSave,
+        save: OwnSave,
+        name: Option<NamedPath>,
         format: FormatBeforeSave,
     ) -> Redraw {
+        let goal = match name {
+            None => SaveGoal::Own(save.intent),
+            Some(name) => SaveGoal::Path {
+                path: name.path,
+                typed: name.typed,
+                intent: save.intent,
+                formatted: true,
+            },
+        };
         // The editor accepted this save already, so a running file operation
         // never refuses it.
-        if then == AfterSave::Stay
+        if save.then == AfterSave::Stay
             && self.file_pending.is_some()
             && !self.write_waits()
             && self.buffers.get(buffer).is_some()
         {
-            return self.wait_write(WaitingWrite::Buffer { buffer, format });
+            return self.wait_write(WaitingWrite::Buffer {
+                buffer,
+                format,
+                goal,
+                run: None,
+            });
         }
-        let saved = self.save_formatted(buffer, then, format);
+        let saved = if self.buffers.get(buffer).is_some() {
+            self.start_buffer_save(buffer, save.then, format, None, goal)
+        } else {
+            Redraw::Skipped
+        };
         self.start_waiting().or(saved)
     }
 
@@ -8247,46 +8621,167 @@ impl Session {
     /// A formatter failure, a timeout, and an obsolete answer all still save
     /// the buffer, so the user never loses work to a language server. See
     /// `docs/language-services.md`.
-    fn save_active(&mut self, then: AfterSave) -> Redraw {
+    fn save_active(&mut self, then: AfterSave, intent: SaveIntent) -> Redraw {
+        if let Some(redraw) = self.defer_save(then, SaveStep::Format(intent)) {
+            return redraw;
+        }
+        let save = OwnSave { then, intent };
+        if self.formats_before_save(self.active) {
+            return self.request_format(self.active, save);
+        }
+        self.save_formatted(self.active, save, FormatBeforeSave::Silent)
+    }
+
+    /// Writes the active buffer to a path that the user named.
+    ///
+    /// The worker resolves the path. It asks for the format of `:w` when the
+    /// path leads to the file of the buffer or names a buffer without a file.
+    /// A copy leaves the buffer as it is, so it never formats.
+    fn save_to(
+        &mut self,
+        typed: PathBuf,
+        syntax: PathSyntax,
+        intent: SaveIntent,
+        then: AfterSave,
+    ) -> Redraw {
+        let expanded = match self.command_path(syntax, &typed, "save") {
+            Ok(path) => path,
+            Err(redraw) => return redraw,
+        };
+        // A trailing separator names a directory, which the contained form of
+        // the path would drop.
+        let contained = if expanded.as_os_str().as_encoded_bytes().ends_with(b"/") {
+            Err(SaveError::Directory.to_string())
+        } else {
+            self.contain(&expanded)
+        };
+        let path = match contained {
+            Ok(path) => path,
+            Err(reason) => {
+                self.set_message(
+                    format!("cannot save {}: {reason}", typed.display()),
+                    MessageLevel::Error,
+                );
+                return Redraw::Needed;
+            }
+        };
+        let goal = SaveGoal::Path {
+            path,
+            typed,
+            intent,
+            formatted: false,
+        };
+        let step = SaveStep::Write(FormatBeforeSave::Silent, goal.clone());
+        if let Some(redraw) = self.defer_save(then, step) {
+            return redraw;
+        }
+        self.start_buffer_save(self.active, then, FormatBeforeSave::Silent, None, goal)
+    }
+
+    /// Runs the format that a save to a path asked for.
+    fn format_before_path_save(
+        &mut self,
+        buffer: BufferId,
+        target: FileTarget,
+        pending: Option<PendingFile>,
+    ) -> Redraw {
+        // The save wrote nothing, so it frees the slot of its file fact.
+        let slot = self.write_slot.take();
+        self.release_slot(slot);
+        let Some(PendingFile::Save {
+            then,
+            goal:
+                SaveGoal::Path {
+                    path,
+                    typed,
+                    intent,
+                    ..
+                },
+            ..
+        }) = pending
+        else {
+            debug_assert!(false, "only a save to a path asks for its format");
+            return Redraw::Skipped;
+        };
+        let Some(file) = self.buffers.get(buffer) else {
+            return Redraw::Skipped;
+        };
+        let save = OwnSave { then, intent };
+        if file.path().is_some() {
+            // The path leads to the file of the buffer, so this is `:w`.
+            return if self.formats_before_save(buffer) {
+                self.request_format(buffer, save)
+            } else {
+                self.save_formatted(buffer, save, FormatBeforeSave::Silent)
+            };
+        }
+        // A formatting server holds no document of a buffer without a file, so
+        // only an external formatter runs before the buffer has its name.
+        let external = match formatter(self.languages, Some(target.as_path())) {
+            Some(LanguageFormatter::External(declaration)) if !self.language.formats() => {
+                Some(declaration)
+            }
+            Some(_) | None => None,
+        };
+        let Some(declaration) = external else {
+            let goal = SaveGoal::Path {
+                path,
+                typed,
+                intent,
+                formatted: true,
+            };
+            return self.start_buffer_save(buffer, then, FormatBeforeSave::Silent, None, goal);
+        };
+        let request = FormatterRequest::new(
+            declaration,
+            target.as_path().to_path_buf(),
+            file.text().revision(),
+            file.text().to_string(),
+        );
+        let name = NamedPath { path, typed };
+        self.language
+            .start_format(buffer, save, Some(name), request);
+        Redraw::Needed
+    }
+
+    /// Refuses a save that cannot start, or holds a closing save until it can.
+    /// Returns `None` when the save starts now.
+    fn defer_save(&mut self, then: AfterSave, step: SaveStep) -> Option<Redraw> {
         if self.access == EditorAccess::ViewOnly {
-            return self.refuse(Refusal::ViewOnly);
+            return Some(self.refuse(Refusal::ViewOnly));
         }
         // A save can format first, so the capacity check runs here, before the
         // operation starts. The write itself reserves the slot that publishes
         // its fact. See `docs/embedding.md`.
         if !self.events.has_free_slot() {
-            return self.refuse(Refusal::Saturated);
+            return Some(self.refuse(Refusal::Saturated));
         }
         match then {
             AfterSave::Stay if self.save_behind_format().is_some() => {
                 self.set_message("one save is already running", MessageLevel::Warning);
-                return Redraw::Needed;
+                Some(Redraw::Needed)
             }
-            AfterSave::Stay if self.write_waits() => return self.refuse_running_file_operation(),
+            AfterSave::Stay if self.write_waits() => Some(self.refuse_running_file_operation()),
             AfterSave::CloseWindow(window) if self.closing_save_blocked() => {
-                return self.wait_blocking(BlockingFile::CloseSave {
+                Some(self.wait_blocking(BlockingFile::CloseSave {
                     buffer: self.active,
                     window,
-                    step: SaveStep::Format,
-                });
+                    step,
+                }))
             }
-            AfterSave::Stay | AfterSave::CloseWindow(_) => {}
+            AfterSave::Stay | AfterSave::CloseWindow(_) => None,
         }
-        if self.formats_before_save(self.active) {
-            return self.request_format(self.active, then);
-        }
-        self.save_formatted(self.active, then, FormatBeforeSave::Silent)
     }
 
     /// Returns the buffer and the step of the save that waits for its formatter
     /// answer, or `None` while no save waits for one.
-    fn save_behind_format(&self) -> Option<(BufferId, AfterSave)> {
+    fn save_behind_format(&self) -> Option<(BufferId, OwnSave)> {
         let query = match self.language.pending {
             Some(PendingQuery {
                 origin,
-                purpose: QueryPurpose::FormatBeforeSave(then),
+                purpose: QueryPurpose::FormatBeforeSave(save),
                 ..
-            }) => Some((origin.buffer, then)),
+            }) => Some((origin.buffer, save)),
             Some(_) | None => None,
         };
         self.language.save_behind_format().or(query)
@@ -8311,15 +8806,27 @@ impl Session {
             }
             _ => false,
         };
+        let asks = match &self.confirmation {
+            Some(OpenQuestion::Confirm(Confirmation {
+                action: ConfirmedAction::OverwriteChanged { buffer, run, .. },
+                ..
+            })) => {
+                affects(*buffer)
+                    || run
+                        .as_ref()
+                        .is_some_and(|run| run.remaining.iter().any(|&next| affects(next)))
+            }
+            _ => false,
+        };
         let waits = match &self.waiting {
             Some(Waiting::Write(write) | Waiting::WriteThenBlocking(write, _)) => match write {
                 WaitingWrite::Buffer { buffer, .. } => affects(*buffer),
-                WaitingWrite::All => true,
+                WaitingWrite::All { .. } => true,
             },
             Some(Waiting::Blocking(BlockingFile::CloseSave { buffer, .. })) => affects(*buffer),
             Some(Waiting::Blocking(_)) | None => false,
         };
-        formats || writes || waits
+        formats || writes || waits || asks
     }
 
     /// Reports whether the active buffer formats before its next save.
@@ -8346,7 +8853,7 @@ impl Session {
     /// An external formatter takes precedence over a formatting server, so the
     /// adapter of the path decides which path runs. See
     /// `docs/language-services.md`.
-    fn request_format(&mut self, buffer: BufferId, then: AfterSave) -> Redraw {
+    fn request_format(&mut self, buffer: BufferId, save: OwnSave) -> Redraw {
         if self.access == EditorAccess::ViewOnly {
             return self.refuse(Refusal::ViewOnly);
         }
@@ -8359,7 +8866,7 @@ impl Session {
                 false,
                 "the caller checked that the buffer holds a file name"
             );
-            return self.save_formatted(buffer, then, FormatBeforeSave::Silent);
+            return self.save_formatted(buffer, save, FormatBeforeSave::Silent);
         };
         let revision = file.text().revision();
         if let Some(LanguageFormatter::External(declaration)) =
@@ -8369,7 +8876,7 @@ impl Session {
             // answer replaces that text.
             let content = file.text().to_string();
             let request = FormatterRequest::new(declaration, path, file.text().revision(), content);
-            self.language.start_format(buffer, then, request);
+            self.language.start_format(buffer, save, None, request);
             return Redraw::Needed;
         }
         let origin = Origin {
@@ -8379,7 +8886,7 @@ impl Session {
         };
         self.language.pending = Some(PendingQuery::new(
             origin,
-            QueryPurpose::FormatBeforeSave(then),
+            QueryPurpose::FormatBeforeSave(save),
         ));
         self.queue_language(LanguageRequest::Query {
             buffer,
@@ -8397,13 +8904,11 @@ impl Session {
     fn save_formatted(
         &mut self,
         buffer: BufferId,
-        then: AfterSave,
+        save: OwnSave,
         format: FormatBeforeSave,
     ) -> Redraw {
-        if self.buffers.get(buffer).is_none() {
-            return Redraw::Skipped;
-        }
-        self.start_buffer_save(buffer, then, format, None)
+        let goal = SaveGoal::Own(save.intent);
+        self.start_buffer_save(buffer, save.then, format, None, goal)
     }
 
     /// Writes one named buffer and runs the step that follows the save.
@@ -8416,27 +8921,17 @@ impl Session {
         then: AfterSave,
         format: FormatBeforeSave,
         run: Option<SaveAllRun>,
+        goal: SaveGoal,
     ) -> Redraw {
         if self.access == EditorAccess::ViewOnly {
             return self.refuse(Refusal::ViewOnly);
         }
+        if self.buffers.get(buffer).is_none() {
+            return Redraw::Skipped;
+        }
         // Build the complete request before the operation starts, so a rejected
         // save never changes the buffer.
-        let staged = self.buffers.get(buffer).and_then(|file| {
-            let target = file.target()?.clone();
-            Some(SaveRequest {
-                buffer,
-                content: render_content(file.text()),
-                revision: file.text().revision(),
-                expected: file.identity(),
-                intent: SaveIntent::Checked,
-                snapshot: file.text().clone(),
-                files: self.settings.files,
-                state_directory: self.state_directory.clone(),
-                target,
-            })
-        });
-        let Some(request) = staged else {
+        let Some(request) = self.save_request(buffer, &goal) else {
             self.set_message(NO_FILE_NAME_NOTE, MessageLevel::Error);
             return Redraw::Needed;
         };
@@ -8445,21 +8940,22 @@ impl Session {
         // outbox refuses the save before the filesystem sees it. See
         // `docs/embedding.md`.
         if let Some(running) = &self.file_pending {
-            debug_assert!(
-                run.is_none(),
-                "a run starts its saves over no other operation"
-            );
             let writes = matches!(running, PendingFile::Save { .. });
             return match then {
                 AfterSave::CloseWindow(window) => self.wait_blocking(BlockingFile::CloseSave {
                     buffer,
                     window,
-                    step: SaveStep::Write(format),
+                    step: SaveStep::Write(format, goal),
                 }),
                 AfterSave::Stay if writes || self.write_waits() => {
                     self.refuse_running_file_operation()
                 }
-                AfterSave::Stay => self.wait_write(WaitingWrite::Buffer { buffer, format }),
+                AfterSave::Stay => self.wait_write(WaitingWrite::Buffer {
+                    buffer,
+                    format,
+                    goal,
+                    run,
+                }),
             };
         }
         debug_assert!(
@@ -8470,16 +8966,80 @@ impl Session {
             return self.refuse(Refusal::Saturated);
         };
         let redraw = self.start_file_request(
-            FileRequest::Save(request),
+            request,
             PendingFile::Save {
                 buffer,
                 then,
                 format,
                 run,
+                goal,
             },
         );
         self.write_slot = Some(slot);
         redraw
+    }
+
+    /// Returns the request that writes one buffer, or `None` for a save of the
+    /// own file of a buffer that holds no file.
+    fn save_request(&self, buffer: BufferId, goal: &SaveGoal) -> Option<FileRequest> {
+        let file = self.buffers.get(buffer)?;
+        let content = render_content(file.text());
+        let revision = file.text().revision();
+        let snapshot = file.text().clone();
+        let files = self.settings.files;
+        let state_directory = self.state_directory.clone();
+        let (expected, intent) = match goal {
+            SaveGoal::Own(intent) => (file.identity(), *intent),
+            SaveGoal::Approved(found) => (Some(*found), SaveIntent::Checked),
+            SaveGoal::Path {
+                path,
+                intent,
+                formatted,
+                ..
+            } => {
+                let format_first = !formatted
+                    && match file.path() {
+                        Some(_) => self.formats_before_save(buffer),
+                        None => {
+                            self.language.pending.is_none()
+                                && !self.language.formats()
+                                && self.format_on_save(buffer) == FormatOnSave::Enabled
+                        }
+                    };
+                let others = self
+                    .buffers
+                    .ids()
+                    .into_iter()
+                    .filter(|&other| other != buffer)
+                    .filter_map(|other| self.buffers.get(other)?.target().cloned())
+                    .collect();
+                return Some(FileRequest::SaveAs(SaveAsRequest {
+                    buffer,
+                    root: Arc::clone(&self.root),
+                    path: path.clone(),
+                    own: file.target().map(|own| (own.clone(), file.identity())),
+                    others,
+                    content,
+                    revision,
+                    intent: *intent,
+                    snapshot,
+                    files,
+                    state_directory,
+                    format_first,
+                }));
+            }
+        };
+        Some(FileRequest::Save(SaveRequest {
+            buffer,
+            target: file.target()?.clone(),
+            content,
+            revision,
+            expected,
+            intent,
+            snapshot,
+            files,
+            state_directory,
+        }))
     }
 
     /// Writes every modified buffer that holds a file name.
@@ -8493,12 +9053,12 @@ impl Session {
     /// active buffer alone, and one question runs at a time, so a run of many
     /// buffers would answer for the wrong buffer. See
     /// `docs/language-services.md`.
-    fn save_all_buffers(&mut self) -> Redraw {
+    fn save_all_buffers(&mut self, intent: SaveIntent, end: RunEnd) -> Redraw {
         if self.access == EditorAccess::ViewOnly {
             return self.refuse(Refusal::ViewOnly);
         }
         if self.file_pending.is_some() {
-            return self.wait_write(WaitingWrite::All);
+            return self.wait_write(WaitingWrite::All { intent, end });
         }
         let queued: Vec<BufferId> = self
             .buffers
@@ -8511,30 +9071,58 @@ impl Session {
             })
             .collect();
         let Some((first, remaining)) = queued.split_first() else {
+            if end == RunEnd::Quit {
+                return self.quit_all(UnsavedChanges::Protect);
+            }
             self.set_message("no modified buffer to save", MessageLevel::Info);
             return Redraw::Needed;
         };
         let run = SaveAllRun {
             remaining: remaining.to_vec(),
             written: 0,
+            intent,
+            end,
         };
         // The run travels with its save, so a refused or abandoned save ends
         // the run with it.
-        self.start_buffer_save(*first, AfterSave::Stay, FormatBeforeSave::Silent, Some(run))
+        self.start_buffer_save(
+            *first,
+            AfterSave::Stay,
+            FormatBeforeSave::Silent,
+            Some(run),
+            SaveGoal::Own(intent),
+        )
     }
 
     /// Starts the next save of the running write of every modified buffer, or
     /// reports the complete run.
-    fn advance_save_all(&mut self, mut run: SaveAllRun) -> Redraw {
-        run.written = run.written.saturating_add(1);
+    fn advance_save_all(&mut self, mut run: SaveAllRun, save: SaveRun) -> Redraw {
+        if save == SaveRun::Written {
+            run.written = run.written.saturating_add(1);
+        }
         if run.remaining.is_empty() {
             let written = run.written;
-            let noun = if written == 1 { "buffer" } else { "buffers" };
-            self.set_message(format!("{written} {noun} written"), MessageLevel::Info);
+            // A run that wrote no file has nothing to report.
+            if written > 0 {
+                let noun = if written == 1 { "buffer" } else { "buffers" };
+                self.set_save_report(format!("{written} {noun} written"), MessageLevel::Info);
+            }
+            if run.end == RunEnd::Quit {
+                // A file that the user kept leaves its buffer modified, so the
+                // quit refuses it as `:qa` does.
+                return self.quit_all(UnsavedChanges::Protect).or(Redraw::Needed);
+            }
             return Redraw::Needed;
         }
         let next = run.remaining.remove(0);
-        self.start_buffer_save(next, AfterSave::Stay, FormatBeforeSave::Silent, Some(run))
+        let goal = SaveGoal::Own(run.intent);
+        self.start_buffer_save(
+            next,
+            AfterSave::Stay,
+            FormatBeforeSave::Silent,
+            Some(run),
+            goal,
+        )
     }
 
     /// Publishes one loaded buffer into the window that asked for it.
@@ -8960,16 +9548,27 @@ impl Session {
         then: AfterSave,
         format: FormatBeforeSave,
         run: Option<SaveAllRun>,
+        goal: SaveGoal,
     ) -> Redraw {
         let slot = self.write_slot.take();
         let saved = match outcome {
             DurableOutcome::Committed(saved) => saved,
             DurableOutcome::Unchanged(error) => {
                 self.release_slot(slot);
-                self.set_message(
-                    format!("cannot save {}: {error}", requested.display()),
-                    MessageLevel::Error,
-                );
+                if let SaveError::Conflict { found } = error {
+                    return self.ask_overwrite_changed(buffer, found, then, format, run);
+                }
+                let shown = match &goal {
+                    SaveGoal::Path { typed, .. } => typed.display(),
+                    SaveGoal::Own(_) | SaveGoal::Approved(_) => requested.display(),
+                };
+                let text = match error {
+                    SaveError::Exists => {
+                        format!("cannot save {shown}: {error}; use :w! {shown} to overwrite it")
+                    }
+                    _ => format!("cannot save {shown}: {error}"),
+                };
+                self.set_message(text, MessageLevel::Error);
                 return Redraw::Needed;
             }
             DurableOutcome::Indeterminate(report) => {
@@ -9000,13 +9599,28 @@ impl Session {
         let Some(target) = self.buffers.get_mut(buffer) else {
             // The buffer left the list while the save ran. The file holds its
             // text, so a running run counts the write and continues.
-            return run.map_or(Redraw::Skipped, |run| self.advance_save_all(run));
+            return run.map_or(Redraw::Skipped, |run| {
+                self.advance_save_all(run, SaveRun::Written)
+            });
         };
         let lines = saved.lines;
         let name = saved.target.as_path().display().to_string();
         let bytes = saved.bytes;
-        let applied =
-            target.apply_save(saved.target, saved.identity, saved.revision, &saved.content);
+        // A write to another path of a named buffer is a copy, which changes
+        // nothing in the buffer.
+        let copy = target.target().is_some_and(|own| *own != saved.target);
+        let named = target.target().is_none();
+        let applied = if copy {
+            None
+        } else {
+            Some(target.apply_save(saved.target, saved.identity, saved.revision, &saved.content))
+        };
+        if named {
+            // The new name selects the language, so the colors and the server
+            // read the buffer again.
+            self.analysis.remove(&buffer);
+            self.language.mark_resync(buffer);
+        }
         // A current save deletes the record of the session. A stale one writes
         // the newer text.
         self.queue_recovery_checkpoint(buffer);
@@ -9021,20 +9635,20 @@ impl Session {
             Some(reason) => format!("{reason}; {written}"),
             None => written,
         };
-        self.set_message(report, format.level());
+        self.set_save_report(report, format.level());
         // The run writes one buffer at a time, so the completed save starts the
         // next one. Every queued save stays, so no follow-up step runs here.
         if let Some(run) = run {
-            return self.advance_save_all(run);
+            return self.advance_save_all(run, SaveRun::Written);
         }
         // A stale apply means the buffer changed again while the save ran, so
         // the written file no longer holds the buffer text. The close does not
         // run then, because it could discard the text that the save missed.
         match (then, applied) {
-            (AfterSave::Stay, _) | (AfterSave::CloseWindow(_), SaveApplyOutcome::Stale) => {
+            (AfterSave::Stay, _) | (AfterSave::CloseWindow(_), Some(SaveApplyOutcome::Stale)) => {
                 Redraw::Needed
             }
-            (AfterSave::CloseWindow(window), SaveApplyOutcome::Current) => {
+            (AfterSave::CloseWindow(window), Some(SaveApplyOutcome::Current) | None) => {
                 self.close_saved_window(window, buffer).or(Redraw::Needed)
             }
         }
@@ -9437,7 +10051,11 @@ impl Session {
             return self.close_window(UnsavedChanges::Protect);
         }
         if self.active_buffer().is_modified() {
-            self.set_message(UNSAVED_UNLOAD_NOTE, MessageLevel::Error);
+            let note = match self.active_buffer().target() {
+                Some(_) => UNSAVED_UNLOAD_NOTE,
+                None => UNSAVED_UNNAMED_UNLOAD_NOTE,
+            };
+            self.set_message(note, MessageLevel::Error);
             return Redraw::Needed;
         }
         let next = match other {
@@ -9665,6 +10283,14 @@ impl Session {
     }
 
     /// Replaces the message line.
+    /// Sets the report of a finished save.
+    fn set_save_report(&mut self, text: impl Into<String>, level: MessageLevel) {
+        self.set_message(text, level);
+        if let Some(message) = &mut self.message {
+            message.save_report = true;
+        }
+    }
+
     fn set_message(&mut self, text: impl Into<String>, level: MessageLevel) {
         // The message line and the statusline own every editor report. The
         // notification overlay carries language server progress alone, so an
@@ -9806,11 +10432,20 @@ enum PointerScrollTarget {
     Picker,
 }
 
+/// The lookup of a session whose host passed none, which names no variable.
+fn no_variable(_name: &str) -> Option<OsString> {
+    None
+}
+
 /// The message that a refused unload shows.
 const UNSAVED_UNLOAD_NOTE: &str = "the buffer holds unsaved changes; save it before the unload";
 
+/// The message that a refused unload of a buffer without a file shows.
+const UNSAVED_UNNAMED_UNLOAD_NOTE: &str =
+    "the buffer holds unsaved changes; save it with :w <path> before the unload";
+
 /// The message that a save without a file name shows.
-const NO_FILE_NAME_NOTE: &str = "the buffer holds no file name; use :e <path> to name one";
+const NO_FILE_NAME_NOTE: &str = "the buffer holds no file name; use :w <path> to name one";
 
 /// The message that the format-on-save toggle of a buffer without a formatter
 /// shows.

@@ -11,14 +11,13 @@
 mod editor;
 
 use std::error::Error;
-use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
+use clap::Parser;
 use kvim_embed::{WorktreeHostReportRequest, WorktreeHostWorkspace};
-use kvim_path::{WorktreeRelativePath, WorktreeRoot};
+use kvim_path::{WORKTREE_SYMLINKS_MAX, WorktreeRelativePath, WorktreeRoot};
 use kvim_settings::EditorSettings;
-use thiserror::Error as ErrorDerive;
 
 use crate::editor::PanicProbe;
 
@@ -30,32 +29,41 @@ use crate::editor::PanicProbe;
 /// a diagnostic, not an editor feature. See `docs/architecture.md`.
 const PANIC_PROBE_VARIABLE: &str = "KVIM_PANIC_PROBE";
 
-/// The result of parsing command-line arguments.
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum CliAction {
-    /// Print the command help.
-    Help,
-    /// Print the executable version.
-    Version,
-    /// Print the host report that explains an unavailable feature.
-    Diagnostics,
-    /// Edit one file, or start with an empty buffer.
-    Edit { path: Option<PathBuf> },
-}
-
-/// One invalid command line.
-#[derive(Clone, Debug, Eq, ErrorDerive, PartialEq)]
-enum CliError {
-    #[error("the file path is empty")]
-    EmptyPath,
-    #[error("too many arguments; run kvim --help")]
-    TooManyArguments,
-    #[error("unknown option `{option}`; run kvim --help")]
-    UnknownOption { option: String },
+/// The command line of the executable.
+///
+/// The path is a [`PathBuf`], so a file name can hold any bytes. `--` ends the
+/// options, so a file name can start with `-`.
+#[derive(Debug, Parser)]
+#[command(
+    name = "kvim",
+    version,
+    about = "Edit Rust sources in a modal terminal editor.",
+    long_about = None
+)]
+struct Arguments {
+    /// Open one file, or one directory
+    #[arg(value_name = "PATH")]
+    path: Option<PathBuf>,
+    /// Print the host report and exit
+    #[arg(long, conflicts_with = "path")]
+    diagnostics: bool,
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let arguments = match Arguments::try_parse() {
+        Ok(arguments) => arguments,
+        Err(error) => {
+            // Help and version arrive as errors that print to the standard
+            // output. A rejected command line ends with the one failure status
+            // of this executable.
+            let failed = error.use_stderr();
+            if error.print().is_err() || failed {
+                return ExitCode::FAILURE;
+            }
+            return ExitCode::SUCCESS;
+        }
+    };
+    match run(arguments) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("kvim: {message}");
@@ -64,23 +72,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<(), String> {
-    let action = parse_cli(std::env::args_os().skip(1)).map_err(|error| error.to_string())?;
-    match action {
-        CliAction::Help => {
-            print!("{}", help_text());
-            Ok(())
-        }
-        CliAction::Version => {
-            println!("kvim {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
-        }
-        CliAction::Diagnostics => {
-            print!("{}", host_report());
-            Ok(())
-        }
-        CliAction::Edit { path } => start_editor(path),
+fn run(arguments: Arguments) -> Result<(), String> {
+    if arguments.diagnostics {
+        print!("{}", host_report());
+        return Ok(());
     }
+    start_editor(arguments.path)
 }
 
 /// Starts the editor over one file, or over one empty scratch buffer.
@@ -126,7 +123,7 @@ fn editor_start(
     let Some(path) = path else {
         return Ok((open_root(&current)?, None));
     };
-    let target = absolute_argument(&current, path);
+    let target = follow_links(absolute_argument(&current, path))?;
     // An argument that names one directory selects that directory and opens no
     // file, exactly as a run from inside it does.
     if target.is_dir() {
@@ -187,6 +184,32 @@ fn absolute_argument(current: &Path, path: &Path) -> PathBuf {
         }
     }
     absolute
+}
+
+/// Returns the path that a symbolic link in the last name leads to.
+///
+/// The root follows from the target, so a link to a file outside the workspace
+/// opens that file and shows its real path (D-010). A link to a missing target
+/// leads to that path, and the first save creates it, as in Neovim.
+fn follow_links(mut path: PathBuf) -> Result<PathBuf, String> {
+    let argument = path.clone();
+    for _ in 0..=WORKTREE_SYMLINKS_MAX {
+        let Ok(content) = std::fs::read_link(&path) else {
+            return Ok(path);
+        };
+        // A relative content resolves from the real directory of the link.
+        let base = path.parent().unwrap_or(Path::new("/"));
+        let base = base.canonicalize().unwrap_or_else(|_| base.to_path_buf());
+        let next = base.join(content);
+        path = match (next.parent().map(Path::canonicalize), next.file_name()) {
+            (Some(Ok(parent)), Some(name)) => parent.join(name),
+            _ => absolute_argument(&base, &next),
+        };
+    }
+    Err(format!(
+        "cannot open {}: too many levels of symbolic links",
+        argument.display()
+    ))
 }
 
 /// Returns the deepest existing directory above one absolute path.
@@ -276,49 +299,6 @@ fn describe(error: &dyn Error) -> String {
         cause = source.source();
     }
     text
-}
-
-/// Parses command-line arguments without performing input or output.
-fn parse_cli<I, S>(arguments: I) -> Result<CliAction, CliError>
-where
-    I: IntoIterator<Item = S>,
-    S: Into<OsString>,
-{
-    let arguments: Vec<OsString> = arguments.into_iter().map(Into::into).collect();
-    let [argument] = arguments.as_slice() else {
-        return if arguments.is_empty() {
-            Ok(CliAction::Edit { path: None })
-        } else {
-            Err(CliError::TooManyArguments)
-        };
-    };
-    // A file name can hold any bytes, so only an option must be UTF-8 text.
-    match argument.to_str() {
-        Some("-h" | "--help") => Ok(CliAction::Help),
-        Some("-V" | "--version") => Ok(CliAction::Version),
-        Some("--diagnostics") => Ok(CliAction::Diagnostics),
-        Some("") => Err(CliError::EmptyPath),
-        _ if argument.as_encoded_bytes().starts_with(b"-") => Err(CliError::UnknownOption {
-            option: argument.to_string_lossy().into_owned(),
-        }),
-        _ => Ok(CliAction::Edit {
-            path: Some(PathBuf::from(argument)),
-        }),
-    }
-}
-
-/// Returns the stable command help.
-const fn help_text() -> &'static str {
-    concat!(
-        "Edit Rust sources in a modal terminal editor.\n\n",
-        "Usage: kvim [PATH]\n\n",
-        "Arguments:\n",
-        "  [PATH]                  Open one file, or one directory\n\n",
-        "Options:\n",
-        "  -h, --help              Print help\n",
-        "  -V, --version           Print the version\n",
-        "      --diagnostics       Print the host report and exit\n",
-    )
 }
 
 #[cfg(test)]

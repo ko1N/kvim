@@ -68,7 +68,13 @@ D-003 and D-008 own the refusal of a quit. The rows below complete them.
 | Rename during a save | The rename waits for the save. | Chosen |
 | Picker opened from the tree | The chosen file takes the focus. The tree stays open. | Source |
 | `Ctrl-Z` | It suspends kvim, except in Insert mode. The screen returns on resume. | Known |
-| New commands | `:x`, `:wa`, `:wqa`, `:xa`, and `:e #`. A missing path is a new file. | Known, in part run |
+| `:w` on a file that changed on disk | It asks. Only `y` overwrites, and only the version that the question was about. Keys typed before the question never answer it. Neovim lets them answer, and it overwrites a later version. | Run, protection chosen |
+| `:w <path>` on an existing file | It refuses and names `:w! <path>`. A file of another loaded buffer is refused also with `!`. | Run |
+| Format on a copy | `:w <path>` to another file does not format. In Neovim a format on save also changes the buffer then. | Chosen |
+| Typed paths | `~`, `$NAME`, `${NAME}`, `%`, `%:h`, and the backslash work as in Neovim. An unknown variable stays as text. | Run, unknown variable chosen |
+| `:wa` with a failure | It writes the other buffers and names the first failure, the number of the others, and the buffers without a name. | Known |
+| `:wqa` and `:xa` after the answer `n` | kvim stays open and shows the unsaved file. Neovim quits and loses the text. | Chosen by the user on 2026-12-26 |
+| New commands | `:e #`. A missing path is a new file. | Known, in part run |
 
 ## Crash Recovery
 

@@ -232,6 +232,18 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   `syntect`; the design confirms it with the user.
 - Owning architecture section: [Text Model](text-model.md)
 
+**D-027 - kvim opens and saves every file that the user names**
+- Status: Accepted
+- Decision: `:e` and `:w` accept each path that the user can access, also outside the
+  workspace. Such a file has undo, crash recovery, and the checks for outside changes.
+- Alternatives considered: Open an outside file through a link only (D-010).
+- Rationale: Neovim has no such border (D-007). On 2026-12-26 the user chose "Yes, any
+  file".
+- Consequences/constraints: The file tree, the search, and the Git marks stay inside the
+  workspace. A file operation of the tree stays inside it too. A host that embeds kvim can
+  keep the border.
+- Owning architecture section: [Worktree Paths](files.md#worktree-paths)
+
 ## Dependencies
 
 **D-011 - Supply-chain policy**

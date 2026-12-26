@@ -1,4 +1,5 @@
 use std::num::NonZeroU16;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use kvim_path::{WorktreeRelativePath, WorktreeRoot};
@@ -80,11 +81,11 @@ fn command_line_file_completion_uses_the_shared_fuzzy_order() {
     ];
 
     assert_eq!(
-        command_line_candidates("edit main", &files),
+        command_line_candidates("edit main", &files, None),
         ["edit src/main.rs"]
     );
     assert_eq!(
-        command_line_candidates("edit ", &files),
+        command_line_candidates("edit ", &files, None),
         ["edit src/session.rs", "edit src/main.rs"]
     );
 }
@@ -311,4 +312,40 @@ fn the_menu_draws_the_candidate_without_the_prompt_prefix() {
     // candidate alone.
     assert_eq!(row_of(&target, body.bottom() - 2), " write");
     assert_eq!(row_of(&target, body.bottom() - 1), " wqall");
+}
+
+#[test]
+fn a_typed_path_completes_after_its_expansion() {
+    let root = Arc::new(
+        WorktreeRoot::open(std::env::current_dir().expect("the test has a current directory"))
+            .expect("the current directory is a worktree"),
+    );
+    let files = ["src/$a.rs", "src/main.rs"].map(|path| {
+        Candidate::file(
+            &root,
+            WorktreeRelativePath::new(path).expect("the path is contained"),
+        )
+    });
+    let paths = PathContext {
+        root: PathBuf::from("/w"),
+        current: Some(PathBuf::from("src/main.rs")),
+        home: Some(PathBuf::from("/w/src")),
+        variable: |name| (name == "S").then(|| "src".into()),
+    };
+
+    for (line, candidates) in [
+        ("e $S/main", &["e src/main.rs"][..]),
+        ("e ~/main", &["e src/main.rs"]),
+        ("e %:h/main", &["e src/main.rs"]),
+        ("w ./src/main", &["w src/main.rs"]),
+        // A candidate that would expand is written with its escape.
+        (r"e src/\$", &[r"e src/\$a.rs"]),
+        ("e %:t", &[]),
+    ] {
+        assert_eq!(
+            command_line_candidates(line, &files, Some(&paths)),
+            candidates,
+            "{line}"
+        );
+    }
 }

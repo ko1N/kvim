@@ -5,6 +5,7 @@
 
 use std::cell::Cell;
 use std::error::Error as StdError;
+use std::ffi::OsString;
 use std::fmt;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::path::{Path, PathBuf};
@@ -1026,6 +1027,8 @@ pub const EDITOR_COMMAND_DESCRIPTORS_MAX: usize = 16;
 pub enum EditorCommandId {
     /// Write the active buffer.
     Write,
+    /// Write over a changed or a read-only file.
+    WriteForce,
     /// Close the focused window.
     Quit,
     /// Close and discard unsaved changes.
@@ -1059,6 +1062,8 @@ pub enum EditorCommandArguments {
     None,
     /// The command takes one contained path.
     ContainedPath,
+    /// The command takes no argument, or one contained path.
+    OptionalContainedPath,
     /// The command takes one positive line number.
     LineNumber,
 }
@@ -1136,6 +1141,7 @@ impl EditorCommandDescriptor {
     pub const fn qualified_name(self) -> &'static str {
         match self.id {
             EditorCommandId::Write => "editor.write",
+            EditorCommandId::WriteForce => "editor.write!",
             EditorCommandId::Quit => "editor.quit",
             EditorCommandId::QuitDiscard => "editor.quit!",
             EditorCommandId::QuitAll => "editor.qa",
@@ -1235,7 +1241,7 @@ impl AddressedEditorCommand {
 }
 
 /// A rejected addressed command execution.
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum EditorCommandExecutionError {
     /// The command addresses another editor.
     #[error("the command addresses another editor")]
@@ -2359,6 +2365,7 @@ pub struct WorktreeEditorBuilder {
     command_surface: Option<WorktreeCommandSurface>,
     state_directory: Option<PathBuf>,
     home_directory: Option<PathBuf>,
+    variables: Option<fn(&str) -> Option<OsString>>,
 }
 
 impl WorktreeEditorBuilder {
@@ -2451,6 +2458,33 @@ impl WorktreeEditorBuilder {
         self.home_directory = Some(directory.into());
         self
     }
+    /// Sets the lookup that a `$NAME` in a typed path of the command line
+    /// reads.
+    ///
+    /// Without this setting, no variable expands. The editor never reads the
+    /// environment itself. A path that a host passes in a call never expands.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::ffi::OsString;
+    ///
+    /// use kvim_embed::WorktreeEditor;
+    /// use ratatui::layout::Rect;
+    ///
+    /// fn variable(name: &str) -> Option<OsString> {
+    ///     (name == "OUT").then(|| OsString::from("target"))
+    /// }
+    ///
+    /// let root = std::env::current_dir().expect("the process holds a working directory");
+    /// let builder = WorktreeEditor::builder(&root, Rect::new(0, 0, 80, 24)).variables(variable);
+    /// # drop(builder);
+    /// ```
+    #[must_use]
+    pub fn variables(mut self, variables: fn(&str) -> Option<OsString>) -> Self {
+        self.variables = Some(variables);
+        self
+    }
     /// Opens the editor and its private executor.
     pub fn open(self) -> Result<WorktreeEditor, WorktreeOpenError> {
         if self.presentation.command_line_ownership() == SurfaceOwnership::HostOwned
@@ -2533,6 +2567,7 @@ impl WorktreeEditorBuilder {
             .settings(self.settings)
             .state_directory(self.state_directory)
             .home_directory(self.home_directory)
+            .variables(self.variables)
             .access(match self.access {
                 WorktreeAccess::ReadWrite => TuiEditorAccess::ReadWrite,
                 WorktreeAccess::ViewOnly => TuiEditorAccess::ViewOnly,
@@ -2685,6 +2720,7 @@ impl WorktreeEditor {
             command_surface: None,
             state_directory: None,
             home_directory: None,
+            variables: None,
         }
     }
     #[cfg(test)]
@@ -3555,12 +3591,12 @@ impl WorktreeEditor {
     pub fn command_catalog(&self) -> EditorCommandCatalog {
         let has_file = self.status().path().is_some();
         let writable = self.status().access() == WorktreeAccess::ReadWrite;
-        let write_availability = if writable && has_file {
+        // A buffer without a file takes its name from `write <path>`, so a
+        // write does not require a file.
+        let write_availability = if writable {
             EditorCommandAvailability::Available
-        } else if !writable {
-            EditorCommandAvailability::RequiresWriteAccess
         } else {
-            EditorCommandAvailability::RequiresFile
+            EditorCommandAvailability::RequiresWriteAccess
         };
         let file_availability = if has_file {
             EditorCommandAvailability::Available
@@ -3573,9 +3609,18 @@ impl WorktreeEditor {
                 "write",
                 &["w"],
                 "Write the active file",
-                EditorCommandArguments::None,
+                EditorCommandArguments::OptionalContainedPath,
                 write_availability,
-                EditorCommandCompletion::None,
+                EditorCommandCompletion::ContainedPath,
+            ),
+            command_descriptor(
+                EditorCommandId::WriteForce,
+                "write!",
+                &["w!"],
+                "Write over a changed or a read-only file",
+                EditorCommandArguments::OptionalContainedPath,
+                write_availability,
+                EditorCommandCompletion::ContainedPath,
             ),
             command_descriptor(
                 EditorCommandId::Quit,
@@ -3618,9 +3663,9 @@ impl WorktreeEditor {
                 "wq",
                 &[],
                 "Write, then close the focused window",
-                EditorCommandArguments::None,
+                EditorCommandArguments::OptionalContainedPath,
                 write_availability,
-                EditorCommandCompletion::None,
+                EditorCommandCompletion::ContainedPath,
             ),
             command_descriptor(
                 EditorCommandId::Edit,
@@ -3797,7 +3842,7 @@ impl WorktreeEditor {
             return Err(EditorCommandExecutionError::Unavailable);
         }
         let parsed = CommandLineCommand::parse(line)?;
-        if command_line_id(&parsed) != addressed.id {
+        if command_line_id(&parsed) != Some(addressed.id) {
             return Err(EditorCommandExecutionError::IdentityMismatch);
         }
         Ok(convert_redraw(
@@ -4425,10 +4470,15 @@ fn command_descriptor(
     }
 }
 
-fn command_line_id(command: &CommandLineCommand) -> EditorCommandId {
-    match command {
-        CommandLineCommand::Write => EditorCommandId::Write,
-        CommandLineCommand::WriteQuit => EditorCommandId::WriteQuit,
+fn command_line_id(command: &CommandLineCommand) -> Option<EditorCommandId> {
+    Some(match command {
+        CommandLineCommand::Write | CommandLineCommand::WriteTo(_) => EditorCommandId::Write,
+        CommandLineCommand::WriteForce | CommandLineCommand::WriteToForce(_) => {
+            EditorCommandId::WriteForce
+        }
+        CommandLineCommand::WriteQuit | CommandLineCommand::WriteQuitTo(_) => {
+            EditorCommandId::WriteQuit
+        }
         CommandLineCommand::Quit => EditorCommandId::Quit,
         CommandLineCommand::QuitDiscard => EditorCommandId::QuitDiscard,
         CommandLineCommand::QuitAll => EditorCommandId::QuitAll,
@@ -4440,7 +4490,16 @@ fn command_line_id(command: &CommandLineCommand) -> EditorCommandId {
         CommandLineCommand::Log => EditorCommandId::Log,
         CommandLineCommand::Diagnostics => EditorCommandId::Diagnostics,
         CommandLineCommand::GoToLine(_) => EditorCommandId::GoToLine,
-    }
+        // The catalog publishes no identity for these commands, so no
+        // addressed line reaches them.
+        CommandLineCommand::WriteQuitForce
+        | CommandLineCommand::WriteQuitForceTo(_)
+        | CommandLineCommand::Exit
+        | CommandLineCommand::ExitForce
+        | CommandLineCommand::WriteAll
+        | CommandLineCommand::WriteAllForce
+        | CommandLineCommand::WriteQuitAll => return None,
+    })
 }
 
 fn convert_redraw(redraw: TuiRedraw) -> WorktreeUpdate {

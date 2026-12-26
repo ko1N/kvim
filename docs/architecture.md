@@ -100,6 +100,8 @@ The product follows the same rule. The `kvim` binary is the only reader of
 directory to the editor as values, so no library and no test writes into the
 real home by default. `crates/kvim/tests/repository_policy.rs` fails when
 another crate names one of these variables.
+A `$NAME` in a typed path follows the same rule. The binary passes the lookup of
+the variables, and a test passes its own.
 
 The build sandbox of `nix flake check` holds the same test suite, but it holds
 another environment. Do not use it to find the cause of a test that fails there
@@ -840,6 +842,15 @@ more specific owning document, before implementation uses it.
   - May run: in every crate that reports a typed failure, including
     `kvim-core`. Only `kvim-settings` needs no error type.
   - Cost: one derive macro at compile time. No runtime cost.
+
+### The Standalone Executable
+
+- `clap`
+  - Replaces: the local parser of the command line of the executable.
+  - May run: in the `kvim` executable crate only.
+  - Cost: one derive macro at compile time and a small parser in the binary.
+    Only the `derive`, `error-context`, `help`, `std`, and `usage` features are
+    enabled.
 
 ### The Imperative Boundary
 

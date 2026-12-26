@@ -1,3 +1,5 @@
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -8,7 +10,9 @@ use ratatui::layout::Rect;
 
 use crate::editor::{standalone_binary_preset, state_directory};
 
-use super::{CliAction, CliError, editor_start, host_report, parse_cli};
+use clap::Parser as _;
+
+use super::{Arguments, editor_start, host_report};
 
 /// One temporary directory that the tests own and remove.
 ///
@@ -153,72 +157,61 @@ fn an_argument_that_names_the_root_itself_opens_no_file() {
 }
 
 #[test]
-fn a_file_name_that_is_not_utf_8_selects_that_file() {
-    use std::os::unix::ffi::OsStringExt as _;
+fn every_file_name_reaches_the_path_argument() {
+    let not_utf_8 = OsStr::from_bytes(b"a\xff.txt");
+    let cases: [(&[&OsStr], Option<&OsStr>); 4] = [
+        (&[], None),
+        (&["src/main.rs".as_ref()], Some("src/main.rs".as_ref())),
+        (&[not_utf_8], Some(not_utf_8)),
+        // `--` ends the options.
+        (&["--".as_ref(), "-h".as_ref()], Some("-h".as_ref())),
+    ];
+    for (line, expected) in cases {
+        let arguments = Arguments::try_parse_from([OsStr::new("kvim")].iter().chain(line))
+            .unwrap_or_else(|error| panic!("{line:?} is valid: {error}"));
+        assert_eq!(
+            arguments.path.as_deref(),
+            expected.map(Path::new),
+            "{line:?}"
+        );
+        assert!(!arguments.diagnostics);
+    }
+}
 
-    let name = std::ffi::OsString::from_vec(vec![b'a', 0xff]);
-    assert_eq!(
-        parse_cli([name.clone()]),
-        Ok(CliAction::Edit {
-            path: Some(PathBuf::from(name))
-        })
+#[test]
+fn a_link_in_the_last_name_selects_its_target_and_the_root_of_the_target() {
+    let outside = TestDirectory::new("link-outside");
+    let inside = TestDirectory::new("link-inside");
+    let target = outside.file("secret/notes.txt");
+    let missing = outside.0.join("secret/new.txt");
+    // A link to a link, and a link whose target does not exist yet.
+    std::os::unix::fs::symlink(&target, inside.0.join("first")).expect("the test links");
+    std::os::unix::fs::symlink("first", inside.0.join("second")).expect("the test links");
+    std::os::unix::fs::symlink(&missing, inside.0.join("dangling")).expect("the test links");
+
+    for (link, expected) in [("second", "notes.txt"), ("dangling", "new.txt")] {
+        let (root, relative) =
+            editor_start(Some(&inside.0.join(link))).expect("the target has a root");
+        assert_eq!(root.as_path(), outside.0.join("secret"), "{link}");
+        assert_eq!(
+            relative.expect("the link names one file").as_path(),
+            Path::new(expected)
+        );
+    }
+}
+
+#[test]
+fn a_loop_of_links_ends_with_its_reason() {
+    let directory = TestDirectory::new("link-loop");
+    std::os::unix::fs::symlink("b", directory.0.join("a")).expect("the test links");
+    std::os::unix::fs::symlink("a", directory.0.join("b")).expect("the test links");
+
+    let refusal = editor_start(Some(&directory.0.join("a"))).expect_err("a loop names no file");
+
+    assert!(
+        refusal.ends_with("too many levels of symbolic links"),
+        "{refusal}"
     );
-}
-
-#[test]
-fn no_argument_selects_an_empty_buffer() {
-    let action = parse_cli(Vec::<std::ffi::OsString>::new()).expect("no argument is valid");
-    assert_eq!(action, CliAction::Edit { path: None });
-}
-
-#[test]
-fn help_flags_select_the_help_action() {
-    assert_eq!(parse_cli(["-h"]), Ok(CliAction::Help));
-    assert_eq!(parse_cli(["--help"]), Ok(CliAction::Help));
-}
-
-#[test]
-fn version_flags_select_the_version_action() {
-    assert_eq!(parse_cli(["-V"]), Ok(CliAction::Version));
-    assert_eq!(parse_cli(["--version"]), Ok(CliAction::Version));
-}
-
-#[test]
-fn one_path_selects_the_edit_action() {
-    assert_eq!(
-        parse_cli(["src/main.rs"]),
-        Ok(CliAction::Edit {
-            path: Some(PathBuf::from("src/main.rs")),
-        })
-    );
-}
-
-#[test]
-fn an_empty_path_is_rejected() {
-    assert_eq!(parse_cli([""]), Err(CliError::EmptyPath));
-}
-
-#[test]
-fn an_unknown_flag_is_rejected() {
-    assert_eq!(
-        parse_cli(["--split"]),
-        Err(CliError::UnknownOption {
-            option: "--split".to_owned(),
-        })
-    );
-}
-
-#[test]
-fn too_many_arguments_are_rejected() {
-    assert_eq!(
-        parse_cli(["src/main.rs", "src/lib.rs"]),
-        Err(CliError::TooManyArguments)
-    );
-}
-
-#[test]
-fn the_diagnostics_flag_selects_the_diagnostics_action() {
-    assert_eq!(parse_cli(["--diagnostics"]), Ok(CliAction::Diagnostics));
 }
 
 #[test]

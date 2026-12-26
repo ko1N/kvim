@@ -299,3 +299,29 @@ fn a_copy_of_a_link_is_a_link_with_the_same_content() {
         );
     }
 }
+
+#[test]
+fn a_directory_never_receives_itself_through_a_link() {
+    for mode in [TransferMode::Copy, TransferMode::Move] {
+        // The destination leads into the source, or the source into its own
+        // descendant, only after the link resolves.
+        for (source, destination) in [("dir", "alias"), ("alias/sub", "dir/sub")] {
+            let directory = TempDir::new("into-itself-through-link");
+            directory.dir("dir");
+            directory.dir("dir/sub");
+            symlink("dir", directory.join("alias")).expect("links are supported");
+            let operation = FileOperation::Transfer {
+                mode,
+                sources: vec![relative(source)],
+                destination: WorktreeDirectoryPath::Relative(relative(destination)),
+            };
+
+            let refused = run(&directory, operation.clone());
+
+            assert!(
+                matches!(refused, Err(MutationError::IntoDescendant { .. })),
+                "{operation:?}: {refused:?}"
+            );
+        }
+    }
+}

@@ -63,6 +63,14 @@ The binary resolves the argument to an absolute path, and removes every `.` and
 `..` component, before it reads any directory. It then names the argument as one
 relative path below the selected root.
 
+When the last name of the argument is a symbolic link, the binary follows the
+link before these rules apply. A link to a file outside the working directory
+therefore opens that file, roots the session at the target, and shows the real
+path (D-010). A link to a missing target selects that target, and the first
+save creates it. The binary follows at most `WORKTREE_SYMLINKS_MAX` links.
+Inside a session, a link that leads outside the root stays refused, because the
+root never moves.
+
 A missing directory inside the argument ends no run. The editor opens one new
 buffer, and a later save reports the missing directory, exactly as it reports
 any other refused write. A directory that the binary cannot open as a root ends
@@ -281,8 +289,11 @@ Each save states which refusals it passes over:
 | Intent | File changed on disk | Read-only file |
 |---|---|---|
 | Plain save | refused | refused |
-| Approved overwrite (D-009) | written | refused |
 | Forced save, `:w!` | written | written, and the mode stays |
+
+An approved overwrite (D-009) is a plain save that expects the content that the
+question was about. It therefore passes over that one change and no later one,
+and it keeps the read-only refusal.
 
 A forced save of a read-only file of another user in a writable directory
 replaces the file, so the new file belongs to the writer, as in Neovim.
@@ -405,6 +416,35 @@ ends the editor. `:qa!` discards every change and quits.
 `:wq` saves first and then acts as `:q` after a current save succeeds. A failed
 or stale save closes nothing.
 
+### Save To A Path
+
+`:w <path>` follows Neovim. The path has the rules of `:e <path>`: it is the
+complete text after the command name, it expands as
+[`input-actions.md`](input-actions.md#typed-paths) states, and it lies below the
+root. A worker resolves it.
+
+- A buffer without a file takes that name when the write commits. Its language
+  and its colors then follow the name, and its recovery record follows the file.
+- A named buffer writes a copy. The buffer keeps its own name and its modified
+  state, and the copy writes no undo file.
+- A path that leads to the file of the buffer is a plain save.
+- A file that exists is refused, and `:w! <path>` replaces it. A link to a file
+  is written through, so the link stays.
+- A file that another buffer holds is refused, also for `:w! <path>`.
+- A directory, a missing directory, and a path outside the root are refused.
+
+A save to a path that leads to the file of the buffer formats as `:w` does. A
+save that names a buffer without a file formats with the external formatter of
+the new name. No formatting server holds a document of such a buffer. A copy is
+not formatted, and it changes no text of the buffer.
+
+`:wq <path>` writes and then acts as `:q`. `:x` writes only a modified buffer and
+then acts as `:q`.
+
+`:wa`, `:wqa`, and `:xa` write every modified buffer in turn. A changed file
+asks the question of its own save, and a failed save ends the run. `:wqa` and
+`:xa` then act as `:qa`, so a buffer that stays modified keeps the editor open.
+
 ## External Change Detection
 
 kvim records the file identity when it loads a file and after every successful
@@ -431,6 +471,20 @@ A save of a changed file is a typed conflict, not an error message string. `:w`
 asks before it overwrites the version on disk, and only `y` overwrites it. `:w!`
 overwrites it without a question (D-009). Without an approval, the buffer stays
 dirty and usable.
+
+The question is `<name> changed on disk. Overwrite it? (y/n)`. Every save that
+is not forced asks it: a command, a key, a save before a close, each file of a
+write of every modified buffer, and a save after a format.
+
+- `y` writes, when the file still holds the content that the question was about.
+  A later change asks again.
+- `n`, `Esc`, and `Ctrl-C` keep the file. A closing save such as `:wq` then acts
+  as `:q`, and a write of every modified buffer continues with the next buffer.
+- `Enter` and the focus keys answer nothing.
+- A `y` before the first frame of the question writes nothing, and held input
+  never answers. Held input runs after the answer.
+- A cancel of the host drops the question and keeps the file and the window.
+- While another question is open, kvim refuses the save instead of asking.
 
 A save writes a missing file again, because that file holds no content to lose.
 
@@ -1397,6 +1451,10 @@ leaves the destination unchanged. The commit removes the parked entries only
 after every destination holds its new entry. An overwrite therefore never
 destroys the destination before the replacement is complete.
 
+A directory never receives itself or one of its descendants. The check compares
+the resolved entries, so a link cannot hide that case. The recovery record of a
+renamed file that no buffer holds also follows the resolved paths.
+
 kvim moves an entry with one rename. It performs no copy across a filesystem
 boundary in the first release, and it reports the refusal of the platform
 instead.
@@ -1564,8 +1622,9 @@ existing contained file before publication.
 
 The command-line completion of the path argument of `:e[dit]` reads the same
 walk and the same ranking. The line asks for the walk when it first holds a path
-argument. `:w`, `:q`, and a line number therefore start no walk. The parser owns
-the rule that names the command that takes a path, so the parser and the
+argument. `:w <path>` and `:wq <path>` read them too. `:q` and a line number
+start no walk. The parser owns the rule that names the commands that take a
+path, so the parser and the
 completion can never disagree about it.
 
 One open command line asks for exactly one walk, and the completion filters the

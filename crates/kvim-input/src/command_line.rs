@@ -1,9 +1,15 @@
 //! The command line parser for the fixed first-release command set.
 //!
-//! kvim implements no Ex grammar. The parser accepts `write`, `quit`, `qa`,
-//! `wq`, `edit`, `edit <path>`, `recover`, `logs`, `diagnostics`, the `!` variant of
-//! `quit`, `qa`, and `edit`, and a line number only. It rejects every other
-//! line.
+//! kvim implements no Ex grammar. The parser accepts `write`, `write <path>`,
+//! `quit`, `qa`, `wq`, `wq <path>`, `x`, `wa`, `wqa`, `xa`, `edit`,
+//! `edit <path>`, `recover`, `logs`, `diagnostics`, the `!` variant of `write`,
+//! `quit`, `qa`, `wq`, `x`, `wa`, and `edit`, and a line number only. It rejects
+//! every other line.
+//!
+//! A path argument is the complete text after the command name, without the
+//! surrounding blanks. A blank inside it belongs to the name of the file. The
+//! parser keeps the text as it was typed, and
+//! [`expand_path`](crate::expand_path) reads its escapes and its forms.
 //!
 //! Each command declares one full name and the shortest abbreviation that names
 //! it, as Vim does. `quit` declares one character, so `q`, `qu`, `qui`, and
@@ -28,6 +34,13 @@ pub const COMMAND_LINE_CHARS_MAX: usize = 1024;
 pub enum CommandLineCommand {
     /// `:w` saves the active buffer.
     Write,
+    /// `:w!` saves the active buffer over a changed or a read-only file.
+    WriteForce,
+    /// `:w <path>` names a buffer without a file, or writes a copy of a buffer
+    /// that has one. It refuses a file that exists.
+    WriteTo(PathBuf),
+    /// `:w! <path>` does the same, and it also replaces a file that exists.
+    WriteToForce(PathBuf),
     /// `:q` closes the focused window.
     Quit,
     /// `:q!` closes the focused window and discards unsaved changes.
@@ -38,6 +51,23 @@ pub enum CommandLineCommand {
     QuitAllDiscard,
     /// `:wq` saves the active buffer, then closes the focused window.
     WriteQuit,
+    /// `:wq <path>` writes as `:w <path>`, then closes the focused window.
+    WriteQuitTo(PathBuf),
+    /// `:wq!` writes as `:w!`, then closes the focused window.
+    WriteQuitForce,
+    /// `:wq! <path>` writes as `:w! <path>`, then closes the focused window.
+    WriteQuitForceTo(PathBuf),
+    /// `:x` writes the active buffer when it is modified, then closes the
+    /// focused window.
+    Exit,
+    /// `:x!` does the same, and its write is that of `:w!`.
+    ExitForce,
+    /// `:wa` writes every modified buffer that holds a file.
+    WriteAll,
+    /// `:wa!` does the same, and each write is that of `:w!`.
+    WriteAllForce,
+    /// `:wqa` and `:xa` write as `:wa`, then quit as `:qa`.
+    WriteQuitAll,
     /// `:e <path>` opens one file in the focused window.
     Edit(PathBuf),
     /// `:e` reads the file of the focused window again.
@@ -55,7 +85,7 @@ pub enum CommandLineCommand {
 }
 
 /// A rejected command line.
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum CommandLineError {
     /// The line held no command.
     #[error("the command line is empty")]
@@ -74,11 +104,15 @@ pub enum CommandLineError {
         /// The largest accepted line number.
         max: u32,
     },
-    /// The line matched no accepted command.
-    #[error(
-        "the command line accepts :w[rite], :q[uit], :q[uit]!, :qa, :qa!, :wq, :e[dit], :e[dit]!, :e[dit] <path>, :rec[over], :l[ogs], :d[iagnostics], and :<number> only"
-    )]
-    Unknown,
+    /// The line matched no command name.
+    #[error("unknown command: {0}")]
+    Unknown(String),
+    /// The command is known, and it takes no path.
+    #[error(":{0} takes no path")]
+    TakesNoPath(String),
+    /// The command is known, and it has no `!` variant.
+    #[error(":{0} takes no !")]
+    TakesNoBang(String),
 }
 
 /// The command that one declared name reaches, without its argument.
@@ -86,6 +120,14 @@ pub enum CommandLineError {
 enum NamedCommand {
     /// The name of [`CommandLineCommand::Diagnostics`].
     Diagnostics,
+    /// The name of [`CommandLineCommand::Exit`] and
+    /// [`CommandLineCommand::ExitForce`].
+    Exit,
+    /// The name of [`CommandLineCommand::WriteAll`] and
+    /// [`CommandLineCommand::WriteAllForce`].
+    WriteAll,
+    /// The two names of [`CommandLineCommand::WriteQuitAll`].
+    WriteQuitAll,
     /// The name of [`CommandLineCommand::Edit`], [`CommandLineCommand::Reload`],
     /// and [`CommandLineCommand::ReloadDiscard`].
     Edit,
@@ -99,9 +141,11 @@ enum NamedCommand {
     QuitAll,
     /// The name of [`CommandLineCommand::Recover`].
     Recover,
-    /// The name of [`CommandLineCommand::Write`].
+    /// The name of [`CommandLineCommand::Write`], its `!` variant, and the two
+    /// forms with a path.
     Write,
-    /// The name of [`CommandLineCommand::WriteQuit`].
+    /// The name of [`CommandLineCommand::WriteQuit`] and
+    /// [`CommandLineCommand::WriteQuitTo`].
     WriteQuit,
 }
 
@@ -145,9 +189,9 @@ struct CommandName {
 ///
 /// The table is the sole source of the command names, so one new command needs
 /// one new row here and no new completion code. The table holds no `:<number>`
-/// row, because a line number is no name. It holds no `:e <path>` row either,
-/// because the path is an argument of `edit`. See `docs/input-actions.md`.
-const NAMES: [CommandName; 8] = [
+/// row, because a line number is no name. It holds no `<path>` row either,
+/// because a path is an argument of a name. See `docs/input-actions.md`.
+const NAMES: [CommandName; 12] = [
     CommandName {
         command: NamedCommand::Diagnostics,
         full: "diagnostics",
@@ -181,14 +225,34 @@ const NAMES: [CommandName; 8] = [
         minimum: 3,
     },
     CommandName {
+        command: NamedCommand::WriteAll,
+        full: "wa",
+        minimum: 2,
+    },
+    CommandName {
         command: NamedCommand::WriteQuit,
         full: "wq",
         minimum: 2,
     },
     CommandName {
+        command: NamedCommand::WriteQuitAll,
+        full: "wqa",
+        minimum: 3,
+    },
+    CommandName {
         command: NamedCommand::Write,
         full: "write",
         minimum: 1,
+    },
+    CommandName {
+        command: NamedCommand::Exit,
+        full: "x",
+        minimum: 1,
+    },
+    CommandName {
+        command: NamedCommand::WriteQuitAll,
+        full: "xa",
+        minimum: 2,
     },
 ];
 
@@ -234,12 +298,13 @@ impl CommandLineCommand {
     /// assert_eq!(CommandLineCommand::names_matching("q"), ["qa", "quit"]);
     /// // A `!` at the end of the text keeps the `!` variants alone.
     /// assert_eq!(CommandLineCommand::names_matching("q!"), ["qa!", "quit!"]);
-    /// // `w` starts both names, and neither one is a `!` variant.
-    /// assert_eq!(CommandLineCommand::names_matching("w"), ["wq", "write"]);
+    /// // `w` starts four names, and no one of them is a `!` variant.
+    /// assert_eq!(CommandLineCommand::names_matching("w"), ["wa", "wq", "wqa", "write"]);
     /// // One new row of the name table serves the parser and the completion.
     /// assert_eq!(CommandLineCommand::names_matching("d"), ["diagnostics"]);
-    /// // `write` has no `!` variant, and a line number is no name.
-    /// assert!(CommandLineCommand::names_matching("w!").is_empty());
+    /// // `wqa` has no `!` variant, and a line number is no name.
+    /// assert_eq!(CommandLineCommand::names_matching("w!"), ["wa!", "wq!", "write!"]);
+    /// assert!(CommandLineCommand::names_matching("wqa!").is_empty());
     /// assert!(CommandLineCommand::names_matching("42").is_empty());
     /// ```
     pub fn names_matching(line: &str) -> Vec<String> {
@@ -287,10 +352,12 @@ impl CommandLineCommand {
     /// Returns the command name of `line` and the path argument after it.
     ///
     /// The first blank ends the name and opens its argument, so a line without
-    /// a blank names a command and carries no path. Only `:e[dit]` takes a
-    /// path, so every other name returns `None`. The rule lives beside the name
+    /// a blank names a command and carries no path. Only `:e[dit]`,
+    /// `:w[rite]`, `:w[rite]!`, and `:wq` take a path, so every other name
+    /// returns `None`. The rule lives beside the name
     /// table, so the parser and the command-line completion can never disagree
     /// about which command takes a path.
+    /// `:wq!` takes a path too.
     ///
     /// ```
     /// use kvim_input::CommandLineCommand;
@@ -306,24 +373,30 @@ impl CommandLineCommand {
     /// assert_eq!(CommandLineCommand::path_argument("edit"), None);
     /// // `:e!` reads the file of the focused window again and takes no path.
     /// assert_eq!(CommandLineCommand::path_argument("e! src"), None);
+    /// // The write commands take a path too.
+    /// let forced = CommandLineCommand::path_argument("w! out").expect("`:w!` takes a path");
+    /// assert_eq!((forced.name, forced.typed), ("w!", "out"));
     /// // No other command takes a path.
-    /// assert_eq!(CommandLineCommand::path_argument("w src"), None);
+    /// assert_eq!(CommandLineCommand::path_argument("q src"), None);
     /// ```
     #[must_use]
     pub fn path_argument(line: &str) -> Option<CommandPathArgument<'_>> {
         let separator = line.find(char::is_whitespace)?;
         let (name, argument) = line.split_at(separator);
+        let (stem, bang) = match name.strip_suffix('!') {
+            Some(stem) => (stem, Bang::Present),
+            None => (name, Bang::Absent),
+        };
         // A `!` variant of `edit` reloads the buffer, so it carries no path.
-        if name.ends_with('!') {
-            return None;
-        }
-        let resolved = CommandName::resolve(name)?;
-        if resolved.command != NamedCommand::Edit {
-            return None;
+        match (CommandName::resolve(stem)?.command, bang) {
+            (NamedCommand::Edit, Bang::Absent)
+            | (NamedCommand::Write, Bang::Absent | Bang::Present)
+            | (NamedCommand::WriteQuit, Bang::Absent | Bang::Present) => {}
+            _ => return None,
         }
         Some(CommandPathArgument {
             name,
-            typed: argument.trim(),
+            typed: trim_argument(argument),
         })
     }
 
@@ -364,9 +437,17 @@ impl CommandLineCommand {
     ///     Ok(CommandLineCommand::GoToLine(NonZeroU32::new(42).unwrap()))
     /// );
     /// assert_eq!(
-    ///     CommandLineCommand::parse("wqa"),
-    ///     Err(CommandLineError::Unknown),
+    ///     CommandLineCommand::parse("wqall"),
+    ///     Err(CommandLineError::Unknown("wqall".to_owned())),
     ///     "the parser accepts a declared abbreviation only"
+    /// );
+    /// assert_eq!(
+    ///     CommandLineCommand::parse("qa out"),
+    ///     Err(CommandLineError::TakesNoPath("qa".to_owned()))
+    /// );
+    /// assert_eq!(
+    ///     CommandLineCommand::parse("recover!"),
+    ///     Err(CommandLineError::TakesNoBang("recover".to_owned()))
     /// );
     /// ```
     pub fn parse(line: &str) -> Result<Self, CommandLineError> {
@@ -381,17 +462,25 @@ impl CommandLineCommand {
         if trimmed.is_empty() {
             return Err(CommandLineError::Empty);
         }
-        // The first separator ends the name and opens the argument.
-        let (word, argument) = match trimmed.find(char::is_whitespace) {
-            Some(index) => (&trimmed[..index], trimmed[index..].trim()),
-            None => (trimmed, ""),
+        // The first separator ends the name and opens the argument. The
+        // argument keeps an escaped blank at its end.
+        let started = line.trim_start();
+        let (word, argument) = match started.find(char::is_whitespace) {
+            Some(index) => (&started[..index], trim_argument(&started[index..])),
+            None => (started, ""),
         };
         let (stem, bang) = match word.strip_suffix('!') {
             Some(stem) => (stem, Bang::Present),
             None => (word, Bang::Absent),
         };
         let Some(name) = CommandName::resolve(stem) else {
-            if argument.is_empty() && word.bytes().all(|value| value.is_ascii_digit()) {
+            if !stem.is_empty() && stem.bytes().all(|value| value.is_ascii_digit()) {
+                if bang == Bang::Present {
+                    return Err(CommandLineError::TakesNoBang(stem.to_owned()));
+                }
+                if !argument.is_empty() {
+                    return Err(CommandLineError::TakesNoPath(word.to_owned()));
+                }
                 return word
                     .parse::<u32>()
                     .ok()
@@ -399,18 +488,34 @@ impl CommandLineCommand {
                     .map(Self::GoToLine)
                     .ok_or(CommandLineError::LineNumberOutOfRange { max: u32::MAX });
             }
-            return Err(CommandLineError::Unknown);
+            return Err(CommandLineError::Unknown(word.to_owned()));
         };
         let argument = (!argument.is_empty()).then_some(argument);
-        // Every combination that no arm names is a rejected line, so `:w!` and
-        // `:wq!` stay unknown and only `edit` carries a path.
+        // Every combination that no arm names is a rejected line.
         let command = match (name.command, bang, argument) {
             (NamedCommand::Write, Bang::Absent, None) => Self::Write,
+            (NamedCommand::Write, Bang::Present, None) => Self::WriteForce,
+            (NamedCommand::Write, Bang::Absent, Some(path)) => Self::WriteTo(PathBuf::from(path)),
+            (NamedCommand::Write, Bang::Present, Some(path)) => {
+                Self::WriteToForce(PathBuf::from(path))
+            }
+            (NamedCommand::WriteQuit, Bang::Absent, Some(path)) => {
+                Self::WriteQuitTo(PathBuf::from(path))
+            }
             (NamedCommand::Quit, Bang::Absent, None) => Self::Quit,
             (NamedCommand::Quit, Bang::Present, None) => Self::QuitDiscard,
             (NamedCommand::QuitAll, Bang::Absent, None) => Self::QuitAll,
             (NamedCommand::QuitAll, Bang::Present, None) => Self::QuitAllDiscard,
             (NamedCommand::WriteQuit, Bang::Absent, None) => Self::WriteQuit,
+            (NamedCommand::WriteQuit, Bang::Present, None) => Self::WriteQuitForce,
+            (NamedCommand::WriteQuit, Bang::Present, Some(path)) => {
+                Self::WriteQuitForceTo(PathBuf::from(path))
+            }
+            (NamedCommand::Exit, Bang::Absent, None) => Self::Exit,
+            (NamedCommand::Exit, Bang::Present, None) => Self::ExitForce,
+            (NamedCommand::WriteAll, Bang::Absent, None) => Self::WriteAll,
+            (NamedCommand::WriteAll, Bang::Present, None) => Self::WriteAllForce,
+            (NamedCommand::WriteQuitAll, Bang::Absent, None) => Self::WriteQuitAll,
             // `:e` reads the file of the focused window again, and `:e!` does
             // the same after it discards the unsaved changes of that buffer.
             (NamedCommand::Edit, Bang::Absent, None) => Self::Reload,
@@ -419,9 +524,42 @@ impl CommandLineCommand {
             (NamedCommand::Recover, Bang::Absent, None) => Self::Recover,
             (NamedCommand::Log, Bang::Absent, None) => Self::Log,
             (NamedCommand::Diagnostics, Bang::Absent, None) => Self::Diagnostics,
-            _ => return Err(CommandLineError::Unknown),
+            // The name takes a path only where an arm above names one.
+            (command, bang, _) => {
+                let takes_bang = matches!(
+                    command,
+                    NamedCommand::Write
+                        | NamedCommand::WriteQuit
+                        | NamedCommand::WriteAll
+                        | NamedCommand::Exit
+                        | NamedCommand::Edit
+                        | NamedCommand::Quit
+                        | NamedCommand::QuitAll
+                );
+                return Err(if bang == Bang::Present && !takes_bang {
+                    CommandLineError::TakesNoBang(stem.to_owned())
+                } else {
+                    CommandLineError::TakesNoPath(word.to_owned())
+                });
+            }
         };
         Ok(command)
+    }
+}
+
+/// Removes the blanks around one argument, and keeps a blank that a backslash
+/// escapes at its end.
+fn trim_argument(argument: &str) -> &str {
+    let argument = argument.trim_start();
+    let end = argument.trim_end().len();
+    let escapes = argument[..end]
+        .bytes()
+        .rev()
+        .take_while(|&value| value == b'\\')
+        .count();
+    match argument[end..].chars().next() {
+        Some(blank) if escapes % 2 == 1 => &argument[..end + blank.len_utf8()],
+        Some(_) | None => &argument[..end],
     }
 }
 

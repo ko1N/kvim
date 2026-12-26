@@ -81,6 +81,12 @@ it, the editor has neither, and all other behavior is the same.
 `WorktreeEditorBuilder::home_directory` sets the directory that the file-sidebar
 header shortens to `~`.
 
+The facade reads no environment variable either. A `$NAME` in a typed path
+expands only through the lookup of `WorktreeEditorBuilder::variables`, and a `~`
+only through `home_directory`. A path that a host passes in a call expands
+nothing. The command catalog holds no identity for `:wq!`, `:x`, `:wa`, or
+`:wqa`, so an addressed line with one of them is refused.
+
 The facade assigns each `WorktreeEditor` an opaque `WorktreeInstanceId`.
 
 One owner asks about crash-recovery records, so a user gets one question.

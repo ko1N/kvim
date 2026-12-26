@@ -273,7 +273,7 @@ fn an_external_change_becomes_a_conflict_instead_of_an_overwrite() {
             &FileSettings::default(),
             None,
         ),
-        DurableOutcome::Unchanged(SaveError::Conflict)
+        DurableOutcome::Unchanged(SaveError::Conflict { .. })
     ));
     assert_eq!(
         fs::read_to_string(&path).expect("the file exists"),
@@ -301,7 +301,7 @@ fn a_file_that_appeared_after_the_open_becomes_a_conflict() {
             &FileSettings::default(),
             None,
         ),
-        DurableOutcome::Unchanged(SaveError::Conflict)
+        DurableOutcome::Unchanged(SaveError::Conflict { .. })
     ));
 }
 

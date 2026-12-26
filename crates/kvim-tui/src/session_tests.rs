@@ -3,6 +3,7 @@
 //! No test opens a terminal. The session receives normalized events and an
 //! elapsed time, so every transition is deterministic.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -30,9 +31,10 @@ use kvim_terminal::{
 use kvim_workspace::temp::{DirectorySyncFailure, TempDir, fail_next_save_directory_sync};
 use kvim_workspace::{
     BUFFERS_MAX, BufferId, BufferPathUpdate, Candidate, DirectoryIdentity, DirectoryListing,
-    DurableOutcome, ExternalChange, FileRequest, FileResult, LinkKind, MutationOutcome, PickerKind,
-    PickerRequest, PickerResult, RECOVERY_NAMES_MAX, RecoveryBaseline, RecoveryRecord, SaveError,
-    TreeEntry, Truncation, WorkspaceResult, recovery_record_path, write_recovery_record,
+    DurableOutcome, ExternalChange, FileOperation, FileRequest, FileResult, LinkKind,
+    MutationOutcome, Overwrite, PickerKind, PickerRequest, PickerResult, RECOVERY_NAMES_MAX,
+    RecoveryBaseline, RecoveryRecord, SaveError, TreeEntry, Truncation, WorkspaceResult,
+    recovery_record_path, write_recovery_record,
 };
 
 use crate::buffer_view::{WINBAR_ROWS, gutter_cells};
@@ -2540,7 +2542,7 @@ fn the_command_line_runs_the_fixed_command_set_and_rejects_the_rest() {
 
     // Every unknown line is a typed rejection.
     press(&mut session, ':');
-    type_keys(&mut session, "wqa");
+    type_keys(&mut session, "wqall");
     press_code(&mut session, KeyCode::Enter);
     assert_eq!(
         session.message().map(|message| message.level()),
@@ -2553,7 +2555,7 @@ fn the_command_line_runs_the_fixed_command_set_and_rejects_the_rest() {
     press_code(&mut session, KeyCode::Enter);
     assert_eq!(
         message(&session),
-        "the buffer holds no file name; use :e <path> to name one"
+        "the buffer holds no file name; use :w <path> to name one"
     );
 
     // A buffer without a file name refuses the reload and asks nothing,
@@ -2563,7 +2565,7 @@ fn the_command_line_runs_the_fixed_command_set_and_rejects_the_rest() {
     press_code(&mut session, KeyCode::Enter);
     assert_eq!(
         message(&session),
-        "the buffer holds no file name; use :e <path> to name one"
+        "the buffer holds no file name; use :w <path> to name one"
     );
     assert_eq!(question(&session), "", "a refusal asks nothing");
 
@@ -2592,7 +2594,7 @@ fn report_two_messages(session: &mut Session) -> (String, String) {
     assert!(!replaced.is_empty(), "the refused save reports its reason");
 
     press(session, ':');
-    type_keys(session, "wqa");
+    type_keys(session, "wqall");
     press_code(session, KeyCode::Enter);
     let newest = message(session);
     assert_ne!(
@@ -2763,7 +2765,7 @@ fn an_edit_of_the_log_buffer_changes_no_entry_and_a_second_log_builds_a_new_snap
     // The same report reaches the log again. The log collapses a repeated
     // report, so the next snapshot counts it instead of adding one row.
     press(&mut session, ':');
-    type_keys(&mut session, "wqa");
+    type_keys(&mut session, "wqall");
     press_code(&mut session, KeyCode::Enter);
     let grown = open_log(&mut session, "logs");
     assert_eq!(grown.len(), 2, "a repeated report adds no row to {grown:?}");
@@ -2806,7 +2808,9 @@ fn the_command_line_completes_a_command_name_and_wraps_the_cycle() {
     press_code(&mut session, KeyCode::Tab);
     assert_eq!(prompt_text(&session), "diagnostics");
     assert_eq!(completion_outcome(&session), CompletionOutcome::Listed);
-    for expected in ["edit", "logs", "qa", "quit", "recover", "wq", "write"] {
+    for expected in [
+        "edit", "logs", "qa", "quit", "recover", "wa", "wq", "wqa", "write", "x", "xa",
+    ] {
         press_code(&mut session, KeyCode::Tab);
         assert_eq!(prompt_text(&session), expected);
     }
@@ -2843,24 +2847,26 @@ fn the_command_line_completion_answers_the_size_of_its_candidate_set() {
     press(&mut session, ':');
     type_keys(&mut session, "w");
     press_code(&mut session, KeyCode::Tab);
-    assert_eq!(prompt_text(&session), "wq");
+    assert_eq!(prompt_text(&session), "wa");
     assert_eq!(completion_outcome(&session), CompletionOutcome::Listed);
-    press_code(&mut session, KeyCode::Tab);
-    assert_eq!(prompt_text(&session), "write");
+    for expected in ["wq", "wqa", "write"] {
+        press_code(&mut session, KeyCode::Tab);
+        assert_eq!(prompt_text(&session), expected);
+    }
     press_code(&mut session, KeyCode::Tab);
     assert_eq!(
         prompt_text(&session),
-        "wq",
-        "the list holds `wq` and `write` alone"
+        "wa",
+        "the list holds the four names that start with `w` alone"
     );
     press_code(&mut session, KeyCode::Esc);
     press_code(&mut session, KeyCode::Esc);
 
     // One candidate completes the line and opens no list.
     press(&mut session, ':');
-    type_keys(&mut session, "wq");
+    type_keys(&mut session, "wqa");
     assert_eq!(press_code(&mut session, KeyCode::Tab), Redraw::Needed);
-    assert_eq!(prompt_text(&session), "wq");
+    assert_eq!(prompt_text(&session), "wqa");
     assert_eq!(
         completion_outcome(&session),
         CompletionOutcome::Completed,
@@ -2871,9 +2877,9 @@ fn the_command_line_completion_answers_the_size_of_its_candidate_set() {
 
     // A text that names no command changes nothing and reports nothing.
     press(&mut session, ':');
-    type_keys(&mut session, "x");
+    type_keys(&mut session, "z");
     assert_eq!(press_code(&mut session, KeyCode::Tab), Redraw::Skipped);
-    assert_eq!(prompt_text(&session), "x");
+    assert_eq!(prompt_text(&session), "z");
     assert!(!completing(&session));
     assert_eq!(message(&session), "");
 
@@ -2896,9 +2902,9 @@ fn the_command_line_completion_cycles_backward_and_restores_the_typed_text() {
     assert_eq!(prompt_text(&session), "write");
     assert_eq!(completion_outcome(&session), CompletionOutcome::Listed);
     press_code(&mut session, KeyCode::BackTab);
-    assert_eq!(prompt_text(&session), "wq");
+    assert_eq!(prompt_text(&session), "wqa");
     press_code(&mut session, KeyCode::BackTab);
-    assert_eq!(prompt_text(&session), "write");
+    assert_eq!(prompt_text(&session), "wq");
 
     // The first cancel restores the typed text and closes the list.
     press_code(&mut session, KeyCode::Esc);
@@ -3028,7 +3034,7 @@ fn the_command_line_completes_a_path_with_the_ranking_of_the_picker() {
     // complete path as the picker does. The two names hold the same score and
     // the same width, so the source order decides between them.
     assert_eq!(
-        crate::completion::command_line_candidates("e src/m", &walked_files()),
+        crate::completion::command_line_candidates("e src/m", &walked_files(), None),
         ["e src/main.rs", "e src/mode.rs"],
         "the completion applies the shared fuzzy ranking"
     );
@@ -3127,8 +3133,8 @@ fn only_the_path_argument_of_edit_reads_the_workspace_files() {
     press_code(&mut session, KeyCode::Esc);
     press_code(&mut session, KeyCode::Esc);
 
-    // `:e!` reloads the buffer, and `:w` saves it, so neither takes a path.
-    for line in ["e! src", "w src"] {
+    // `:e!` reloads the buffer, and `:q` closes it, so neither takes a path.
+    for line in ["e! src", "q src"] {
         press(&mut session, ':');
         type_keys(&mut session, line);
         assert!(
@@ -3161,7 +3167,7 @@ fn walks_asked(session: &mut Session, line: &str) -> usize {
 fn only_a_line_that_holds_a_path_argument_asks_for_the_workspace_walk() {
     // Most command lines take no path, so they walk no directory at all.
     for line in [
-        "w", "q", "wq", "q!", "42", "e", "e!", "w src", "e! src", "wq foo",
+        "w", "q", "wq", "q!", "42", "e", "e!", "q src", "e! src", "x foo",
     ] {
         let mut session = session(60, 12);
         press(&mut session, ':');
@@ -4415,6 +4421,7 @@ fn a_rename_moves_the_own_and_the_undecided_record() {
             }],
             changed: Vec::new(),
             selection: None,
+            moved: Vec::new(),
         }),
     });
     run_recovery_work(&mut session);
@@ -4848,6 +4855,7 @@ fn path_retarget_keeps_the_active_checkpoint_as_the_new_target_barrier() {
             }],
             changed: Vec::new(),
             selection: None,
+            moved: Vec::new(),
         }),
     });
     press(&mut session, 'b');
@@ -5148,8 +5156,14 @@ fn a_conflict_keeps_the_buffer_dirty_and_usable() {
     run_file_request(&mut session);
 
     assert_eq!(
-        session.message().map(|message| message.level()),
-        Some(MessageLevel::Error)
+        question(&session),
+        "main.rs changed on disk. Overwrite it? (y/n)"
+    );
+    press(&mut session, 'n');
+    assert_eq!(question(&session), "");
+    assert!(
+        session.take_file_request().is_none(),
+        "the answer no writes nothing"
     );
     assert_eq!(
         std::fs::read_to_string(&path).expect("the file exists"),
@@ -5842,7 +5856,7 @@ fn save_all_buffers_stops_the_run_on_a_failed_save() {
     let _ = session.apply_file_result(FileResult::Saved {
         buffer: request.buffer,
         requested: request.target,
-        outcome: DurableOutcome::Unchanged(SaveError::Conflict),
+        outcome: DurableOutcome::Unchanged(SaveError::ReadOnly),
     });
 
     assert!(message(&session).contains("cannot save"));
@@ -6225,6 +6239,7 @@ fn a_reload_result_for_a_moved_target_is_obsolete() {
             }],
             changed: Vec::new(),
             selection: None,
+            moved: Vec::new(),
         }),
     });
     let _ = session.apply_file_result(result);
@@ -9421,6 +9436,8 @@ fn a_failed_write_quit_runs_the_held_keys_in_the_window() {
     type_an_edit(&mut session);
     directory.write("a.txt", "changed outside\n");
 
+    // A read-only file is a failure that asks nothing.
+    set_read_only(&directory, "a.txt");
     run_command(&mut session, "wq");
     type_keys(&mut session, "dd");
     run_file_request(&mut session);
@@ -9842,20 +9859,30 @@ fn a_quit_behind_a_waiting_write_waits_for_it() {
     assert_eq!(read(&directory, "a.txt"), "xalpha\n");
 }
 
-/// A change outside the editor makes the save fail.
+/// Removes every write permission of one file, so that `:w` refuses it.
+fn set_read_only(directory: &TempDir, name: &str) {
+    let path = directory.path.join(name);
+    let mut permissions = std::fs::metadata(&path)
+        .expect("the file exists")
+        .permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(path, permissions).expect("the test owns the file");
+}
+
+/// A read-only file makes the save fail.
 #[test]
 fn a_quit_after_a_failed_write_follows_the_quit_rules() {
     for (command, state) in [("q", RunState::Running), ("q!", RunState::Finished)] {
         let (directory, mut session) = hold_session("after-failed-write");
         type_an_edit(&mut session);
-        directory.write("a.txt", "changed outside\n");
+        set_read_only(&directory, "a.txt");
         run_command(&mut session, "w");
 
         run_command(&mut session, command);
         settle_saves(&mut session);
 
         assert_eq!(session.run_state(), state, "{command}");
-        assert_eq!(read(&directory, "a.txt"), "changed outside\n");
+        assert_eq!(read(&directory, "a.txt"), "alpha\n");
         if state == RunState::Running {
             assert_eq!(
                 message(&session),
@@ -10041,4 +10068,643 @@ fn a_buffer_switch_or_a_click_removes_the_unused_indent() {
     );
     assert_eq!(session.mode(), Mode::Insert);
     assert_eq!(text_of(&session, a), "    xalpha\n\n\n");
+}
+
+/// Changes `a.txt` in the buffer and outside the editor, types one command, and
+/// draws the question that the save asks.
+fn asked_session(label: &str, command: &str) -> (TempDir, Session) {
+    let (directory, mut session) = hold_session(label);
+    type_an_edit(&mut session);
+    directory.write("a.txt", "changed outside\n");
+    run_command(&mut session, command);
+    run_file_request(&mut session);
+    assert_eq!(
+        question(&session),
+        "a.txt changed on disk. Overwrite it? (y/n)"
+    );
+    let _ = draw(&session);
+    (directory, session)
+}
+
+#[test]
+fn only_the_y_key_overwrites_a_changed_file() {
+    // Whether the question is still open, and the text on the disk.
+    for (key, open, disk) in [
+        (KeyCode::Char('y'), false, "xalpha\n"),
+        (KeyCode::Char('Y'), false, "xalpha\n"),
+        (KeyCode::Char('n'), false, "changed outside\n"),
+        (KeyCode::Esc, false, "changed outside\n"),
+        (KeyCode::Enter, true, "changed outside\n"),
+        (KeyCode::Char('x'), true, "changed outside\n"),
+        (KeyCode::Char('h'), true, "changed outside\n"),
+    ] {
+        let (directory, mut session) = asked_session("overwrite-keys", "w");
+
+        press_code(&mut session, key);
+        settle_saves(&mut session);
+
+        assert_eq!(!question(&session).is_empty(), open, "{key:?}");
+        assert_eq!(read(&directory, "a.txt"), disk, "{key:?}");
+        let saved = disk == "xalpha\n";
+        assert_eq!(session.buffer().is_modified(), !saved, "{key:?}");
+        assert_eq!(session.buffer().to_string(), "xalpha\n", "{key:?}");
+    }
+}
+
+#[test]
+fn a_y_before_the_first_frame_of_the_question_writes_nothing() {
+    let (directory, mut session) = hold_session("overwrite-undrawn");
+    type_an_edit(&mut session);
+    directory.write("a.txt", "changed outside\n");
+    run_command(&mut session, "w");
+    run_file_request(&mut session);
+
+    press(&mut session, 'y');
+
+    assert!(session.take_file_request().is_none());
+    assert!(!question(&session).is_empty());
+    assert_eq!(read(&directory, "a.txt"), "changed outside\n");
+}
+
+#[test]
+fn a_second_change_behind_the_question_asks_again() {
+    let (directory, mut session) = asked_session("overwrite-twice", "w");
+    directory.write("a.txt", "a second, longer change\n");
+
+    press(&mut session, 'y');
+    run_file_request(&mut session);
+
+    assert_eq!(
+        question(&session),
+        "a.txt changed on disk. Overwrite it? (y/n)"
+    );
+    assert_eq!(read(&directory, "a.txt"), "a second, longer change\n");
+    let _ = draw(&session);
+    press(&mut session, 'y');
+    settle_saves(&mut session);
+    assert_eq!(read(&directory, "a.txt"), "xalpha\n");
+}
+
+#[test]
+fn keys_that_were_typed_before_the_question_run_after_its_answer() {
+    let (directory, mut session) = hold_session("overwrite-held");
+    type_an_edit(&mut session);
+    directory.write("a.txt", "changed outside\n");
+    run_command(&mut session, "wq");
+    // Both keys arrive while the write runs, so neither one answers.
+    type_keys(&mut session, "yy");
+    run_file_request(&mut session);
+    let _ = draw(&session);
+    run_held(&mut session);
+    assert!(!question(&session).is_empty());
+    assert!(session.take_file_request().is_none());
+
+    press(&mut session, 'n');
+    run_held(&mut session);
+
+    assert_eq!(question(&session), "");
+    assert_eq!(read(&directory, "a.txt"), "changed outside\n");
+}
+
+#[test]
+fn a_write_quit_with_a_changed_file_acts_as_quit_after_the_answer() {
+    // The answer, the windows before it, and the state after it.
+    for (key, split, state, windows) in [
+        ('y', false, RunState::Finished, 1),
+        ('n', false, RunState::Running, 1),
+        ('y', true, RunState::Running, 1),
+        ('n', true, RunState::Running, 1),
+    ] {
+        let (directory, mut session) = hold_session("overwrite-wq");
+        type_an_edit(&mut session);
+        if split {
+            let _ = session.apply_command(Command::SplitAdaptive, None, None, NOW);
+        }
+        directory.write("a.txt", "changed outside\n");
+        run_command(&mut session, "wq");
+        run_file_request(&mut session);
+        let _ = draw(&session);
+
+        press(&mut session, key);
+        settle_saves(&mut session);
+
+        assert_eq!(session.run_state(), state, "{key} split {split}");
+        assert_eq!(
+            session.windows().window_count(),
+            windows,
+            "{key} split {split}"
+        );
+        let disk = if key == 'y' {
+            "xalpha\n"
+        } else {
+            "changed outside\n"
+        };
+        assert_eq!(read(&directory, "a.txt"), disk, "{key} split {split}");
+    }
+}
+
+#[test]
+fn a_formatting_save_asks_and_then_writes_the_formatted_text() {
+    let (directory, _path, mut session) = opened_file("overwrite-format", "a.json", "{}\n");
+    type_an_edit(&mut session);
+    directory.write("a.json", "changed outside\n");
+    run_command(&mut session, "w");
+    settle_saves(&mut session);
+    assert_eq!(
+        question(&session),
+        "a.json changed on disk. Overwrite it? (y/n)"
+    );
+    let _ = draw(&session);
+
+    press(&mut session, 'y');
+    settle_saves(&mut session);
+
+    assert_eq!(read(&directory, "a.json"), "x{ }\n");
+    assert!(!session.buffer().is_modified());
+}
+
+#[test]
+fn a_write_of_every_buffer_asks_for_the_changed_file_and_goes_on() {
+    for (key, first_disk, note) in [
+        ('y', "zone\n", "2 buffers written"),
+        ('n', "changed outside\n", "1 buffer written"),
+    ] {
+        let directory = TempDir::new("overwrite-save-all");
+        let first = directory.write("first.txt", "one\n");
+        let second = directory.write("second.txt", "two\n");
+        let mut session = file_session(&directory.path);
+        let _ = open_file(&mut session, first);
+        modify_active_buffer(&mut session);
+        let _ = open_file(&mut session, second);
+        modify_active_buffer(&mut session);
+        directory.write("first.txt", "changed outside\n");
+
+        let _ = session.apply_command(Command::SaveAllBuffers, None, None, NOW);
+        run_file_request(&mut session);
+        let _ = draw(&session);
+        press(&mut session, key);
+        settle_saves(&mut session);
+
+        assert_eq!(read(&directory, "first.txt"), first_disk, "{key}");
+        assert_eq!(read(&directory, "second.txt"), "ztwo\n", "{key}");
+        assert!(message(&session).contains(note), "{}", message(&session));
+    }
+}
+
+#[test]
+fn a_forced_write_replaces_a_changed_file_without_a_question() {
+    let (directory, mut session) = hold_session("forced-write");
+    type_an_edit(&mut session);
+    directory.write("a.txt", "changed outside\n");
+
+    run_command(&mut session, "w!");
+    run_file_request(&mut session);
+
+    assert_eq!(question(&session), "");
+    assert_eq!(read(&directory, "a.txt"), "xalpha\n");
+}
+
+/// Returns a session over `a.txt`, which holds an edit, beside `b.txt`, the
+/// directory `dir`, and the link `link.txt` to `b.txt`.
+fn write_to_session(label: &str) -> (TempDir, Session) {
+    let (directory, mut session) = hold_session(label);
+    std::fs::create_dir(directory.path.join("dir")).expect("the test creates a directory");
+    std::os::unix::fs::symlink("b.txt", directory.path.join("link.txt"))
+        .expect("the temporary directory supports links");
+    type_an_edit(&mut session);
+    (directory, session)
+}
+
+#[test]
+fn a_write_to_a_path_copies_the_buffer_and_keeps_its_name() {
+    // The command, the file that holds the buffer text after it, and whether
+    // the buffer stays modified.
+    for (command, file, modified) in [
+        ("w c.txt", "c.txt", true),
+        ("w with blank.txt", "with blank.txt", true),
+        ("w ~x", "~x", true),
+        ("w dir/c.txt", "dir/c.txt", true),
+        ("w! b.txt", "b.txt", true),
+        ("w! link.txt", "b.txt", true),
+        // The own path, in any spelling that leads to it, is a plain save.
+        ("w a.txt", "a.txt", false),
+        ("w ./a.txt", "a.txt", false),
+    ] {
+        let (directory, mut session) = write_to_session("write-copy");
+        let own = session.active_buffer().path().map(Path::to_path_buf);
+
+        run_command(&mut session, command);
+        run_file_request(&mut session);
+
+        assert_eq!(read(&directory, file), "xalpha\n", "{command}");
+        assert_eq!(session.active_buffer().path(), own.as_deref(), "{command}");
+        assert_eq!(session.buffer().is_modified(), modified, "{command}");
+        assert!(message(&session).contains("written"), "{command}");
+    }
+}
+
+#[test]
+fn a_write_to_a_path_that_cannot_take_it_writes_nothing() {
+    for (command, refusal) in [
+        (
+            "w b.txt",
+            "cannot save b.txt: the file exists; use :w! b.txt to overwrite it",
+        ),
+        (
+            "w link.txt",
+            "cannot save link.txt: the file exists; use :w! link.txt to overwrite it",
+        ),
+        ("w dir", "cannot save dir: the path is a directory"),
+        ("w! dir", "cannot save dir: the path is a directory"),
+        ("w zz/", "cannot save zz/: the path is a directory"),
+        (
+            "w no/c.txt",
+            "cannot save no/c.txt: the file could not be written",
+        ),
+        (
+            "w /c.txt",
+            "cannot save /c.txt: the path is outside the worktree",
+        ),
+    ] {
+        let (directory, mut session) = write_to_session("write-refused");
+
+        run_command(&mut session, command);
+        if session.message().is_none() {
+            run_file_request(&mut session);
+        }
+
+        assert_eq!(message(&session), refusal, "{command}");
+        assert_eq!(read(&directory, "a.txt"), "alpha\n", "{command}");
+        assert_eq!(read(&directory, "b.txt"), "beta\n", "{command}");
+        assert!(session.buffer().is_modified(), "{command}");
+    }
+}
+
+#[test]
+fn a_write_to_the_path_of_another_buffer_writes_nothing() {
+    for command in ["w b.txt", "w! b.txt", "w! link.txt"] {
+        let (directory, mut session) = write_to_session("write-loaded");
+        run_command(&mut session, "e b.txt");
+        run_file_request(&mut session);
+        run_command(&mut session, "e a.txt");
+        settle_saves(&mut session);
+
+        run_command(&mut session, command);
+        run_file_request(&mut session);
+
+        assert!(
+            message(&session).ends_with("the file is loaded in another buffer"),
+            "{command}: {}",
+            message(&session)
+        );
+        assert_eq!(read(&directory, "b.txt"), "beta\n", "{command}");
+    }
+}
+
+#[test]
+fn a_write_to_a_path_names_a_buffer_without_a_file() {
+    let directory = TempDir::new("write-names");
+    let mut session = file_session(&directory.path);
+    type_an_edit(&mut session);
+
+    run_command(&mut session, "w x.nix");
+    // `settle_saves` would answer the language requests that this test reads.
+    run_file_request(&mut session);
+    let format = session
+        .take_format_request()
+        .expect("the new name has a formatter");
+    let _ = session.apply_format_result(format.publish(&clipboard_output("x{ }\n")));
+    run_file_request(&mut session);
+
+    // The new name has a formatter, so the save formats first, as `:w` does.
+    assert_eq!(read(&directory, "x.nix"), "x{ }\n");
+    let path = directory.path.join("x.nix");
+    assert_eq!(session.active_buffer().path(), Some(path.as_path()));
+    assert!(!session.buffer().is_modified());
+    // The language servers learn the document under its new name.
+    let opened = std::iter::from_fn(|| session.take_language_request())
+        .any(|request| request.path() == path);
+    assert!(opened, "the named buffer reaches its language server");
+}
+
+#[test]
+fn a_write_quit_to_a_path_writes_the_copy_and_then_acts_as_quit() {
+    // Whether the window is split, and the state after the command.
+    for (split, state) in [(true, RunState::Running), (false, RunState::Running)] {
+        let (directory, mut session) = write_to_session("write-quit-copy");
+        if split {
+            let _ = session.apply_command(Command::SplitAdaptive, None, None, NOW);
+        }
+
+        run_command(&mut session, "wq c.txt");
+        settle_saves(&mut session);
+
+        assert_eq!(read(&directory, "c.txt"), "xalpha\n", "split {split}");
+        assert_eq!(session.run_state(), state, "split {split}");
+        assert_eq!(session.windows().window_count(), 1, "split {split}");
+        assert!(session.buffer().is_modified(), "split {split}");
+    }
+}
+
+#[test]
+fn a_cancel_of_the_host_keeps_the_file_and_the_window() {
+    let (directory, mut session) = hold_session("overwrite-cancel");
+    type_an_edit(&mut session);
+    // The answer no would close one of two windows, as `:q` does.
+    let _ = session.apply_command(Command::SplitAdaptive, None, None, NOW);
+    directory.write("a.txt", "changed outside\n");
+    run_command(&mut session, "wq");
+    run_file_request(&mut session);
+    assert!(!question(&session).is_empty());
+
+    let _ = session.cancel_pending(NOW);
+
+    assert_eq!(question(&session), "");
+    assert_eq!(session.windows().window_count(), 2);
+    assert!(session.take_file_request().is_none());
+    assert_eq!(read(&directory, "a.txt"), "changed outside\n");
+}
+
+#[test]
+fn a_rename_through_a_linked_directory_moves_the_record_of_an_unloaded_file() {
+    let directory = TempDir::new("session-recovery-linked-rename");
+    std::fs::create_dir(directory.join("sub")).expect("the test creates a directory");
+    std::os::unix::fs::symlink("sub", directory.join("alias")).expect("links are supported");
+    let path = directory.write("sub/main.rs", "disk\n");
+    write_recovery_for_open_file(
+        &directory,
+        &path,
+        RecoveryBaseline::saved("disk\n"),
+        "recovered\n",
+    );
+    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
+    let rename = FileOperation::Rename {
+        from: WorktreeRelativePath::new("alias/main.rs").expect("the path is relative"),
+        to: WorktreeRelativePath::new("alias/moved.rs").expect("the path is relative"),
+    };
+
+    // The new session reads its root directory first.
+    while let Some(request) = session.take_workspace_request() {
+        let _ = session.apply_workspace_result(request.run());
+    }
+    let _ = session.queue_tree_mutation(rename, Overwrite::Refuse);
+    let request = session
+        .take_workspace_request()
+        .expect("the rename queued one request");
+    let _ = session.apply_workspace_result(request.run());
+    run_recovery_work(&mut session);
+
+    drop(session);
+    let reopened = recovery_session(&directory, &directory.join("sub/moved.rs"));
+    assert_eq!(reopened.recovery_candidates().len(), 1);
+}
+
+#[test]
+fn a_refused_unload_of_a_buffer_without_a_file_names_the_write_to_a_path() {
+    let directory = TempDir::new("unload-unnamed");
+    let mut session = file_session(&directory.path);
+    type_an_edit(&mut session);
+
+    type_keys(&mut session, " x");
+
+    assert_eq!(
+        message(&session),
+        "the buffer holds unsaved changes; save it with :w <path> before the unload"
+    );
+}
+
+/// The variables of the expansion tests, so no test reads the environment.
+fn test_variables(name: &str) -> Option<OsString> {
+    match name {
+        "OUT" => Some("dir".into()),
+        "B" => Some("b.txt".into()),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_typed_path_expands_before_the_write() {
+    // The command and the file that then holds the buffer text.
+    for (command, file) in [
+        ("w $OUT/c.txt", "dir/c.txt"),
+        ("w ${OUT}/c.txt", "dir/c.txt"),
+        ("w %.bak", "a.txt.bak"),
+        ("w %:h/d.txt", "d.txt"),
+        ("w ~/h.txt", "dir/h.txt"),
+        (r"w \$OUT", "$OUT"),
+        ("w $UNSET", "$UNSET"),
+        ("wq! $OUT/c.txt", "dir/c.txt"),
+    ] {
+        let (directory, session) = write_to_session("expand-write");
+        let home = directory.path.join("dir");
+        let mut session = session
+            .with_variables(test_variables)
+            .with_home_directory(home);
+
+        run_command(&mut session, command);
+        run_file_request(&mut session);
+
+        assert_eq!(read(&directory, file), "xalpha\n", "{command}");
+    }
+}
+
+#[test]
+fn a_typed_path_expands_before_the_open() {
+    let (directory, session) = write_to_session("expand-open");
+    let mut session = session.with_variables(test_variables);
+
+    run_command(&mut session, "e $B");
+    run_file_request(&mut session);
+
+    let path = directory.path.join("b.txt");
+    assert_eq!(session.active_buffer().path(), Some(path.as_path()));
+}
+
+#[test]
+fn a_path_that_cannot_expand_names_the_reason() {
+    for (command, note) in [
+        ("w %", "cannot save %: the buffer holds no file name for %"),
+        (
+            "e %:t",
+            "cannot open %:t: the buffer holds no file name for %",
+        ),
+    ] {
+        let directory = TempDir::new("expand-refused");
+        let mut session = file_session(&directory.path);
+
+        run_command(&mut session, command);
+
+        assert_eq!(message(&session), note);
+        assert!(session.take_file_request().is_none(), "{command}");
+    }
+}
+
+#[test]
+fn an_unsupported_modifier_names_itself() {
+    let (_directory, mut session) = hold_session("expand-modifier");
+
+    run_command(&mut session, "e %:t");
+
+    assert_eq!(
+        message(&session),
+        "cannot open %:t: % supports no modifier but :h"
+    );
+    assert!(session.take_file_request().is_none());
+}
+
+#[test]
+fn a_path_of_a_host_call_names_itself() {
+    let (directory, session) = write_to_session("expand-host");
+    let mut session = session.with_variables(test_variables);
+
+    let _ = session.run_command_line_command(CommandLineCommand::WriteTo("$OUT".into()));
+    run_file_request(&mut session);
+
+    assert_eq!(read(&directory, "$OUT"), "xalpha\n");
+}
+
+#[test]
+fn a_write_to_a_path_formats_the_own_file_and_no_copy() {
+    for (command, file, text) in [
+        ("w ./a.json", "a.json", "x{ }\n"),
+        ("w c.json", "c.json", "x{}\n"),
+    ] {
+        let (directory, _path, mut session) = opened_file("write-format", "a.json", "{}\n");
+        type_an_edit(&mut session);
+
+        run_command(&mut session, command);
+        settle_saves(&mut session);
+
+        assert_eq!(read(&directory, file), text, "{command}");
+    }
+}
+
+/// What one command does beside the file `a.txt`, which holds an edit, and the
+/// file `b.txt`, which holds another.
+struct Ended {
+    command: &'static str,
+    state: RunState,
+    a: &'static str,
+    b: &'static str,
+}
+
+#[test]
+fn the_commands_that_write_and_quit_end_as_in_neovim() {
+    let ended = |command, state, a, b| Ended {
+        command,
+        state,
+        a,
+        b,
+    };
+    for expected in [
+        ended("wa", RunState::Running, "xalpha\n", "zbeta\n"),
+        ended("wa!", RunState::Running, "xalpha\n", "zbeta\n"),
+        ended("wqa", RunState::Finished, "xalpha\n", "zbeta\n"),
+        ended("xa", RunState::Finished, "xalpha\n", "zbeta\n"),
+        // Another buffer stays modified, so the close refuses.
+        ended("x", RunState::Running, "xalpha\n", "beta\n"),
+        ended("wq!", RunState::Running, "xalpha\n", "beta\n"),
+    ] {
+        let (directory, mut session, _, b) = two_files("write-and-quit");
+        type_an_edit(&mut session);
+        let a = session.active();
+        let _ = session.switch_to(b);
+        mark(&mut session, "z");
+        let _ = session.switch_to(a);
+
+        run_command(&mut session, expected.command);
+        settle_saves(&mut session);
+
+        let command = expected.command;
+        assert_eq!(session.run_state(), expected.state, "{command}");
+        assert_eq!(read(&directory, "a.txt"), expected.a, "{command}");
+        assert_eq!(read(&directory, "b.txt"), expected.b, "{command}");
+    }
+}
+
+#[test]
+fn an_exit_writes_only_a_modified_buffer() {
+    for (command, edit, disk) in [
+        // An unmodified buffer writes nothing, even over a changed file.
+        ("x", false, "changed outside\n"),
+        ("x!", false, "changed outside\n"),
+        ("x!", true, "xalpha\n"),
+        ("wq!", true, "xalpha\n"),
+        ("wq!", false, "alpha\n"),
+    ] {
+        let (directory, mut session) = hold_session("exit");
+        if edit {
+            type_an_edit(&mut session);
+        }
+        directory.write("a.txt", "changed outside\n");
+
+        run_command(&mut session, command);
+        settle_saves(&mut session);
+
+        assert_eq!(session.run_state(), RunState::Finished, "{command} {edit}");
+        assert_eq!(read(&directory, "a.txt"), disk, "{command} {edit}");
+    }
+}
+
+#[test]
+fn a_write_quit_of_every_buffer_stays_when_the_user_keeps_a_file() {
+    for (key, state, disk) in [
+        ('y', RunState::Finished, "xalpha\n"),
+        ('n', RunState::Running, "changed outside\n"),
+    ] {
+        let (directory, mut session) = asked_session("wqa-changed", "wqa");
+
+        press(&mut session, key);
+        settle_saves(&mut session);
+
+        assert_eq!(session.run_state(), state, "{key}");
+        assert_eq!(read(&directory, "a.txt"), disk, "{key}");
+    }
+}
+
+#[test]
+fn a_key_waits_for_the_write_of_every_buffer_that_quits() {
+    let (directory, mut session) = hold_session("wqa-held");
+    type_an_edit(&mut session);
+
+    run_command(&mut session, "wqa");
+    type_an_edit(&mut session);
+    run_file_request(&mut session);
+    run_held(&mut session);
+
+    assert_eq!(session.run_state(), RunState::Finished);
+    assert_eq!(read(&directory, "a.txt"), "xalpha\n");
+    assert_eq!(session.buffer().to_string(), "xalpha\n");
+}
+
+#[test]
+fn a_missing_language_server_never_replaces_the_report_of_a_save() {
+    let directory = TempDir::new("save-report");
+    let path = directory.write("main.rs", "fn main() {}\n");
+    let mut settings = EditorSettings::default();
+    settings.files.format_on_save = false;
+    let mut session = Session::new(
+        Rect::new(0, 0, 80, 24),
+        settings,
+        test_root(directory.path.clone()),
+    );
+    session.open_path(path);
+    let load = session.take_file_request().expect("the open loads");
+    let _ = session.apply_file_result(load.run());
+    type_an_edit(&mut session);
+    run_command(&mut session, "w");
+    let write = session.take_file_request().expect("the save writes");
+    let _ = session.apply_file_result(write.run());
+    let report = message(&session);
+    assert!(report.ends_with("written"), "{report}");
+
+    refuse_language_requests(&mut session);
+
+    assert_eq!(message(&session), report);
+    assert!(
+        session
+            .log
+            .snapshot()
+            .contains("no language server serves this buffer")
+    );
 }

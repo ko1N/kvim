@@ -183,12 +183,19 @@ this fixed set only:
 | Command | Effect |
 |---|---|
 | `:w[rite]` | Save the active buffer |
-| `:w[rite]!` | Save the active buffer over a version that changed on disk |
+| `:w[rite]!` | Save the active buffer over a changed or a read-only file |
+| `:w[rite] <path>` | Name a buffer without a file, or write a copy of a named buffer |
+| `:w[rite]! <path>` | Do the same, and replace a file that exists |
 | `:q[uit]` | Close the focused window; the last window refuses while any buffer holds unsaved changes |
 | `:q[uit]!` | Close the focused window and discard its unsaved changes; the last window then shows the next unsaved buffer |
 | `:qa` | Quit; refuse while any buffer holds unsaved changes |
 | `:qa!` | Quit and discard every unsaved change |
 | `:wq` | Save the active buffer, then close the focused window |
+| `:wq <path>` | Do `:w[rite] <path>`, then close the focused window |
+| `:wq!`, `:wq! <path>` | Do `:w[rite]!`, then close the focused window |
+| `:x[it]`, `:x[it]!` | Save only a modified buffer, as `:w` or `:w!`, then act as `:q` |
+| `:wa[ll]`, `:wa[ll]!` | Save every modified buffer, as `:w` or `:w!` |
+| `:wqa[ll]`, `:xa[ll]` | Save every modified buffer, then act as `:qa` |
 | `:e[dit] <path>` | Open one file in the focused window |
 | `:e[dit]` | Read the file of the focused window again, after a confirmation of unsaved changes |
 | `:e[dit]!` | Discard the unsaved changes of that buffer and read its file |
@@ -235,7 +242,39 @@ focused buffer when no other window shows it. On the last window, it then refuse
 and shows the next unsaved buffer, if one exists. `:qa!` discards every change and
 quits (D-008). `:wq` saves the active buffer and then follows the `:q` rule. A
 quit asks no question. [`files.md`](files.md#saving) owns the refusal texts and
-the discard.
+the discard. It also owns the rules of `:w <path>`, and
+[`files.md`](files.md#external-change-detection) owns the question of a save over
+a file that changed on disk.
+
+`:wqa` quits only when no buffer holds unsaved changes after its writes. A
+file that the user keeps, a failed save, and a buffer without a file therefore
+keep the editor open.
+
+A name that kvim does not know answers `unknown command: <name>`. A known name
+with an argument that it does not take answers `:<name> takes no path` or
+`:<name> takes no !`.
+
+#### Typed Paths
+
+The path of `:e[dit]`, `:w[rite]`, and `:wq` expands as in Neovim. One rule in
+`kvim-input` serves the three commands and their completion.
+
+| Typed form | Value |
+|---|---|
+| `~` alone, or before `/`, at the start | The home directory |
+| `$NAME`, `${NAME}` | The value of that environment variable |
+| `%` | The file of the focused buffer, below the root |
+| `%:h`, also repeated | The directory of that file |
+| `\` before a space, `%`, `#`, `$`, `~`, or `\` | That character |
+
+A variable without a value, and `~` in any other place, stay as they are. A
+value expands no second time. `%` without a file, and every other modifier of
+`%`, refuse the command. `#` is an ordinary character. The result obeys the root
+rule of every path.
+
+The `kvim` binary passes the lookup of the variables to the library. A host of
+`kvim-embed` passes its own, and without one no variable expands. A path that a
+host passes in a call is not typed text, so nothing in it expands.
 
 `:l[ogs]` opens one snapshot of the editor log in a new buffer. That buffer is an
 ordinary scratch buffer. The user reads it with the normal motions, searches it,
@@ -261,8 +300,8 @@ owns the report and its bounds.
 
 ### Command Line Completion
 
-The command line completes a command name and the path argument of `:e[dit]`. It
-reads these keys:
+The command line completes a command name and the path argument of `:e[dit]`,
+`:w[rite]`, `:w[rite]!`, `:wq`, and `:wq!`. It reads these keys:
 
 | Keys | Effect |
 |---|---|
@@ -313,10 +352,13 @@ so one new command needs one new row and no new completion code.
 #### The Path Argument
 
 A blank after the command name ends the name and opens its argument, so a line
-with a blank completes a path instead of a name. Only `:e[dit]` takes a path
-today, so every other line with a blank offers no candidate. `:e!` reloads the
-buffer and takes no path either. The parser owns this rule beside the name
-table, so the parser and the completion can never disagree.
+with a blank completes a path instead of a name. `:e[dit]`, `:w[rite]`,
+`:w[rite]!`, `:wq`, and `:wq!` take a path, so every other line with a blank offers no
+candidate. `:e!` reloads the buffer and takes no path. The parser owns this rule
+beside the name table, so the parser and the completion can never disagree.
+
+The completion expands the typed path first, and it writes a candidate with the
+escapes that keep its name.
 
 The candidates are the workspace files that the file picker offers. The
 completion ranks them with the scorer of the picker, so one fuzzy rule serves
@@ -477,6 +519,11 @@ it in that area. See [`windows.md`](windows.md) and
 
 At most one confirmation is open. A second request while one waits is refused,
 and the open dialog keeps its choices and focus.
+
+The question about a changed file has stricter keys, as in Neovim: only `y`
+writes, `n`, `Esc`, and `Ctrl-C` keep the file, and `Enter` and the focus keys
+answer nothing. A pointer press on a choice answers it.
+[`files.md`](files.md#external-change-detection) owns that question.
 
 Every confirmation follows an action of the user. A key opens most questions.
 The overwrite question opens when the worker reports that the destination holds
@@ -1021,6 +1068,11 @@ the operation (D-017). Input waits for these operations:
 An open, a reload, a close, a quit, or a closing save that waits for a file
 operation or a save makes input wait from the request on.
 [`files.md`](files.md#file-operations) owns that order.
+
+The question about a changed file takes the new keys itself. Held input stays
+behind it and runs after the answer. A key that the user pressed before the
+question was visible was not an answer to it. Such a key must never destroy the
+change of another program.
 
 A plain `:w`, a background check of the loaded files, a language request, Git and
 analysis work, a picker search, and a file that the host presents make no input

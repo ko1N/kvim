@@ -74,6 +74,40 @@ pub struct SaveRequest {
     pub state_directory: Option<PathBuf>,
 }
 
+/// One buffer to write to a path that the user named, as `:w <path>` does.
+///
+/// The worker resolves the path, because the event loop reads no filesystem.
+#[derive(Debug)]
+pub struct SaveAsRequest {
+    /// The buffer that the result belongs to.
+    pub buffer: BufferId,
+    /// The root of the named path.
+    pub root: Arc<WorktreeRoot>,
+    /// The validated path that the user named.
+    pub path: WorktreeRelativePath,
+    /// The target and the recorded file state of the buffer, or `None` for a
+    /// buffer without a file. A save to the own target is a plain save.
+    pub own: Option<(FileTarget, Option<FileIdentity>)>,
+    /// The targets of every other loaded buffer. No save writes one of them.
+    pub others: Vec<FileTarget>,
+    /// The complete buffer text with the line ending of the buffer.
+    pub content: String,
+    /// The buffer revision that produced the saved content.
+    pub revision: BufferRevision,
+    /// Which refusals the save passes over. [`SaveIntent::Force`] also
+    /// replaces a file that exists.
+    pub intent: SaveIntent,
+    /// The buffer copy that produces the persistent undo file.
+    pub snapshot: TextBuffer,
+    /// The load and save policy of this editor.
+    pub files: FileSettings,
+    /// The state directory that the caller injects.
+    pub state_directory: Option<PathBuf>,
+    /// Whether the caller formats before a save of the own file or before a
+    /// save that names the buffer. A copy never formats.
+    pub format_first: bool,
+}
+
 /// The largest number of buffers that one reload request checks.
 ///
 /// One request checks every loaded buffer, so the buffer list is the bound.
@@ -131,6 +165,8 @@ pub enum FileRequest {
     Open(OpenRequest),
     /// Write one buffer over its file.
     Save(SaveRequest),
+    /// Write one buffer to a named path. The result is [`FileResult::Saved`].
+    SaveAs(SaveAsRequest),
     /// Check loaded buffers against their files and read the changed ones.
     Reload(ReloadRequest),
 }
@@ -207,6 +243,15 @@ pub enum FileResult {
         /// The durable save outcome.
         outcome: DurableOutcome<SavedBuffer, SaveError>,
     },
+    /// A save to a path leads to the file of its buffer, or names a buffer
+    /// without a file, and its caller formats before that save. Nothing was
+    /// written.
+    FormatFirst {
+        /// The buffer that the save belongs to.
+        buffer: BufferId,
+        /// The file that the path leads to.
+        target: FileTarget,
+    },
 }
 
 /// The new file state of one saved buffer.
@@ -249,7 +294,7 @@ impl FileRequest {
     #[must_use]
     pub const fn commits(&self) -> bool {
         match self {
-            Self::Save(_) => true,
+            Self::Save(_) | Self::SaveAs(_) => true,
             Self::Open(_) | Self::Reload(_) => false,
         }
     }
@@ -271,6 +316,21 @@ impl FileRequest {
                     buffer,
                     outcome: write(request),
                     requested,
+                }
+            }
+            Self::SaveAs(request) => {
+                // The message names the path as the user wrote it, resolved or
+                // not.
+                let requested =
+                    FileTarget::resolved(Arc::clone(&request.root), request.path.clone());
+                let buffer = request.buffer;
+                match write_as(request) {
+                    SaveAs::Written(outcome) => FileResult::Saved {
+                        buffer,
+                        outcome,
+                        requested,
+                    },
+                    SaveAs::FormatFirst(target) => FileResult::FormatFirst { buffer, target },
                 }
             }
             Self::Reload(request) => FileResult::Reloaded {
@@ -411,6 +471,93 @@ fn restore_undo(
 
 /// Saves one buffer and writes its persistent undo file.
 fn write(request: SaveRequest) -> DurableOutcome<SavedBuffer, SaveError> {
+    write_recorded(request, UndoFile::Write)
+}
+
+/// Resolves a named path and writes one buffer there.
+///
+/// A path that names the file of the buffer is a plain save. A buffer without
+/// a file takes the path as its name, so the save writes its undo file. A copy
+/// of a named buffer writes none.
+fn write_as(request: SaveAsRequest) -> SaveAs {
+    let refused = |error| SaveAs::Written(DurableOutcome::Unchanged(error));
+    let resolved = match request.root.resolve(&request.path) {
+        Ok(resolved) => resolved,
+        Err(error) => return refused(error.into()),
+    };
+    let target = FileTarget::resolved(Arc::clone(&request.root), resolved.path().clone());
+    let (expected, undo, copy) = match &request.own {
+        Some((own, identity)) if *own == target => (*identity, UndoFile::Write, false),
+        own => {
+            if request.others.contains(&target) {
+                return refused(SaveError::LoadedElsewhere);
+            }
+            let found = match request
+                .root
+                .directory()
+                .metadata(target.relative_path().as_path())
+            {
+                Ok(metadata) if metadata.is_dir() => {
+                    return refused(SaveError::Directory);
+                }
+                Ok(metadata) => Some(FileIdentity::from_metadata(&metadata)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                // The save meets the same failure and reports it.
+                Err(_) => None,
+            };
+            if found.is_some() && request.intent != SaveIntent::Force {
+                return refused(SaveError::Exists);
+            }
+            let undo = match own {
+                None => UndoFile::Write,
+                Some(_) => UndoFile::Keep,
+            };
+            (found, undo, true)
+        }
+    };
+    // A copy keeps the buffer as it is, so no format runs for it.
+    let own_or_name = !copy || request.own.is_none();
+    if request.format_first && own_or_name {
+        return SaveAs::FormatFirst(target);
+    }
+    let outcome = write_recorded(
+        SaveRequest {
+            buffer: request.buffer,
+            target,
+            content: request.content,
+            revision: request.revision,
+            expected,
+            intent: request.intent,
+            snapshot: request.snapshot,
+            files: request.files,
+            state_directory: request.state_directory,
+        },
+        undo,
+    );
+    SaveAs::Written(match outcome {
+        // A file appeared at a free path while the save ran.
+        DurableOutcome::Unchanged(SaveError::Conflict { .. }) if copy => {
+            DurableOutcome::Unchanged(SaveError::Exists)
+        }
+        outcome => outcome,
+    })
+}
+
+/// The end of one save to a path.
+enum SaveAs {
+    Written(DurableOutcome<SavedBuffer, SaveError>),
+    FormatFirst(FileTarget),
+}
+
+/// Whether a committed save also writes the persistent undo file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UndoFile {
+    Write,
+    /// A copy of another file leaves the undo file of that path as it is.
+    Keep,
+}
+
+fn write_recorded(request: SaveRequest, undo: UndoFile) -> DurableOutcome<SavedBuffer, SaveError> {
     let saved = match file::save(
         &request.target,
         &request.content,
@@ -426,7 +573,7 @@ fn write(request: SaveRequest) -> DurableOutcome<SavedBuffer, SaveError> {
     if let Some(state_directory) = request
         .state_directory
         .as_deref()
-        .filter(|_| request.files.undo_file)
+        .filter(|_| request.files.undo_file && undo == UndoFile::Write)
     {
         close_state_directory(state_directory);
         // The undo file is an accelerator, not part of the save. A failure here
