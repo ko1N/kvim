@@ -1308,9 +1308,11 @@ through its own binding model. See [`embedding.md`](embedding.md).
 | `yy` | Yank the current line | Normal |
 | `D` | Delete to the end of the line | Normal |
 | `C` | Change to the end of the line | Normal |
-| `Y` | Yank the current line | Normal |
-| `p` | Paste after the cursor | Normal, Visual, Visual Line |
-| `P` | Paste before the cursor | Normal, Visual, Visual Line |
+| `Y` | Yank to the end of the line | Normal |
+| `Y` | Yank the selected lines | Visual, Visual Line |
+| `Y` | Yank the block | Visual Block |
+| `p` | Paste after the cursor | Normal, Visual, Visual Line, Visual Block |
+| `P` | Paste before the cursor | Normal, Visual, Visual Line, Visual Block |
 | `u` | Undo one step | Normal |
 | `Ctrl-R` | Redo one step | Normal |
 | `.` | Repeat the last change | Normal |
@@ -1329,6 +1331,20 @@ modes they extend the selection. A host command reaches a waiting
 operator exactly as a key does.
 
 Visual paste replaces the selection and preserves the source register.
+
+A paste over a Visual block removes the block and puts the value at its left
+column, as in Neovim.
+
+- A block value replaces the rows one by one. Its further rows continue below
+  the selection, and kvim adds lines past the end of the buffer. A shorter row
+  of the value gains spaces when text follows it.
+- A value of one line goes into every row that reaches the left column.
+- A value of several lines goes into the first row only.
+- A linewise value goes before the first selected line.
+
+A register holds at most `COPIED_TEXT_BYTES_MAX` bytes of
+[`clipboard.md`](clipboard.md#bounds). A paste, a delete, a change, or a yank
+whose result would pass it changes nothing and reports the editor limit.
 
 `.` runs the last change again: the command or the operator with its motion or
 text object, the count, the register, and the input of its Insert session. A

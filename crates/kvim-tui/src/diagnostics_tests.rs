@@ -51,7 +51,7 @@ fn the_report_names_every_command_and_limit() {
     assert!(report.contains("pbcopy"), "{report}");
     assert!(report.contains("pbpaste"), "{report}");
     assert!(report.contains("4194304 bytes"), "{report}");
-    assert!(report.contains("1048576 bytes"), "{report}");
+    assert!(report.contains("4194306 bytes"), "{report}");
     assert!(
         !report.contains('\u{1b}'),
         "the report runs outside the alternate screen, so it carries no escape: {report}"

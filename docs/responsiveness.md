@@ -116,7 +116,7 @@ below must always agree.
 | Process concurrency | `PROCESS_CONCURRENCY_LIMIT` | 8 processes | The editor runs few external commands together: one search, one formatter, and one clipboard command. Eight leaves headroom and still bounds the child count. |
 | Worker concurrency | `WORKER_CONCURRENCY_LIMIT_MAX` | 1 to 8 jobs | The runtime clamps the detected parallelism into this range, so a large host does not start dozens of parser threads for one editor. |
 | Process input | `PROCESS_INPUT_BYTES_MAX` | 8 MiB | A formatter receives one buffer. [`text-model.md`](text-model.md) bounds one file at 4 MiB, so 8 MiB keeps headroom for expansion. |
-| Process output default | `PROCESS_OUTPUT_BYTES_DEFAULT` | 1 MiB | A picker or clipboard result stays small. The default fails early for an unexpected flood, and a caller with a larger answer names its own limit. |
+| Process output default | `PROCESS_OUTPUT_BYTES_DEFAULT` | 1 MiB | A picker result stays small. The default fails early for an unexpected flood, and a caller with a larger answer names its own limit. |
 | Process output maximum | `PROCESS_OUTPUT_BYTES_MAX` | 16 MiB | No caller may raise the limit above this value. The editor never needs more than four times the largest loaded file. |
 | Process deadline default | `PROCESS_DEADLINE_DEFAULT` | 10 s | A cold formatter or a large search needs seconds. Ten seconds reports a stuck command before the user waits longer. |
 | Worker deadline default | `WORKER_DEADLINE_DEFAULT` | 5 s | A parse or a highlight of a bounded file finishes far below this value. Five seconds reports a runaway job. |
@@ -357,6 +357,10 @@ A shutdown during the registration waits for that registration. The blocking
 thread holds the platform watcher until it returns, so the task waits for that
 thread and then drops the watcher. The registration is bounded, so the wait is
 bounded as well.
+
+A handover process is the exception of step 3. It hands its input to a process
+that stays alive, as a clipboard write does, so a shutdown does not cancel it,
+and its own deadline bounds it. [`clipboard.md`](clipboard.md) owns that rule.
 
 Dropping a process future kills its child process. Dropping the runtime remains
 a best-effort safety net. Normal editor shutdown must use the explicit consuming

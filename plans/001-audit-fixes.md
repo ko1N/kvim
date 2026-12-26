@@ -116,7 +116,7 @@ Target workflow: agent-orchestration
   Depends on: 9
   Parallel: no - kvim-editor
 
-- [ ] Slice 11: Correct registers and the clipboard
+- [x] Slice 11: Correct registers and the clipboard
   Goal: A copied block keeps its shape. A paste never uses an older clipboard. A large yank does not panic. `Y` yanks to the line end.
   Acceptance: Every finding is fixed: TXT-6, TXT-7, TXT-8, TXT-15, TXT-17, TXT-22.
   Verification: Clipboard tests with a tool that stays alive, and one run with a real clipboard tool.
@@ -476,6 +476,10 @@ Target workflow: agent-orchestration
     removes one shift width. kvim deletes to the word on the line before, and one blank.
   - `Enter` in front of blanks removes them in Neovim.
   - `u` after `o` puts the cursor on the first non-blank character in Neovim.
+  - A block yank reaches the system clipboard with a final line end in Neovim. kvim adds none.
+    The read side must then still recognize its own text.
+  - Visual Line `y` moves the cursor to column 0 in Neovim, unless it stood above the anchor.
+  - `.` after `p` reads the clipboard again in Neovim. kvim uses the register.
   - Visual `$` selects the line break in Neovim, so `v$d` joins two lines.
   - `daw` on an empty line, `d2i"`, and `vi(` over several lines differ.
   - A block selection uses character columns. Neovim uses display columns, so rows with wide

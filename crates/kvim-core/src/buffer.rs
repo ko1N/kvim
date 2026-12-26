@@ -25,9 +25,18 @@ use super::transaction::{CharRange, EditTransaction, TextChange, TransactionErro
 /// The default and largest supported text-buffer size, in bytes.
 pub const BUFFER_BYTES_MAX: u64 = 4 * 1024 * 1024;
 
+/// The largest text that kvim copies out of a buffer, in bytes.
+///
+/// One register value and one clipboard transfer hold at most this much. It is
+/// the text bound of a buffer and the two bytes of one CRLF line ending, so a
+/// yank of a complete buffer always fits.
+pub const COPIED_TEXT_BYTES_MAX: usize = BUFFER_BYTES_MAX as usize + 2;
+// The text bound fits the address space of every supported target.
+const _: () = assert!(BUFFER_BYTES_MAX < usize::MAX as u64 - 2);
+
 /// A validated persistent limit for logical file-content bytes.
 ///
-/// The limit excludes the synthetic final line terminator that [`TextBuffer`]
+/// The limit includes the synthetic final line terminator that [`TextBuffer`]
 /// keeps when [`FinalLineEnding::Absent`] records that the file had none.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct BufferBytesMax(u64);

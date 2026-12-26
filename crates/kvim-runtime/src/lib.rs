@@ -423,6 +423,32 @@ impl<T> EventReceiver<T> {
     }
 }
 
+/// What one external command is for.
+///
+/// # Examples
+///
+/// ```
+/// use kvim_runtime::{ProcessPurpose, ProcessRequest};
+///
+/// let mut request = ProcessRequest::new("wl-copy");
+/// assert_eq!(request.purpose, ProcessPurpose::Answer);
+/// request.purpose = ProcessPurpose::Handover;
+/// ```
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ProcessPurpose {
+    /// The caller reads the output of the command.
+    #[default]
+    Answer,
+    /// The command takes its standard input to an owner outside this process.
+    ///
+    /// The runtime captures no output, so the exit status arrives when the
+    /// command ends, also when the command leaves a background process behind.
+    /// The shutdown of the runtime does not cancel the command, and the drain
+    /// waits for it. The cancellation of its request and its deadline still
+    /// apply.
+    Handover,
+}
+
 /// A bounded external command.
 ///
 /// # Examples
@@ -458,6 +484,8 @@ pub struct ProcessRequest {
     pub output_bytes_max: usize,
     /// The deadline for the complete run.
     pub deadline: Duration,
+    /// Whether the caller reads an answer or hands its input over.
+    pub purpose: ProcessPurpose,
 }
 
 impl ProcessRequest {
@@ -473,6 +501,7 @@ impl ProcessRequest {
             stdin: Vec::new(),
             output_bytes_max: PROCESS_OUTPUT_BYTES_DEFAULT,
             deadline: PROCESS_DEADLINE_DEFAULT,
+            purpose: ProcessPurpose::Answer,
         }
     }
 }
@@ -988,6 +1017,11 @@ async fn run_process<T, F>(
     F: FnOnce(ProcessOutput) -> T + Send + 'static,
 {
     let cancellation = request.cancellation();
+    // A handover outlives the shutdown, so it observes its request alone.
+    let shutdown = match process.purpose {
+        ProcessPurpose::Answer => shutdown,
+        ProcessPurpose::Handover => CancellationToken::new(),
+    };
     if cancellation.is_cancelled() || shutdown.is_cancelled() {
         result_slot.send(RuntimeEvent {
             request,
@@ -1024,11 +1058,17 @@ async fn execute_process(process: ProcessRequest) -> Result<ProcessOutput, Runti
         "submit_process validates the output limit before it spawns the task"
     );
     let mut command = Command::new(&process.program);
+    let output_stream = || match process.purpose {
+        ProcessPurpose::Answer => Stdio::piped(),
+        // A background process of the command inherits its streams, so a pipe
+        // would stay open for as long as that process lives.
+        ProcessPurpose::Handover => Stdio::null(),
+    };
     command
         .args(&process.args)
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(output_stream())
+        .stderr(output_stream())
         .kill_on_drop(true);
     if let Some(current_dir) = &process.current_dir {
         command.current_dir(current_dir);
@@ -1044,14 +1084,8 @@ async fn execute_process(process: ProcessRequest) -> Result<ProcessOutput, Runti
         .stdin
         .take()
         .expect("the command configures a piped standard input");
-    let stdout = child
-        .stdout
-        .take()
-        .expect("the command configures a piped standard output");
-    let stderr = child
-        .stderr
-        .take()
-        .expect("the command configures a piped standard error");
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
     let input = process.stdin;
     let output_limit = process.output_bytes_max;
     let write_input = async move {
@@ -1065,6 +1099,9 @@ async fn execute_process(process: ProcessRequest) -> Result<ProcessOutput, Runti
         // One shared counter bounds both streams together, so a noisy standard
         // error cannot double the captured bytes.
         let captured_bytes = Arc::new(AtomicUsize::new(0));
+        let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
         let (stdout, stderr) = tokio::try_join!(
             read_bounded(stdout, Arc::clone(&captured_bytes), output_limit),
             read_bounded(stderr, captured_bytes, output_limit)

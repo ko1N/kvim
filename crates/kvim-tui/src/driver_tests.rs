@@ -10,6 +10,7 @@ use kvim_terminal::{Key, KeyCode, TerminalEvent};
 use kvim_workspace::temp::TempDir;
 
 use super::*;
+use crate::clipboard::SessionClipboard;
 use crate::embed::EditorEvent;
 use crate::session::test_root;
 use crate::tree::GENERATED_NAMES;
@@ -575,6 +576,43 @@ async fn an_expired_deadline_returns_the_drain_that_publishes_the_write() {
         "the resumed drain publishes the mandatory fact before the host \
              stops its runtime"
     );
+}
+
+#[tokio::test]
+async fn a_shutdown_right_after_a_yank_still_writes_the_clipboard() {
+    // The exit can follow the yank before the loop took the write command, or
+    // while the command runs.
+    for dispatched in [false, true] {
+        let directory = TempDir::new("driver-clipboard-exit");
+        let target = directory.join("clipboard");
+        let mut editor = Session::new(
+            Rect::new(0, 0, 80, 24),
+            EditorSettings::default(),
+            test_root(directory.path.clone()),
+        )
+        .with_session_clipboard(SessionClipboard::deferred_into(target.clone()));
+        for key in ['i', 'a'] {
+            let _ = editor.handle_event(TerminalEvent::Key(Key::plain(KeyCode::Char(key))), NOW);
+        }
+        let _ = editor.handle_event(TerminalEvent::Key(Key::plain(KeyCode::Esc)), NOW);
+        for key in ['y', 'y'] {
+            let _ = editor.handle_event(TerminalEvent::Key(Key::plain(KeyCode::Char(key))), NOW);
+        }
+        let (runtime, results) = Runtime::<EditorWork>::new();
+        let mut driver = EditorDriver::new(editor.instance(), runtime, results);
+        if dispatched {
+            let _ = driver.dispatch(&mut editor).unwrap();
+        }
+
+        let drain = driver
+            .shutdown(&mut editor, REGISTRATION_WAIT)
+            .await
+            .unwrap();
+        assert!(drain.is_none(), "dispatched: {dispatched}");
+
+        let written = std::fs::read_to_string(&target).unwrap_or_default();
+        assert_eq!(written, "a\n", "dispatched: {dispatched}");
+    }
 }
 
 #[test]

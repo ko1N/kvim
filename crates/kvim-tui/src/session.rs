@@ -7709,8 +7709,8 @@ impl Session {
             ClipboardWork::Paste(paste) => {
                 let read = self.clipboard.finish_read(output);
                 let pasted = self.publish_paste(paste, read);
-                // A Visual paste writes the replaced text to the register, and
-                // the held input after it must find that write queued.
+                // The held input after the paste must find a new register value
+                // already queued for the system clipboard.
                 self.reconcile_clipboard().or(pasted)
             }
         }
@@ -7737,32 +7737,29 @@ impl Session {
 
     /// Starts one clipboard operation and resolves the one it displaces.
     fn start_clipboard(&mut self, work: ClipboardWork) -> Redraw {
-        let displaced = match &work {
-            // The pending write stays, so the value still reaches the system.
-            ClipboardWork::Paste(_) if self.pending_write_blocks_read() => Redraw::Skipped,
-            ClipboardWork::Copy(_) | ClipboardWork::Paste(_) => self.abandon_clipboard(),
-        };
-        let started = match work {
-            ClipboardWork::Copy(value) => match self.clipboard.copy(&value) {
-                ClipboardStep::Done(notice) => self.report_clipboard(notice),
-                ClipboardStep::Waiting(request) => {
-                    self.defer_clipboard(request, ClipboardWork::Copy(value))
-                }
-            },
-            // The clipboard cannot hold the value of a write that did not
-            // start yet, and a replayed paste follows its write at once. The
-            // register holds the newest value then, so no read runs.
-            ClipboardWork::Paste(paste) if self.pending_write_blocks_read() => {
-                return self.publish_paste(paste, ClipboardRead::Fallback(None));
+        match work {
+            ClipboardWork::Copy(value) => {
+                let displaced = self.abandon_clipboard();
+                let started = match self.clipboard.copy(&value) {
+                    ClipboardStep::Done(notice) => self.report_clipboard(notice),
+                    ClipboardStep::Waiting(request) => {
+                        self.defer_clipboard(request, ClipboardWork::Copy(value))
+                    }
+                };
+                started.or(displaced)
             }
+            // The boundary reads nothing while the newest value of kvim is not
+            // proven to be in the system clipboard. Such a paste finishes at
+            // once from the register and displaces no write.
             ClipboardWork::Paste(paste) => match self.clipboard.read() {
                 ClipboardStep::Done(read) => self.publish_paste(paste, read),
                 ClipboardStep::Waiting(request) => {
+                    let displaced = self.abandon_clipboard();
                     self.defer_clipboard(request, ClipboardWork::Paste(paste))
+                        .or(displaced)
                 }
             },
-        };
-        started.or(displaced)
+        }
     }
 
     /// Holds one operation until the bounded process service returns its output.
@@ -7780,22 +7777,6 @@ impl Session {
             Some(ClipboardWork::Paste(paste)) => {
                 self.publish_paste(paste, ClipboardRead::Fallback(None))
             }
-        }
-    }
-
-    /// Reports whether a paste must take the register instead of a read.
-    fn pending_write_blocks_read(&self) -> bool {
-        match &self.clipboard_activity {
-            ClipboardActivity::Queued {
-                work: ClipboardWork::Copy(_),
-                ..
-            } => true,
-            ClipboardActivity::Running {
-                work: ClipboardWork::Copy(_),
-            } => self.replays_input(),
-            ClipboardActivity::Idle
-            | ClipboardActivity::Queued { .. }
-            | ClipboardActivity::Running { .. } => false,
         }
     }
 

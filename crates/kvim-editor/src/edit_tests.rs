@@ -4,8 +4,8 @@ use std::num::{NonZeroU8, NonZeroU16, NonZeroU32};
 
 use crate::{
     AutoIndent, CommandOutcome, CommandResult, EditContext, EditingState, Operator,
-    PendingOperator, RegisterShape, RegisterValue, Registers, Selection, TextObject, Viewport,
-    WindowState, motion_kind,
+    PendingOperator, REGISTER_BYTES_MAX, RegisterShape, RegisterValue, Registers, Selection,
+    TextObject, Viewport, WindowState, motion_kind,
 };
 use kvim_core::{EditTransaction, LineEnding, TextBuffer, TextChange};
 use kvim_input::{Command, InputContext, Mode, Reduction, SemanticReducer};
@@ -1331,7 +1331,7 @@ fn a_visual_block_paste_replaces_the_rectangle_and_keeps_the_register() {
         session.apply(Command::PasteBefore, None),
         CommandOutcome::Changed
     );
-    assert_eq!(session.text(), "abZf\na\nabf\n");
+    assert_eq!(session.text(), "abZf\na\nabZf\n");
     assert_eq!(
         session.register(),
         Some(("Z", RegisterShape::Characterwise))
@@ -2134,6 +2134,9 @@ fn commands(keys: &str, mut mode: Mode) -> Vec<Command> {
             'D' => Command::DeleteToLineEnd,
             'C' => Command::ChangeToLineEnd,
             'p' => Command::PasteAfter,
+            'P' => Command::PasteBefore,
+            'Y' if visual => Command::YankSelectionLines,
+            'Y' => Command::YankToLineEnd,
             '~' => Command::ToggleCase,
             'I' => Command::BlockInsertBefore,
             'A' => Command::BlockInsertAfter,
@@ -2534,4 +2537,192 @@ fn a_register_takes_the_line_ending_of_the_buffer_that_it_is_pasted_into() {
         crlf.apply(command, None);
     }
     assert_eq!(crlf.register(), Some(("a\nc", RegisterShape::Blockwise)));
+}
+
+/// Every expected value of these tables comes from Neovim 0.12.7.
+#[test]
+fn a_block_paste_keeps_the_shape_of_the_block() {
+    const GRID: &str = "abcd\nefgh\nijkl\n";
+    const RAGGED: &str = "abc\ng\n123456\n123456\nxx\nyy\n";
+    let cases: &[(&str, &str, &str, (usize, usize))] = &[
+        // Block over block, row by row.
+        (GRID, "\x16jlyjl\x16jlp", "abcd\neabh\niefl\n", (1, 1)),
+        (GRID, "\x16jlyjl\x16jlP", "abcd\neabh\niefl\n", (1, 1)),
+        (GRID, "\x16lyjl\x16jlp", "abcd\neabh\nil\n", (1, 1)),
+        (GRID, "\x16jlyjl\x16jl2p", "abcd\neababh\niefefl\n", (1, 1)),
+        (GRID, "\x16jlyjl\x16j$p", "abcd\neab\nief\n", (1, 1)),
+        (
+            "abcd\nefgh\nijkl\nmnop\n",
+            "\x16jjly3jl\x16lp",
+            "abcd\nefgh\nijkl\nmabp\n ef\n ij\n",
+            (3, 1),
+        ),
+        (
+            "abcd\nefgh\nlastbc\n",
+            "\x16jly2j2l\x16lp",
+            "abcd\nefgh\nlaabbc\n  ef\n",
+            (2, 2),
+        ),
+        (
+            "ab\ncd\nef\nabcdefgh\nx\nabcdefgh\n",
+            "\x16jjly3j4l\x16jjlp",
+            "ab\ncd\nef\nabcdabgh\nx   cd\nabcdefgh\n",
+            (3, 4),
+        ),
+        // A short register row gains spaces only when text follows it.
+        (
+            "abc\ng\n123456\n123456\n",
+            "\x16j$y2jlP",
+            "abc\ng\n1abc23456\n1g  23456\n",
+            (2, 1),
+        ),
+        (
+            RAGGED,
+            "\x16j$y4j$2p",
+            "abc\ng\n123456\n123456\nxxabcabc\nyyg  g\n",
+            (4, 2),
+        ),
+        (
+            RAGGED,
+            "\x16j$y2jl2P",
+            "abc\ng\n1abcabc23456\n1g  g  23456\nxx\nyy\n",
+            (2, 1),
+        ),
+        (
+            "abc\ng\nAAAA\nz\n",
+            "\x16j$y2j3lp",
+            "abc\ng\nAAAAabc\nz   g\n",
+            (2, 4),
+        ),
+        // A characterwise value goes into every row that reaches the block.
+        (GRID, "yljl\x16jlp", "abcd\neah\nial\n", (1, 1)),
+        (GRID, "y2ljl\x16jlp", "abcd\neabh\niabl\n", (1, 2)),
+        (GRID, "yljl\x16jl3p", "abcd\neaaah\niaaal\n", (1, 3)),
+        (
+            "abcdef\nabc\nabcdef\n",
+            "yl3l\x16jjp",
+            "abcaef\nabca\nabcaef\n",
+            (0, 3),
+        ),
+        ("abcd\nx\nijkl\n", "yl2l\x16jjlp", "aba\nx\nija\n", (0, 2)),
+        // A value of several lines goes into the first row only.
+        (GRID, "vjy2jl\x16klp", "abcd\neabcd\neh\nil\n", (1, 1)),
+        // A linewise value goes before the first selected line.
+        (GRID, "yyjl\x16jlp", "abcd\nabcd\neh\nil\n", (1, 0)),
+        (
+            "abcd\nefgh\nijkl\nmnop\n",
+            "2yyjl\x16lp",
+            "abcd\nabcd\nefgh\neh\nijkl\nmnop\n",
+            (1, 0),
+        ),
+    ];
+    for (text, keys, expected, position) in cases {
+        let mut session = Session::new(text);
+        type_keys(&mut session, keys);
+        assert_eq!(session.text(), *expected, "{text:?} {keys:?}");
+        assert_eq!(session.position(), *position, "{text:?} {keys:?}");
+    }
+}
+
+#[test]
+fn y_yanks_to_the_line_end_and_complete_lines_in_the_visual_modes() {
+    const LINES: &str = "abc def\nsecond\nthird\n";
+    const INDENTED: &str = "\tabc def\n    second\nthird line\n";
+    let characters = RegisterShape::Characterwise;
+    let lines = RegisterShape::Linewise;
+    #[allow(clippy::type_complexity)]
+    let cases: &[(&str, &str, Option<(&str, RegisterShape)>, (usize, usize))] = &[
+        (LINES, "wY", Some(("def", characters)), (0, 4)),
+        (LINES, "w2Y", Some(("def\nsecond", characters)), (0, 4)),
+        (
+            LINES,
+            "w9Y",
+            Some(("def\nsecond\nthird", characters)),
+            (0, 4),
+        ),
+        ("abc def\n", "w2Y", None, (0, 4)),
+        (LINES, "wvjY", Some(("abc def\nsecond\n", lines)), (0, 0)),
+        (LINES, "wvlY", Some(("abc def\n", lines)), (0, 0)),
+        (LINES, "wv3Y", Some(("abc def\n", lines)), (0, 0)),
+        (LINES, "jVY", Some(("second\n", lines)), (1, 0)),
+        (
+            INDENTED,
+            "wwjVkY",
+            Some(("\tabc def\n    second\n", lines)),
+            (0, 5),
+        ),
+    ];
+    for (text, keys, register, position) in cases {
+        let mut session = Session::new(text);
+        type_keys(&mut session, keys);
+        assert_eq!(session.register(), *register, "{keys:?}");
+        assert_eq!(session.position(), *position, "{keys:?}");
+        assert_eq!(session.text(), *text, "{keys:?}");
+        assert_eq!(session.state.mode(), Mode::Normal, "{keys:?}");
+    }
+
+    let mut named = Session::new(LINES);
+    named.apply(Command::EnterVisual, None);
+    named.apply_with_register(Command::YankSelectionLines, None, Some('a'));
+    assert_eq!(named.register(), None);
+    assert_eq!(
+        named.registers.value(Some('a')).map(RegisterValue::text),
+        Some("abc def\n")
+    );
+}
+
+#[test]
+fn a_yank_of_a_complete_full_buffer_fits_a_register() {
+    let bytes_max = kvim_core::BufferBytesMax::default();
+    // The text bound counts the line ending that the buffer adds.
+    let text = "a".repeat(bytes_max.get() as usize - 1);
+    let mut session = Session::new(&text);
+    session.run(&[
+        Command::EnterVisualLine,
+        Command::MoveLastLine,
+        Command::YankSelection,
+    ]);
+    assert_eq!(
+        session.register().map(|(text, _)| text.len() as u64),
+        Some(bytes_max.get())
+    );
+}
+
+#[test]
+fn a_result_above_the_register_bound_is_refused_as_a_whole() {
+    let value = |text: String| RegisterValue::characterwise(text).expect("the value is bounded");
+
+    // A count that repeats a value past the bound.
+    let mut repeated = Session::new("a\n");
+    repeated
+        .registers
+        .set_unnamed(value("x".repeat(REGISTER_BYTES_MAX / 2 + 1)));
+    assert_eq!(
+        repeated.apply(Command::PasteAfter, count(2)),
+        CommandOutcome::Rejected
+    );
+    assert_eq!(repeated.text(), "a\n");
+
+    // A wide block row that every other row would have to match.
+    let mut wide = Session::new("a\n");
+    let mut rows = vec![String::new(); 1_000];
+    rows[0] = "x".repeat(10_000);
+    wide.registers
+        .set_unnamed(RegisterValue::blockwise(&rows).expect("the value is bounded"));
+    assert_eq!(
+        wide.apply(Command::PasteBefore, None),
+        CommandOutcome::Rejected
+    );
+    assert_eq!(wide.text(), "a\n");
+
+    // An append that the register cannot keep removes no text.
+    let mut append = Session::new("alpha\nbeta\n");
+    append
+        .registers
+        .write(Some('a'), value("x".repeat(REGISTER_BYTES_MAX - 1)));
+    assert_eq!(
+        append.apply_with_register(Command::DeleteLine, None, Some('A')),
+        CommandOutcome::Rejected
+    );
+    assert_eq!(append.text(), "alpha\nbeta\n");
 }

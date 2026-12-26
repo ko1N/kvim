@@ -18,7 +18,8 @@
 
 use std::path::PathBuf;
 
-use kvim_clipboard::{CLIPBOARD_BYTES_MAX, ClipboardSelection, DisplaySession, program_on_path};
+use kvim_clipboard::{ClipboardSelection, DisplaySession, program_on_path};
+use kvim_core::COPIED_TEXT_BYTES_MAX;
 use kvim_language::{
     LANGUAGE_SERVERS_MAX, LanguageAdapter, LanguageRegistry, LspError, WorkspaceRoot,
 };
@@ -403,7 +404,7 @@ fn report(facts: &HostFacts) -> String {
     text.push_str(&report_row("file size", &format!("{FILE_BYTES_MAX} bytes")));
     text.push_str(&report_row(
         "clipboard transfer",
-        &format!("{CLIPBOARD_BYTES_MAX} bytes"),
+        &format!("{COPIED_TEXT_BYTES_MAX} bytes"),
     ));
     text.push_str(&report_row("loaded buffers", &BUFFERS_MAX.to_string()));
     text.push_str(&report_row(

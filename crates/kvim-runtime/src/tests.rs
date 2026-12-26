@@ -8,8 +8,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     EVENT_QUEUE_CAPACITY, EVENT_QUEUE_CAPACITY_MAX, PROCESS_INPUT_BYTES_MAX,
-    PROCESS_OUTPUT_BYTES_MAX, ProcessRequest, PublicationGate, RequestSlot, Runtime, RuntimeError,
-    RuntimeLimits, SaturatedResource, SubmitError, WORKER_CONCURRENCY_LIMIT_MAX, WorkKind,
+    PROCESS_OUTPUT_BYTES_MAX, ProcessPurpose, ProcessRequest, PublicationGate, RequestSlot,
+    Runtime, RuntimeError, RuntimeLimits, SaturatedResource, SubmitError,
+    WORKER_CONCURRENCY_LIMIT_MAX, WorkKind,
 };
 
 /// Blocks the worker thread until the request is cancelled.
@@ -549,4 +550,77 @@ async fn a_started_shutdown_keeps_the_tracked_tasks_of_its_drain() {
 
     let event = events.recv().await.expect("the request keeps its slot");
     assert_eq!(event.result.unwrap(), COMMITTED_VALUE);
+}
+
+/// A directory of one test, which the drop removes.
+struct ScratchDirectory(std::path::PathBuf);
+
+impl ScratchDirectory {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("kvim-runtime-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&path).expect("the temporary directory accepts a directory");
+        Self(path)
+    }
+}
+
+impl Drop for ScratchDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Returns a handover request that runs one script with `$1` as the directory.
+fn handover(script: &str, directory: &ScratchDirectory) -> ProcessRequest {
+    let mut process = shell(script);
+    process.args.push("sh".into());
+    process.args.push(directory.0.clone().into());
+    process.purpose = ProcessPurpose::Handover;
+    process
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_ends_with_its_command_and_not_with_its_background_process() {
+    let directory = ScratchDirectory::new("handover-background");
+    let (runtime, mut events) = Runtime::new();
+    let gate = PublicationGate::default();
+    let request = gate.begin(RequestSlot::new(1), &runtime.cancellation_root());
+    // The background process inherits the streams, as the owner of a selection
+    // does. It ends when the test removes its directory.
+    let process = handover(
+        "while [ -d \"$1\" ]; do sleep 0.01; done & exit 0",
+        &directory,
+    );
+    runtime
+        .submit_process(request, process, |output| output)
+        .expect("the runtime is idle");
+
+    let event = events.recv().await.expect("one event");
+    assert_eq!(
+        event.result.expect("the command ended").status_code,
+        Some(0)
+    );
+    runtime.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shutdown_lets_a_handover_finish() {
+    let directory = ScratchDirectory::new("handover-shutdown");
+    let (runtime, _events) = Runtime::<()>::new();
+    let gate = PublicationGate::default();
+    let request = gate.begin(RequestSlot::new(1), &CancellationToken::new());
+    let mut process = handover(
+        "while [ ! -e \"$1/go\" ]; do sleep 0.01; done; cat > \"$1/out\"",
+        &directory,
+    );
+    process.stdin = b"text".to_vec();
+    runtime
+        .submit_process(request, process, |_| ())
+        .expect("the runtime is idle");
+
+    let drain = runtime.begin_shutdown();
+    std::fs::write(directory.0.join("go"), "").expect("the directory accepts a file");
+    drain.wait().await;
+
+    let written = std::fs::read_to_string(directory.0.join("out")).unwrap_or_default();
+    assert_eq!(written, "text");
 }

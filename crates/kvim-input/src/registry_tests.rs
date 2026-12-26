@@ -499,6 +499,27 @@ fn the_visual_modes_switch_between_each_other_and_back_to_normal() {
 }
 
 #[test]
+fn the_paste_keys_and_y_reach_their_command_in_each_mode() {
+    let registry = Registry::first_release();
+    let cases = [
+        (Mode::Normal, ch('Y'), Command::YankToLineEnd),
+        (Mode::Visual, ch('Y'), Command::YankSelectionLines),
+        (Mode::VisualLine, ch('Y'), Command::YankSelectionLines),
+        // Neovim yanks the block itself.
+        (Mode::VisualBlock, ch('Y'), Command::YankSelection),
+        (Mode::VisualBlock, ch('p'), Command::PasteAfter),
+        (Mode::VisualBlock, ch('P'), Command::PasteBefore),
+    ];
+    for (mode, key, expected) in cases {
+        assert_eq!(
+            registry.command(mode, &[key]),
+            Some(expected),
+            "{mode} {key:?}"
+        );
+    }
+}
+
+#[test]
 fn ctrl_c_returns_every_non_normal_mode_to_normal_mode() {
     let registry = Registry::first_release();
     for mode in [

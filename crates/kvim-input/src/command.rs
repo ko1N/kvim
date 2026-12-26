@@ -159,11 +159,13 @@ semantic_commands! {
     DeleteSelection => ("delete-selection", "Delete selection"),
     ChangeSelection => ("change-selection", "Change selection"),
     YankSelection => ("yank-selection", "Yank selection"),
+    YankSelectionLines => ("yank-selection-lines", "Yank selected lines"),
     BlockInsertBefore => ("block-insert-before", "Insert before selected lines"),
     BlockInsertAfter => ("block-insert-after", "Insert after selected lines"),
     DeleteLine => ("delete-line", "Delete line"),
     ChangeLine => ("change-line", "Change line"),
     YankLine => ("yank-line", "Yank line"),
+    YankToLineEnd => ("yank-to-line-end", "Yank to line end"),
     DeleteToLineEnd => ("delete-to-line-end", "Delete to line end"),
     ChangeToLineEnd => ("change-to-line-end", "Change to line end"),
     PasteAfter => ("paste-after", "Paste after cursor"),
@@ -428,7 +430,9 @@ impl Command {
             | Self::SelectRegister
             | Self::YankOverMotion
             | Self::YankSelection
+            | Self::YankSelectionLines
             | Self::YankLine
+            | Self::YankToLineEnd
             | Self::SelectInnerWord
             | Self::SelectAroundWord
             | Self::SelectInnerLongWord
@@ -708,11 +712,13 @@ impl Command {
             | Self::DeleteSelection
             | Self::ChangeSelection
             | Self::YankSelection
+            | Self::YankSelectionLines
             | Self::BlockInsertBefore
             | Self::BlockInsertAfter
             | Self::DeleteLine
             | Self::ChangeLine
             | Self::YankLine
+            | Self::YankToLineEnd
             | Self::DeleteToLineEnd
             | Self::ChangeToLineEnd
             | Self::PasteAfter

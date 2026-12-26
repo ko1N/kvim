@@ -5,14 +5,16 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use super::{
-    CLIPBOARD_BYTES_MAX, Clipboard, ClipboardEvidence, ClipboardFailure, ClipboardNotice,
-    ClipboardPlatform, ClipboardRead, ClipboardSelection, ClipboardShape, ClipboardValue,
-    DisplaySession, LinuxClipboard, LinuxTool, MacOsClipboard, MemoryClipboard, NoClipboard,
-    OwnedClipboardValue, ProcessExecutor, SystemClipboard, select_linux_tool,
+    Clipboard, ClipboardEvidence, ClipboardFailure, ClipboardNotice, ClipboardPlatform,
+    ClipboardRead, ClipboardSelection, ClipboardShape, ClipboardValue, DisplaySession,
+    LinuxClipboard, LinuxTool, MacOsClipboard, MemoryClipboard, NoClipboard, OwnedClipboardValue,
+    ProcessExecutor, SystemClipboard, select_linux_tool,
 };
-use kvim_runtime::{ProcessOutput, ProcessRequest};
+use kvim_core::COPIED_TEXT_BYTES_MAX;
+use kvim_runtime::{PROCESS_DEADLINE_DEFAULT, ProcessOutput, ProcessPurpose, ProcessRequest};
 
 /// A clipboard whose text another test line can replace, as an external
 /// application replaces the system clipboard.
@@ -62,7 +64,7 @@ impl SystemClipboard for OversizedClipboard {
     }
 
     fn read(&mut self) -> Result<String, ClipboardFailure> {
-        Ok("x".repeat(CLIPBOARD_BYTES_MAX + 1))
+        Ok("x".repeat(COPIED_TEXT_BYTES_MAX + 1))
     }
 }
 
@@ -169,12 +171,14 @@ fn a_failed_command_is_reported_for_each_operation() {
     let mut clipboard = Clipboard::new(Box::new(FailingClipboard(ClipboardFailure::Failed)));
     for _ in 0..3 {
         assert_eq!(
-            clipboard.copy(characterwise("alpha")),
-            Some(ClipboardNotice::CommandFailed)
-        );
-        assert_eq!(
             clipboard.paste(),
             ClipboardRead::Fallback(Some(ClipboardNotice::CommandFailed))
+        );
+    }
+    for _ in 0..3 {
+        assert_eq!(
+            clipboard.copy(characterwise("alpha")),
+            Some(ClipboardNotice::CommandFailed)
         );
     }
 }
@@ -183,12 +187,10 @@ fn a_failed_command_is_reported_for_each_operation() {
 fn an_oversized_value_never_reaches_the_clipboard() {
     let system = SharedClipboard::default();
     let mut clipboard = Clipboard::new(Box::new(system.clone()));
-    let text = "x".repeat(CLIPBOARD_BYTES_MAX + 1);
+    let text = "x".repeat(COPIED_TEXT_BYTES_MAX + 1);
     assert_eq!(
         clipboard.copy(characterwise(&text)),
-        Some(ClipboardNotice::TooLarge {
-            bytes: CLIPBOARD_BYTES_MAX + 1
-        })
+        Some(ClipboardNotice::TooLarge)
     );
     assert!(
         system.text.borrow().is_empty(),
@@ -201,9 +203,7 @@ fn an_oversized_read_falls_back_instead_of_returning_the_text() {
     let mut clipboard = Clipboard::new(Box::new(OversizedClipboard));
     assert_eq!(
         clipboard.paste(),
-        ClipboardRead::Fallback(Some(ClipboardNotice::TooLarge {
-            bytes: CLIPBOARD_BYTES_MAX + 1
-        }))
+        ClipboardRead::Fallback(Some(ClipboardNotice::TooLarge))
     );
 }
 
@@ -267,19 +267,18 @@ fn an_external_copy_after_a_kvim_write_loses_the_recorded_shape() {
 }
 
 #[test]
-fn a_failed_write_forgets_the_recorded_shape() {
-    /// A clipboard that accepts one write and refuses the next one.
+fn a_value_that_did_not_arrive_is_never_replaced_by_an_older_text() {
+    /// A clipboard whose writes fail while `refusal` holds a failure.
     #[derive(Debug, Default)]
     struct FlakyClipboard {
-        writes: usize,
+        refusal: Rc<RefCell<Option<ClipboardFailure>>>,
         text: String,
     }
 
     impl SystemClipboard for FlakyClipboard {
         fn write(&mut self, text: &str) -> Result<(), ClipboardFailure> {
-            self.writes += 1;
-            if self.writes > 1 {
-                return Err(ClipboardFailure::Failed);
+            if let Some(failure) = *self.refusal.borrow() {
+                return Err(failure);
             }
             self.text = text.to_owned();
             Ok(())
@@ -290,25 +289,43 @@ fn a_failed_write_forgets_the_recorded_shape() {
         }
     }
 
-    let mut clipboard = Clipboard::new(Box::new(FlakyClipboard::default()));
-    let block = ClipboardValue {
-        text: "ab",
-        shape: ClipboardShape::Blockwise,
-    };
-    assert_eq!(clipboard.copy(block), None);
-    assert_eq!(
-        clipboard.copy(characterwise("cd")),
-        Some(ClipboardNotice::CommandFailed)
-    );
-    // The clipboard still holds "ab", but kvim no longer claims it, so the text
-    // decides the shape.
-    assert_eq!(
-        clipboard.paste(),
-        ClipboardRead::Value(OwnedClipboardValue {
-            text: "ab".to_owned(),
-            shape: ClipboardShape::Characterwise,
-        })
-    );
+    for failure in [
+        ClipboardFailure::Unavailable,
+        ClipboardFailure::NotStarted,
+        ClipboardFailure::Timeout,
+        ClipboardFailure::Cancelled,
+        ClipboardFailure::Refused,
+        ClipboardFailure::Failed,
+    ] {
+        let refusal = Rc::new(RefCell::new(None));
+        let mut clipboard = Clipboard::new(Box::new(FlakyClipboard {
+            refusal: Rc::clone(&refusal),
+            text: String::new(),
+        }));
+        assert_eq!(clipboard.copy(linewise("old\n")), None);
+
+        *refusal.borrow_mut() = Some(failure);
+        let _ = clipboard.copy(characterwise("new"));
+        // The clipboard still holds "old", so the register of the caller is
+        // the only copy of the newest value.
+        assert_eq!(
+            clipboard.paste(),
+            ClipboardRead::Fallback(None),
+            "{failure}"
+        );
+
+        // A later write that succeeds makes the clipboard readable again.
+        *refusal.borrow_mut() = None;
+        assert_eq!(clipboard.copy(linewise("next\n")), None);
+        assert_eq!(
+            clipboard.paste(),
+            ClipboardRead::Value(OwnedClipboardValue {
+                text: "next\n".to_owned(),
+                shape: ClipboardShape::Linewise,
+            }),
+            "{failure}"
+        );
+    }
 }
 
 #[test]
@@ -413,15 +430,22 @@ fn the_linux_clipboard_runs_the_documented_commands_of_its_tool() {
 }
 
 #[test]
-fn every_clipboard_request_carries_the_transfer_bound_and_the_text() {
+fn a_write_hands_the_text_over_and_a_read_waits_ten_seconds_for_the_answer() {
     let executor = RecordingExecutor::new("");
     let mut clipboard = LinuxClipboard::new(LinuxTool::XClip, executor.clone());
     clipboard.write("alpha").expect("the executor succeeds");
+    clipboard.read().expect("the executor succeeds");
 
     let requests = executor.requests.borrow();
-    let request = requests.first().expect("the write ran one command");
-    assert_eq!(request.stdin, b"alpha");
-    assert_eq!(request.output_bytes_max, CLIPBOARD_BYTES_MAX);
+    let [write, read] = requests.as_slice() else {
+        panic!("one write and one read run one command each");
+    };
+    assert_eq!(write.stdin, b"alpha");
+    assert_eq!(write.purpose, ProcessPurpose::Handover);
+    assert_eq!(write.deadline, PROCESS_DEADLINE_DEFAULT);
+    assert_eq!(read.purpose, ProcessPurpose::Answer);
+    assert_eq!(read.deadline, Duration::from_secs(10));
+    assert_eq!(read.output_bytes_max, COPIED_TEXT_BYTES_MAX);
 }
 
 #[test]
@@ -455,10 +479,8 @@ fn a_signal_that_ended_the_command_is_a_command_failure() {
 
 #[test]
 fn a_command_that_reported_no_outcome_reports_nothing() {
-    // `wl-copy` and `xclip` own the selection through a background process that
-    // holds the captured output streams open, so a write that succeeded reaches
-    // its deadline. kvim never learned that a transfer failed, so it must show
-    // no failure. See `docs/clipboard.md`.
+    // kvim stopped waiting for the command, so it never learned that a transfer
+    // failed and must show no failure. See `docs/clipboard.md`.
     for failure in [ClipboardFailure::Timeout, ClipboardFailure::Cancelled] {
         assert_eq!(
             failure.evidence(),
@@ -496,10 +518,7 @@ fn a_refused_command_never_loses_the_editor_value() {
         clipboard.copy(linewise("one\n")),
         Some(ClipboardNotice::CommandFailed)
     );
-    assert_eq!(
-        clipboard.paste(),
-        ClipboardRead::Fallback(Some(ClipboardNotice::CommandFailed))
-    );
+    assert_eq!(clipboard.paste(), ClipboardRead::Fallback(None));
 }
 
 #[test]

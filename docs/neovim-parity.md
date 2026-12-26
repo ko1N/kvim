@@ -32,7 +32,8 @@ exact answer.
 | Undo step in Insert mode | One step covers one Insert session. Arrows, `Home`, `End`, a click, `Ctrl-O`, `Ctrl-W`, and `Ctrl-U` start a new step. | Run, `Ctrl-U` known |
 | `Esc` and `Ctrl-C` in Insert mode | The cursor moves one character to the left. | Run |
 | Count before an insert | `Esc` repeats the text. The result is one undo step. | Run |
-| `Y` | It yanks to the end of the line. | Run |
+| `Y` | It yanks to the end of the line. In Visual mode it yanks the selected lines, and in Visual Block mode the block. | Run |
+| Paste after a failed clipboard write | It uses the register until a later write succeeds. Neovim pastes the older clipboard text. | Chosen |
 | Very large edits | kvim never reports success for an edit that it dropped. | Known |
 
 ## Windows And Quit
@@ -141,7 +142,7 @@ The list is in order of likely daily use.
 4. `J` in Normal mode
 5. `*`, `#`, `?`
 6. `W`, `B`, `E`, `ge`, `{`, `}`, `H`, `M`, `L`
-7. `gv`, Visual `o`, `gu`, `gU`, `g~`, Visual `u` and `U`, block `p` and `P`
+7. `gv`, Visual `o`, `gu`, `gU`, `g~`, Visual `u` and `U`
 8. `:s` and `:%s`
 9. Insert mode `Ctrl-U`, `Delete`, `Ctrl-R`, `Ctrl-O`, `Ctrl-T`, `Ctrl-D`
 10. `Ctrl-H`, `Ctrl-J`, `Ctrl-K`, `Ctrl-L` from Insert and Visual mode

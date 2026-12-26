@@ -6,10 +6,10 @@
 //! implementation once at startup, and the composition root injects the result.
 //! No crate above this one names a clipboard command or reads the platform.
 //!
-//! [`Clipboard`] holds the rules above the boundary: the transfer bound, the
-//! shape rule, and the failure reports. It holds no register value, because the
-//! `kvim-editor` crate owns the registers. A clipboard failure therefore never
-//! removes editor data. See `docs/clipboard.md`.
+//! [`Clipboard`] holds the rules above the boundary: who owns the clipboard
+//! content, the transfer bound, the shape rule, and the failure reports. It
+//! holds no register value, because the `kvim-editor` crate owns the registers.
+//! A clipboard failure therefore never removes editor data. See `docs/clipboard.md`.
 //!
 //! # Examples
 //!
@@ -36,6 +36,7 @@
 //! }
 //! ```
 
+use kvim_core::COPIED_TEXT_BYTES_MAX;
 use thiserror::Error;
 
 mod system;
@@ -48,12 +49,6 @@ pub use system::{
     LinuxClipboard, LinuxTool, MacOsClipboard, MemoryClipboard, NoClipboard, ProcessExecutor,
     SystemClipboard, detect_system_clipboard, program_on_path, select_linux_tool,
 };
-
-/// The largest text that kvim moves across the system clipboard, in bytes.
-///
-/// A larger register value stays inside the editor. The bound also limits the
-/// output that one clipboard read accepts.
-pub const CLIPBOARD_BYTES_MAX: usize = 1024 * 1024;
 
 /// The shape of one clipboard value.
 ///
@@ -92,13 +87,7 @@ pub struct OwnedClipboardValue {
 ///
 /// A clipboard command that ran to its end reports whether the transfer
 /// happened. A command that kvim stopped waiting for reports nothing, and kvim
-/// must not turn that silence into a failure report.
-///
-/// The Linux write commands make this distinction load-bearing. `wl-copy` and
-/// `xclip` keep the selection in a background process that inherits the captured
-/// output streams, so those streams stay open while the selection lives. A write
-/// that succeeded therefore reaches its deadline whenever nothing replaces the
-/// selection first. See `docs/clipboard.md`.
+/// must not turn that silence into a failure report. See `docs/clipboard.md`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClipboardEvidence {
     /// The transfer did not happen.
@@ -133,6 +122,9 @@ pub enum ClipboardFailure {
     /// The clipboard holds bytes that are not UTF-8 text.
     #[error("the system clipboard does not hold UTF-8 text")]
     NotText,
+    /// The clipboard holds more than [`COPIED_TEXT_BYTES_MAX`] bytes.
+    #[error("the system clipboard text passes the copied text bound")]
+    TooLarge,
 }
 
 impl ClipboardFailure {
@@ -153,9 +145,8 @@ impl ClipboardFailure {
     ///     ClipboardEvidence::Failure
     /// );
     ///
-    /// // A deadline proves nothing: `wl-copy` holds the captured output streams
-    /// // open for as long as it owns the selection, so a write that succeeded
-    /// // reaches the deadline as well.
+    /// // A deadline proves nothing: kvim stopped waiting before the command
+    /// // reported an outcome.
     /// assert_eq!(
     ///     ClipboardFailure::Timeout.evidence(),
     ///     ClipboardEvidence::Unknown
@@ -164,9 +155,12 @@ impl ClipboardFailure {
     #[must_use]
     pub const fn evidence(self) -> ClipboardEvidence {
         match self {
-            Self::Unavailable | Self::NotStarted | Self::Refused | Self::Failed | Self::NotText => {
-                ClipboardEvidence::Failure
-            }
+            Self::Unavailable
+            | Self::NotStarted
+            | Self::Refused
+            | Self::Failed
+            | Self::NotText
+            | Self::TooLarge => ClipboardEvidence::Failure,
             Self::Timeout | Self::Cancelled => ClipboardEvidence::Unknown,
         }
     }
@@ -184,14 +178,12 @@ pub enum ClipboardNotice {
     /// The clipboard command ran and failed.
     #[error("the system clipboard command failed; the editor register still holds the value")]
     CommandFailed,
-    /// The value passes [`CLIPBOARD_BYTES_MAX`].
+    /// The text passes [`COPIED_TEXT_BYTES_MAX`].
     #[error(
-        "the value holds {bytes} bytes, which passes the {CLIPBOARD_BYTES_MAX} byte clipboard bound"
+        "the system clipboard holds more than {} MiB; kvim used its own last copy",
+        COPIED_TEXT_BYTES_MAX / (1024 * 1024)
     )]
-    TooLarge {
-        /// The size of the rejected value, in bytes.
-        bytes: usize,
-    },
+    TooLarge,
     /// The clipboard holds bytes that are not UTF-8 text.
     #[error("the system clipboard does not hold UTF-8 text")]
     NotText,
@@ -215,6 +207,23 @@ enum MissingReport {
     Delivered,
 }
 
+/// Who owns the content of the system clipboard, as far as kvim knows.
+///
+/// This follows the clipboard provider of Neovim, which keeps the own value
+/// while it owns the selection and compares a read text with it afterwards.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Ownership {
+    /// kvim wrote no value, so the content belongs to another program.
+    Foreign,
+    /// The newest value of kvim is not proven to be there: its write still
+    /// runs, or it produced no success. The register of the caller holds the
+    /// only certain copy.
+    Unconfirmed,
+    /// The write of this value succeeded. Another program can have replaced it
+    /// since, which only a read can show.
+    Written(WrittenValue),
+}
+
 /// The text and the shape that kvim wrote to the clipboard last.
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct WrittenValue {
@@ -224,12 +233,12 @@ struct WrittenValue {
 
 /// The clipboard rules of one editor session.
 ///
-/// The value owns the selected [`SystemClipboard`] and the text that kvim wrote
-/// last. It holds no register value.
+/// The value owns the selected [`SystemClipboard`] and what kvim knows about its
+/// content. It holds no register value.
 #[derive(Debug)]
 pub struct Clipboard {
     system: Box<dyn SystemClipboard>,
-    last_written: Option<WrittenValue>,
+    ownership: Ownership,
     missing: MissingReport,
 }
 
@@ -239,7 +248,7 @@ impl Clipboard {
     pub fn new(system: Box<dyn SystemClipboard>) -> Self {
         Self {
             system,
-            last_written: None,
+            ownership: Ownership::Foreign,
             missing: MissingReport::Pending,
         }
     }
@@ -261,46 +270,49 @@ impl Clipboard {
     /// succeeded or when the missing command was already reported. The caller
     /// keeps its register value in every case, so a failed write loses nothing.
     pub fn copy(&mut self, value: ClipboardValue<'_>) -> Option<ClipboardNotice> {
-        if value.text.len() > CLIPBOARD_BYTES_MAX {
-            return Some(ClipboardNotice::TooLarge {
-                bytes: value.text.len(),
-            });
+        // Until the write reports success, the system can hold an older text.
+        self.ownership = Ownership::Unconfirmed;
+        if value.text.len() > COPIED_TEXT_BYTES_MAX {
+            return Some(ClipboardNotice::TooLarge);
         }
 
         match self.system.write(value.text) {
             Ok(()) => {
-                self.last_written = Some(WrittenValue {
+                self.ownership = Ownership::Written(WrittenValue {
                     text: value.text.to_owned(),
                     shape: value.shape,
                 });
                 None
             }
-            // A failed write leaves the clipboard with unknown content, so the
-            // recorded value no longer describes it.
-            Err(failure) => {
-                self.last_written = None;
-                self.notice_for(failure)
-            }
+            Err(failure) => self.notice_for(failure),
         }
     }
 
     /// Reads the system clipboard and decides the shape of the text.
+    ///
+    /// While the newest value that kvim wrote is not proven to be in the system
+    /// clipboard, the method reads nothing and returns
+    /// [`ClipboardRead::Fallback`] without a notice, so a paste never takes an
+    /// older text. The write already reported its own failure.
     ///
     /// Text that equals the last kvim write keeps the recorded shape. Any other
     /// text comes from another application, so it is characterwise, or linewise
     /// when it ends with a line ending. A failed read falls back to the internal
     /// register of the caller.
     pub fn paste(&mut self) -> ClipboardRead {
+        if self.ownership == Ownership::Unconfirmed {
+            return ClipboardRead::Fallback(None);
+        }
         let text = match self.system.read() {
             Ok(text) => text,
             Err(failure) => return ClipboardRead::Fallback(self.notice_for(failure)),
         };
-        if text.len() > CLIPBOARD_BYTES_MAX {
-            return ClipboardRead::Fallback(Some(ClipboardNotice::TooLarge { bytes: text.len() }));
+        if text.len() > COPIED_TEXT_BYTES_MAX {
+            return ClipboardRead::Fallback(Some(ClipboardNotice::TooLarge));
         }
 
-        let shape = match &self.last_written {
-            Some(written) if written.text == text => written.shape,
+        let shape = match &self.ownership {
+            Ownership::Written(written) if written.text == text => written.shape,
             _ if text.ends_with('\n') => ClipboardShape::Linewise,
             _ => ClipboardShape::Characterwise,
         };
@@ -323,6 +335,7 @@ impl Clipboard {
                 MissingReport::Delivered => None,
             },
             ClipboardFailure::NotText => Some(ClipboardNotice::NotText),
+            ClipboardFailure::TooLarge => Some(ClipboardNotice::TooLarge),
             // `evidence` sorts every remaining variant, so a new variant is a
             // compile error there and needs no arm here.
             other => match other.evidence() {

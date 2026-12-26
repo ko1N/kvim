@@ -9,14 +9,14 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
-use kvim_core::LineEnding;
+use kvim_core::{COPIED_TEXT_BYTES_MAX, LineEnding};
 
 /// The largest text that one register holds, in bytes.
 ///
-/// A yank reads one buffer, and the file settings bound one buffer at 4 MiB, so
-/// a yank cannot reach this bound. The bound protects the register against an
-/// external value that grew past the buffer bound.
-pub const REGISTER_BYTES_MAX: usize = 4 * 1024 * 1024;
+/// The value is [`COPIED_TEXT_BYTES_MAX`], so a yank of a complete buffer fits.
+/// A repeat or an append that would pass it is refused, and the editor reports
+/// the refusal.
+pub const REGISTER_BYTES_MAX: usize = COPIED_TEXT_BYTES_MAX;
 
 /// The largest number of named registers that one session holds.
 ///
@@ -248,8 +248,7 @@ impl RegisterValue {
         let mut text = self.text.clone();
         text.push_str(&other.text);
         match self.shape {
-            RegisterShape::Linewise => Self::linewise(text)
-                .expect("the append byte check keeps normalized linewise text bounded"),
+            RegisterShape::Linewise => Self::linewise(text).unwrap_or_else(|_| self.clone()),
             RegisterShape::Characterwise | RegisterShape::Blockwise => {
                 Self::from_validated(text, self.shape)
             }
@@ -348,6 +347,23 @@ impl Registers {
             RegisterTarget::Named(name) | RegisterTarget::Append(name) => self.named.get(&name),
             RegisterTarget::BlackHole => None,
         }
+    }
+
+    /// Reports whether [`Registers::write`] can keep the complete value.
+    ///
+    /// Only an append can pass the bound, because every value holds at most
+    /// [`REGISTER_BYTES_MAX`] bytes. A linewise result can gain one line
+    /// ending.
+    pub(super) fn accepts(&self, register: Option<char>, value: &RegisterValue) -> bool {
+        let RegisterTarget::Append(name) = RegisterTarget::of(register) else {
+            return true;
+        };
+        self.named.get(&name).is_none_or(|stored| {
+            let joined = stored.text.len().saturating_add(value.text.len());
+            let ending =
+                usize::from(stored.shape == RegisterShape::Linewise && !value.text.ends_with('\n'));
+            joined.saturating_add(ending) <= REGISTER_BYTES_MAX
+        })
     }
 
     /// Writes the value that one resolved register name selects.

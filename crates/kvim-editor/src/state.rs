@@ -689,6 +689,10 @@ impl EditingState {
             Command::YankLine => {
                 return self.line_operator(context, window, Operator::Yank, repeat);
             }
+            Command::YankSelectionLines => return self.yank_selection_lines(context, window),
+            Command::YankToLineEnd => {
+                return self.line_end_operator(context, window, Operator::Yank, command, count);
+            }
             Command::DeleteToLineEnd => {
                 return self.line_end_operator(context, window, Operator::Delete, command, count);
             }
@@ -1280,6 +1284,39 @@ impl EditingState {
         outcome
     }
 
+    /// Yanks the complete lines of the selection, as `Y` does in Visual mode.
+    fn yank_selection_lines(
+        &mut self,
+        context: &mut EditContext<'_>,
+        window: &mut WindowState,
+    ) -> CommandOutcome {
+        let (Some(selection), Some(anchor)) =
+            (self.selection(context.buffer, window), window.anchor)
+        else {
+            return CommandOutcome::Unhandled;
+        };
+        let (first, last) = edit::selection_lines(context.buffer, selection);
+        // The cursor goes to the first line. It keeps its column only when it
+        // already stood above the anchor.
+        let column = if window.cursor.line() < anchor.line {
+            window.cursor.column().get()
+        } else {
+            0
+        };
+        let mut plan = plan_operator(
+            context.buffer,
+            context.indent(),
+            window.cursor,
+            Operator::Yank,
+            OperatorRange::Linewise { first, last },
+        );
+        plan.cursor = CursorTarget::At {
+            line: first.get(),
+            column,
+        };
+        self.commit(context, window, plan)
+    }
+
     fn line_operator(
         &mut self,
         context: &mut EditContext<'_>,
@@ -1443,19 +1480,43 @@ impl EditingState {
         count: Option<NonZeroU32>,
         placement: PastePlacement,
     ) -> CommandOutcome {
-        let value = match context.registers.value(self.register) {
-            Some(stored) => stored.repeated(repeat_count(count)),
-            None => return CommandOutcome::RegisterEmpty,
+        let Some(value) = context.registers.value(self.register).cloned() else {
+            return CommandOutcome::RegisterEmpty;
         };
+        let times = repeat_count(count);
 
         if let Some(selection) = self.selection(context.buffer, window) {
             // A Visual paste replaces the selection and preserves the source
             // register, so a following paste repeats the same text.
-            let plan = edit::plan_visual_paste(context.buffer, window.cursor, selection, &value);
-            return self.commit(context, window, plan);
+            let plan = match self.selected_range(context.buffer, window) {
+                Some(OperatorRange::Block {
+                    first_line,
+                    last_line,
+                    left,
+                    right,
+                }) => {
+                    let block = edit::ReplacedBlock {
+                        first_line: first_line.get(),
+                        last_line: last_line.get(),
+                        left,
+                        right,
+                    };
+                    edit::plan_block_paste(context.buffer, window.cursor, block, &value, times)
+                }
+                _ => edit::repeated_within_bound(&value, times).map(|value| {
+                    edit::plan_visual_paste(context.buffer, window.cursor, selection, &value)
+                }),
+            };
+            return match plan {
+                Some(plan) => self.commit(context, window, plan),
+                None => CommandOutcome::Rejected,
+            };
         }
 
-        let plan = edit::plan_paste(context.buffer, window.cursor, &value, placement);
+        let Some(plan) = edit::plan_paste(context.buffer, window.cursor, &value, placement, times)
+        else {
+            return CommandOutcome::Rejected;
+        };
         let command = match placement {
             PastePlacement::After => Command::PasteAfter,
             PastePlacement::Before => Command::PasteBefore,
@@ -1739,6 +1800,11 @@ impl EditingState {
         plan: EditPlan,
     ) -> CommandOutcome {
         if let Some(value) = plan.value {
+            // An append that the register cannot keep stops the whole command,
+            // so a delete removes no text that no register holds.
+            if !context.registers.accepts(self.register, &value) {
+                return CommandOutcome::Rejected;
+            }
             context.registers.write(self.register, value);
         }
         let mut changed = false;

@@ -844,11 +844,11 @@ fn a_register_qualifies_the_next_operation_only() {
     );
     assert_eq!(
         resolver.resolve(ch('Y'), NOW),
-        registered(Command::YankLine, None, 'a')
+        registered(Command::YankToLineEnd, None, 'a')
     );
     assert_eq!(
         resolver.resolve(ch('Y'), NOW),
-        command(Command::YankLine),
+        command(Command::YankToLineEnd),
         "the register applies to one operation only"
     );
 }
@@ -886,7 +886,7 @@ fn an_unbound_key_ends_a_register_selection() {
     assert_eq!(resolver.snapshot().scope, BindingScope::Mode(Mode::Normal));
     assert_eq!(
         resolver.resolve(ch('Y'), NOW),
-        command(Command::YankLine),
+        command(Command::YankToLineEnd),
         "the ended selection qualifies no later operation"
     );
 }

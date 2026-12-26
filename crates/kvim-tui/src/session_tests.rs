@@ -12,8 +12,9 @@ use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::Rect;
 use tokio_util::sync::CancellationToken;
 
-use kvim_clipboard::{CLIPBOARD_BYTES_MAX, ClipboardFailure};
+use kvim_clipboard::ClipboardFailure;
 use kvim_core::BufferRevision;
+use kvim_core::COPIED_TEXT_BYTES_MAX;
 use kvim_editor::Selection;
 use kvim_input::{
     BindingScope, Command, CommandLineCommand, EditedLine, Mode, PromptKind, TreePrompt,
@@ -7410,17 +7411,62 @@ fn a_failed_clipboard_write_keeps_the_register_value() {
 
     // The register survived the failure, so a paste still returns the value.
     type_keys(&mut session, "p");
-    let _ = clipboard_text(&mut session);
-    let _ = session.apply_clipboard_result(Err(ClipboardFailure::Failed));
     assert_eq!(session.buffer().to_string(), "alpha\nalpha\nbeta\n");
 }
 
 #[test]
-fn a_clipboard_write_that_reported_no_outcome_reports_nothing() {
-    // `wl-copy` and `xclip` own the selection through a background process that
-    // inherits the captured output streams, so a write that succeeded holds
-    // those streams open and reaches the process deadline. The write worked, so
-    // the message line must stay empty. See `docs/clipboard.md`.
+fn a_paste_takes_the_register_while_the_own_value_is_not_in_the_clipboard() {
+    /// How far the write of the yank came when `p` follows it.
+    #[derive(Clone, Copy, Debug)]
+    enum Write {
+        Queued,
+        Running,
+        Failed(ClipboardFailure),
+    }
+
+    for write in [
+        Write::Queued,
+        Write::Running,
+        Write::Failed(ClipboardFailure::Timeout),
+        Write::Failed(ClipboardFailure::Cancelled),
+        Write::Failed(ClipboardFailure::Failed),
+        Write::Failed(ClipboardFailure::Refused),
+    ] {
+        let mut session = clipboard_session(&["abcd", "efgh"]);
+        press_ctrl(&mut session, 'v');
+        type_keys(&mut session, "jly");
+        match write {
+            Write::Queued => {}
+            Write::Running => {
+                let _ = clipboard_text(&mut session);
+            }
+            Write::Failed(failure) => {
+                let _ = clipboard_text(&mut session);
+                let _ = session.apply_clipboard_result(Err(failure));
+            }
+        }
+
+        // The clipboard still holds an older text, so the paste reads none of it
+        // and keeps the block shape of the register.
+        type_keys(&mut session, "p");
+        assert_eq!(
+            session.buffer().to_string(),
+            "aabbcd\neeffgh\n",
+            "{write:?}"
+        );
+        let waiting = session
+            .take_clipboard_request()
+            .map(|request| request.stdin);
+        match write {
+            // The write that did not start yet still happens.
+            Write::Queued => assert_eq!(waiting, Some(b"ab\nef".to_vec())),
+            Write::Running | Write::Failed(_) => assert_eq!(waiting, None, "{write:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_write_that_reported_no_outcome_reports_nothing() {
     for failure in [ClipboardFailure::Timeout, ClipboardFailure::Cancelled] {
         let mut session = clipboard_session(&["alpha", "beta"]);
         type_keys(&mut session, "yy");
@@ -7431,14 +7477,42 @@ fn a_clipboard_write_that_reported_no_outcome_reports_nothing() {
             "{failure} proves no clipboard failure, so nothing changes"
         );
         assert_eq!(message(&session), "", "{failure} reports nothing");
-
-        // The register kept the value on this path as well.
-        type_keys(&mut session, "p");
-        let _ = clipboard_text(&mut session);
-        let _ = session.apply_clipboard_result(Err(failure));
-        assert_eq!(session.buffer().to_string(), "alpha\nalpha\nbeta\n");
-        assert_eq!(message(&session), "");
     }
+}
+
+#[test]
+fn a_cut_of_more_than_one_mebibyte_reaches_the_clipboard_and_pastes_back() {
+    let long = format!("{}\n", "x".repeat(600 * 1024));
+    let mut session = clipboard_session(&["alpha"]);
+    for _ in 0..2 {
+        type_keys(&mut session, "p");
+        answer_paste(&mut session, &long);
+    }
+
+    type_keys(&mut session, "ggdG");
+    let written = clipboard_text(&mut session);
+    assert!(written.len() > 1024 * 1024);
+    let _ = session.apply_clipboard_result(Ok(clipboard_output("")));
+    type_keys(&mut session, "p");
+    answer_paste(&mut session, &written);
+
+    assert_eq!(session.buffer().to_string(), format!("\n{written}"));
+}
+
+#[test]
+fn a_copied_block_pastes_over_a_block_row_by_row() {
+    let mut session = clipboard_session(&["abcd", "efgh", "ijkl"]);
+    press_ctrl(&mut session, 'v');
+    type_keys(&mut session, "jly");
+    let written = clipboard_text(&mut session);
+    let _ = session.apply_clipboard_result(Ok(clipboard_output("")));
+
+    type_keys(&mut session, "jl");
+    press_ctrl(&mut session, 'v');
+    type_keys(&mut session, "jlp");
+    answer_paste(&mut session, &written);
+
+    assert_eq!(session.buffer().to_string(), "abcd\neabh\niefl\n");
 }
 
 #[test]
@@ -7568,12 +7642,11 @@ fn an_oversized_clipboard_value_never_reaches_the_register() {
 
     type_keys(&mut session, "p");
     let _ = clipboard_text(&mut session);
-    let oversized = "b".repeat(CLIPBOARD_BYTES_MAX + 1);
+    let oversized = "b".repeat(COPIED_TEXT_BYTES_MAX + 1);
     let _ = session.apply_clipboard_result(Ok(clipboard_output(&oversized)));
-    assert!(
-        message(&session).contains("clipboard bound"),
-        "the report names the bound: {}",
-        message(&session)
+    assert_eq!(
+        message(&session),
+        "the system clipboard holds more than 4 MiB; kvim used its own last copy"
     );
     assert_eq!(
         session.buffer().to_string(),

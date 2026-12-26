@@ -618,19 +618,22 @@ fn first_release_bindings() -> Vec<Binding> {
     );
     add(table, NORMAL, &[ch('D')], Command::DeleteToLineEnd);
     add(table, NORMAL, &[ch('C')], Command::ChangeToLineEnd);
-    add(table, NORMAL, &[ch('Y')], Command::YankLine);
+    add(table, NORMAL, &[ch('Y')], Command::YankToLineEnd);
     add(
         table,
-        &[Mode::Normal, Mode::Visual, Mode::VisualLine],
-        &[ch('p')],
-        Command::PasteAfter,
+        &[Mode::Visual, Mode::VisualLine],
+        &[ch('Y')],
+        Command::YankSelectionLines,
     );
+    // Neovim yanks the block itself with `Y`, and not the complete lines.
     add(
         table,
-        &[Mode::Normal, Mode::Visual, Mode::VisualLine],
-        &[ch('P')],
-        Command::PasteBefore,
+        &[Mode::VisualBlock],
+        &[ch('Y')],
+        Command::YankSelection,
     );
+    add(table, MOTION_MODES, &[ch('p')], Command::PasteAfter);
+    add(table, MOTION_MODES, &[ch('P')], Command::PasteBefore);
     add(table, NORMAL, &[ch('u')], Command::Undo);
     add(table, NORMAL, &[ctrl('r')], Command::Redo);
     add(table, NORMAL, &[ch('.')], Command::RepeatChange);

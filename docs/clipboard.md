@@ -125,26 +125,53 @@ failed read, and an abandoned read each end the wait.
 [`input-actions.md`](input-actions.md#held-input) owns the rule of held input,
 which file operations use too.
 
-A paste that runs from the held input follows the input before it at once. When a
-clipboard write is still pending, that paste takes the unnamed register and starts
-no read, because the system clipboard does not hold the value yet. A paste that
-follows a write which did not start yet does the same.
+## Who Owns The Clipboard Content
+
+A system clipboard can hold an older text than the unnamed register: a write
+takes time, and a write can fail. A paste must never take that older text. kvim
+therefore keeps one fact about the content, after the model of the clipboard
+provider of Neovim:
+
+| State | Meaning | Paste |
+|---|---|---|
+| Foreign | kvim wrote nothing yet. | Reads the clipboard. |
+| Unconfirmed | The newest write of kvim did not report success yet, or it never will. | Takes the unnamed register and reads nothing. |
+| Written | The newest write reported success. Another program can have replaced the text since. | Reads the clipboard and compares. |
+
+The `Clipboard` value of `kvim-clipboard` owns this state. No caller compares a
+text or a time.
+
+A yank, a delete, and a change make the content unconfirmed at once. A write that
+succeeds makes it written. A write that fails, that passes its deadline, or that
+the bound refuses leaves it unconfirmed until a later write succeeds. A copy of
+another program therefore has no effect on a paste in that time.
 
 The session runs one clipboard operation at a time, and one publication slot
 holds it. A newer operation cancels the command of the operation that it
 replaces and resolves that operation from internal state, so a waiting paste can
-never wait for a result that no longer arrives. A paste never replaces a write
-that did not start yet.
+never wait for a result that no longer arrives. A paste that needs no read
+replaces no operation, so a write that did not start yet still happens.
+
+## Exit
+
+The text of a yank reaches the clipboard also when the editor ends at once, as in
+Neovim. The shutdown hands the waiting write command to the runtime before it
+rejects new work, and it does not cancel a write command. The runtime waits for
+that command within the deadline of the command.
+
+A write command is a handover process. It keeps the text in a background process
+after it ends, as `wl-copy`, `xclip`, and `xsel` do. kvim therefore reads no
+output of a write command. Its exit status alone reports the outcome.
 
 ## Linewise Values Across The Boundary
 
 A register value is characterwise, linewise, or blockwise. A system clipboard
 carries text only. It carries no shape.
 
-kvim keeps the shape with its own register value. On a paste, kvim compares the
-clipboard text with the text it wrote last. Equal text means the clipboard still
-holds the kvim value, so the paste uses the recorded shape. Different text means
-another application wrote the clipboard, so the paste treats the text as
+kvim keeps the shape with the written state. On a paste, kvim compares the
+clipboard text with that value. Equal text means the clipboard still holds the
+kvim value, so the paste uses the recorded shape. Different text means another
+application wrote the clipboard, so the paste treats the text as
 characterwise, unless the text ends with a line ending, which makes it linewise.
 
 This rule keeps `yy` followed by `p` linewise, and it keeps an external copy
@@ -186,27 +213,30 @@ provably did not happen, or whether kvim never learned the outcome.
 | The command did not start | kvim reports the failure |
 | The bounded process service refused the command | kvim reports the failure |
 | The clipboard holds bytes that are not text | kvim reports the bytes |
+| The text passes the copied text bound | kvim reports the bound |
 | The command passed its deadline | kvim reports nothing |
-| A newer operation or the shutdown cancelled the command | kvim reports nothing |
+| A newer operation cancelled the command | kvim reports nothing |
 
-The deadline row is not a convenience. The Linux write commands own the
-selection through a background process, and that process inherits the captured
-output streams of the command. Those streams therefore stay open for as long as
-the selection lives, so the bounded process service sees the deadline instead of
-the exit status of a write that succeeded. A deadline on a write is the normal
-end of a successful `wl-copy` or `xclip` write, so it must never reach the
-message line. A write that truly fails exits with a status before it owns any
-selection, which keeps the report for the case that needs it.
+A command that kvim stopped waiting for proves no outcome, so kvim shows no
+failure for it.
 
-kvim keeps the register value on every one of these paths, so a silent outcome
-still loses nothing.
+kvim keeps the register value on every one of these paths, and the next paste
+takes it after a write without success, so a silent outcome loses nothing.
 
 The editor stays fully usable without any clipboard command. A remote terminal
 without a clipboard tool is a supported environment.
 
 ## Bounds
 
-The clipboard command runs through the bounded process service with the process
-deadline from [`responsiveness.md`](responsiveness.md). kvim bounds the transfer
-at 1 MiB. A larger register value stays internal, and kvim reports that the
-value was too large for the system clipboard.
+The clipboard command runs through the bounded process service of
+[`responsiveness.md`](responsiveness.md).
+
+- One transfer and one register value hold at most `COPIED_TEXT_BYTES_MAX`
+  bytes: the text bound of a buffer and one CRLF line ending. A yank of a
+  complete file therefore always fits (D-022). A compile-time check keeps this
+  bound within the process input and output bounds. A longer clipboard text
+  stays outside the editor, and the paste takes the unnamed register.
+- A read has a deadline of 10 seconds (D-023). The wait follows the OSC 52
+  provider of Neovim, `lua/vim/ui/clipboard/osc52.lua`, which waits 1 second
+  and then 9 seconds.
+- A write uses the process deadline default.

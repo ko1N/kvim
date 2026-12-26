@@ -13,10 +13,27 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::path::Path;
+use std::time::Duration;
 
-use kvim_runtime::{PROCESS_DEADLINE_DEFAULT, ProcessOutput, ProcessRequest};
+use kvim_core::COPIED_TEXT_BYTES_MAX;
+use kvim_runtime::{
+    PROCESS_INPUT_BYTES_MAX, PROCESS_OUTPUT_BYTES_MAX, ProcessOutput, ProcessPurpose,
+    ProcessRequest,
+};
 
-use super::{CLIPBOARD_BYTES_MAX, ClipboardFailure};
+use super::ClipboardFailure;
+
+// The bounded process service carries one complete copied text in each
+// direction.
+const _: () = assert!(COPIED_TEXT_BYTES_MAX <= PROCESS_INPUT_BYTES_MAX);
+const _: () = assert!(COPIED_TEXT_BYTES_MAX <= PROCESS_OUTPUT_BYTES_MAX);
+
+/// How long one clipboard read can take.
+///
+/// The value is 10 seconds, which the user agreed (D-023). The anchor is the
+/// Neovim runtime file `lua/vim/ui/clipboard/osc52.lua`: a paste waits 1 second
+/// and then 9 more seconds for the clipboard.
+const READ_DEADLINE: Duration = Duration::from_secs(10);
 
 /// The environment variable that marks a Wayland session.
 ///
@@ -564,6 +581,8 @@ fn run_write(
 ) -> Result<(), ClipboardFailure> {
     let mut request = request(command);
     request.stdin = text.as_bytes().to_vec();
+    // The Linux tools leave a background process that owns the selection.
+    request.purpose = ProcessPurpose::Handover;
     let output = executor.run(request)?;
     if output.status_code == Some(0) {
         return Ok(());
@@ -575,7 +594,9 @@ fn run_read(
     executor: &impl ProcessExecutor,
     command: ClipboardCommand,
 ) -> Result<String, ClipboardFailure> {
-    let output = executor.run(request(command))?;
+    let mut request = request(command);
+    request.deadline = READ_DEADLINE;
+    let output = executor.run(request)?;
     if output.status_code != Some(0) {
         return Err(ClipboardFailure::Failed);
     }
@@ -585,8 +606,7 @@ fn run_read(
 fn request(command: ClipboardCommand) -> ProcessRequest {
     let mut request = ProcessRequest::new(command.program);
     request.args = command.args.iter().map(OsString::from).collect();
-    request.output_bytes_max = CLIPBOARD_BYTES_MAX;
-    request.deadline = PROCESS_DEADLINE_DEFAULT;
+    request.output_bytes_max = COPIED_TEXT_BYTES_MAX;
     request
 }
 

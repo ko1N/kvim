@@ -31,9 +31,9 @@ use kvim_language::{
     LspError,
 };
 use kvim_runtime::{
-    EventReceiver, FileWatcher, ProcessOutput, PublicationGate, RequestSlot, Runtime, RuntimeDrain,
-    RuntimeError, RuntimeEvent, RuntimeLimits, SubmitError, WORKER_CONCURRENCY_LIMIT_MAX,
-    WORKER_DEADLINE_DEFAULT, WatchBatch,
+    EventReceiver, FileWatcher, ProcessOutput, ProcessPurpose, PublicationGate, RequestSlot,
+    Runtime, RuntimeDrain, RuntimeError, RuntimeEvent, RuntimeLimits, SubmitError,
+    WORKER_CONCURRENCY_LIMIT_MAX, WORKER_DEADLINE_DEFAULT, WatchBatch,
 };
 use kvim_workspace::{
     BUFFERS_MAX, FileResult, GitStatusFailure, GitStatusRead, PickerResult, PickerSlot,
@@ -446,8 +446,11 @@ impl EditorDriver {
         if let Some(language) = language {
             let _expired = timeout_at(expiry, language.shutdown()).await;
         }
+        // A yank right before the exit can still wait for its clipboard write.
+        let _ = submit_clipboard_work(editor, &spawner, &gate);
         // The drop of the normal spawner rejects new ordinary work and cancels
-        // every request that has not committed yet. Recovery remains alive
+        // every request that has not committed yet. A clipboard write is the
+        // exception, so the wait below covers it. Recovery remains alive
         // until its ordered active-plus-successor state becomes idle.
         let tasks = spawner.begin_shutdown();
         if timeout_at(expiry, tasks.wait()).await.is_err() {
@@ -1061,7 +1064,13 @@ fn submit_clipboard_work(
     let Some(command) = editor.take_clipboard_request() else {
         return Redraw::Skipped;
     };
-    let handle = gate.begin(CLIPBOARD_SLOT, &spawner.cancellation_root());
+    // A write hands the text to the system, so the shutdown must not cancel it.
+    // A newer clipboard command in the same slot still replaces it.
+    let parent = match command.purpose {
+        ProcessPurpose::Handover => CancellationToken::new(),
+        ProcessPurpose::Answer => spawner.cancellation_root(),
+    };
+    let handle = gate.begin(CLIPBOARD_SLOT, &parent);
     let submitted = spawner.submit_process(handle, command, |output| {
         EditorWork(WorkResult::Clipboard(output))
     });

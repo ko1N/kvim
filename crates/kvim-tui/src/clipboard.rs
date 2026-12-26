@@ -1,10 +1,10 @@
 //! The system clipboard of one editor session.
 //!
-//! The `kvim-clipboard` crate owns the platform boundary, the shape rule, the
-//! transfer bound, and the one-time report for a missing command. It runs its
-//! platform command through one synchronous
-//! [`ProcessExecutor`](kvim_clipboard::ProcessExecutor), and the terminal event
-//! loop must never block on an external command.
+//! The `kvim-clipboard` crate owns the platform boundary, the ownership of the
+//! clipboard content, the shape rule, the transfer bound, and the one-time
+//! report for a missing command. It runs its platform command through one
+//! synchronous [`ProcessExecutor`](kvim_clipboard::ProcessExecutor), and the
+//! terminal event loop must never block on an external command.
 //!
 //! [`SessionClipboard`] closes that gap. It supplies an executor that runs no
 //! command: the executor records the request that the clipboard asked for, and
@@ -79,9 +79,9 @@ impl ProcessExecutor for DeferredExecutor {
 
 /// The system clipboard boundary of one editor session.
 ///
-/// The value holds the platform implementation, the text that kvim wrote last,
-/// and the one-time report for a missing command. It holds no register value,
-/// so no clipboard failure removes editor data.
+/// The value holds the platform implementation, what kvim knows about the
+/// clipboard content, and the one-time report for a missing command. It holds
+/// no register value, so no clipboard failure removes editor data.
 #[derive(Debug)]
 pub(super) struct SessionClipboard {
     clipboard: Clipboard,
@@ -268,14 +268,24 @@ impl SessionClipboard {
 /// [`Session::apply_clipboard_result`](super::session::Session::apply_clipboard_result).
 #[cfg(test)]
 #[derive(Debug)]
-struct DeferredClipboard(DeferredExecutor);
+struct DeferredClipboard {
+    executor: DeferredExecutor,
+    /// The file that a write really writes, for a test that runs the command.
+    target: Option<std::path::PathBuf>,
+}
 
 #[cfg(test)]
 impl SystemClipboard for DeferredClipboard {
     fn write(&mut self, text: &str) -> Result<(), ClipboardFailure> {
         let mut request = ProcessRequest::new("write");
+        if let Some(target) = &self.target {
+            request.program = "sh".into();
+            request.args = vec!["-c".into(), "cat > \"$1\"".into(), "sh".into()];
+            request.args.push(target.into());
+        }
+        request.purpose = kvim_runtime::ProcessPurpose::Handover;
         request.stdin = text.as_bytes().to_vec();
-        let output = self.0.run(request)?;
+        let output = self.executor.run(request)?;
         if output.status_code == Some(0) {
             return Ok(());
         }
@@ -283,7 +293,7 @@ impl SystemClipboard for DeferredClipboard {
     }
 
     fn read(&mut self) -> Result<String, ClipboardFailure> {
-        let output = self.0.run(ProcessRequest::new("read"))?;
+        let output = self.executor.run(ProcessRequest::new("read"))?;
         if output.status_code != Some(0) {
             return Err(ClipboardFailure::Failed);
         }
@@ -296,9 +306,23 @@ impl SessionClipboard {
     /// Creates a session clipboard whose commands the event loop must run.
     #[must_use]
     pub(super) fn deferred() -> Self {
+        Self::deferred_with(None)
+    }
+
+    /// Creates a deferred session clipboard whose write command stores the text
+    /// in `target` when the event loop runs it.
+    #[must_use]
+    pub(super) fn deferred_into(target: std::path::PathBuf) -> Self {
+        Self::deferred_with(Some(target))
+    }
+
+    fn deferred_with(target: Option<std::path::PathBuf>) -> Self {
         let deferred = DeferredExecutor::default();
         Self {
-            clipboard: Clipboard::new(Box::new(DeferredClipboard(deferred.clone()))),
+            clipboard: Clipboard::new(Box::new(DeferredClipboard {
+                executor: deferred.clone(),
+                target,
+            })),
             deferred,
         }
     }
@@ -342,8 +366,8 @@ pub(super) const fn command_failure(error: &RuntimeError) -> ClipboardFailure {
         RuntimeError::ProcessSpawn(_) => ClipboardFailure::NotStarted,
         RuntimeError::WorkerFailure(_)
         | RuntimeError::ProcessRead(_)
-        | RuntimeError::ProcessWrite(_)
-        | RuntimeError::OutputLimit { .. } => ClipboardFailure::Failed,
+        | RuntimeError::ProcessWrite(_) => ClipboardFailure::Failed,
+        RuntimeError::OutputLimit { .. } => ClipboardFailure::TooLarge,
     }
 }
 

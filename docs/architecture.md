@@ -132,7 +132,7 @@ The dependency direction is one-way, and Cargo enforces it:
 | 1 | `kvim-core` | None |
 | 1 | `kvim-runtime` | `kvim-path` |
 | 1 | `kvim-terminal` | `kvim-keymap` |
-| 2 | `kvim-clipboard` | `kvim-runtime` |
+| 2 | `kvim-clipboard` | `kvim-core`, `kvim-runtime` |
 | 2 | `kvim-input` | `kvim-keymap`, `kvim-settings` |
 | 2 | `kvim-lsp` | `kvim-path` |
 | 2 | `kvim-ui` | `kvim-keymap`, `kvim-fuzzy` |
@@ -649,6 +649,13 @@ patch release must not intentionally break a documented public facade.
 - `kvim_input::CommandLineCommand` and `kvim_embed::EditorCommandId` have the
   variant `Recover`, which serves `:rec[over]`. A host that matches either enum
   adds the arm (D-005, D-012).
+- `kvim_input::Command` has the commands `YankToLineEnd` and
+  `YankSelectionLines`. In the standalone preset `Y` reaches them and no longer
+  `YankLine`, and `p` and `P` also work in Visual Block mode. A host that binds
+  `Y` for itself changes nothing (D-012).
+- `kvim_core::COPIED_TEXT_BYTES_MAX` bounds a register value and a clipboard
+  transfer. `kvim_editor` refuses a paste, a delete, a change, or a yank whose
+  result would pass it, with `CommandOutcome::Rejected` (D-012, D-022).
 
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays

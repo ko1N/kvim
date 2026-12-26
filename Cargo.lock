@@ -568,6 +568,7 @@ dependencies = [
 name = "kvim-clipboard"
 version = "0.1.0"
 dependencies = [
+ "kvim-core",
  "kvim-runtime",
  "thiserror",
 ]
