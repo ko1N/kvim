@@ -299,7 +299,7 @@ fn entry(review: &ReviewState, file: &FileDiff) -> ChangeEntry {
         // A file without text publishes no line to count and no hunk to read.
         DiffContent::Binary
         | DiffContent::SymbolicLink
-        | DiffContent::Submodule
+        | DiffContent::Submodule(_)
         | DiffContent::Unsupported => (0, 0, FileReading::Complete),
     };
     ChangeEntry {

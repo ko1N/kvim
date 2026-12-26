@@ -35,8 +35,8 @@ use kvim_ui::{
 };
 use kvim_workspace::{
     DirectoryListing, EntryKind, Expansion, FileClipboard, FileOperation, FileTree, GitStatus,
-    GitStatusRequest, GitStatusSnapshot, LinkKind, MutateRequest, MutationOutcome, Notice,
-    OpenBuffer, Overwrite, ReadError, RowContent, TakenDestination, TransferMode, TreeRow,
+    GitStatusRead, GitStatusRequest, GitStatusSnapshot, LinkKind, MutateRequest, MutationOutcome,
+    Notice, OpenBuffer, Overwrite, ReadError, RowContent, TakenDestination, TransferMode, TreeRow,
     WorkspaceRequest,
 };
 
@@ -346,6 +346,8 @@ pub(super) struct TreeSidebar {
     /// the sidebar never asks for two reads of one workspace. See
     /// `docs/git.md`.
     git_outbox: Option<GitStatusRequest>,
+    /// The step of the submitted read in case its command produces no output.
+    git_after_failure: Option<GitStatusRead>,
     /// The policy that controls every Git status request for this session.
     git_status: GitStatusPolicy,
     /// The published Git state of the workspace, while one read produced it.
@@ -368,6 +370,7 @@ impl TreeSidebar {
             outbox: None,
             pending: None,
             git_outbox: None,
+            git_after_failure: None,
             git_status: GitStatusPolicy::Enabled,
             git: None,
             home: None,
@@ -416,6 +419,7 @@ impl TreeSidebar {
     pub(super) fn disable_git_status(&mut self) {
         self.git_status = GitStatusPolicy::Disabled;
         self.git_outbox = None;
+        self.git_after_failure = None;
         self.git = None;
     }
 
@@ -430,7 +434,16 @@ impl TreeSidebar {
 
     /// Returns the Git status read that the event loop must submit.
     pub(super) fn take_git_request(&mut self) -> Option<GitStatusRequest> {
-        self.git_outbox.take()
+        let request = self.git_outbox.take()?;
+        self.git_after_failure = request.after_failure();
+        Some(request)
+    }
+
+    /// Returns how the submitted read continues after a command without output.
+    ///
+    /// Only the read of one submodule continues. See `docs/git.md`.
+    pub(super) fn take_git_after_failure(&mut self) -> Option<GitStatusRead> {
+        self.git_after_failure.take()
     }
 
     /// Asks for a new read of the repository state.

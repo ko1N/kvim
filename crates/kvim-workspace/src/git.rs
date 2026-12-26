@@ -5,14 +5,16 @@
 //! [`GitStatusRequest::publish`] turns the captured output into the next step of
 //! the read. The read first names the place of the worktree root inside its
 //! repository, lists the filter drivers, and finds the files that it cannot
-//! check. The last command collects the status records. The record parser is
-//! pure and defensive: a malformed record is dropped, never a panic.
+//! check. The next command collects the status records, and then each populated
+//! submodule gets its own guarded read. The record parser is pure and
+//! defensive: a malformed record is dropped, never a panic.
 //!
 //! This module reads the repository and never writes it. No function here
 //! stages, unstages, reverts, or discards anything. See `docs/git.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::str;
 use std::sync::Arc;
@@ -24,6 +26,7 @@ use kvim_runtime::{
 };
 
 use crate::git_filter::{ATTRIBUTE_ARGUMENTS, FilterDrivers, LIST_ARGUMENTS, write_paths};
+use crate::git_submodule::{SubmoduleState, SubmoduleStep, SubmoduleWalk};
 
 /// The external command that reads the repository state.
 pub const GIT_PROGRAM: &str = "git";
@@ -160,9 +163,6 @@ const REGULAR_MODE_PREFIX: &[u8] = b"100";
 /// The mode prefix of a submodule in the tracked listing.
 const SUBMODULE_MODE_PREFIX: &[u8] = b"160000 ";
 
-/// The entry that a populated submodule holds.
-const SUBMODULE_GIT_ENTRY: &str = ".git";
-
 /// The arguments that name the place of the worktree root in its repository.
 const PREFIX_ARGUMENTS: [&str; 2] = ["rev-parse", "--show-prefix"];
 
@@ -216,7 +216,7 @@ pub enum GitStatus {
     /// kvim does not know whether the working tree holds a change.
     ///
     /// The entry is a file that uses a filter, which kvim never runs (D-013),
-    /// or a submodule, whose working tree kvim does not read.
+    /// or a submodule that kvim cannot check (D-025).
     NotChecked,
     /// The repository tracks no entry of this path.
     Untracked,
@@ -451,16 +451,23 @@ enum GitStatusStage {
     /// Name the filter attribute of each tracked regular file.
     Attributes(RepositoryPrefix, FilterDrivers, TrackedEntries),
     /// Read the status records against the known prefix.
-    Records(RepositoryPrefix, FilterDrivers, UncheckedPaths),
+    Records(
+        RepositoryPrefix,
+        FilterDrivers,
+        BTreeSet<PathBuf>,
+        BTreeSet<WorktreeRelativePath>,
+    ),
+    /// Read each submodule, and then publish the records with them.
+    Submodules(Box<GitStatusSnapshot>, Box<SubmoduleWalk>),
 }
 
-/// The tracked entries that decide what one status read cannot check.
+/// The tracked entries that decide what one read cannot check.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct TrackedEntries {
+pub(crate) struct TrackedEntries {
     /// The regular files, as Git wrote their paths below the root.
-    files: Vec<Vec<u8>>,
-    /// The submodules.
-    submodules: Vec<WorktreeRelativePath>,
+    pub(crate) files: Vec<Vec<u8>>,
+    /// The submodules. An unresolved merge lists one of them more than once.
+    pub(crate) submodules: BTreeSet<WorktreeRelativePath>,
 }
 
 impl TrackedEntries {
@@ -468,7 +475,7 @@ impl TrackedEntries {
     ///
     /// One record holds the mode, the object, and the stage, then a tab and the
     /// path.
-    fn parse(listing: &[u8]) -> Self {
+    pub(crate) fn parse(listing: &[u8]) -> Self {
         let mut tracked = Self::default();
         for record in listing.split(|byte| *byte == 0) {
             let Some(tab) = record.iter().position(|byte| *byte == b'\t') else {
@@ -478,44 +485,12 @@ impl TrackedEntries {
             if record.starts_with(REGULAR_MODE_PREFIX) {
                 tracked.files.push(path.to_vec());
             } else if record.starts_with(SUBMODULE_MODE_PREFIX)
-                && let Ok(path) = str::from_utf8(path)
-                && let Ok(path) = WorktreeRelativePath::new(path)
+                && let Ok(path) = WorktreeRelativePath::new(OsStr::from_bytes(path))
             {
-                tracked.submodules.push(path);
+                tracked.submodules.insert(path);
             }
         }
         tracked
-    }
-}
-
-/// The paths whose working tree one status read cannot check.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct UncheckedPaths {
-    /// The files that use a filter.
-    filtered: BTreeSet<PathBuf>,
-    /// The submodules that hold a working tree.
-    submodules: BTreeSet<PathBuf>,
-}
-
-impl UncheckedPaths {
-    /// Keeps the submodules that hold a working tree.
-    ///
-    /// Git reports an empty submodule directory as unchanged, and that answer is
-    /// complete, because the directory holds no file.
-    fn with_submodules(root: &WorktreeRoot, submodules: &[WorktreeRelativePath]) -> Self {
-        Self {
-            filtered: BTreeSet::new(),
-            submodules: submodules
-                .iter()
-                .map(WorktreeRelativePath::as_path)
-                .filter(|path| {
-                    root.directory()
-                        .symlink_metadata(path.join(SUBMODULE_GIT_ENTRY))
-                        .is_ok()
-                })
-                .map(Path::to_path_buf)
-                .collect(),
-        }
     }
 }
 
@@ -532,7 +507,8 @@ pub enum GitStatusRead {
 ///
 /// The read takes several commands. The first learns the place of the root inside
 /// its repository. The next ones find the filter drivers and the files that the
-/// read cannot check. The last one collects the status records. The caller
+/// read cannot check. One then collects the status records, and the last ones
+/// read each populated submodule with the same protection (D-025). The caller
 /// submits the command of [`GitStatusRequest::command`] and hands the captured
 /// output back to [`GitStatusRequest::publish`] until the read publishes a
 /// snapshot.
@@ -602,11 +578,16 @@ impl GitStatusRequest {
                 write_paths(&mut request, tracked.files.iter().map(Vec::as_slice));
                 (request, PROCESS_OUTPUT_BYTES_MAX)
             }
-            GitStatusStage::Records(_, drivers, _) => (
+            GitStatusStage::Records(_, drivers, _, _) => (
                 self.policy
                     .command_without_filters(&STATUS_ARGUMENTS, drivers),
                 GIT_STATUS_OUTPUT_BYTES_MAX,
             ),
+            GitStatusStage::Submodules(_, walk) => {
+                let request = walk.command(&self.policy);
+                let output_bytes_max = request.output_bytes_max;
+                (request, output_bytes_max)
+            }
         };
         request.output_bytes_max = output_bytes_max;
         request.deadline = GIT_STATUS_DEADLINE;
@@ -627,10 +608,16 @@ impl GitStatusRequest {
     pub fn publish(self, output: &ProcessOutput) -> Result<GitStatusRead, GitStatusFailure> {
         // Git reports every refusal, including a directory outside a
         // repository, through its exit code. No branch reads its message text.
-        if output.status_code != Some(0) {
+        // A refused read of one submodule leaves only that submodule unchecked.
+        let succeeded = output.status_code == Some(0);
+        let Self { policy, stage } = self;
+        if let GitStatusStage::Submodules(snapshot, walk) = stage {
+            let step = walk.publish(policy.root(), succeeded.then_some(&output.stdout));
+            return Ok(Self::submodule_step(policy, snapshot, step));
+        }
+        if !succeeded {
             return Err(GitStatusFailure::Unavailable);
         }
-        let Self { policy, stage } = self;
         let stage = match stage {
             GitStatusStage::Prefix => GitStatusStage::Drivers(
                 RepositoryPrefix::parse(&output.stdout).ok_or(GitStatusFailure::Unavailable)?,
@@ -647,31 +634,75 @@ impl GitStatusRequest {
                     }
                     GitStatusStage::Attributes(prefix, drivers, tracked)
                 } else {
-                    let unchecked =
-                        UncheckedPaths::with_submodules(policy.root(), &tracked.submodules);
-                    GitStatusStage::Records(prefix, drivers, unchecked)
+                    let submodules = tracked.submodules;
+                    GitStatusStage::Records(prefix, drivers, BTreeSet::new(), submodules)
                 }
             }
             GitStatusStage::Attributes(prefix, drivers, tracked) => {
-                let mut unchecked =
-                    UncheckedPaths::with_submodules(policy.root(), &tracked.submodules);
-                unchecked.filtered = drivers
+                let filtered = drivers
                     .filtered(&output.stdout)
                     .into_iter()
                     .map(PathBuf::from)
                     .collect();
-                GitStatusStage::Records(prefix, drivers, unchecked)
+                GitStatusStage::Records(prefix, drivers, filtered, tracked.submodules)
             }
-            GitStatusStage::Records(prefix, _, unchecked) => {
-                return Ok(GitStatusRead::Published(GitStatusSnapshot::parse(
+            GitStatusStage::Records(prefix, _, filtered, submodules) => {
+                let snapshot = GitStatusSnapshot::parse(
                     policy.root_handle(),
                     &prefix,
-                    &unchecked,
+                    &filtered,
                     &output.stdout,
-                )));
+                );
+                let step = SubmoduleWalk::start(policy.root(), submodules);
+                return Ok(Self::submodule_step(policy, Box::new(snapshot), step));
+            }
+            GitStatusStage::Submodules(..) => {
+                unreachable!("the walk publishes above, before the exit code decides")
             }
         };
         Ok(GitStatusRead::Pending(Self { policy, stage }))
+    }
+
+    /// Returns the step of a read whose current command produced no output.
+    ///
+    /// The process service reports a passed deadline or output bound without an
+    /// output. A read of one submodule then continues and leaves only that
+    /// submodule unchecked. Every other read has no next step and returns
+    /// `None`.
+    #[must_use]
+    pub fn after_failure(&self) -> Option<GitStatusRead> {
+        let GitStatusStage::Submodules(snapshot, walk) = &self.stage else {
+            return None;
+        };
+        let step = walk.clone().publish(self.policy.root(), None);
+        Some(Self::submodule_step(
+            self.policy.clone(),
+            snapshot.clone(),
+            step,
+        ))
+    }
+
+    /// Asks for the next command of the walk, or publishes the snapshot.
+    ///
+    /// The snapshot publishes only with every submodule. A first publication
+    /// without them would show another mark at each refresh for a moment.
+    fn submodule_step(
+        policy: GitExecutionPolicy,
+        mut snapshot: Box<GitStatusSnapshot>,
+        step: SubmoduleStep,
+    ) -> GitStatusRead {
+        match step {
+            SubmoduleStep::Running(walk) => GitStatusRead::Pending(Self {
+                policy,
+                stage: GitStatusStage::Submodules(snapshot, walk),
+            }),
+            SubmoduleStep::Finished(readings) => {
+                for (path, reading) in readings {
+                    snapshot.insert_submodule(&path, reading.state);
+                }
+                GitStatusRead::Published(*snapshot)
+            }
+        }
     }
 }
 
@@ -709,15 +740,14 @@ impl GitStatusSnapshot {
     /// root, and the last record when the output bound stopped inside it. It
     /// keeps at most [`GIT_STATUS_ENTRIES_MAX`] records.
     ///
-    /// A file of `unchecked` never reads as modified and never as unchanged: it
+    /// A file of `filtered` never reads as modified and never as unchanged: it
     /// takes [`GitStatus::NotChecked`], unless Git reports a fact that needs no
-    /// content, which is a conflict or a removal. A submodule of `unchecked`
-    /// keeps the state of its record and takes that state without one.
+    /// content, which is a conflict or a removal.
     #[must_use]
     fn parse(
         root: Arc<WorktreeRoot>,
         prefix: &RepositoryPrefix,
-        unchecked: &UncheckedPaths,
+        filtered: &BTreeSet<PathBuf>,
         stdout: &[u8],
     ) -> Self {
         let mut snapshot = Self {
@@ -748,7 +778,7 @@ impl GitStatusSnapshot {
                 continue;
             };
             kept += 1;
-            let status = if unchecked.filtered.contains(path.as_path()) && record.needs_content {
+            let status = if filtered.contains(path.as_path()) && record.needs_content {
                 GitStatus::NotChecked
             } else {
                 record.status
@@ -756,7 +786,7 @@ impl GitStatusSnapshot {
             snapshot.insert(path.as_path(), status, record.reach);
         }
         // An entry without a record would read as unchanged.
-        for path in unchecked.filtered.iter().chain(&unchecked.submodules) {
+        for path in filtered {
             if !snapshot.entries.contains_key(path) {
                 snapshot.insert(path, GitStatus::NotChecked, Reach::Entry);
             }
@@ -785,6 +815,23 @@ impl GitStatusSnapshot {
             .take(GIT_PATH_DEPTH_MAX)
             .take_while(|ancestor| !ancestor.as_os_str().is_empty())
             .find_map(|ancestor| self.subtrees.get(ancestor).copied())
+    }
+
+    /// Records what the guarded read of one submodule found.
+    ///
+    /// A change adds the worktree half to the record of the outer repository.
+    /// An unchecked submodule keeps that record and takes
+    /// [`GitStatus::NotChecked`] without one.
+    fn insert_submodule(&mut self, path: &Path, state: SubmoduleState) {
+        match state {
+            SubmoduleState::Clean => {}
+            SubmoduleState::Filtered | SubmoduleState::Unconfirmed => {
+                if !self.entries.contains_key(path) {
+                    self.insert(path, GitStatus::NotChecked, Reach::Entry);
+                }
+            }
+            SubmoduleState::Changed => self.insert(path, GitStatus::Modified, Reach::Entry),
+        }
     }
 
     /// Records one parsed entry and rolls its state up onto its directories.

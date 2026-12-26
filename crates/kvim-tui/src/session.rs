@@ -7098,6 +7098,13 @@ impl Session {
     /// further command returns to the outbox instead of publishing.
     #[must_use]
     pub fn apply_git_result(&mut self, result: Result<GitStatusRead, GitStatusFailure>) -> Redraw {
+        let after_failure = self.tree.take_git_after_failure();
+        // A passed bound of one submodule read leaves only that submodule
+        // unchecked, and the read continues.
+        let result = match (result, after_failure) {
+            (Err(GitStatusFailure::Unavailable), Some(read)) => Ok(read),
+            (result, _) => result,
+        };
         let failure = match result {
             Ok(GitStatusRead::Pending(request)) => {
                 self.tree.resume_git_status(request);

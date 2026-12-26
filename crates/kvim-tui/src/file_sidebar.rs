@@ -188,7 +188,7 @@ pub enum FileRowGit {
     /// The Git ignore rules name the entry.
     Ignored,
     /// kvim does not know whether the working tree holds a change, because the
-    /// file uses a filter or the entry is a submodule.
+    /// file uses a filter or kvim cannot check the submodule.
     NotChecked,
     /// The repository tracks no entry of this path.
     Untracked,

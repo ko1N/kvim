@@ -216,6 +216,16 @@ impl TempRepository {
             .to_owned()
     }
 
+    /// Adds `source` as the submodule `name`, with its own submodules.
+    ///
+    /// Only this setup command allows the local transport.
+    pub fn add_submodule(&self, source: &TempRepository, name: &str) {
+        let source = source.path().to_str().expect("the fixture path is text");
+        let allow = ["-c", "protocol.file.allow=always", "submodule"];
+        self.git(&[&allow[..], &["add", source, name]].concat());
+        self.git(&[&allow[..], &["update", "--init", "--recursive"]].concat());
+    }
+
     /// Runs one `git` command and returns its standard output.
     fn answer(&self, args: &[&str]) -> Vec<u8> {
         let output = Command::new(GIT_PROGRAM)

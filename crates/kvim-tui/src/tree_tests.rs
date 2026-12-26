@@ -3179,6 +3179,40 @@ fn a_failed_status_read_keeps_the_tree_and_its_marks() {
 }
 
 #[test]
+fn a_submodule_read_without_output_marks_only_that_submodule() {
+    let (dir, mut session) = git_workspace();
+    dir.file("src/.git", "gitdir: elsewhere\n");
+    let mut request = session
+        .take_git_request()
+        .expect("the sidebar asks for one status read");
+    // The prefix, the drivers, the tracked entries, and the records.
+    let tracked: &[u8] = b"160000 1111111111111111111111111111111111111111 0\tsrc\0";
+    for answer in [b"\n".as_slice(), b"", tracked, b"? a.rs\0"] {
+        let output = ProcessOutput {
+            status_code: Some(0),
+            stdout: answer.to_vec(),
+            stderr: Vec::new(),
+        };
+        assert_eq!(
+            session.apply_git_result(request.publish(&output)),
+            Redraw::Skipped,
+            "the snapshot waits for the submodule"
+        );
+        request = session
+            .take_git_request()
+            .expect("the read needs one further command");
+    }
+
+    // The process service reports a passed bound without an output.
+    let _ = session.apply_git_result(Err(GitStatusFailure::Unavailable));
+    assert!(
+        session.take_git_request().is_none(),
+        "no submodule waits for a read"
+    );
+    assert_eq!(git_mark(&session, 2), "?", "the submodule is not checked");
+}
+
+#[test]
 fn a_missing_git_command_reaches_the_message_line_once() {
     let (_dir, mut session) = git_workspace();
     let _opening_read = session.take_git_request();

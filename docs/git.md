@@ -73,8 +73,56 @@ A read that needs a missing object fails as a normal failure.
 ### No Submodule
 
 A submodule has its own configuration, so its filter drivers are not in the
-listing. Every status and diff command carries `--ignore-submodules=dirty`. Git
-then compares only the commit of a submodule and starts nothing inside it.
+listing. Git therefore never enters one. Every status and diff command carries
+`--ignore-submodules=dirty`, and Git compares only the commit of a submodule.
+
+Kvim reads each populated submodule itself (D-025), and also each nested one.
+A submodule is populated when its directory holds a `.git` entry. Each one gets
+up to five commands with the complete policy above:
+
+```
+git -C <path> rev-parse --show-toplevel
+git -C <path> --work-tree=. config --list -z
+git -C <path> --work-tree=. ls-files --stage -z -- .
+git -C <path> --work-tree=. check-attr -z --stdin filter
+git -C <path> --work-tree=. status --porcelain=v2 -z --ignored=no \
+    --untracked-files=normal --ignore-submodules=dirty -- .
+```
+
+`-C` changes the directory inside Git, so a directory that disappears during the
+read is a refusal of Git and not a missing command.
+
+The first command proves which repository and which worktree Git reads. Kvim
+continues only while the answer is exactly the directory of the submodule. It
+stops at an invalid `.git` directory, where Git would read the repository above,
+and at a `core.worktree` setting or a symbolic link that names another place.
+Git applies its ownership rule (`safe.directory`) to this command, so a
+repository of another user stops here too, although plain `git status` reads
+such a submodule. Every later command names `--work-tree=.`, so a setting that
+changes during the read cannot move the read out of the submodule.
+
+The Git directory of a submodule can lie anywhere. It lies outside the workspace
+whenever the workspace root sits below the top level of its repository, and the
+protection does not depend on its place.
+
+The walk needs no limit of its own. Each nested path is longer than the path
+above it, so the path bounds of a worktree entry bound the depth. The first
+command stops at a symbolic link, so no cycle exists.
+
+The result of one submodule covers every submodule below it:
+
+| Finding | Result |
+|---|---|
+| A tracked change, a staged change, a conflict, or an untracked file | changed |
+| Only a change of a filtered file in the working tree, or a read that failed or stopped | unconfirmed |
+| A filtered file, and Git reports no change | filtered |
+| None of the above | clean |
+
+The first finding that applies in this order wins. The changed records are the
+records that make plain `git status` report a submodule as modified. Kvim reads
+untracked files whatever the submodule configuration says. It also reads them
+whatever `submodule.<name>.ignore`, `diff.ignoreSubmodules`, or `.gitmodules`
+say about the submodule.
 
 Diff capture uses plumbing commands or explicit `--no-ext-diff --no-textconv`
 reads for exact bytes. Kvim classifies failures through typed outcomes, exit
@@ -87,11 +135,13 @@ builds one request, the event loop hands it to the bounded process service, and
 the typed snapshot returns through one transition. See
 [`responsiveness.md`](responsiveness.md).
 
-One read runs up to five commands, one after the other. The `-z` record format
+One read runs up to five commands, one after the other, and then the commands of
+[each populated submodule](#no-submodule). A repository without a populated
+submodule runs no further process. The `-z` record format
 always names a path against the top level of the repository, and that top level
 can sit above the workspace root. The first command therefore asks Git where the
 root sits inside its repository. The next commands find what the read cannot
-check, and the last one collects the records:
+check, and the last one of these collects the records:
 
 ```
 git rev-parse --show-prefix
@@ -117,6 +167,10 @@ Each argument of the status command answers one requirement:
 | `--untracked-files=normal` | Git collapses an untracked directory the same way. The ignored mode above collapses only while this mode does. |
 | `--ignore-submodules=dirty` | Git starts no command inside a submodule. |
 | `-- .` | The pathspec keeps the report inside the workspace root, and the separator keeps a root that starts with a hyphen a path. |
+
+The snapshot publishes once, after the last submodule. A first snapshot without
+the submodules would change their marks for a moment at each refresh. A newer
+request replaces the complete read, also between two submodules.
 
 Git runs with the canonical worktree root as its explicit working directory.
 Kvim inspects no directory above that root: the reported prefix answers the one
@@ -196,7 +250,8 @@ comment.
 - index authority,
 - sorted paths,
 - file kinds and modes,
-- exact published side bytes.
+- exact published side bytes,
+- the identity of each submodule row.
 
 [`architecture.md`](architecture.md) records the BLAKE3 dependency.
 
@@ -241,7 +296,8 @@ next one, because it names the state that the retry starts from.
 
 One pass runs up to eight commands, all under the execution policy above and all
 with a fixed locale, so every marker of the patch format stays the same on every
-host:
+host. A comparison that reads the worktree also reads
+[each populated submodule](#no-submodule) before the patch read:
 
 | Command | Answer |
 |---|---|
@@ -257,11 +313,26 @@ host:
 Both diff reads carry `--no-ext-diff`, `--no-textconv`, `--find-renames`,
 `--ignore-submodules=dirty`, and `--submodule=short`, so their file order is one
 order and the capture joins them by that order. The host setting
-`diff.submodule` therefore changes nothing. A submodule appears only when its
-commit changed. A Git blob holds no kind, so Git publishes a type
+`diff.submodule` therefore changes nothing.
+A Git blob holds no kind, so Git publishes a type
 change as one removal section and one creation section while the raw listing
 names one record. A listing that does not account for every section publishes
 nothing, because the capture must never attach the lines of one file to another.
+
+Git lists a submodule only when its commit changed. The guarded read adds one
+row for each other submodule of a comparison with the worktree:
+
+| Result | Row |
+|---|---|
+| changed | a submodule row, as `--ignore-submodules=none` publishes it |
+| unconfirmed | the content is `NotChecked` |
+| filtered or clean | none, as for a file of the repository that Git reports as unchanged |
+
+A submodule row holds no line. Its `SubmoduleIdentity` is a digest of the commit
+lines of the patch and of what the guarded read found: the state, the path, and
+the status records of each repository. The identity of the candidate therefore
+changes when the state of a submodule changes. A change inside one file that was
+already changed does not change it, because the row stays the same.
 
 One further rule follows from rename detection: both diff reads always cover the
 complete worktree root, even for a one-path target. Rename detection inside one
@@ -343,8 +414,13 @@ half that Git did not report.
   content. It takes this state whether Git reports a change or not (D-013). It
   also replaces a staged state, because one row holds one mark. A conflict and a
   removal stay, because Git sees them without reading content.
-- A submodule that holds a working tree and that Git reports as unchanged. A
-  moved commit still reads as changed.
+- A populated submodule whose [guarded read](#no-submodule) ends as filtered or
+  unconfirmed, and that Git reports as unchanged.
+
+A submodule whose guarded read finds a change takes `Modified`. A moved or
+staged commit keeps its own state and combines with it. The tree marks the
+submodule itself. It marks no entry below it, because the records of the outer
+repository name none.
 
 A filter attribute without a configured driver converts nothing, so such a file
 keeps the state that Git reports.
@@ -427,6 +503,7 @@ marks of the last successful read.
 | The host holds no `git` command. | The editor names it once for each session and shows no mark. |
 | The directory is inside no repository. | The editor shows no mark and reports nothing. |
 | The read was cancelled, passed its deadline, or passed its output or input bound. | The editor keeps the marks of the last successful read and reports nothing. |
+| One command of a submodule was refused by Git, passed its deadline, or passed its output or input bound. | The read continues. That submodule is unconfirmed. |
 | The submission was refused. | The same as above. The next trigger asks again. |
 
 ## Bounds
@@ -435,9 +512,10 @@ marks of the last successful read.
 |---|---|---|---|
 | Captured output | `GIT_STATUS_OUTPUT_BYTES_MAX` | 1 MiB | The collapsed ignored listing keeps one status far below this value. |
 | Output of the tracked and attribute listings | `PROCESS_OUTPUT_BYTES_MAX` | 16 MiB | Both name every tracked file, so they take the bound of the process service. |
+| Output of one submodule command after the first | `PROCESS_OUTPUT_BYTES_MAX` | 16 MiB | The bound of the process service. |
 | Input of the attribute read | `PROCESS_INPUT_BYTES_MAX` | 8 MiB | The bound of the process service. |
 | Records of one snapshot | `GIT_STATUS_ENTRIES_MAX` | 4096 | A larger set of changes leaves the remaining entries unmarked, and the marks are decoration. |
-| Deadline of one read | `GIT_STATUS_DEADLINE` | 5 s | One status read of a large repository finishes far below this value. |
+| Deadline of one status command | `GIT_STATUS_DEADLINE` | 5 s | One status read of a large repository finishes far below this value. |
 | Levels of one path walk | `GIT_PATH_DEPTH_MAX` | 64 | The search for the repository, the roll-up, and the inherited lookup each stop here, so no malformed path costs unbounded time. |
 | Attempts of one capture | `DIFF_CAPTURE_ATTEMPTS_MAX` | 3 | A repository that changes through three attempts is under active work, and a fourth read would cost more without a better chance. |
 | Deadline of one capture command | `DIFF_CAPTURE_DEADLINE` | 15 s | One diff of a large repository finishes far below this value. |

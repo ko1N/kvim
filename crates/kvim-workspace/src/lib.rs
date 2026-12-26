@@ -35,6 +35,8 @@ mod git;
 #[cfg(feature = "services")]
 mod git_filter;
 #[cfg(feature = "services")]
+mod git_submodule;
+#[cfg(feature = "services")]
 mod hash;
 #[cfg(feature = "services")]
 mod mutation;
@@ -81,8 +83,8 @@ pub use diff::{
     IndexAuthority, LineEnding, LineNumberError, LineOrigin, LineRangeError, NewLine, NewLineRange,
     OldLine, OldLineRange, RELOCATION_WINDOWS_MAX, REVIEW_COMMENT_BYTES_MAX,
     REVIEW_CONTEXT_LINES_MAX, Relocation, ReviewAnchor, ReviewAnchorError, SHA1_HEX_CHARS,
-    SHA256_HEX_CHARS, SelectionDigest, TextDiff, TextDiffError, UnsupportedMode, WorktreeDiff,
-    WorktreeDiffError, relocate,
+    SHA256_HEX_CHARS, SelectionDigest, SubmoduleIdentity, TextDiff, TextDiffError, UnsupportedMode,
+    WorktreeDiff, WorktreeDiffError, relocate,
 };
 #[cfg(feature = "services")]
 pub use diff_capture::{

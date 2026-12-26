@@ -240,6 +240,7 @@ fn a_modification_names_one_path_and_a_rename_names_two() {
 
 #[test]
 fn content_must_match_the_published_modes() {
+    let submodule = DiffContent::Submodule(SubmoduleIdentity::from_digest([1; DIGEST_BYTES]));
     let text = DiffContent::Text(
         TextDiff::new(vec![added_hunk(&["a"])], DiffTruncation::Complete)
             .expect("one hunk needs no order"),
@@ -259,14 +260,15 @@ fn content_must_match_the_published_modes() {
             DiffChange::Added {
                 new: side("a.rs", FileMode::Regular),
             },
-            DiffContent::Submodule,
+            submodule.clone(),
         ),
         Err(FileDiffError::ContentModeMismatch)
     );
 
     for (mode, content) in [
         (FileMode::SymbolicLink, DiffContent::SymbolicLink),
-        (FileMode::Submodule, DiffContent::Submodule),
+        (FileMode::Submodule, submodule),
+        (FileMode::Submodule, DiffContent::NotChecked),
         (
             FileMode::from_octal("040000").expect("six octal digits name one mode"),
             DiffContent::Unsupported,

@@ -1498,6 +1498,29 @@ pub enum TextDiffError {
     },
 }
 
+/// What one capture knows about one changed submodule.
+///
+/// The published row of a submodule holds no line, so this digest carries its
+/// state into [`DiffRevision`]. It covers the commit lines that Git wrote and,
+/// for a comparison with the worktree, what the guarded read of the submodule
+/// found (D-025).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct SubmoduleIdentity([u8; DIGEST_BYTES]);
+
+impl SubmoduleIdentity {
+    /// Owns one digest of a submodule state.
+    #[must_use]
+    pub const fn from_digest(digest: [u8; DIGEST_BYTES]) -> Self {
+        Self(digest)
+    }
+
+    /// Returns the digest bytes.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; DIGEST_BYTES] {
+        &self.0
+    }
+}
+
 /// The reviewable content of one changed file.
 ///
 /// [`FileDiff::new`] validates the content against the published modes, so a
@@ -1515,11 +1538,11 @@ pub enum DiffContent {
     /// A side holds a symbolic-link target instead of file content.
     SymbolicLink,
     /// A side holds a submodule commit identifier instead of file content.
-    Submodule,
+    Submodule(SubmoduleIdentity),
     /// A side holds a published mode that this release does not read.
     Unsupported,
-    /// The file uses a filter, which kvim never runs, so kvim cannot compare
-    /// its worktree content (D-013).
+    /// Kvim cannot compare the worktree content: the file uses a filter, which
+    /// kvim never runs (D-013), or kvim cannot check the submodule (D-025).
     NotChecked,
 }
 
@@ -1529,7 +1552,7 @@ impl DiffContent {
             Self::Text(_) => 0,
             Self::Binary => 1,
             Self::SymbolicLink => 2,
-            Self::Submodule => 3,
+            Self::Submodule(_) => 3,
             Self::Unsupported => 4,
             Self::NotChecked => 5,
         }
@@ -1567,11 +1590,12 @@ impl FileDiff {
         ];
         let mut published = modes.into_iter().flatten();
         let matches = match &content {
-            DiffContent::Text(_) | DiffContent::Binary | DiffContent::NotChecked => {
-                published.all(FileMode::stores_text)
+            DiffContent::Text(_) | DiffContent::Binary => published.all(FileMode::stores_text),
+            DiffContent::NotChecked => {
+                published.all(|mode| mode.stores_text() || mode == FileMode::Submodule)
             }
             DiffContent::SymbolicLink => published.any(|mode| mode == FileMode::SymbolicLink),
-            DiffContent::Submodule => published.any(|mode| mode == FileMode::Submodule),
+            DiffContent::Submodule(_) => published.any(|mode| mode == FileMode::Submodule),
             DiffContent::Unsupported => {
                 published.any(|mode| matches!(mode, FileMode::Unsupported(_)))
             }
@@ -1613,6 +1637,9 @@ impl FileDiff {
                     side.absorb(hasher);
                 }
             }
+        }
+        if let DiffContent::Submodule(identity) = &self.content {
+            hasher.update(identity.as_bytes());
         }
         if let DiffContent::Text(text) = &self.content {
             hasher.update(&text.truncation().tag());
@@ -1757,9 +1784,9 @@ impl WorktreeDiff {
                     DiffContent::Text(text) => absorb(&mut hasher, &text.side_bytes(side)),
                     DiffContent::Binary
                     | DiffContent::SymbolicLink
-                    | DiffContent::Submodule
                     | DiffContent::Unsupported
                     | DiffContent::NotChecked => absorb(&mut hasher, &[]),
+                    DiffContent::Submodule(identity) => absorb(&mut hasher, identity.as_bytes()),
                 }
             }
         }

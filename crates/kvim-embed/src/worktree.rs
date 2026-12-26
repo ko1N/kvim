@@ -589,7 +589,7 @@ pub enum FileSidebarRowKind {
 pub enum FileSidebarGitState {
     /// Ignored by Git.
     Ignored,
-    /// Not checked, because the file uses a filter or the entry is a submodule.
+    /// Not checked: the file uses a filter, or kvim cannot check the submodule.
     NotChecked,
     /// Not tracked by Git.
     Untracked,

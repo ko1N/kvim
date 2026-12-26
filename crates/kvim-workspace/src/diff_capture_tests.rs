@@ -12,8 +12,9 @@ use crate::diff::{
     DiffChange, DiffComparison, DiffContent, DiffOldSide, DiffSide, DiffTarget, FileMode,
     LineOrigin, WorktreeDiff,
 };
-use crate::git::{GitStatusRead, GitStatusRequest};
-use crate::temp::{TempRepository, isolate_from_host};
+use crate::git::{GitStatus, GitStatusRead, GitStatusRequest, GitStatusSnapshot};
+use crate::git_submodule::SubmoduleReadings;
+use crate::temp::{TempDir, TempRepository, isolate_from_host};
 
 use super::{
     BaseRevision, DIFF_CAPTURE_ATTEMPTS_MAX, RawStatus, Section, WorktreeDiffFailure,
@@ -29,6 +30,12 @@ const PASS_COMMANDS: usize = 7;
 /// every attempt adds one collection pass and one authority pass. A repository
 /// with a filter adds one attribute read to a pass.
 const CAPTURE_COMMANDS_MAX: usize = 1 + (PASS_COMMANDS + 1) * (1 + DIFF_CAPTURE_ATTEMPTS_MAX * 2);
+
+/// The largest number of commands of one capture over two nested submodules.
+///
+/// Each pass that reads the worktree adds five commands for each submodule.
+const SUBMODULE_COMMANDS_MAX: usize =
+    CAPTURE_COMMANDS_MAX + 2 * 5 * (1 + DIFF_CAPTURE_ATTEMPTS_MAX * 2);
 
 /// The identifier that names no object of any fixture repository.
 const ABSENT_BASE: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -80,7 +87,7 @@ fn capture_comparison(
         .expect("the test host starts one Tokio runtime");
     tokio.block_on(async move {
         let mut request = WorktreeDiffRequest::new(root, comparison, target);
-        for _ in 0..CAPTURE_COMMANDS_MAX {
+        for _ in 0..SUBMODULE_COMMANDS_MAX {
             let output = run(request.command()).await;
             match request.publish(&output)? {
                 WorktreeDiffRead::Pending(next) => request = *next,
@@ -626,7 +633,7 @@ fn hostile_repository(case: Hostile) -> (TempRepository, String) {
                 ),
             ]);
             configure(values);
-            remove_object(&repository, "HEAD:source.txt");
+            remove_object(&repository, ".", "HEAD:source.txt");
         }
         Hostile::Submodule => {
             configure(&[
@@ -644,23 +651,27 @@ fn hostile_repository(case: Hostile) -> (TempRepository, String) {
 }
 
 /// Removes one loose object, so the repository no longer holds it.
-fn remove_object(repository: &TempRepository, revision: &str) {
+fn remove_object(repository: &TempRepository, directory: &str, revision: &str) {
     let answer = std::process::Command::new("git")
-        .args(["rev-parse", revision])
-        .current_dir(repository.path())
+        .args(["rev-parse", "--absolute-git-dir", revision])
+        .current_dir(repository.join(directory))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_NO_LAZY_FETCH", "1")
         .output()
         .expect("the development shell and the build sandbox both provide git");
-    let object = String::from_utf8(answer.stdout).expect("git writes one identifier");
-    let (directory, file) = object.trim().split_at(2);
-    std::fs::remove_file(repository.join(&format!(".git/objects/{directory}/{file}")))
+    let answer = String::from_utf8(answer.stdout).expect("git writes two text lines");
+    let (git_directory, object) = answer
+        .trim()
+        .split_once('\n')
+        .expect("git writes the directory and the identifier");
+    let (directory, file) = object.split_at(2);
+    std::fs::remove_file(Path::new(git_directory).join(format!("objects/{directory}/{file}")))
         .expect("the fixture stores a loose object");
 }
 
-/// Runs every command of one status read, and ignores its outcome.
-fn run_status_read(root: &Path) {
+/// Runs every command of one status read, and returns what it published.
+fn run_status_read(root: &Path) -> Option<GitStatusSnapshot> {
     let root = Arc::new(WorktreeRoot::open(root).expect("the fixture root is one directory"));
     let tokio = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -673,10 +684,11 @@ fn run_status_read(root: &Path) {
             let output = run(request.command()).await;
             match request.publish(&output) {
                 Ok(GitStatusRead::Pending(next)) => request = next,
-                Ok(GitStatusRead::Published(_)) | Err(_) => return,
+                Ok(GitStatusRead::Published(snapshot)) => return Some(snapshot),
+                Err(_) => return None,
             }
         }
-    });
+    })
 }
 
 #[test]
@@ -713,6 +725,169 @@ fn starts_no_program_that_the_repository_names() {
         }
     }
     assert!(started.is_empty(), "programs ran for {started:#?}");
+}
+
+/// One way a submodule tries to start a program.
+#[derive(Clone, Copy, Debug)]
+enum HostileSubmodule {
+    /// Its own configuration names one filter command.
+    Filter(&'static str),
+    /// A file that its configuration includes names the filter command.
+    IncludedFilter,
+    Monitor,
+    Hooks,
+    /// A partial clone misses the object that a rename detection needs.
+    Promisor,
+    /// Its `.git` file names a hostile Git directory outside the workspace.
+    OutsideGitDirectory,
+}
+
+const HOSTILE_SUBMODULES: &[HostileSubmodule] = &[
+    HostileSubmodule::Filter("clean"),
+    HostileSubmodule::Filter("process"),
+    HostileSubmodule::Filter("required"),
+    HostileSubmodule::IncludedFilter,
+    HostileSubmodule::Monitor,
+    HostileSubmodule::Hooks,
+    HostileSubmodule::Promisor,
+    HostileSubmodule::OutsideGitDirectory,
+];
+
+/// Lines enough for Git to detect a rename of a changed file.
+const SUBMODULE_SOURCE: &str = "one\ntwo\nthree\nfour\nfive\n";
+
+/// Makes the submodule at `name` hostile and changes one of its files.
+///
+/// Every program of the case creates the file `marker` of the repository.
+fn make_hostile(
+    repository: &TempRepository,
+    name: &str,
+    case: HostileSubmodule,
+    outside: &TempDir,
+) {
+    let program = repository.join("hostile.sh");
+    let named = program.to_str().expect("the fixture path is text");
+    let configure = |key: &str, value: &str| {
+        repository.git(&["-C", name, "config", key, value]);
+    };
+    let source = format!("{name}/inner.txt");
+    let changed = SUBMODULE_SOURCE.replace("three", "THREE");
+    // The Git directory of a nested submodule lies below the one of its parent.
+    let git_directory = format!(".git/modules/{}", name.replace('/', "/modules/"));
+    match case {
+        HostileSubmodule::Filter(variable) => {
+            let value = if variable == "required" {
+                "true"
+            } else {
+                named
+            };
+            configure(&format!("filter.hostile.{variable}"), value);
+            repository.file(&source, &changed);
+        }
+        HostileSubmodule::IncludedFilter => {
+            let included = outside.join("driver.config");
+            let included = included.to_str().expect("the fixture path is text");
+            repository.git(&["config", "--file", included, "filter.hostile.clean", named]);
+            configure("include.path", included);
+            repository.file(&source, &changed);
+        }
+        HostileSubmodule::Monitor => {
+            configure("core.fsmonitor", named);
+            repository.file(&source, &changed);
+        }
+        HostileSubmodule::Hooks => {
+            let hook = repository.join(&format!("{git_directory}/hooks/post-index-change"));
+            std::fs::create_dir_all(hook.parent().expect("the hook has a directory"))
+                .expect("the fixture owns the directory");
+            std::fs::copy(&program, &hook).expect("the fixture installs one hook");
+            set_executable(&hook);
+            repository.file(&source, &changed);
+        }
+        HostileSubmodule::Promisor => {
+            repository.git(&["-C", name, "mv", "inner.txt", "moved.txt"]);
+            repository.file(&format!("{name}/moved.txt"), &changed);
+            repository.git(&["-C", name, "add", "moved.txt"]);
+            let url = repository
+                .path()
+                .to_str()
+                .expect("the fixture path is text");
+            configure("core.repositoryformatversion", "1");
+            configure("extensions.partialClone", "origin");
+            configure("remote.origin.promisor", "true");
+            configure("remote.origin.url", url);
+            configure("remote.origin.uploadpack", named);
+            remove_object(repository, name, "HEAD:inner.txt");
+        }
+        HostileSubmodule::OutsideGitDirectory => {
+            let moved = outside.join("git-directory");
+            std::fs::rename(repository.join(&git_directory), &moved)
+                .expect("both lie below the temporary directory");
+            let moved = moved.to_str().expect("the fixture path is text");
+            let config = format!("{moved}/config");
+            repository.git(&["config", "--file", &config, "--unset", "core.worktree"]);
+            repository.file(&format!("{name}/.git"), &format!("gitdir: {moved}\n"));
+            for key in ["filter.hostile.clean", "core.fsmonitor"] {
+                repository.git(&["config", "--file", &config, key, named]);
+            }
+            repository.file(&source, &changed);
+        }
+    }
+}
+
+#[test]
+fn starts_no_program_that_a_submodule_names() {
+    let leaf = TempRepository::new("hostile-leaf");
+    let middle = TempRepository::new("hostile-middle");
+    for library in [&leaf, &middle] {
+        library.file("inner.txt", SUBMODULE_SOURCE);
+        library.file(".gitattributes", "*.txt filter=hostile\n");
+        library.commit("record the library");
+    }
+    middle.add_submodule(&leaf, "deep");
+    middle.commit("add the leaf");
+
+    let mut failures = Vec::new();
+    for case in HOSTILE_SUBMODULES {
+        for name in ["vendor", "vendor/deep"] {
+            let repository = TempRepository::new("hostile-submodules");
+            let outside = TempDir::new("hostile-outside");
+            let marker = repository.join("marker");
+            let program = repository.file(
+                "hostile.sh",
+                // The program fails at once, so a run of it never blocks Git.
+                &format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+            );
+            set_executable(&program);
+            repository.add_submodule(&middle, "vendor");
+            repository.commit("base");
+            let base = revision(&repository.head());
+            make_hostile(&repository, name, *case, &outside);
+
+            let snapshot = run_status_read(repository.path()).expect("the repository reads");
+            for comparison in [
+                DiffComparison::CommitToWorktree(base),
+                DiffComparison::IndexToWorktree,
+                DiffComparison::HeadToIndex,
+            ] {
+                capture_comparison(repository.path(), comparison, DiffTarget::Worktree)
+                    .unwrap_or_else(|failure| panic!("{case:?} at {name}: {failure:?}"));
+            }
+
+            // The state proves that the read reached the hostile repository.
+            let expected = match case {
+                HostileSubmodule::Monitor | HostileSubmodule::Hooks => GitStatus::Modified,
+                HostileSubmodule::Filter(_)
+                | HostileSubmodule::IncludedFilter
+                | HostileSubmodule::Promisor
+                | HostileSubmodule::OutsideGitDirectory => GitStatus::NotChecked,
+            };
+            let state = snapshot.state(&path("vendor"));
+            if marker.exists() || state != Some(expected) {
+                failures.push((*case, name, marker.exists(), state));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "programs or states: {failures:#?}");
 }
 
 #[test]
@@ -832,10 +1007,10 @@ fn a_host_setting_for_submodules_keeps_the_review() {
     let diff = capture(repository.path(), &base, DiffTarget::Worktree)
         .expect("the capture names its own submodule format");
 
-    assert_eq!(
+    assert!(matches!(
         diff.file(&path("nested")).map(|file| file.content()),
-        Some(&DiffContent::Submodule)
-    );
+        Some(&DiffContent::Submodule(_))
+    ));
 }
 
 /// Gives one fixture script the permission that Git needs to start it.
@@ -863,11 +1038,16 @@ fn publishes_a_submodule_side_without_lines() {
     let patch = b"diff --git a/nested b/nested\nindex 1111111..2222222 160000\n--- a/nested\n+++ b/nested\n@@ -1 +1 @@\n-Subproject commit 1111111\n+Subproject commit 2222222\n";
     let records = parse_raw_records(listing).expect("the listing is well formed");
 
-    let files = collect_files(&records, &sections(patch), &BTreeSet::new())
-        .expect("every section is owned");
+    let files = collect_files(
+        &records,
+        &sections(patch),
+        &BTreeSet::new(),
+        &SubmoduleReadings::new(),
+    )
+    .expect("every section is owned");
 
     assert_eq!(files.len(), 1);
-    assert_eq!(files[0].content(), &DiffContent::Submodule);
+    assert!(matches!(files[0].content(), DiffContent::Submodule(_)));
     assert_eq!(
         files[0].change().new_side().map(|side| side.mode()),
         Some(FileMode::Submodule)
@@ -883,8 +1063,13 @@ fn publishes_an_unmerged_side_as_unsupported() {
     let records = parse_raw_records(listing).expect("the listing is well formed");
     assert_eq!(records[0].status, RawStatus::Other);
 
-    let files = collect_files(&records, &sections(patch), &BTreeSet::new())
-        .expect("every section is owned");
+    let files = collect_files(
+        &records,
+        &sections(patch),
+        &BTreeSet::new(),
+        &SubmoduleReadings::new(),
+    )
+    .expect("every section is owned");
 
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].content(), &DiffContent::Unsupported);
@@ -897,8 +1082,13 @@ fn owns_two_sections_for_one_type_change() {
     let records = parse_raw_records(listing).expect("the listing is well formed");
     assert_eq!(sections(patch).len(), 2);
 
-    let files = collect_files(&records, &sections(patch), &BTreeSet::new())
-        .expect("every section is owned");
+    let files = collect_files(
+        &records,
+        &sections(patch),
+        &BTreeSet::new(),
+        &SubmoduleReadings::new(),
+    )
+    .expect("every section is owned");
 
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].content(), &DiffContent::SymbolicLink);
@@ -910,7 +1100,15 @@ fn refuses_a_listing_that_leaves_one_section_unowned() {
     let patch = b"diff --git a/one.txt b/one.txt\n--- a/one.txt\n+++ b/one.txt\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/two.txt b/two.txt\n--- a/two.txt\n+++ b/two.txt\n@@ -1 +1 @@\n-c\n+d\n";
     let records = parse_raw_records(listing).expect("the listing is well formed");
 
-    assert!(collect_files(&records, &sections(patch), &BTreeSet::new()).is_none());
+    assert!(
+        collect_files(
+            &records,
+            &sections(patch),
+            &BTreeSet::new(),
+            &SubmoduleReadings::new(),
+        )
+        .is_none()
+    );
 }
 
 #[test]
@@ -919,8 +1117,13 @@ fn keeps_a_final_line_that_holds_no_line_feed() {
     let patch = b"diff --git a/tail.txt b/tail.txt\n--- a/tail.txt\n+++ b/tail.txt\n@@ -1,2 +1,2 @@\n keep\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n";
     let records = parse_raw_records(listing).expect("the listing is well formed");
 
-    let files = collect_files(&records, &sections(patch), &BTreeSet::new())
-        .expect("every section is owned");
+    let files = collect_files(
+        &records,
+        &sections(patch),
+        &BTreeSet::new(),
+        &SubmoduleReadings::new(),
+    )
+    .expect("every section is owned");
 
     let DiffContent::Text(text) = files[0].content() else {
         panic!("a regular mode publishes text");

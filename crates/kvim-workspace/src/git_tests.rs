@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -12,11 +13,14 @@ use crate::temp::{TempDir, TempRepository, isolate_from_host};
 use super::{
     GIT_STATUS_DEADLINE, GIT_STATUS_ENTRIES_MAX, GIT_STATUS_OUTPUT_BYTES_MAX, GitStatus,
     GitStatusFailure, GitStatusRead, GitStatusRequest, GitStatusSnapshot, RepositoryPrefix,
-    UncheckedPaths,
 };
 
-/// The largest number of commands that one complete status read runs.
+/// The largest number of commands of one status read without a submodule.
 const READ_COMMANDS: usize = 5;
+
+/// The largest number of commands of one status read in this module, with the
+/// five commands of each of two submodules.
+const FIXTURE_COMMANDS: usize = READ_COMMANDS + 2 * READ_COMMANDS;
 
 /// Runs one bounded command through the process service of the editor.
 async fn run(mut command: ProcessRequest) -> ProcessOutput {
@@ -53,14 +57,14 @@ fn read_status(root: &Path) -> Result<GitStatusSnapshot, GitStatusFailure> {
         .expect("the test host starts one Tokio runtime");
     tokio.block_on(async move {
         let mut request = GitStatusRequest::new(root);
-        for _ in 0..READ_COMMANDS {
+        for _ in 0..FIXTURE_COMMANDS {
             let output = run(request.command()).await;
             match request.publish(&output)? {
                 GitStatusRead::Pending(next) => request = next,
                 GitStatusRead::Published(snapshot) => return Ok(snapshot),
             }
         }
-        unreachable!("one status read publishes after {READ_COMMANDS} commands");
+        unreachable!("one status read publishes after {FIXTURE_COMMANDS} commands");
     })
 }
 
@@ -87,7 +91,7 @@ fn snapshot(output: &str) -> GitStatusSnapshot {
     GitStatusSnapshot::parse(
         root(),
         &RepositoryPrefix::default(),
-        &UncheckedPaths::default(),
+        &BTreeSet::new(),
         output.as_bytes(),
     )
 }
@@ -275,12 +279,7 @@ fn a_record_outside_the_workspace_root_is_dropped() {
         "1 .M N... 100644 100644 100644 aa bb crates/kvim/src/main.rs\0",
         "1 .M N... 100644 100644 100644 aa bb docs/other.md\0",
     );
-    let snapshot = GitStatusSnapshot::parse(
-        root(),
-        &prefix,
-        &UncheckedPaths::default(),
-        output.as_bytes(),
-    );
+    let snapshot = GitStatusSnapshot::parse(root(), &prefix, &BTreeSet::new(), output.as_bytes());
     assert_eq!(
         snapshot.state(&relative("src/main.rs")),
         Some(GitStatus::Modified)
@@ -484,7 +483,7 @@ fn a_directory_outside_a_repository_reports_no_status() {
 }
 
 #[test]
-fn a_file_with_a_filter_and_a_submodule_report_no_change_state() {
+fn a_file_with_a_filter_reports_no_change_state_beside_submodules() {
     let library = TempRepository::new("git-library");
     library.file("lib.rs", "one\n");
     library.commit("record the library");
@@ -555,7 +554,7 @@ fn a_file_with_a_filter_and_a_submodule_report_no_change_state() {
         ("src/clean.rs", None),
         // A directory with no other change must not read as unchanged.
         ("docs", Some(GitStatus::NotChecked)),
-        ("vendor/held", Some(GitStatus::NotChecked)),
+        ("vendor/held", None),
         ("vendor/moved", Some(GitStatus::Modified)),
     ];
     for (name, expected) in cases {

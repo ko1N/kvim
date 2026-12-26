@@ -23,6 +23,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt as _;
+use std::path::PathBuf;
 use std::str;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,10 +38,13 @@ use crate::diff::{
     DIGEST_BYTES, DiffChange, DiffComparison, DiffContent, DiffLimit, DiffLine, DiffLineText,
     DiffOldSide, DiffTarget, DiffTruncation, FileDiff, FileMode, FileSide, HeadAuthority, Hunk,
     HunkId, IndexAuthority, LineEnding, LineOrigin, NewLine, NewLineRange, OldLine, OldLineRange,
-    TextDiff, WorktreeDiff, absorb,
+    SubmoduleIdentity, TextDiff, WorktreeDiff, absorb,
 };
-use crate::git::GitExecutionPolicy;
+use crate::git::{GitExecutionPolicy, TrackedEntries};
 use crate::git_filter::{ATTRIBUTE_ARGUMENTS, FilterDrivers, write_paths};
+use crate::git_submodule::{
+    SubmoduleReading, SubmoduleReadings, SubmoduleState, SubmoduleStep, SubmoduleWalk,
+};
 
 /// The largest number of capture attempts of one request.
 ///
@@ -78,6 +82,9 @@ pub const DIFF_BINARY_SCAN_BYTES: usize = 8000;
 
 /// The domain separator of every status digest of this module.
 const STATUS_DOMAIN: &[u8] = b"kvim.diff.status.v1";
+
+/// The domain separator of every submodule digest of this module.
+const SUBMODULE_DOMAIN: &[u8] = b"kvim.diff.submodule.v1";
 
 /// The domain separator of every index digest of this module.
 const INDEX_DOMAIN: &[u8] = b"kvim.diff.index.v1";
@@ -306,7 +313,7 @@ pub enum WorktreeDiffRead {
 // ---------------------------------------------------------------------------
 
 /// The command that one pass of the capture runs next.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 enum CaptureStep {
     /// Prove that the base names one commit object.
     BaseKind,
@@ -324,6 +331,8 @@ enum CaptureStep {
     Raw,
     /// Name the filter attribute of each changed file.
     Attributes,
+    /// Read each submodule with its own guarded commands.
+    Submodules(Box<SubmoduleWalk>),
     /// Read the exact lines of every changed file.
     Patch,
 }
@@ -375,6 +384,10 @@ struct PassReads {
     drivers: FilterDrivers,
     /// The changed files that use a filter, when the pass reads the worktree.
     filtered: BTreeSet<WorktreeRelativePath>,
+    /// The submodules of the index, when the pass reads the worktree.
+    gitlinks: BTreeSet<WorktreeRelativePath>,
+    /// What the guarded read of each populated submodule found.
+    submodules: SubmoduleReadings,
 }
 
 /// One bounded read-only capture of one worktree diff.
@@ -467,11 +480,14 @@ impl WorktreeDiffRequest {
     /// locale, an explicit output bound, and the capture deadline.
     #[must_use]
     pub fn command(&self) -> ProcessRequest {
+        if let CaptureStep::Submodules(walk) = &self.step {
+            return with_capture_settings(walk.command(&self.policy));
+        }
         let old_commit = self.comparison.old_commit().map(|commit| commit.to_hex());
         let new_commit = self.comparison.new_commit().map(|commit| commit.to_hex());
         let base = old_commit.clone().unwrap_or_default();
         let mut arguments: Vec<&str> = Vec::new();
-        let output_bytes_max = match self.step {
+        let output_bytes_max = match &self.step {
             CaptureStep::BaseKind => {
                 arguments.extend(BASE_KIND_ARGUMENTS);
                 arguments.push(&base);
@@ -504,6 +520,9 @@ impl WorktreeDiffRequest {
                 arguments.extend(ATTRIBUTE_ARGUMENTS);
                 PROCESS_OUTPUT_BYTES_MAX
             }
+            CaptureStep::Submodules(_) => {
+                unreachable!("the walk builds its command above")
+            }
             CaptureStep::Patch => {
                 arguments.extend(DIFF_ARGUMENTS);
                 arguments.extend(PATCH_ARGUMENTS);
@@ -534,14 +553,8 @@ impl WorktreeDiffRequest {
             request.args.push(OsString::from(PATHSPEC_SEPARATOR));
             request.args.push(pathspec);
         }
-        request.child_variables.extend(
-            CAPTURE_VARIABLES
-                .iter()
-                .map(|(name, value)| (OsString::from(name), OsString::from(value))),
-        );
         request.output_bytes_max = output_bytes_max;
-        request.deadline = DIFF_CAPTURE_DEADLINE;
-        request
+        with_capture_settings(request)
     }
 
     /// Returns the pathspec of the current step, or `None` while it takes none.
@@ -551,11 +564,12 @@ impl WorktreeDiffRequest {
     /// one-path target must publish whole. The publication filters the parsed
     /// records instead, so a one-path capture still names only its own file.
     fn pathspec(&self) -> Option<OsString> {
-        match self.step {
+        match &self.step {
             CaptureStep::BaseKind
             | CaptureStep::Head
             | CaptureStep::Drivers
-            | CaptureStep::Attributes => None,
+            | CaptureStep::Attributes
+            | CaptureStep::Submodules(_) => None,
             CaptureStep::Raw | CaptureStep::Patch => Some(OsString::from(ROOT_PATHSPEC)),
             CaptureStep::Index | CaptureStep::Status | CaptureStep::Untracked => {
                 Some(match &self.target {
@@ -586,7 +600,7 @@ impl WorktreeDiffRequest {
         // Git reports every refusal through its exit code. The unborn branch is
         // the one refusal that the capture accepts, and it carries its own code.
         let succeeded = output.status_code == Some(0);
-        match self.step {
+        match std::mem::replace(&mut self.step, CaptureStep::Patch) {
             CaptureStep::BaseKind => {
                 if !succeeded || trimmed(&output.stdout) != COMMIT_TYPE {
                     return Err(WorktreeDiffFailure::BaseUnavailable);
@@ -609,6 +623,9 @@ impl WorktreeDiffRequest {
             CaptureStep::Index => {
                 let stdout = require(succeeded, &output.stdout)?;
                 self.reads.index = Some(IndexAuthority::from_digest(digest(INDEX_DOMAIN, stdout)));
+                if self.comparison.reads_worktree() {
+                    self.reads.gitlinks = TrackedEntries::parse(stdout).submodules;
+                }
                 self.step = CaptureStep::Drivers;
             }
             CaptureStep::Drivers => {
@@ -643,7 +660,7 @@ impl WorktreeDiffRequest {
                 self.step = if asks {
                     CaptureStep::Attributes
                 } else {
-                    CaptureStep::Patch
+                    self.submodule_step()
                 };
             }
             CaptureStep::Attributes => {
@@ -655,7 +672,13 @@ impl WorktreeDiffRequest {
                     .into_iter()
                     .filter_map(|path| relative_path(path.as_bytes()))
                     .collect();
-                self.step = CaptureStep::Patch;
+                self.step = self.submodule_step();
+            }
+            CaptureStep::Submodules(walk) => {
+                // A refused read of one submodule leaves it unchecked.
+                let answer = succeeded.then_some(output.stdout.as_slice());
+                let step = walk.publish(self.policy.root(), answer);
+                self.step = self.after_walk(step);
             }
             CaptureStep::Patch => {
                 let stdout = require(succeeded, &output.stdout)?;
@@ -663,6 +686,39 @@ impl WorktreeDiffRequest {
             }
         }
         Ok(WorktreeDiffRead::Pending(Box::new(self)))
+    }
+
+    /// Returns the step that reads the submodules, or the patch read.
+    ///
+    /// Only the worktree of a submodule can differ without a new commit, so a
+    /// comparison of two stored states reads no submodule.
+    fn submodule_step(&mut self) -> CaptureStep {
+        if !self.comparison.reads_worktree() {
+            return CaptureStep::Patch;
+        }
+        let mut submodules = std::mem::take(&mut self.reads.gitlinks);
+        // The index listing of a one-path target misses a renamed submodule.
+        submodules.extend(
+            self.reads
+                .raw
+                .iter()
+                .flatten()
+                .filter(|record| record.new_mode == FileMode::Submodule)
+                .filter_map(|record| record.new_path.clone()),
+        );
+        let step = SubmoduleWalk::start(self.policy.root(), submodules);
+        self.after_walk(step)
+    }
+
+    /// Keeps the finished readings, or continues the walk.
+    fn after_walk(&mut self, step: SubmoduleStep) -> CaptureStep {
+        match step {
+            SubmoduleStep::Running(walk) => CaptureStep::Submodules(walk),
+            SubmoduleStep::Finished(readings) => {
+                self.reads.submodules = readings;
+                CaptureStep::Patch
+            }
+        }
     }
 
     /// Builds the candidate of the finished pass and advances the capture.
@@ -682,8 +738,14 @@ impl WorktreeDiffRequest {
             .ok_or(WorktreeDiffFailure::Unavailable)?;
 
         let sections = split_sections(patch).ok_or(WorktreeDiffFailure::Unavailable)?;
-        let mut collected = collect_files(&raw, &sections, &self.reads.filtered)
-            .ok_or(WorktreeDiffFailure::Unavailable)?;
+        let mut collected = collect_files(
+            &raw,
+            &sections,
+            &self.reads.filtered,
+            &self.reads.submodules,
+        )
+        .ok_or(WorktreeDiffFailure::Unavailable)?;
+        collected.extend(dirty_submodules(&raw, &self.reads.submodules));
         collected.extend(untracked_files(self.policy.root(), &untracked));
 
         let (files, truncation) = select_files(collected, &self.target);
@@ -947,6 +1009,7 @@ impl RawRecord {
         &self,
         section: &Section<'_>,
         filtered: &BTreeSet<WorktreeRelativePath>,
+        submodules: &SubmoduleReadings,
     ) -> DiffContent {
         let modes = self.published_modes();
         if modes
@@ -956,7 +1019,11 @@ impl RawRecord {
             return DiffContent::Unsupported;
         }
         if modes.contains(&FileMode::Submodule) {
-            return DiffContent::Submodule;
+            let reading = self
+                .new_path
+                .as_ref()
+                .and_then(|path| submodules.get(path.as_path()));
+            return DiffContent::Submodule(submodule_identity(Some(section), reading));
         }
         if modes.contains(&FileMode::SymbolicLink) {
             return DiffContent::SymbolicLink;
@@ -1242,6 +1309,7 @@ fn collect_files(
     records: &[RawRecord],
     sections: &[Section<'_>],
     filtered: &BTreeSet<WorktreeRelativePath>,
+    submodules: &SubmoduleReadings,
 ) -> Option<Vec<FileDiff>> {
     let mut files = Vec::new();
     let mut index = 0;
@@ -1254,11 +1322,75 @@ fn collect_files(
         let Some(change) = record.change() else {
             continue;
         };
-        if let Ok(file) = FileDiff::new(change, record.content(section, filtered)) {
+        if let Ok(file) = FileDiff::new(change, record.content(section, filtered, submodules)) {
             files.push(file);
         }
     }
     (index == sections.len()).then_some(files)
+}
+
+/// Returns the identity of one submodule row.
+fn submodule_identity(
+    section: Option<&Section<'_>>,
+    reading: Option<&SubmoduleReading>,
+) -> SubmoduleIdentity {
+    let mut hasher = Hasher::new();
+    hasher.update(SUBMODULE_DOMAIN);
+    // The patch of a submodule names the two commits.
+    for hunk in section.iter().flat_map(|section| &section.hunks) {
+        for line in &hunk.body {
+            absorb(&mut hasher, line);
+        }
+    }
+    if let Some(reading) = reading {
+        hasher.update(&[reading.state as u8]);
+        hasher.update(&reading.digest);
+    }
+    SubmoduleIdentity::from_digest(*hasher.finalize().as_bytes())
+}
+
+/// Builds one row for each submodule that only its own read shows as changed.
+///
+/// Git compares the commit of a submodule alone, so it lists none whose commit
+/// is unchanged. A filter that Git reports nothing for adds no row, exactly as
+/// it adds none for a file of the repository.
+fn dirty_submodules(records: &[RawRecord], submodules: &SubmoduleReadings) -> Vec<FileDiff> {
+    let listed: BTreeSet<PathBuf> = records
+        .iter()
+        .flat_map(RawRecord::paths)
+        .map(|path| path.as_path().to_path_buf())
+        .collect();
+    submodules
+        .iter()
+        .filter(|(path, _)| !listed.contains(*path))
+        .filter_map(|(path, reading)| {
+            let content = match reading.state {
+                SubmoduleState::Clean | SubmoduleState::Filtered => return None,
+                SubmoduleState::Unconfirmed => DiffContent::NotChecked,
+                SubmoduleState::Changed => {
+                    DiffContent::Submodule(submodule_identity(None, Some(reading)))
+                }
+            };
+            let path = WorktreeRelativePath::new(path).ok()?;
+            let side = FileSide::new(path, FileMode::Submodule);
+            let change = DiffChange::Modified {
+                old: side.clone(),
+                new: side,
+            };
+            FileDiff::new(change, content).ok()
+        })
+        .collect()
+}
+
+/// Adds the settings that every command of the capture carries.
+fn with_capture_settings(mut request: ProcessRequest) -> ProcessRequest {
+    request.child_variables.extend(
+        CAPTURE_VARIABLES
+            .iter()
+            .map(|(name, value)| (OsString::from(name), OsString::from(value))),
+    );
+    request.deadline = DIFF_CAPTURE_DEADLINE;
+    request
 }
 
 /// Builds one added file for every untracked worktree entry.

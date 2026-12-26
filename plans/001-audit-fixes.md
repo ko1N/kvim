@@ -130,7 +130,7 @@ Target workflow: agent-orchestration
   Depends on: 1
   Parallel: yes - kvim-workspace git files only
 
-- [ ] Slice 12b: Read each submodule with the same protection
+- [x] Slice 12b: Read each submodule with the same protection
   Goal: An uncommitted change inside a submodule shows as modified in the tree and in the review (D-025).
   Acceptance: Each submodule, also a nested one, gets its own guarded read. No configuration of a submodule starts a program. `?` stays only for content that kvim cannot check.
   Verification: A test repository with nested submodules that name filter and monitor commands leaves no marker file.
@@ -479,8 +479,16 @@ Target workflow: agent-orchestration
   `crates/kvim-syntax/queries/hcl/`.
 - Gate for the first release: the status read lists every tracked file. Above 16 MiB of
   listing, or 8 MiB of paths while a filter exists, the tree shows no marks. A large file
-  with a filter can pass the 8 MiB bound of the review. Remove these bounds with the
-  streamed process output before a release.
+  with a filter can pass the 8 MiB bound of the review. In the review, one submodule that
+  passes a bound stops the complete capture. Remove these bounds with the streamed process
+  output before a release.
+- The watcher slice must check this case: a newer status request restarts the complete
+  read, also in the middle of the submodules. Continuous file events must not keep the marks
+  old forever.
+- The guarded read already knows the changed files inside a submodule. The tree can mark
+  them without a further process. Decide with the user in the Neovim parity plan.
+- kvim shows a change inside a submodule also when `submodule.<name>.ignore` or
+  `diff.ignoreSubmodules` hides it in plain Git (D-025).
 - Neovim parity plan: the missing keys and features in `docs/neovim-parity.md`. Add these
   differences, which the comparison of operator ranges found:
   - Inside an automatic indent, `Ctrl-W` stops at the line start in Neovim, and `Backspace`

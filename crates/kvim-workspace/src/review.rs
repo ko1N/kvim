@@ -783,7 +783,7 @@ fn text_of(file: &FileDiff) -> Option<&TextDiff> {
         DiffContent::Text(text) => Some(text),
         DiffContent::Binary
         | DiffContent::SymbolicLink
-        | DiffContent::Submodule
+        | DiffContent::Submodule(_)
         | DiffContent::Unsupported
         | DiffContent::NotChecked => None,
     }

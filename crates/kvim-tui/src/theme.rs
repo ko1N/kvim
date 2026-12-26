@@ -24,7 +24,7 @@ use kvim_language::{MarkupRole, SyntaxRole};
 pub enum FileRowGit {
     /// Ignored by source control.
     Ignored,
-    /// Not checked, because the file uses a filter or the entry is a submodule.
+    /// Not checked: the file uses a filter, or kvim cannot check the submodule.
     NotChecked,
     /// Not tracked by source control.
     Untracked,

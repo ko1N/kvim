@@ -117,6 +117,10 @@ A file that uses a filter has no lines in a section that reads the worktree
 (D-013). Its row reads `name … not checked` and carries the mark `?` of the file
 tree instead of the mark of the section. It never dims as complete.
 
+A submodule row holds no line. A submodule that kvim cannot check, and that Git
+does not list, takes the same `name … not checked` row (D-025).
+[`git.md`](git.md#no-submodule) owns which submodules the panel lists.
+
 A file that the reader finished dims. It reads as complete when no hunk stays
 unread and no bound truncated it, so a truncated file never dims: the candidate
 holds content that the reader cannot reach.
