@@ -1128,6 +1128,14 @@ impl LanguageState {
         self.format.is_some()
     }
 
+    /// Returns the buffer and the step of the save that waits for the external
+    /// format.
+    pub(super) fn save_behind_format(&self) -> Option<(BufferId, AfterSave)> {
+        self.format
+            .as_ref()
+            .map(|format| (format.buffer, format.then))
+    }
+
     /// Takes the formatter run that the event loop must submit.
     pub(super) fn take_format_request(&mut self) -> Option<FormatterRequest> {
         let pending = self.format.as_mut()?;

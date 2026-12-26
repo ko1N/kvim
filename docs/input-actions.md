@@ -952,13 +952,57 @@ the bound. The editor never removes the modifier and never inserts part of the
 block. It resets its pending grammar instead, so a rejected chord can never run
 the binding of its unmodified key. The reset drops a waiting operator too.
 
-Input that arrives while a paste command waits for the system clipboard is held
-in order and runs after that paste. [`clipboard.md`](clipboard.md) owns this rule.
-
 An empty paste block or a key release names no input and never reaches the
 editor. `EventSource` also skips Shift-modified pointer input, so the terminal
 can own native selection. Other pointer input reaches the addressed surface
 without passing through key-sequence resolution.
+
+## Held Input
+
+Neovim blocks while it reads the clipboard, loads a file, or writes one. kvim
+never blocks its event loop. It holds the later input in order and runs it after
+the operation (D-017). Input waits for these operations:
+
+- A paste that reads the system clipboard.
+- A file that the user or the host opens: a command line, a picker, the file
+  tree, a jump to another file, a host open, and the startup file. An open of a
+  file that is already loaded completes at once.
+- A reload that the user asks for: `:e`, `:e!`, and the read of a `:q!` discard.
+- A save that closes a window or the editor when it completes, such as `:wq`.
+  The wait includes the format before the save.
+- A close or a quit that waits for an earlier save.
+
+An open, a reload, a close, a quit, or a closing save that waits for a file
+operation or a save makes input wait from the request on.
+[`files.md`](files.md#file-operations) owns that order.
+
+A plain `:w`, a background check of the loaded files, a language request, Git and
+analysis work, a picker search, and a file that the host presents make no input
+wait.
+
+- The held input is a key, a terminal paste block, unsupported input, a pointer
+  press, drag, release, or wheel step, and each host input: a command, a semantic
+  decision, literal text, a paste, a command line, and a file open.
+- A resize, a pointer motion, the timers, the drawing, the background answers, a
+  cancellation of pending input, and the file sidebar operations of a host do not
+  wait.
+- Held input after an open acts on the new file. After a failed save, it acts in
+  the window, which stays open. After the editor ends, kvim drops it.
+- Each end of the operation releases the held input, also a failure, a refusal,
+  and a timeout. The wait follows from the state of the operation, so no
+  separate flag stays set.
+- The held input runs one input at a time. The driver drains the outboxes between
+  two inputs, so a host must call its dispatch step after each completion.
+- A held host input answers its caller at once, as applied with no redraw. The
+  requests that it produces when it runs later do not reach that caller.
+- At most `HELD_INPUTS_MAX` (4,096) inputs wait. A further input is ignored.
+  Behind a paste, the message line shows `the clipboard does not answer; kvim
+  ignores further keys until the paste ends`. Behind a file operation, it shows
+  `the file operation is not finished; kvim ignores further keys until it ends`.
+- A held host literal above `PASTE_BYTES_MAX` is ignored.
+
+[`clipboard.md`](clipboard.md) owns the paste behind the wait.
+[`responsiveness.md`](responsiveness.md) owns the bound.
 
 ## Reset Rules
 

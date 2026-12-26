@@ -92,6 +92,9 @@ Target workflow: agent-orchestration
 - [ ] Slice 8: Correct operator ranges
   Goal: Ranges respect empty lines, line ends, word ends, and grapheme clusters, as `docs/neovim-parity.md` states.
   Acceptance: Every finding is fixed: TXT-3, TXT-4, TXT-5, TXT-9, TXT-10, TXT-20, TXT-21, TXT-23, TUI-23, FLOW-5.
+  Seed 172 of the random session test panics in a Visual operator ("would remove the final
+  line terminator") and must pass.
+  The normal tests run 40 rounds of that test, and the 600 rounds stay ignored (D-021).
   `dj` on the last line and `dk` on the first line change nothing, as in Neovim. The random
   session test needs no exclusion for empty buffers.
   Verification: Editor tests with expected values from a real `nvim` run.
@@ -360,6 +363,16 @@ Target workflow: agent-orchestration
   breaks removes the other exclusion. Agree a daily number of sequences with the user. The
   first 40 take 30 seconds and reach every required state.
 - Neovim moves the entries of the jump list with the text. kvim only clamps them.
+- Seeds 311, 354, 408 and 515 of the random session test fail an assertion of the prompt
+  geometry (`chrome.rs`). The slice for prompts and questions fixes this.
+- An `Esc` byte that arrives in one read with the next key is an `Alt` chord for kvim, and
+  kvim drops it. Neovim runs `Esc` and then the key. Fast typing over a slow connection can
+  reach this. Find the cause in the terminal input, and correct it with the terminal slice.
+- A write to a language server that does not read its input has no deadline (`write_all` in
+  `kvim-lsp/src/protocol.rs`). It can hold the keys behind `:wq` for ever. Agree a value
+  with the user in the slice for language processes.
+- A held host input cannot return `OpenCommandLine` or `FocusBoundary` to its caller. The
+  slice "Correct the embedded surfaces" delivers these requests as events after the replay.
 - The recovery question in one line needs 92 columns for `a.txt`, and up to 119 for a changed
   file. A narrower, short window gets the "too small" message. Wrap the question over more
   rows together with the wrap of long messages (D-016).
@@ -379,21 +392,20 @@ Target workflow: agent-orchestration
   removes the copy (about 100 lines).
 - A reload from the disk drops the undo history of the open buffer. Neovim keeps it, so
   `u` brings back the text before the reload. The next item includes the repair.
-- One rule for outside changes to an open file. The Maschine session relayed this decision
-  of the user from 2026-12-25: "Yes, one rule for all outside changes". kvim applies each
+- One rule for outside changes to an open file (D-020). kvim applies each
   outside change as one undo step and merges it with the unsaved lines. It shows a conflict
   only where both changed the same lines. Maschine works on saved files and gives no file
   seam. A selection prompt first saves a file that holds unsaved changes. This changes the
-  section "Reload" of `docs/files.md`. Confirm it with the user, record it in the ledger,
-  and give it its own design. The design must cover: the base text of a modified buffer, a
+  section "Reload" of `docs/files.md`. It needs its own design, which the user sees first.
+  The design must cover: the base text of a modified buffer, a
   file that another program has written only in part, a change that keeps the size and the
   time, a deleted file, a file that kvim cannot read, the conflict display, the recovery
   record, and the question of D-009.
-- Later keys can run before a file operation that the user started. After `:e b`, a fast
-  key can still change the old buffer. After `:wq`, a fast key makes the save stale, and the
-  window stays open. The same applies to keys before the startup file loads. Neovim blocks
-  in each case. The amended D-017 decides it. Do this as its own change after the slice
-  "Make crash recovery usable".
+- A second plain `:w` while a save runs is refused with a message, so an edit between the
+  two saves stays unsaved. Neovim writes twice. Let it wait with the open and save rules.
+- A write on a file system that does not answer has no deadline. `:qa!` waits for it, so the
+  user cannot leave kvim from inside. Decide a way out together with the deadline of a
+  write to a language server.
 - Held pastes have no bound for their total size. The worst case is 4,096 pastes of 64 KiB,
   which is 256 MiB. Agree a total with the user before a slice raises `PASTE_BYTES_MAX`.
 - A host that resolves keys itself reads an old mode while kvim holds input. A held command

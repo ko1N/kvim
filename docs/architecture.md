@@ -579,6 +579,12 @@ patch release must not intentionally break a documented public facade.
 
 ### Migration Notes
 
+- Input now also waits while a file loads and while a save that closes a window
+  runs. A host input in that time answers as applied, and a request that it
+  produces later, such as `OpenCommandLine` or `FocusBoundary`, does not reach
+  the caller. A host calls its dispatch step after each completion, which runs
+  the held input. [`input-actions.md`](input-actions.md#held-input) owns the rule
+  (D-012, D-017).
 - `WorktreeEditorBuilder::recovery_state_directory` is now
   `WorktreeEditorBuilder::state_directory`. The directory holds the persistent
   undo files and the recovery records. A host that sets no directory now gets

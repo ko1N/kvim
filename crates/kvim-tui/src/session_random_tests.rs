@@ -295,9 +295,15 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
                 }
             }
         }
-        refuse_language_requests(&mut session);
-        file_request = file_request.or_else(|| session.take_file_request());
-        format_request = format_request.or_else(|| session.take_format_request());
+        // The event loop drains each outbox, then runs one held input.
+        loop {
+            refuse_language_requests(&mut session);
+            file_request = file_request.or_else(|| session.take_file_request());
+            format_request = format_request.or_else(|| session.take_format_request());
+            if !session.run_held_input() {
+                break;
+            }
+        }
         if let Some(request) = session.take_analysis_request() {
             let _ = session.apply_analysis_result(request.run(&CancellationToken::new()));
         }
@@ -316,8 +322,9 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
 }
 
 #[test]
-#[ignore = "takes about 7 minutes in a debug build, and seed 397 reaches an editor defect: \
-            a Visual delete that ends on an empty last line panics"]
+#[ignore = "takes about 7 minutes in a debug build, and it reaches two editor defects: \
+            a Visual delete that ends on an empty last line panics (seed 172), and a prompt \
+            line fails an assertion of its geometry (seed 311)"]
 fn random_sessions_keep_every_position_inside_its_text() {
     let mut reached = BTreeSet::new();
     for seed in 1..=SEQUENCES {

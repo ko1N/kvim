@@ -120,7 +120,8 @@ below must always agree.
 | Process output maximum | `PROCESS_OUTPUT_BYTES_MAX` | 16 MiB | No caller may raise the limit above this value. The editor never needs more than four times the largest loaded file. |
 | Process deadline default | `PROCESS_DEADLINE_DEFAULT` | 10 s | A cold formatter or a large search needs seconds. Ten seconds reports a stuck command before the user waits longer. |
 | Worker deadline default | `WORKER_DEADLINE_DEFAULT` | 5 s | A parse or a highlight of a bounded file finishes far below this value. Five seconds reports a runaway job. |
-| Input held behind a paste | `HELD_INPUTS_MAX` | 4,096 inputs | The Linux terminal input buffer holds 4,096 bytes. A held key gives a few hundred key presses before the clipboard deadline (D-017). |
+| File operations that wait | the `Waiting` type | 1 blocking operation and 1 plain write | A structural bound, not a tunable limit: input waits behind the blocking operation, and a second plain write is refused or covered. [`files.md`](files.md#file-operations) owns the rule (D-017). |
+| Held input | `HELD_INPUTS_MAX` | 4,096 inputs | Input waits for a clipboard read, a file load, or a closing save. The Linux terminal input buffer holds 4,096 bytes. A held key gives a few hundred key presses before the clipboard deadline (D-017). |
 
 kvim uses a smaller process-output maximum than ReviewGraph, which allows
 129 MiB for large Git output. kvim edits bounded files and never captures a

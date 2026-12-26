@@ -344,25 +344,87 @@ enum PendingFile {
         targets: Vec<PendingReload>,
         /// Who asked for the check.
         origin: ReloadOrigin,
-        /// The user save that waits for this background check.
-        ///
-        /// Only a check of [`ReloadOrigin::Watch`] holds one. One slot is the
-        /// complete bound: a second user operation is refused.
-        waiting: Option<WaitingSave>,
     },
 }
 
-/// One save that the user asked for while a background file check ran.
+/// The file operations of the user that wait for the running file operation.
+///
+/// A closing save also waits for the format of an earlier save. At most one
+/// write that makes no input wait, and at most one operation that input
+/// waits for, can wait. The write runs first.
 #[derive(Debug, Eq, PartialEq)]
-enum WaitingSave {
-    /// The save of one buffer.
+enum Waiting {
+    Write(WaitingWrite),
+    Blocking(BlockingFile),
+    WriteThenBlocking(WaitingWrite, BlockingFile),
+}
+
+/// One write that waits and that input does not wait for.
+#[derive(Debug, Eq, PartialEq)]
+enum WaitingWrite {
+    /// The save of one buffer, which keeps its window.
     Buffer {
         buffer: BufferId,
-        then: AfterSave,
         format: FormatBeforeSave,
     },
     /// The write of every modified buffer.
     All,
+}
+
+/// One operation that waits for a file operation or a save, and that input
+/// waits for (D-017).
+#[derive(Debug, Eq, PartialEq)]
+enum BlockingFile {
+    /// One file opens.
+    Open {
+        path: WorktreeRelativePath,
+        target: OpenTarget,
+    },
+    /// One buffer reads its file again.
+    Reload {
+        buffer: BufferId,
+        unsaved: UnsavedChanges,
+    },
+    /// One window closes, as `:q`, `:q!`, and the window close key ask.
+    CloseWindow {
+        region: WindowId,
+        buffer: BufferId,
+        unsaved: UnsavedChanges,
+    },
+    /// The editor ends, as `:qa` and `:qa!` ask.
+    QuitAll { unsaved: UnsavedChanges },
+    /// One buffer leaves the buffer list.
+    RemoveBuffer { buffer: BufferId, last: LastBuffer },
+    /// One save that closes a window after it completes.
+    CloseSave {
+        buffer: BufferId,
+        window: WindowId,
+        step: SaveStep,
+    },
+}
+
+/// Where the file of one ordinary open goes.
+#[derive(Debug, Eq, PartialEq)]
+enum OpenTarget {
+    /// The window that asked, with the cursor target of a jump.
+    Window {
+        window: WindowId,
+        position: Option<PendingPosition>,
+    },
+    /// The standalone startup, which replaces its unchanged scratch buffer.
+    Startup {
+        scratch: BufferId,
+        revision: BufferRevision,
+    },
+}
+
+/// The step that a waiting save starts with.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SaveStep {
+    /// The save formats first when its buffer asks.
+    Format,
+    /// The format already ended with this state.
+    Write(FormatBeforeSave),
 }
 
 /// The write of every modified buffer, which runs one save at a time.
@@ -1555,6 +1617,11 @@ pub struct Session {
     file_outbox: Option<FileRequest>,
     /// The file operation that the editor waits for.
     file_pending: Option<PendingFile>,
+    /// The user file operations that wait for the running one.
+    ///
+    /// A value exists only while something blocks it, because every end of a
+    /// file operation and of a format calls [`Session::start_waiting`].
+    waiting: Option<Waiting>,
     /// Reports whether a workspace change still needs its reload check.
     ///
     /// The editor runs one file operation at a time, so a burst that arrives
@@ -1785,6 +1852,7 @@ impl Session {
             },
             file_outbox: None,
             file_pending: None,
+            waiting: None,
             reload_due: false,
             discards: BTreeMap::new(),
             windows: Windows::new(
@@ -2189,7 +2257,7 @@ impl Session {
         position: Option<PendingPosition>,
     ) -> Redraw {
         let window = self.windows.focused_window();
-        self.start_open(path, PendingFile::Open { window, position })
+        self.start_open(path, OpenTarget::Window { window, position })
     }
 
     /// Opens the standalone startup file beside the construction scratch.
@@ -2208,23 +2276,28 @@ impl Session {
             return self.open(path);
         }
         let revision = self.active_buffer().text().revision();
-        self.start_open(path, PendingFile::InitialOpen { scratch, revision })
+        self.start_open(path, OpenTarget::Startup { scratch, revision })
     }
 
-    fn start_open(&mut self, path: WorktreeRelativePath, pending: PendingFile) -> Redraw {
+    fn start_open(&mut self, path: WorktreeRelativePath, target: OpenTarget) -> Redraw {
         let display_path = self.root.as_path().join(path.as_path());
         if let Some(id) = self.buffers.find_path(&display_path) {
-            let mut redraw = self.switch_to(id);
-            if let PendingFile::Open {
-                position: Some(position),
-                ..
-            } = pending
-            {
-                redraw = self.move_to_target(position).or(redraw);
-            }
+            let redraw = match target {
+                OpenTarget::Window { window, position } => self.show_loaded(window, id, position),
+                OpenTarget::Startup { .. } => self.switch_to(id),
+            };
             self.note_redraw(redraw);
             return redraw;
         }
+        if self.file_pending.is_some() {
+            return self.wait_blocking(BlockingFile::Open { path, target });
+        }
+        let pending = match target {
+            OpenTarget::Window { window, position } => PendingFile::Open { window, position },
+            OpenTarget::Startup { scratch, revision } => {
+                PendingFile::InitialOpen { scratch, revision }
+            }
+        };
         let files = self.settings.files;
         let redraw = self.start_file_request(
             FileRequest::Open(OpenRequest {
@@ -5912,7 +5985,7 @@ impl Session {
     fn release_query(&mut self, pending: &PendingQuery) -> Redraw {
         match pending.purpose {
             QueryPurpose::FormatBeforeSave(then) => {
-                self.save_formatted(pending.origin.buffer, then, FormatBeforeSave::Silent)
+                self.finish_format(pending.origin.buffer, then, FormatBeforeSave::Silent)
             }
             QueryPurpose::Definition | QueryPurpose::Hover => Redraw::Skipped,
         }
@@ -5990,7 +6063,7 @@ impl Session {
                     // save report names that the file holds that content.
                     None => (Redraw::Skipped, FormatBeforeSave::Failed),
                 };
-                self.save_formatted(pending.origin.buffer, then, format)
+                self.finish_format(pending.origin.buffer, then, format)
                     .or(redraw)
             }
         }
@@ -7050,7 +7123,7 @@ impl Session {
                 (Redraw::Skipped, FormatBeforeSave::of(failure))
             }
         };
-        self.save_formatted(pending.buffer, pending.then, format)
+        self.finish_format(pending.buffer, pending.then, format)
             .or(formatted)
     }
 
@@ -7347,12 +7420,9 @@ impl Session {
     /// Applies one completed file operation as one state transition.
     #[must_use]
     pub fn apply_file_result(&mut self, result: FileResult) -> Redraw {
-        let waiting = self.take_waiting_save();
         let mut redraw = self.publish_file_result(result);
-        // The user save runs before every background operation.
-        if let Some(save) = waiting {
-            redraw = self.start_waiting_save(save).or(redraw);
-        }
+        // The operations of the user run before every background operation.
+        redraw = self.start_waiting().or(redraw);
         self.start_discards();
         if self.reload_due {
             self.start_watch_reload();
@@ -7534,7 +7604,6 @@ impl Session {
     /// operation.
     #[must_use]
     pub fn abandon_file_request(&mut self, failure: FileRequestFailure) -> Redraw {
-        let waiting = self.take_waiting_save();
         let pending = self.file_pending.take();
         let slot = self.write_slot.take();
         self.release_slot(slot);
@@ -7558,8 +7627,8 @@ impl Session {
             }) => self.finish_discards(targets),
             _ => {}
         }
-        // The user save runs before every background operation.
-        let saved = waiting.map_or(Redraw::Skipped, |save| self.start_waiting_save(save));
+        // The operations of the user run before every background operation.
+        let saved = self.start_waiting();
         self.start_discards();
         if self.reload_due {
             self.start_watch_reload();
@@ -7825,25 +7894,158 @@ impl Session {
         Redraw::Needed
     }
 
-    /// Queues one file request while no other operation runs.
-    ///
-    /// The editor runs one file operation at a time, so no result can arrive
-    /// for a buffer state that a newer operation already replaced.
+    /// Queues one file request. The caller checked that no other one runs.
     fn start_file_request(&mut self, request: FileRequest, pending: PendingFile) -> Redraw {
-        if self.file_pending.is_some() {
-            return self.refuse_running_file_operation();
-        }
         self.queue_file_request(request, pending);
         Redraw::Needed
     }
 
-    /// Reports that one file operation still runs.
+    /// Reports that a second operation cannot wait behind the running one.
     fn refuse_running_file_operation(&mut self) -> Redraw {
         self.set_message(
             "one file operation is already running",
             MessageLevel::Warning,
         );
         Redraw::Needed
+    }
+
+    /// Reports whether a closing save must wait.
+    ///
+    /// It waits for the running file operation, and also for the format of an
+    /// earlier save, because one format runs at a time.
+    fn closing_save_blocked(&self) -> bool {
+        self.file_pending.is_some() || self.save_behind_format().is_some()
+    }
+
+    /// Reports whether a write already waits.
+    const fn write_waits(&self) -> bool {
+        matches!(
+            self.waiting,
+            Some(Waiting::Write(_) | Waiting::WriteThenBlocking(..))
+        )
+    }
+
+    /// Holds one write until the running file operation ends.
+    ///
+    /// A write of every modified buffer covers a write that already waits, so
+    /// it replaces that one. The caller refuses every other second write.
+    fn wait_write(&mut self, write: WaitingWrite) -> Redraw {
+        debug_assert!(
+            !self.write_waits() || write == WaitingWrite::All,
+            "only a write of every buffer replaces a waiting write"
+        );
+        self.waiting = Some(match self.waiting.take() {
+            Some(Waiting::Blocking(operation) | Waiting::WriteThenBlocking(_, operation)) => {
+                Waiting::WriteThenBlocking(write, operation)
+            }
+            None | Some(Waiting::Write(_)) => Waiting::Write(write),
+        });
+        Redraw::Skipped
+    }
+
+    /// Holds one operation until nothing blocks it.
+    ///
+    /// Input waits while it waits, so only an open that no key asks for, such
+    /// as a late definition answer, can find another one. It is refused.
+    fn wait_blocking(&mut self, operation: BlockingFile) -> Redraw {
+        let (waiting, redraw) = match self.waiting.take() {
+            None => (Waiting::Blocking(operation), Redraw::Skipped),
+            Some(Waiting::Write(write)) => (
+                Waiting::WriteThenBlocking(write, operation),
+                Redraw::Skipped,
+            ),
+            Some(full) => (full, self.refuse_running_file_operation()),
+        };
+        self.waiting = Some(waiting);
+        redraw
+    }
+
+    /// Starts the waiting operations once nothing blocks them.
+    ///
+    /// The write of every modified buffer queues its next save before this
+    /// call, so it finishes completely first.
+    fn start_waiting(&mut self) -> Redraw {
+        let needs_format_slot = matches!(
+            self.waiting,
+            Some(Waiting::Blocking(BlockingFile::CloseSave { .. }))
+        );
+        if self.file_pending.is_some() || (needs_format_slot && self.closing_save_blocked()) {
+            return Redraw::Skipped;
+        }
+        match self.waiting.take() {
+            None => Redraw::Skipped,
+            Some(Waiting::Write(write)) => self.start_write(write),
+            Some(Waiting::Blocking(operation)) => self.start_blocking(operation),
+            Some(Waiting::WriteThenBlocking(write, operation)) => {
+                self.waiting = Some(Waiting::Blocking(operation));
+                let redraw = self.start_write(write);
+                // A refused write runs nothing, so the operation follows now.
+                self.start_waiting().or(redraw)
+            }
+        }
+    }
+
+    /// Starts one write that waited.
+    fn start_write(&mut self, write: WaitingWrite) -> Redraw {
+        match write {
+            WaitingWrite::Buffer { buffer, format } => {
+                self.save_formatted(buffer, AfterSave::Stay, format)
+            }
+            WaitingWrite::All => self.save_all_buffers(),
+        }
+    }
+
+    /// Starts one operation that waited, over the target that exists now.
+    fn start_blocking(&mut self, operation: BlockingFile) -> Redraw {
+        match operation {
+            BlockingFile::Open { path, target } => self.start_open(path, target),
+            // A plain reload of a buffer that is still modified asks.
+            BlockingFile::Reload { buffer, unsaved } => match self.buffers.get(buffer) {
+                None => Redraw::Skipped,
+                Some(_) => self.reload_named(buffer, unsaved),
+            },
+            BlockingFile::CloseWindow {
+                region,
+                buffer,
+                unsaved,
+            } => self.close_named_window(region, buffer, unsaved),
+            BlockingFile::QuitAll { unsaved } => self.quit_all(unsaved),
+            BlockingFile::RemoveBuffer { buffer, last } => self.remove_named_buffer(buffer, last),
+            BlockingFile::CloseSave {
+                buffer,
+                window,
+                step,
+            } => {
+                let then = AfterSave::CloseWindow(window);
+                match step {
+                    SaveStep::Format if self.formats_before_save(buffer) => {
+                        self.request_format(buffer, then)
+                    }
+                    SaveStep::Format => self.save_formatted(buffer, then, FormatBeforeSave::Silent),
+                    SaveStep::Write(format) => self.save_formatted(buffer, then, format),
+                }
+            }
+        }
+    }
+
+    /// Writes the buffer after its format step, and starts what waited for it.
+    fn finish_format(
+        &mut self,
+        buffer: BufferId,
+        then: AfterSave,
+        format: FormatBeforeSave,
+    ) -> Redraw {
+        // The editor accepted this save already, so a running file operation
+        // never refuses it.
+        if then == AfterSave::Stay
+            && self.file_pending.is_some()
+            && !self.write_waits()
+            && self.buffers.get(buffer).is_some()
+        {
+            return self.wait_write(WaitingWrite::Buffer { buffer, format });
+        }
+        let saved = self.save_formatted(buffer, then, format);
+        self.start_waiting().or(saved)
     }
 
     /// Puts one file request in the outbox for the event loop.
@@ -7867,9 +8069,17 @@ impl Session {
     /// asks first, because the buffer text is then the only copy of that work.
     /// See `docs/files.md`.
     fn reload_active(&mut self, unsaved: UnsavedChanges) -> Redraw {
-        let buffer = self.active;
+        self.reload_named(self.active, unsaved)
+    }
+
+    /// Reads the file of one buffer again, and asks before it loses work.
+    fn reload_named(&mut self, buffer: BufferId, unsaved: UnsavedChanges) -> Redraw {
+        // The reload and its question see the state after the save.
+        if self.save_pending(Some(buffer)) {
+            return self.wait_blocking(BlockingFile::Reload { buffer, unsaved });
+        }
         let Some(file) = self.buffers.get(buffer) else {
-            debug_assert!(false, "the session always keeps the active buffer loaded");
+            debug_assert!(false, "the caller names a loaded buffer");
             return Redraw::Skipped;
         };
         if file.path().is_none() {
@@ -7909,6 +8119,13 @@ impl Session {
             return Redraw::Needed;
         };
         let revision = file.text().revision();
+        if self.file_pending.is_some() {
+            let unsaved = match unsaved {
+                UnsavedText::Keep => UnsavedChanges::Protect,
+                UnsavedText::Discard => UnsavedChanges::Discard,
+            };
+            return self.wait_blocking(BlockingFile::Reload { buffer, unsaved });
+        }
         self.start_file_request(
             FileRequest::Reload(ReloadRequest {
                 targets: vec![ReloadTarget {
@@ -7921,7 +8138,6 @@ impl Session {
                 state_directory: self.state_directory.clone(),
             }),
             PendingFile::Reload {
-                waiting: None,
                 targets: vec![PendingReload {
                     buffer,
                     target,
@@ -7992,7 +8208,6 @@ impl Session {
                 state_directory: self.state_directory.clone(),
             }),
             PendingFile::Reload {
-                waiting: None,
                 targets: pending,
                 origin: ReloadOrigin::Watch,
             },
@@ -8019,29 +8234,69 @@ impl Session {
         if !self.events.has_free_slot() {
             return self.refuse(Refusal::Saturated);
         }
-        if self.awaits_format() {
-            self.set_message("one save is already running", MessageLevel::Warning);
-            return Redraw::Needed;
+        match then {
+            AfterSave::Stay if self.save_behind_format().is_some() => {
+                self.set_message("one save is already running", MessageLevel::Warning);
+                return Redraw::Needed;
+            }
+            AfterSave::Stay if self.write_waits() => return self.refuse_running_file_operation(),
+            AfterSave::CloseWindow(window) if self.closing_save_blocked() => {
+                return self.wait_blocking(BlockingFile::CloseSave {
+                    buffer: self.active,
+                    window,
+                    step: SaveStep::Format,
+                });
+            }
+            AfterSave::Stay | AfterSave::CloseWindow(_) => {}
         }
-        if self.save_waits() {
-            return self.refuse_running_file_operation();
-        }
-        if self.formats_before_save() {
-            return self.request_format(then);
+        if self.formats_before_save(self.active) {
+            return self.request_format(self.active, then);
         }
         self.save_formatted(self.active, then, FormatBeforeSave::Silent)
     }
 
-    /// Reports whether a save already waits for its formatter answer.
-    fn awaits_format(&self) -> bool {
-        self.language.formats()
-            || matches!(
-                self.language.pending,
-                Some(PendingQuery {
-                    purpose: QueryPurpose::FormatBeforeSave(_),
-                    ..
-                })
-            )
+    /// Returns the buffer and the step of the save that waits for its formatter
+    /// answer, or `None` while no save waits for one.
+    fn save_behind_format(&self) -> Option<(BufferId, AfterSave)> {
+        let query = match self.language.pending {
+            Some(PendingQuery {
+                origin,
+                purpose: QueryPurpose::FormatBeforeSave(then),
+                ..
+            }) => Some((origin.buffer, then)),
+            Some(_) | None => None,
+        };
+        self.language.save_behind_format().or(query)
+    }
+
+    /// Reports whether a save that the user asked for is not finished, so it
+    /// formats, waits, or writes. `None` asks about the save of any buffer.
+    ///
+    /// An operation that discards text, closes a buffer or a window, or quits
+    /// waits for that save, because it must see the state after it (D-017).
+    fn save_pending(&self, buffer: Option<BufferId>) -> bool {
+        let affects = |saved: BufferId| buffer.is_none_or(|buffer| buffer == saved);
+        let formats = self
+            .save_behind_format()
+            .is_some_and(|(saved, _)| affects(saved));
+        let writes = match &self.file_pending {
+            Some(PendingFile::Save { buffer, run, .. }) => {
+                affects(*buffer)
+                    || run
+                        .as_ref()
+                        .is_some_and(|run| run.remaining.iter().any(|&next| affects(next)))
+            }
+            _ => false,
+        };
+        let waits = match &self.waiting {
+            Some(Waiting::Write(write) | Waiting::WriteThenBlocking(write, _)) => match write {
+                WaitingWrite::Buffer { buffer, .. } => affects(*buffer),
+                WaitingWrite::All => true,
+            },
+            Some(Waiting::Blocking(BlockingFile::CloseSave { buffer, .. })) => affects(*buffer),
+            Some(Waiting::Blocking(_)) | None => false,
+        };
+        formats || writes || waits
     }
 
     /// Reports whether the active buffer formats before its next save.
@@ -8052,29 +8307,28 @@ impl Session {
     /// adapter owns, so neither one starts a question that no formatter can
     /// answer. The per-buffer state stays unchanged in every case. See
     /// `docs/language-services.md`.
-    fn formats_before_save(&self) -> bool {
+    fn formats_before_save(&self, buffer: BufferId) -> bool {
         if self.language.pending.is_some() || self.language.formats() {
             return false;
         }
-        let path = self.buffers.get(self.active).and_then(FileBuffer::path);
+        let path = self.buffers.get(buffer).and_then(FileBuffer::path);
         if !has_formatter(self.languages, path) {
             return false;
         }
-        self.format_on_save(self.active) == FormatOnSave::Enabled
+        self.format_on_save(buffer) == FormatOnSave::Enabled
     }
 
-    /// Formats the active buffer before its save.
+    /// Formats one buffer before its save.
     ///
     /// An external formatter takes precedence over a formatting server, so the
     /// adapter of the path decides which path runs. See
     /// `docs/language-services.md`.
-    fn request_format(&mut self, then: AfterSave) -> Redraw {
+    fn request_format(&mut self, buffer: BufferId, then: AfterSave) -> Redraw {
         if self.access == EditorAccess::ViewOnly {
             return self.refuse(Refusal::ViewOnly);
         }
-        let buffer = self.active;
+        // A waiting save can find its buffer closed, and then writes nothing.
         let Some(file) = self.buffers.get(buffer) else {
-            debug_assert!(false, "the session always keeps the active buffer loaded");
             return Redraw::Skipped;
         };
         let Some(path) = file.path().map(Path::to_path_buf) else {
@@ -8113,55 +8367,6 @@ impl Session {
         Redraw::Needed
     }
 
-    /// Reports whether a user save already waits for a background check.
-    const fn save_waits(&self) -> bool {
-        matches!(
-            self.file_pending,
-            Some(PendingFile::Reload {
-                waiting: Some(_),
-                ..
-            })
-        )
-    }
-
-    /// Holds one user save until the running background check ends.
-    ///
-    /// Returns the save again when no background check runs, or when one save
-    /// already waits.
-    fn wait_for_check(&mut self, save: WaitingSave) -> Result<(), WaitingSave> {
-        match &mut self.file_pending {
-            Some(PendingFile::Reload {
-                origin: ReloadOrigin::Watch,
-                waiting: waiting @ None,
-                ..
-            }) => {
-                *waiting = Some(save);
-                Ok(())
-            }
-            _ => Err(save),
-        }
-    }
-
-    /// Takes the save that waits for the file operation which ends now.
-    fn take_waiting_save(&mut self) -> Option<WaitingSave> {
-        match &mut self.file_pending {
-            Some(PendingFile::Reload { waiting, .. }) => waiting.take(),
-            _ => None,
-        }
-    }
-
-    /// Starts the save that waited for a background check.
-    fn start_waiting_save(&mut self, save: WaitingSave) -> Redraw {
-        match save {
-            WaitingSave::Buffer {
-                buffer,
-                then,
-                format,
-            } => self.save_formatted(buffer, then, format),
-            WaitingSave::All => self.save_all_buffers(),
-        }
-    }
-
     /// Writes the buffer that one save asked for, after its format step.
     ///
     /// The buffer can leave the list while the formatter runs. It then held no
@@ -8192,18 +8397,6 @@ impl Session {
         if self.access == EditorAccess::ViewOnly {
             return self.refuse(Refusal::ViewOnly);
         }
-        // A save of one buffer waits for a background check.
-        if run.is_none()
-            && self
-                .wait_for_check(WaitingSave::Buffer {
-                    buffer,
-                    then,
-                    format,
-                })
-                .is_ok()
-        {
-            return Redraw::Skipped;
-        }
         // Build the complete request before the operation starts, so a rejected
         // save never changes the buffer.
         let staged = self.buffers.get(buffer).and_then(|file| {
@@ -8227,8 +8420,23 @@ impl Session {
         // starts, so a completed write can never lose that fact. A saturated
         // outbox refuses the save before the filesystem sees it. See
         // `docs/embedding.md`.
-        if self.file_pending.is_some() {
-            return self.refuse_running_file_operation();
+        if let Some(running) = &self.file_pending {
+            debug_assert!(
+                run.is_none(),
+                "a run starts its saves over no other operation"
+            );
+            let writes = matches!(running, PendingFile::Save { .. });
+            return match then {
+                AfterSave::CloseWindow(window) => self.wait_blocking(BlockingFile::CloseSave {
+                    buffer,
+                    window,
+                    step: SaveStep::Write(format),
+                }),
+                AfterSave::Stay if writes || self.write_waits() => {
+                    self.refuse_running_file_operation()
+                }
+                AfterSave::Stay => self.wait_write(WaitingWrite::Buffer { buffer, format }),
+            };
         }
         debug_assert!(
             self.write_slot.is_none(),
@@ -8266,10 +8474,7 @@ impl Session {
             return self.refuse(Refusal::ViewOnly);
         }
         if self.file_pending.is_some() {
-            return match self.wait_for_check(WaitingSave::All) {
-                Ok(()) => Redraw::Skipped,
-                Err(_) => self.refuse_running_file_operation(),
-            };
+            return self.wait_write(WaitingWrite::All);
         }
         let queued: Vec<BufferId> = self
             .buffers
@@ -8824,6 +9029,13 @@ impl Session {
         }
         if self.windows.window_count() == 1 {
             // The sidebar holds the focus beside the last window.
+            if self.save_pending(None) {
+                return self.wait_blocking(BlockingFile::CloseWindow {
+                    region,
+                    buffer,
+                    unsaved: UnsavedChanges::Protect,
+                });
+            }
             match self.quit_blocker(None) {
                 Some(blocker) => self.refuse_quit(blocker, QuitScope::Window),
                 None => self.close_editor(),
@@ -8862,7 +9074,17 @@ impl Session {
         let window = self.windows.focused_window();
         let buffer = self.active;
         let discard = !sidebar && unsaved == UnsavedChanges::Discard;
-        if !sidebar && self.windows.window_count() == 1 {
+        let quits = !sidebar && self.windows.window_count() == 1;
+        // A quit waits for every save, and a window close for the save of its
+        // buffer. A sidebar close touches no buffer.
+        if !sidebar && self.save_pending((!quits).then_some(buffer)) {
+            return self.wait_blocking(BlockingFile::CloseWindow {
+                region: window,
+                buffer,
+                unsaved,
+            });
+        }
+        if quits {
             let Some(blocker) = self.quit_blocker(discard.then_some(buffer)) else {
                 self.close_editor();
                 return Redraw::Needed;
@@ -8894,8 +9116,38 @@ impl Session {
         Redraw::Needed
     }
 
+    /// Closes the window that a waiting close named.
+    ///
+    /// A window that is gone, or that shows another buffer, stays.
+    fn close_named_window(
+        &mut self,
+        region: WindowId,
+        buffer: BufferId,
+        unsaved: UnsavedChanges,
+    ) -> Redraw {
+        if self.windows.buffer(region) != Some(buffer) {
+            return Redraw::Skipped;
+        }
+        let focused = self.windows.focused_region();
+        self.windows.focus_region(region);
+        // A constrained layout can refuse the focus of a hidden window.
+        if self.windows.focused_region() != region {
+            return Redraw::Skipped;
+        }
+        self.follow_focused_window();
+        let redraw = self.close_window(unsaved);
+        if focused != region {
+            self.windows.focus_region(focused);
+            self.follow_focused_window();
+        }
+        redraw
+    }
+
     /// Ends the editor, as `:qa` and `:qa!` do.
     fn quit_all(&mut self, unsaved: UnsavedChanges) -> Redraw {
+        if self.save_pending(None) {
+            return self.wait_blocking(BlockingFile::QuitAll { unsaved });
+        }
         let mode = self.editing.mode();
         let blocker = match unsaved {
             UnsavedChanges::Protect => self.quit_blocker(None),
@@ -9072,7 +9324,6 @@ impl Session {
                 state_directory: self.state_directory.clone(),
             }),
             PendingFile::Reload {
-                waiting: None,
                 targets: pending,
                 origin: ReloadOrigin::Discard,
             },
@@ -9104,6 +9355,24 @@ impl Session {
         self.remove_active_buffer(LastBuffer::CloseEditor, OtherWindows::Follow)
     }
 
+    /// Removes the buffer that a waiting removal named. A buffer that is gone
+    /// removes nothing.
+    fn remove_named_buffer(&mut self, buffer: BufferId, last: LastBuffer) -> Redraw {
+        if self.buffers.get(buffer).is_none() {
+            return Redraw::Skipped;
+        }
+        let shown = self.active;
+        let _ = self.switch_to(buffer);
+        let redraw = match last {
+            LastBuffer::OpenScratch => self.unload_active(),
+            LastBuffer::CloseEditor => self.close_active(),
+        };
+        if shown != buffer && self.buffers.get(shown).is_some() {
+            let _ = self.switch_to(shown);
+        }
+        redraw
+    }
+
     /// Removes the active buffer from the buffer list.
     ///
     /// `last` names what happens when the removed buffer was the only loaded
@@ -9128,7 +9397,11 @@ impl Session {
             .recent
             .most_recent_other(id)
             .or_else(|| self.buffers.ids().into_iter().find(|other| *other != id));
-        if other.is_none() && last == LastBuffer::CloseEditor {
+        let quits = other.is_none() && last == LastBuffer::CloseEditor;
+        if self.save_pending((!quits).then_some(id)) {
+            return self.wait_blocking(BlockingFile::RemoveBuffer { buffer: id, last });
+        }
+        if quits {
             return self.close_window(UnsavedChanges::Protect);
         }
         if self.active_buffer().is_modified() {
@@ -9706,9 +9979,9 @@ mod held_input;
 mod recovery;
 mod recovery_question;
 
-#[cfg(test)]
-pub(crate) use held_input::HELD_INPUT_FULL_NOTE;
 pub(crate) use held_input::HELD_INPUTS_MAX;
+#[cfg(test)]
+pub(crate) use held_input::{HELD_FILE_FULL_NOTE, HELD_INPUT_FULL_NOTE};
 use held_input::{HeldInput, InputHold};
 use recovery::Recovery;
 pub use recovery::{

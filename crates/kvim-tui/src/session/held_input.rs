@@ -1,8 +1,9 @@
-//! The input that waits while a paste reads the system clipboard.
+//! The input that waits for a paste or for a file operation.
 //!
-//! Neovim blocks while it reads the clipboard, so a later key always acts after
-//! the paste. kvim never blocks its event loop, so it holds the later input in
-//! order and runs it after the paste (D-017). See `docs/clipboard.md`.
+//! Neovim blocks while it reads the clipboard, loads a file, or writes one, so a
+//! later key always acts after that operation. kvim never blocks its event loop,
+//! so it holds the later input in order and runs it after the operation (D-017).
+//! See `docs/input-actions.md`.
 
 use std::collections::VecDeque;
 use std::mem;
@@ -12,20 +13,39 @@ use kvim_input::{Command, CommandLineCommand};
 use kvim_path::WorktreeRelativePath;
 use kvim_terminal::{PasteText, TerminalEvent};
 
-use super::{ClipboardActivity, ClipboardWork, MessageLevel, Redraw, RunState, Session};
+use super::{
+    AfterSave, BlockingFile, ClipboardActivity, ClipboardWork, MessageLevel, PendingFile, Redraw,
+    ReloadOrigin, RunState, Session, Waiting,
+};
 
-/// The largest number of inputs that wait for one clipboard read.
+/// The largest number of held inputs.
 ///
 /// The value is 4,096 key presses, which the user agreed (D-017). The Linux
 /// terminal input buffer holds 4,096 bytes, and a held key gives only a few
 /// hundred key presses before kvim stops the clipboard program.
 pub(crate) const HELD_INPUTS_MAX: usize = 4_096;
 
-/// The message of an input that the full queue ignores.
+/// The message of an input that the full queue ignores behind a paste.
 pub(crate) const HELD_INPUT_FULL_NOTE: &str =
     "the clipboard does not answer; kvim ignores further keys until the paste ends";
 
-/// One input that waits for the paste before it.
+/// The message of an input that the full queue ignores behind a file operation.
+pub(crate) const HELD_FILE_FULL_NOTE: &str =
+    "the file operation is not finished; kvim ignores further keys until it ends";
+
+/// The operation that new input waits for (D-017).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum InputWait {
+    /// A paste reads the system clipboard.
+    ClipboardPaste,
+    /// A file that the user opened or reads again loads.
+    FileLoad,
+    /// A save that closes a window or the editor, or a close or a quit that
+    /// waits for a save.
+    ClosingSave,
+}
+
+/// One input that waits for the operation before it.
 #[derive(Debug)]
 pub(super) enum HeldInput {
     /// One terminal event. A bracketed paste block is one event.
@@ -59,9 +79,12 @@ pub(super) struct InputHold {
 }
 
 impl Session {
-    /// Reports whether a paste waits for the system clipboard.
-    fn paste_waits(&self) -> bool {
-        matches!(
+    /// Returns the operation that new input waits for.
+    ///
+    /// The value follows from the pending state of each operation, so it cannot
+    /// stay set after that operation ends.
+    fn input_wait(&self) -> Option<InputWait> {
+        if matches!(
             self.clipboard_activity,
             ClipboardActivity::Queued {
                 work: ClipboardWork::Paste(_),
@@ -69,15 +92,59 @@ impl Session {
             } | ClipboardActivity::Running {
                 work: ClipboardWork::Paste(_),
             }
-        )
+        ) {
+            return Some(InputWait::ClipboardPaste);
+        }
+        // The read of a `:q!` discard can wait behind another file operation.
+        if !self.discards.is_empty() {
+            return Some(InputWait::FileLoad);
+        }
+        match &self.waiting {
+            Some(Waiting::Blocking(operation) | Waiting::WriteThenBlocking(_, operation)) => {
+                return Some(match operation {
+                    BlockingFile::Open { .. } | BlockingFile::Reload { .. } => InputWait::FileLoad,
+                    BlockingFile::CloseSave { .. }
+                    | BlockingFile::CloseWindow { .. }
+                    | BlockingFile::QuitAll { .. }
+                    | BlockingFile::RemoveBuffer { .. } => InputWait::ClosingSave,
+                });
+            }
+            // A plain write makes no input wait.
+            Some(Waiting::Write(_)) | None => {}
+        }
+        let save = match &self.file_pending {
+            Some(
+                PendingFile::Open { .. }
+                | PendingFile::InitialOpen { .. }
+                | PendingFile::Reload {
+                    origin: ReloadOrigin::Command | ReloadOrigin::Discard,
+                    ..
+                },
+            ) => return Some(InputWait::FileLoad),
+            Some(PendingFile::Save { then, .. }) => Some(*then),
+            // A background check, and a file that the host presents, make no
+            // input wait.
+            Some(
+                PendingFile::Reload { .. }
+                | PendingFile::SourceChangeOpen { .. }
+                | PendingFile::SourceChangeReload { .. }
+                | PendingFile::SourcePresentation(_),
+            )
+            | None => None,
+        };
+        // A format can run beside a file operation, so both name their step.
+        [save, self.save_behind_format().map(|(_, then)| then)]
+            .into_iter()
+            .any(|then| matches!(then, Some(AfterSave::CloseWindow(_))))
+            .then_some(InputWait::ClosingSave)
     }
 
-    /// Reports whether new input must wait behind a paste.
+    /// Reports whether new input must wait.
     ///
     /// Input also waits while older input still waits, so no input overtakes
     /// another one.
     pub(super) fn holds_input(&self) -> bool {
-        self.paste_waits() || !self.hold.inputs.is_empty()
+        self.input_wait().is_some() || !self.hold.inputs.is_empty()
     }
 
     /// Reports whether a held input runs now.
@@ -88,7 +155,7 @@ impl Session {
         self.hold.replaying
     }
 
-    /// Holds one input behind the waiting paste.
+    /// Holds one input behind the waiting operation.
     ///
     /// A full queue ignores the input and reports that once.
     pub(super) fn hold_input(&mut self, input: HeldInput) -> Redraw {
@@ -99,7 +166,11 @@ impl Session {
         if mem::replace(&mut self.hold.full_reported, true) {
             return Redraw::Skipped;
         }
-        self.set_message(HELD_INPUT_FULL_NOTE, MessageLevel::Warning);
+        let note = match self.input_wait() {
+            Some(InputWait::FileLoad | InputWait::ClosingSave) => HELD_FILE_FULL_NOTE,
+            Some(InputWait::ClipboardPaste) | None => HELD_INPUT_FULL_NOTE,
+        };
+        self.set_message(note, MessageLevel::Warning);
         self.note_redraw(Redraw::Needed);
         Redraw::Needed
     }
@@ -111,7 +182,7 @@ impl Session {
     /// never recurses: the queue leaves the session while its input runs.
     #[must_use]
     pub(crate) fn run_held_input(&mut self) -> bool {
-        if self.paste_waits() {
+        if self.input_wait().is_some() {
             return false;
         }
         let mut waiting = mem::take(&mut self.hold.inputs);

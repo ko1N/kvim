@@ -73,7 +73,11 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   the user opened loads and while a save that closes a window runs. A plain save makes no
   input wait. The user chose "Yes, keys wait" and knows that a slow formatter can hold the
   keys for up to 10 seconds after `:wq`.
-- Owning architecture section: [System Clipboard](clipboard.md)
+- Amendment (2026-12-26, user): The wait after `:wq` can take about 40 seconds while a
+  language server starts. The user chose "Wait", so the file is always formatted. The user
+  approved the message "the file operation is not finished; kvim ignores further keys until
+  it ends".
+- Owning architecture section: [Held Input](input-actions.md#held-input)
 
 ## Files
 
@@ -200,6 +204,18 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   On a file system without locks, kvim asks for each record and never deletes one silently.
 - Owning architecture section: [Unsaved-Edit Recovery](files.md#unsaved-edit-recovery)
 
+**D-020 - kvim merges an outside change with unsaved lines**
+- Status: Accepted
+- Decision: When another program changes a file that holds unsaved edits, kvim merges both
+  versions. It applies the outside change as one undo step, so `u` undoes it. It shows a
+  conflict only where both changed the same lines.
+- Alternatives considered: Always ask, as Neovim does.
+- Rationale: Agents of Maschine work beside the user, so a question for each change would
+  come often. On 2026-12-26 the user chose "Merge both".
+- Consequences/constraints: The rule needs its own design, and the user sees that design
+  before the implementation. Until then, the present reload rule stays.
+- Owning architecture section: [Reload](files.md#reload)
+
 ## Dependencies
 
 **D-011 - Supply-chain policy**
@@ -267,6 +283,16 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
 - Consequences/constraints: `AGENTS.md` must state this rule. The user sees that edit
   before it is made.
 - Owning architecture section: none; `AGENTS.md` owns the workflow rules.
+
+**D-021 - The normal tests run 40 rounds of the random session test**
+- Status: Accepted
+- Decision: The normal test run executes 40 of the 600 rounds of the random session test.
+  The complete run stays available by hand.
+- Alternatives considered: Run the test only by hand.
+- Rationale: 40 rounds take about 30 seconds in a debug build, and the complete run takes
+  about 7 minutes. On 2026-12-26 the user chose "40 of 600 rounds".
+- Consequences/constraints: The seeds are fixed, so a failure is reproducible.
+- Owning architecture section: none; the test file states the rule.
 
 ## Agent Integration
 

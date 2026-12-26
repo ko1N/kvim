@@ -65,14 +65,51 @@ the complete request with its validated root, relative path, policy, and buffer
 content. The bounded worker service runs the blocking steps. The owner then
 applies the typed result as one state transition.
 
-The editor runs one file operation at a time. A second command reports that one
-operation is already running. This rule keeps a result from reaching a buffer
-state that a newer operation already replaced.
+The editor runs one file operation at a time. This rule keeps a result from
+reaching a buffer state that a newer operation already replaced.
 
-A background file check is the one exception. A save that the user asks for while
-the check runs waits for it, and it then writes the buffer that the user named.
-One save can wait, and a second one gets the refusal above. The waiting save
-needs no further bound, because the check ends at the deadline of its own job.
+A file operation that the user asks for waits for the running one, and then
+starts (D-017). The running one can be a background check, a write, a write of
+every modified buffer, or a file that the host presents. Each end of it starts the
+waiting operation: success, failure, refusal, cancellation, and timeout. A write
+of every modified buffer ends completely first. A save that closes a window also
+waits for the format of an earlier save, because one format runs at a time. The
+waiting operation acts on the target that exists when it starts.
+
+An operation that discards text, closes a buffer or a window, or quits sees the
+state after every save that the user asked for before it, as in Neovim. It waits
+while such a save formats, waits, or writes. The save of each buffer in this table
+counts:
+
+| Operation | Saves that it waits for |
+|---|---|
+| `:e`, `:e!` | the reloaded buffer |
+| A close of a window that leaves the editor open | the buffer of that window |
+| An unload or a close of a buffer | that buffer |
+| `:qa`, `:qa!`, and a close that ends the editor | every buffer |
+
+A close of the file sidebar touches no buffer and waits for nothing. An operation
+that no save affects runs at once. After the wait, `:e`, `:q`, and `:qa` follow
+their usual rules: a failed save leaves the buffer modified, so they ask or
+refuse, and `:q!`, `:qa!`, and `:e!` discard. A window or a buffer that is gone,
+and a window that shows another buffer, stay as they are.
+
+A save that formatted while another file operation started waits for that
+operation and then writes. It is not refused.
+
+Two operations can wait at most:
+
+- One operation that input waits for: an open, a reload, a close, a quit, or a
+  save that closes a window. [`input-actions.md`](input-actions.md#held-input)
+  owns that wait.
+- One write that input does not wait for. It runs first.
+
+Only these requests get the message that one file operation is already running:
+
+- A plain save while a save runs or waits. While a save formats, the message is
+  that one save is already running.
+- A second open that no held input covers, such as a late definition answer or a
+  file sidebar operation of a host, while one waits.
 
 Each request records where it started. A save writes the buffer that the user
 named, also when another buffer is active. A loaded file opens in the window that
@@ -208,6 +245,11 @@ Each save binds its result to the complete buffer revision that produced the
 written content. If the live generation or edit version changes while the save
 runs, kvim records the written target and file identity but keeps the live
 buffer dirty. A stale `:wq` result keeps the window open.
+
+Input waits while `:wq` or another closing save runs, as it waits while a file
+that the user opened loads (D-017). A plain `:w` makes no input wait. A close, a
+quit, or a reload after it waits for it, and input waits behind that operation.
+[`input-actions.md`](input-actions.md#held-input) owns the rule.
 
 `:wq` closes the window that asked for it, under the `:q` rule, also when the
 focus moved while the save ran. Another focused window keeps the focus. A window
