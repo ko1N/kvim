@@ -385,6 +385,8 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
 - Consequences/constraints: The last save can be missing. A normal save replaces the file
   by a rename, so the old file stays complete. Some saves write in place, for example of a
   file with hard links, so kvim prints the path of the backup copy at its exit.
+- Amendment (2026-12-26, user): kvim exits with a failure status when a save is unconfirmed
+  or was given up. The user chose "Report failure", so that for example `git commit` stops.
 - Owning architecture section: [Responsiveness](responsiveness.md)
 
 ## Agent Integration

@@ -442,9 +442,9 @@ fn a_write_hands_the_text_over_and_a_read_waits_ten_seconds_for_the_answer() {
     };
     assert_eq!(write.stdin, b"alpha");
     assert_eq!(write.purpose, ProcessPurpose::Handover);
-    assert_eq!(write.deadline, PROCESS_DEADLINE_DEFAULT);
+    assert_eq!(write.deadline, Some(PROCESS_DEADLINE_DEFAULT));
     assert_eq!(read.purpose, ProcessPurpose::Answer);
-    assert_eq!(read.deadline, Duration::from_secs(10));
+    assert_eq!(read.deadline, Some(Duration::from_secs(10)));
     assert_eq!(read.output_bytes_max, COPIED_TEXT_BYTES_MAX);
 }
 

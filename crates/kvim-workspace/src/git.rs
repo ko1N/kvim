@@ -590,7 +590,7 @@ impl GitStatusRequest {
             }
         };
         request.output_bytes_max = output_bytes_max;
-        request.deadline = GIT_STATUS_DEADLINE;
+        request.deadline = Some(GIT_STATUS_DEADLINE);
         request
     }
 

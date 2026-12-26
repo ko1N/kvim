@@ -1102,6 +1102,21 @@ wait.
 [`clipboard.md`](clipboard.md) owns the paste behind the wait.
 [`responsiveness.md`](responsiveness.md) owns the bound.
 
+### Ctrl-C While kvim Waits
+
+`Ctrl-C` ends a wait for slow work (D-023, D-024). kvim takes the key before the
+held input, and it drops the held input.
+[`responsiveness.md`](responsiveness.md#waiting-for-slow-work) states the effect
+for each wait.
+
+- While input waits, `Ctrl-C` ends the wait in every mode.
+- While input does not wait, the key ends background work only in Normal mode or
+  in the file-tree sidebar, with no pending key and no pending count. In Insert,
+  Visual, a prompt, a picker, the review, or a pending sequence, the key keeps
+  its binding alone.
+- A visible question takes the key, and it answers with the safe choice.
+- While nothing waits, the key keeps its binding.
+
 ## Reset Rules
 
 Pending input resets after:

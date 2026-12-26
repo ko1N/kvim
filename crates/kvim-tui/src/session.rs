@@ -27,7 +27,7 @@
 //! passes it in, which keeps every transition deterministic and testable.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::mem;
 use std::num::NonZeroU8;
@@ -86,7 +86,7 @@ use kvim_workspace::{
     ReloadTrigger, ReloadedBuffer, SCRATCH_BUFFER_NAME, SaveApplyOutcome, SaveAsRequest, SaveError,
     SaveIntent, SaveRequest, SavedBuffer, TREE_SEARCH_CHARS_MAX, TakenDestination, TransferMode,
     WorkspaceRequest, WorkspaceResult, WorktreeDiffFailure, WorktreeDiffRead, WorktreeDiffRequest,
-    render_content,
+    WriteNotice, render_content,
 };
 
 use super::buffer_view::text_surface_geometry;
@@ -134,6 +134,10 @@ use super::tree::{
     TreeRefusal, TreeSidebar, delete_question, overwrite_question, tree_body_geometry,
 };
 use super::window::{WindowOutcome, Windows};
+
+pub(crate) use waiting::StoppedWork;
+use waiting::{SaveWait, Wait};
+pub use waiting::{UnconfirmedSave, WAIT_NOTICE_DELAY};
 
 /// The largest message that the message line keeps, in characters.
 ///
@@ -341,6 +345,12 @@ enum PendingFile {
         run: Option<SaveAllRun>,
         /// What the save writes.
         goal: SaveGoal,
+        /// Whether the step after the save still follows it.
+        wait: SaveWait,
+        /// What the worker reports about the write.
+        notice: WriteNotice,
+        /// The buffer revision that the write holds.
+        revision: BufferRevision,
     },
     /// Loaded buffers are checked against their files.
     Reload {
@@ -351,16 +361,31 @@ enum PendingFile {
     },
 }
 
+/// The most writes that can wait when one more closing save arrives.
+///
+/// The bound follows from the structure: one write of a plain command, and one
+/// write of a closing save that `Ctrl-C` released. A further closing save is
+/// refused. A write of every modified buffer keeps the writes to a named path,
+/// of which these two sources make at most two.
+const WAITING_WRITES_MAX: usize = 2;
+
 /// The file operations of the user that wait for the running file operation.
 ///
-/// A closing save also waits for the format of an earlier save. At most one
-/// write that makes no input wait, and at most one operation that input
-/// waits for, can wait. The write runs first.
-#[derive(Debug, Eq, PartialEq)]
-enum Waiting {
-    Write(WaitingWrite),
-    Blocking(BlockingFile),
-    WriteThenBlocking(WaitingWrite, BlockingFile),
+/// A closing save also waits for the format of an earlier save. The writes run
+/// first, in their order, and then the one operation that input waits for.
+#[derive(Debug, Default, Eq, PartialEq)]
+struct Waiting {
+    /// The writes that input does not wait for, unless one of them quits.
+    writes: VecDeque<WaitingWrite>,
+    /// The operation that input waits for.
+    blocking: Option<BlockingFile>,
+}
+
+impl Waiting {
+    /// Reports whether the editor quits after one of the writes.
+    fn write_quits(&self) -> bool {
+        self.writes.iter().any(WaitingWrite::quits)
+    }
 }
 
 /// One write that waits and that input does not wait for.
@@ -369,8 +394,7 @@ enum WaitingWrite {
     /// The save of one buffer, which keeps its window.
     Buffer {
         buffer: BufferId,
-        format: FormatBeforeSave,
-        goal: SaveGoal,
+        step: SaveStep,
         run: Option<SaveAllRun>,
     },
     /// The write of every modified buffer.
@@ -492,10 +516,71 @@ pub(super) struct SaveAllRun {
     remaining: Vec<BufferId>,
     /// The buffers that the run wrote.
     written: usize,
+    /// The writes that failed. The run goes on past each one, as in Neovim.
+    failures: Option<RunFailures>,
+    /// The modified buffers that hold no file name, so the run skips them.
+    unnamed: usize,
     /// The refusals that each write passes over.
     intent: SaveIntent,
     /// What follows the run.
     end: RunEnd,
+}
+
+/// The failed writes of one run. The editor log holds the text of each one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct RunFailures {
+    /// The message of the first failure.
+    first: String,
+    /// The number of later failures.
+    others: usize,
+}
+
+impl SaveAllRun {
+    fn record_failure(&mut self, message: &str) {
+        match &mut self.failures {
+            Some(failures) => failures.others = failures.others.saturating_add(1),
+            None => {
+                self.failures = Some(RunFailures {
+                    first: message.to_owned(),
+                    others: 0,
+                });
+            }
+        }
+    }
+
+    /// Reports whether a modified buffer stays unsaved for a reason that the
+    /// report must name.
+    const fn is_incomplete(&self) -> bool {
+        self.failures.is_some() || self.unnamed > 0
+    }
+
+    /// Returns the report of the complete run, or `None` when it has nothing to
+    /// say.
+    fn report(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.written > 0 {
+            let noun = if self.written == 1 {
+                "buffer"
+            } else {
+                "buffers"
+            };
+            parts.push(format!("{} {noun} written", self.written));
+        }
+        if let Some(RunFailures { first, others }) = &self.failures {
+            parts.push(first.clone());
+            match others {
+                0 => {}
+                1 => parts.push("1 more buffer not saved".to_owned()),
+                others => parts.push(format!("{others} more buffers not saved")),
+            }
+        }
+        match self.unnamed {
+            0 => {}
+            1 => parts.push("1 buffer holds no file name".to_owned()),
+            unnamed => parts.push(format!("{unnamed} buffers hold no file name")),
+        }
+        (!parts.is_empty()).then(|| parts.join("; "))
+    }
 }
 
 /// What follows the write of every modified buffer.
@@ -534,6 +619,8 @@ pub(super) enum FormatBeforeSave {
     NotInstalled,
     /// The formatter produced no usable document.
     Failed,
+    /// The user stopped the format with `Ctrl-C`.
+    Stopped,
 }
 
 impl FormatBeforeSave {
@@ -557,6 +644,7 @@ impl FormatBeforeSave {
             Self::Silent => None,
             Self::NotInstalled => Some(FORMATTER_MISSING_NOTE),
             Self::Failed => Some(FORMATTER_FAILED_NOTE),
+            Self::Stopped => Some(FORMATTER_STOPPED_NOTE),
         }
     }
 
@@ -568,7 +656,7 @@ impl FormatBeforeSave {
     #[must_use]
     const fn level(self) -> MessageLevel {
         match self {
-            Self::Silent | Self::NotInstalled => MessageLevel::Info,
+            Self::Silent | Self::NotInstalled | Self::Stopped => MessageLevel::Info,
             Self::Failed => MessageLevel::Warning,
         }
     }
@@ -940,6 +1028,10 @@ pub struct Message {
     /// Whether the message reports a finished save, which a normal language
     /// state never replaces.
     save_report: bool,
+    /// Whether this is an error that no key followed yet.
+    unread: bool,
+    /// Whether the message names a running wait, and ends with it.
+    wait_notice: bool,
 }
 
 impl Message {
@@ -949,7 +1041,17 @@ impl Message {
             text: clip_message_line(text),
             level,
             save_report: false,
+            unread: level == MessageLevel::Error,
+            wait_notice: false,
         }
+    }
+
+    pub(super) const fn is_unread(&self) -> bool {
+        self.unread
+    }
+
+    pub(super) const fn is_wait_notice(&self) -> bool {
+        self.wait_notice
     }
 
     /// Returns the text of the message.
@@ -1668,6 +1770,14 @@ pub(super) static PLATFORM_WATCHER: tokio::sync::Mutex<()> = tokio::sync::Mutex:
 /// assert_eq!(session.buffer().to_string(), "x\n");
 /// ```
 pub struct Session {
+    /// The wait that the notice counts, while one runs.
+    wait: Option<Wait>,
+    /// The file that the running open or reload names.
+    file_subject: String,
+    /// The jobs that `Ctrl-C` gave up and the driver has not cancelled yet.
+    stopped_work: Vec<StoppedWork>,
+    /// The saves without a confirmed outcome when the editor ended.
+    unconfirmed: Vec<UnconfirmedSave>,
     /// The identity that every published event of this editor carries.
     instance: EditorInstanceId,
     /// What the host granted this editor.
@@ -1713,7 +1823,7 @@ pub struct Session {
     ///
     /// A value exists only while something blocks it, because every end of a
     /// file operation and of a format calls [`Session::start_waiting`].
-    waiting: Option<Waiting>,
+    waiting: Waiting,
     /// Reports whether a workspace change still needs its reload check.
     ///
     /// The editor runs one file operation at a time, so a burst that arrives
@@ -1948,9 +2058,13 @@ impl Session {
             },
             file_outbox: None,
             file_pending: None,
-            waiting: None,
+            waiting: Waiting::default(),
             reload_due: false,
             discards: BTreeMap::new(),
+            wait: None,
+            file_subject: String::new(),
+            stopped_work: Vec::new(),
+            unconfirmed: Vec::new(),
             windows: Windows::new(
                 active,
                 shell_areas(area, presentation).body,
@@ -2463,6 +2577,7 @@ impl Session {
                 register,
             });
         }
+        self.read_message();
         // The command reaches a waiting operator exactly as a key does.
         let resolution = self.resolver.apply(command, count, register);
         let redraw = self.apply_resolution(resolution);
@@ -2481,6 +2596,7 @@ impl Session {
         if self.holds_input() {
             return self.hold_reduction(HeldInput::Dispatch(dispatch));
         }
+        self.read_message();
         let resolution = self.resolver.dispatch(dispatch);
         let redraw = self.apply_resolution(resolution);
         self.finish_input(redraw, now)
@@ -2526,6 +2642,7 @@ impl Session {
                 Err(_) => self.finish_reduction(),
             };
         }
+        self.read_message();
         let redraw = self.insert_owned_text(text);
         self.finish_input(redraw, now)
     }
@@ -2564,6 +2681,7 @@ impl Session {
         if self.holds_input() {
             return self.hold_reduction(HeldInput::Paste(text.clone()));
         }
+        self.read_message();
         let redraw = self.insert_owned_text(text.as_str());
         self.finish_input(redraw, now)
     }
@@ -2716,12 +2834,19 @@ impl Session {
     /// reads the close request of the input that produced it. See
     /// `docs/embedding.md`.
     fn close_editor(&mut self) {
+        self.close_editor_keeping(&BTreeSet::new());
+        self.note_request(InputRequest::CloseRequested);
+    }
+
+    /// Ends this editor and keeps the recovery records of the named buffers.
+    fn close_editor_keeping(&mut self, keep: &BTreeSet<BufferId>) {
         // A buffer that is still modified here loses its changes by request.
         for buffer in self.buffers.ids() {
-            self.close_recovery(buffer);
+            if !keep.contains(&buffer) {
+                self.close_recovery(buffer);
+            }
         }
         self.run = RunState::Finished;
-        self.note_request(InputRequest::CloseRequested);
     }
 
     /// Returns whether an open of this session takes a recovery record name.
@@ -3237,11 +3362,10 @@ impl Session {
         let notifications = self
             .notifications
             .next_deadline(self.settings.notifications);
-        match (overlay, notifications) {
-            (Some(overlay), Some(notifications)) => Some(overlay.min(notifications)),
-            (Some(time), None) | (None, Some(time)) => Some(time),
-            (None, None) => None,
-        }
+        [overlay, notifications, self.wait_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Records the elapsed time that the event loop reported.
@@ -3288,15 +3412,27 @@ impl Session {
     /// ```
     pub fn handle_event(&mut self, event: TerminalEvent, now: Duration) -> Redraw {
         self.begin_input(now);
+        // `Ctrl-C` acts at once and never waits behind held input (D-023).
+        let stops =
+            matches!(&event, TerminalEvent::Key(key) if *key == Key::ctrl(KeyCode::Char('c')));
+        if stops && let Some(redraw) = self.stop_waiting_work() {
+            let settled = self.settle(now).or(redraw);
+            self.note_redraw(settled);
+            return settled;
+        }
         // Input that acts on text or focus keeps its order behind a waiting
         // paste. A resize and a pointer motion change neither.
         let ordered = match &event {
             TerminalEvent::Resize { .. } => false,
+            TerminalEvent::Key(_) if stops => false,
             TerminalEvent::Pointer(pointer) => pointer.action() != PointerAction::Motion,
             TerminalEvent::Key(_) | TerminalEvent::Paste(_) | TerminalEvent::Unsupported => true,
         };
         if ordered && self.holds_input() {
             return self.hold_input(HeldInput::Event(event));
+        }
+        if matches!(event, TerminalEvent::Key(_) | TerminalEvent::Paste(_)) {
+            self.read_message();
         }
         let cancels_drag = match &event {
             TerminalEvent::Key(_)
@@ -3438,7 +3574,7 @@ impl Session {
         if target != Some(PointerScrollTarget::Completion) {
             self.reconcile_completion();
         }
-        let mirrored = self.reconcile_clipboard();
+        let mirrored = self.reconcile_clipboard().or(self.refresh_wait());
         let advanced = self.notifications.advance(now, self.settings.notifications);
         let mirrored = mirrored.or(self.reconcile_recovery_question());
         let rows = self
@@ -5034,14 +5170,10 @@ impl Session {
             return Redraw::Needed;
         }
         // Another question owns the keys, so kvim keeps the file.
-        self.set_message(
+        self.fail_save(
             format!("cannot save {name}: the file changed on disk; use :w! to overwrite it"),
-            MessageLevel::Error,
-        );
-        match run {
-            Some(run) => self.advance_save_all(run, SaveRun::Kept),
-            None => Redraw::Needed,
-        }
+            run,
+        )
     }
 
     /// Opens one question of an action that destroys data.
@@ -8012,6 +8144,23 @@ impl Session {
             }) => self.finish_discards(targets),
             _ => {}
         }
+        // A write of every modified buffer goes on past a write that could not
+        // start, as past a write that failed. A cancellation ends the editor.
+        let continued = match &pending {
+            Some(PendingFile::Save {
+                buffer,
+                run: Some(run),
+                ..
+            }) if failure != FileRequestFailure::Cancelled => {
+                let name = self
+                    .buffers
+                    .get(*buffer)
+                    .map_or_else(String::new, |file| file.name().to_owned());
+                let text = format!("cannot save {name}: {}", failure.message());
+                Some(self.fail_save(text, Some(run.clone())))
+            }
+            _ => None,
+        };
         // The operations of the user run before every background operation.
         let saved = self.start_waiting();
         self.start_discards();
@@ -8022,6 +8171,9 @@ impl Session {
             // The user asked for no background check, so its failure reports
             // nothing. The next burst asks again.
             return saved;
+        }
+        if let Some(redraw) = continued {
+            return redraw;
         }
         self.set_message(failure.message(), MessageLevel::Error);
         Redraw::Needed
@@ -8267,10 +8419,7 @@ impl Session {
 
     /// Reports that a second operation cannot wait behind the running one.
     fn refuse_running_file_operation(&mut self) -> Redraw {
-        self.set_message(
-            "one file operation is already running",
-            MessageLevel::Warning,
-        );
+        self.set_message(FILE_OPERATION_RUNNING_NOTE, MessageLevel::Warning);
         Redraw::Needed
     }
 
@@ -8283,28 +8432,28 @@ impl Session {
     }
 
     /// Reports whether a write already waits.
-    const fn write_waits(&self) -> bool {
-        matches!(
-            self.waiting,
-            Some(Waiting::Write(_) | Waiting::WriteThenBlocking(..))
-        )
+    fn write_waits(&self) -> bool {
+        !self.waiting.writes.is_empty()
     }
 
     /// Holds one write until the running file operation ends.
     ///
-    /// A write of every modified buffer covers a write that already waits, so
-    /// it replaces that one. The caller refuses every other second write.
+    /// A write of every modified buffer covers each waiting write of an own
+    /// file, so it replaces those. A write to a named path stays. The callers
+    /// refuse a second plain write of one buffer.
     fn wait_write(&mut self, write: WaitingWrite) -> Redraw {
-        debug_assert!(
-            !self.write_waits() || matches!(write, WaitingWrite::All { .. }),
-            "only a write of every buffer replaces a waiting write"
-        );
-        self.waiting = Some(match self.waiting.take() {
-            Some(Waiting::Blocking(operation) | Waiting::WriteThenBlocking(_, operation)) => {
-                Waiting::WriteThenBlocking(write, operation)
-            }
-            None | Some(Waiting::Write(_)) => Waiting::Write(write),
-        });
+        if matches!(write, WaitingWrite::All { .. }) {
+            self.waiting.writes.retain(|waiting| {
+                matches!(
+                    waiting,
+                    WaitingWrite::Buffer {
+                        step: SaveStep::Write(_, SaveGoal::Path { .. }),
+                        ..
+                    }
+                )
+            });
+        }
+        self.waiting.writes.push_back(write);
         Redraw::Skipped
     }
 
@@ -8313,16 +8462,14 @@ impl Session {
     /// Input waits while it waits, so only an open that no key asks for, such
     /// as a late definition answer, can find another one. It is refused.
     fn wait_blocking(&mut self, operation: BlockingFile) -> Redraw {
-        let (waiting, redraw) = match self.waiting.take() {
-            None => (Waiting::Blocking(operation), Redraw::Skipped),
-            Some(Waiting::Write(write)) => (
-                Waiting::WriteThenBlocking(write, operation),
-                Redraw::Skipped,
-            ),
-            Some(full) => (full, self.refuse_running_file_operation()),
-        };
-        self.waiting = Some(waiting);
-        redraw
+        // `Ctrl-C` keeps the write of a closing save, so the writes need room.
+        let no_room = matches!(operation, BlockingFile::CloseSave { .. })
+            && self.waiting.writes.len() >= WAITING_WRITES_MAX;
+        if self.waiting.blocking.is_some() || no_room {
+            return self.refuse_running_file_operation();
+        }
+        self.waiting.blocking = Some(operation);
+        Redraw::Skipped
     }
 
     /// Starts the waiting operations once nothing blocks them.
@@ -8330,10 +8477,14 @@ impl Session {
     /// The write of every modified buffer queues its next save before this
     /// call, so it finishes completely first.
     fn start_waiting(&mut self) -> Redraw {
-        let needs_format_slot = matches!(
-            self.waiting,
-            Some(Waiting::Blocking(BlockingFile::CloseSave { .. }))
-        );
+        let needs_format_slot = match self.waiting.writes.front() {
+            Some(WaitingWrite::Buffer {
+                step: SaveStep::Format(_),
+                ..
+            }) => true,
+            Some(_) => false,
+            None => matches!(self.waiting.blocking, Some(BlockingFile::CloseSave { .. })),
+        };
         // A save that asks about a changed file is not finished.
         if self.asks_overwrite()
             || self.file_pending.is_some()
@@ -8341,28 +8492,33 @@ impl Session {
         {
             return Redraw::Skipped;
         }
-        match self.waiting.take() {
+        if let Some(write) = self.waiting.writes.pop_front() {
+            let redraw = self.start_write(write);
+            // A refused write runs nothing, so the next step follows now. Each
+            // call takes one step out of the queue, which bounds the depth.
+            return self.start_waiting().or(redraw);
+        }
+        match self.waiting.blocking.take() {
+            Some(operation) => self.start_blocking(operation),
             None => Redraw::Skipped,
-            Some(Waiting::Write(write)) => self.start_write(write),
-            Some(Waiting::Blocking(operation)) => self.start_blocking(operation),
-            Some(Waiting::WriteThenBlocking(write, operation)) => {
-                self.waiting = Some(Waiting::Blocking(operation));
-                let redraw = self.start_write(write);
-                // A refused write runs nothing, so the operation follows now.
-                self.start_waiting().or(redraw)
-            }
         }
     }
 
     /// Starts one write that waited.
     fn start_write(&mut self, write: WaitingWrite) -> Redraw {
         match write {
-            WaitingWrite::Buffer {
-                buffer,
-                format,
-                goal,
-                run,
-            } => self.start_buffer_save(buffer, AfterSave::Stay, format, run, goal),
+            WaitingWrite::Buffer { buffer, step, run } => match step {
+                SaveStep::Write(format, goal) => {
+                    self.start_buffer_save(buffer, AfterSave::Stay, format, run, goal)
+                }
+                SaveStep::Format(intent) => self.start_own_save(
+                    buffer,
+                    OwnSave {
+                        then: AfterSave::Stay,
+                        intent,
+                    },
+                ),
+            },
             WaitingWrite::All { intent, end } => self.save_all_buffers(intent, end),
         }
     }
@@ -8390,19 +8546,23 @@ impl Session {
             } => {
                 let then = AfterSave::CloseWindow(window);
                 match step {
-                    SaveStep::Format(intent) if self.formats_before_save(buffer) => {
-                        self.request_format(buffer, OwnSave { then, intent })
+                    SaveStep::Format(intent) => {
+                        self.start_own_save(buffer, OwnSave { then, intent })
                     }
-                    SaveStep::Format(intent) => self.save_formatted(
-                        buffer,
-                        OwnSave { then, intent },
-                        FormatBeforeSave::Silent,
-                    ),
                     SaveStep::Write(format, goal) => {
                         self.start_buffer_save(buffer, then, format, None, goal)
                     }
                 }
             }
+        }
+    }
+
+    /// Saves one buffer to its own file, after its format when it asks for one.
+    fn start_own_save(&mut self, buffer: BufferId, save: OwnSave) -> Redraw {
+        if self.formats_before_save(buffer) {
+            self.request_format(buffer, save)
+        } else {
+            self.save_formatted(buffer, save, FormatBeforeSave::Silent)
         }
     }
 
@@ -8427,13 +8587,11 @@ impl Session {
         // never refuses it.
         if save.then == AfterSave::Stay
             && self.file_pending.is_some()
-            && !self.write_waits()
             && self.buffers.get(buffer).is_some()
         {
             return self.wait_write(WaitingWrite::Buffer {
                 buffer,
-                format,
-                goal,
+                step: SaveStep::Write(format, goal),
                 run: None,
             });
         }
@@ -8455,6 +8613,14 @@ impl Session {
             self.file_outbox.is_none(),
             "the event loop takes the queued request before the next command runs"
         );
+        self.file_subject = match &request {
+            FileRequest::Open(open) => file_name_of(open.path.as_path()),
+            FileRequest::Reload(reload) => reload
+                .targets
+                .first()
+                .map_or_else(String::new, |first| file_name_of(first.target.as_path())),
+            FileRequest::Save(_) | FileRequest::SaveAs(_) => String::new(),
+        };
         self.file_outbox = Some(request);
         self.file_pending = Some(pending);
     }
@@ -8818,14 +8984,13 @@ impl Session {
             }
             _ => false,
         };
-        let waits = match &self.waiting {
-            Some(Waiting::Write(write) | Waiting::WriteThenBlocking(write, _)) => match write {
-                WaitingWrite::Buffer { buffer, .. } => affects(*buffer),
-                WaitingWrite::All { .. } => true,
-            },
-            Some(Waiting::Blocking(BlockingFile::CloseSave { buffer, .. })) => affects(*buffer),
-            Some(Waiting::Blocking(_)) | None => false,
-        };
+        let waits = self.waiting.writes.iter().any(|write| match write {
+            WaitingWrite::Buffer { buffer, .. } => affects(*buffer),
+            WaitingWrite::All { .. } => true,
+        }) || matches!(
+            &self.waiting.blocking,
+            Some(BlockingFile::CloseSave { buffer, .. }) if affects(*buffer)
+        );
         formats || writes || waits || asks
     }
 
@@ -8924,23 +9089,37 @@ impl Session {
         goal: SaveGoal,
     ) -> Redraw {
         if self.access == EditorAccess::ViewOnly {
-            return self.refuse(Refusal::ViewOnly);
+            let redraw = self.refuse(Refusal::ViewOnly);
+            return self.fail_start(buffer, Refusal::ViewOnly.note(), run, redraw);
         }
-        if self.buffers.get(buffer).is_none() {
-            return Redraw::Skipped;
-        }
+        let Some(file) = self.buffers.get(buffer) else {
+            // A closed buffer held no unsaved text, so the run goes on. Each
+            // step takes one buffer out of the run, which bounds the depth.
+            return run.map_or(Redraw::Skipped, |run| {
+                self.advance_save_all(run, SaveRun::Kept)
+            });
+        };
+        let revision = file.text().revision();
         // Build the complete request before the operation starts, so a rejected
         // save never changes the buffer.
-        let Some(request) = self.save_request(buffer, &goal) else {
+        let notice = WriteNotice::default();
+        let Some(request) = self.save_request(buffer, &goal, &notice) else {
             self.set_message(NO_FILE_NAME_NOTE, MessageLevel::Error);
-            return Redraw::Needed;
+            return self.fail_start(buffer, NO_FILE_NAME_NOTE, run, Redraw::Needed);
         };
         // The write owns the slot of its `FileWritten` fact before the write
         // starts, so a completed write can never lose that fact. A saturated
         // outbox refuses the save before the filesystem sees it. See
         // `docs/embedding.md`.
         if let Some(running) = &self.file_pending {
-            let writes = matches!(running, PendingFile::Save { .. });
+            // A save waits behind a write that `Ctrl-C` released.
+            let writes = matches!(
+                running,
+                PendingFile::Save {
+                    wait: SaveWait::Attached,
+                    ..
+                }
+            );
             return match then {
                 AfterSave::CloseWindow(window) => self.wait_blocking(BlockingFile::CloseSave {
                     buffer,
@@ -8948,12 +9127,12 @@ impl Session {
                     step: SaveStep::Write(format, goal),
                 }),
                 AfterSave::Stay if writes || self.write_waits() => {
-                    self.refuse_running_file_operation()
+                    let redraw = self.refuse_running_file_operation();
+                    self.fail_start(buffer, FILE_OPERATION_RUNNING_NOTE, run, redraw)
                 }
                 AfterSave::Stay => self.wait_write(WaitingWrite::Buffer {
                     buffer,
-                    format,
-                    goal,
+                    step: SaveStep::Write(format, goal),
                     run,
                 }),
             };
@@ -8963,7 +9142,8 @@ impl Session {
             "the editor runs one file operation at a time"
         );
         let Ok(slot) = self.events.reserve() else {
-            return self.refuse(Refusal::Saturated);
+            let redraw = self.refuse(Refusal::Saturated);
+            return self.fail_start(buffer, Refusal::Saturated.note(), run, redraw);
         };
         let redraw = self.start_file_request(
             request,
@@ -8973,15 +9153,42 @@ impl Session {
                 format,
                 run,
                 goal,
+                wait: SaveWait::Attached,
+                notice,
+                revision,
             },
         );
         self.write_slot = Some(slot);
         redraw
     }
 
+    /// Counts a save that could not start as a failure of its run, so the run
+    /// still reports and goes on. A single save keeps the report `redraw`.
+    fn fail_start(
+        &mut self,
+        buffer: BufferId,
+        reason: &str,
+        run: Option<SaveAllRun>,
+        redraw: Redraw,
+    ) -> Redraw {
+        let Some(run) = run else {
+            return redraw;
+        };
+        let name = self
+            .buffers
+            .get(buffer)
+            .map_or_else(String::new, |file| file.name().to_owned());
+        self.fail_save(format!("cannot save {name}: {reason}"), Some(run))
+    }
+
     /// Returns the request that writes one buffer, or `None` for a save of the
     /// own file of a buffer that holds no file.
-    fn save_request(&self, buffer: BufferId, goal: &SaveGoal) -> Option<FileRequest> {
+    fn save_request(
+        &self,
+        buffer: BufferId,
+        goal: &SaveGoal,
+        notice: &WriteNotice,
+    ) -> Option<FileRequest> {
         let file = self.buffers.get(buffer)?;
         let content = render_content(file.text());
         let revision = file.text().revision();
@@ -9026,6 +9233,7 @@ impl Session {
                     files,
                     state_directory,
                     format_first,
+                    notice: notice.clone(),
                 }));
             }
         };
@@ -9039,6 +9247,7 @@ impl Session {
             snapshot,
             files,
             state_directory,
+            notice: notice.clone(),
         }))
     }
 
@@ -9060,33 +9269,35 @@ impl Session {
         if self.file_pending.is_some() {
             return self.wait_write(WaitingWrite::All { intent, end });
         }
-        let queued: Vec<BufferId> = self
+        let (queued, unnamed): (Vec<BufferId>, Vec<BufferId>) = self
             .buffers
             .ids()
             .into_iter()
-            .filter(|id| {
+            .filter(|id| self.buffers.get(*id).is_some_and(FileBuffer::is_modified))
+            .partition(|id| {
                 self.buffers
                     .get(*id)
-                    .is_some_and(|file| file.is_modified() && file.target().is_some())
-            })
-            .collect();
-        let Some((first, remaining)) = queued.split_first() else {
-            if end == RunEnd::Quit {
-                return self.quit_all(UnsavedChanges::Protect);
-            }
-            self.set_message("no modified buffer to save", MessageLevel::Info);
-            return Redraw::Needed;
-        };
-        let run = SaveAllRun {
-            remaining: remaining.to_vec(),
+                    .is_some_and(|file| file.target().is_some())
+            });
+        let mut run = SaveAllRun {
+            remaining: queued,
             written: 0,
+            failures: None,
+            unnamed: unnamed.len(),
             intent,
             end,
         };
-        // The run travels with its save, so a refused or abandoned save ends
-        // the run with it.
+        if run.remaining.is_empty() {
+            if run.is_incomplete() || end == RunEnd::Quit {
+                return self.finish_save_all(&run);
+            }
+            self.set_message("no modified buffer to save", MessageLevel::Info);
+            return Redraw::Needed;
+        }
+        let first = run.remaining.remove(0);
+        // The run travels with its save.
         self.start_buffer_save(
-            *first,
+            first,
             AfterSave::Stay,
             FormatBeforeSave::Silent,
             Some(run),
@@ -9101,18 +9312,7 @@ impl Session {
             run.written = run.written.saturating_add(1);
         }
         if run.remaining.is_empty() {
-            let written = run.written;
-            // A run that wrote no file has nothing to report.
-            if written > 0 {
-                let noun = if written == 1 { "buffer" } else { "buffers" };
-                self.set_save_report(format!("{written} {noun} written"), MessageLevel::Info);
-            }
-            if run.end == RunEnd::Quit {
-                // A file that the user kept leaves its buffer modified, so the
-                // quit refuses it as `:qa` does.
-                return self.quit_all(UnsavedChanges::Protect).or(Redraw::Needed);
-            }
-            return Redraw::Needed;
+            return self.finish_save_all(&run);
         }
         let next = run.remaining.remove(0);
         let goal = SaveGoal::Own(run.intent);
@@ -9123,6 +9323,32 @@ impl Session {
             Some(run),
             goal,
         )
+    }
+
+    /// Reports one complete run, and quits when the run ends with a quit.
+    fn finish_save_all(&mut self, run: &SaveAllRun) -> Redraw {
+        let level = if run.is_incomplete() {
+            MessageLevel::Error
+        } else {
+            MessageLevel::Info
+        };
+        if let Some(report) = run.report() {
+            self.set_save_report(report, level);
+        }
+        if run.end == RunEnd::Stay {
+            return Redraw::Needed;
+        }
+        // A file that the user kept or that failed leaves its buffer modified,
+        // so the quit refuses it as `:qa` does.
+        let redraw = self.quit_all(UnsavedChanges::Protect).or(Redraw::Needed);
+        // The reason of a failed write stays on the message line.
+        if run.is_incomplete()
+            && self.run != RunState::Finished
+            && let Some(report) = run.report()
+        {
+            self.set_save_report(report, level);
+        }
+        redraw
     }
 
     /// Publishes one loaded buffer into the window that asked for it.
@@ -9568,8 +9794,7 @@ impl Session {
                     }
                     _ => format!("cannot save {shown}: {error}"),
                 };
-                self.set_message(text, MessageLevel::Error);
-                return Redraw::Needed;
+                return self.fail_save(text, run);
             }
             DurableOutcome::Indeterminate(report) => {
                 let relative = requested
@@ -9589,8 +9814,7 @@ impl Session {
                     ),
                     _ => format!("cannot prove save of {}: {report}", requested.display()),
                 };
-                self.set_message(text, MessageLevel::Error);
-                return Redraw::Needed;
+                return self.fail_save(text, run);
             }
         };
         // The write reached the filesystem, so its mandatory fact publishes
@@ -9651,6 +9875,19 @@ impl Session {
             (AfterSave::CloseWindow(window), Some(SaveApplyOutcome::Current) | None) => {
                 self.close_saved_window(window, buffer).or(Redraw::Needed)
             }
+        }
+    }
+
+    /// Reports one failed write. A write of every modified buffer goes on with
+    /// the next buffer.
+    fn fail_save(&mut self, text: String, run: Option<SaveAllRun>) -> Redraw {
+        self.set_message(text.as_str(), MessageLevel::Error);
+        match run {
+            Some(mut run) => {
+                run.record_failure(&text);
+                self.advance_save_all(run, SaveRun::Kept)
+            }
+            None => Redraw::Needed,
         }
     }
 
@@ -9814,6 +10051,11 @@ impl Session {
     /// discarded blocks no quit: `discarded` names the one that the running
     /// command discards, and the pending discards name the earlier ones.
     fn quit_blocker(&self, discarded: Option<BufferId>) -> Option<BufferId> {
+        self.quit_blocker_except(discarded.as_slice())
+    }
+
+    /// [`Session::quit_blocker`] without the named buffers.
+    fn quit_blocker_except(&self, excluded: &[BufferId]) -> Option<BufferId> {
         let focused = self.windows.buffer(self.windows.focused_window());
         let shown = self
             .windows
@@ -9825,7 +10067,7 @@ impl Session {
             .chain(shown)
             .chain(self.buffers.ids())
             .find(|id| {
-                Some(*id) != discarded
+                !excluded.contains(id)
                     && self.buffers.get(*id).is_some_and(|file| {
                         file.is_modified() && self.discards.get(id) != Some(&file.text().revision())
                     })
@@ -10451,8 +10693,23 @@ const NO_FILE_NAME_NOTE: &str = "the buffer holds no file name; use :w <path> to
 /// shows.
 const NO_FORMATTER_NOTE: &str = "no formatter serves this buffer";
 
+/// The refusal of an operation that cannot wait behind the running one.
+const FILE_OPERATION_RUNNING_NOTE: &str = "one file operation is already running";
+
 /// The reason that the save report of a failed formatter run names.
 const FORMATTER_FAILED_NOTE: &str = "the formatter failed, so the file holds unformatted content";
+
+/// Returns the last name of one path, as a notice shows a file.
+fn file_name_of(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The reason that the save report of a stopped format names.
+const FORMATTER_STOPPED_NOTE: &str =
+    "the format was stopped, so the file holds unformatted content";
 
 /// The reason that the save report of a formatter that is absent names.
 const FORMATTER_MISSING_NOTE: &str =
@@ -10645,6 +10902,7 @@ const DIAGNOSTIC_TITLE: &str = " Diagnostics ";
 mod held_input;
 mod recovery;
 mod recovery_question;
+mod waiting;
 
 pub(crate) use held_input::HELD_INPUTS_MAX;
 #[cfg(test)]

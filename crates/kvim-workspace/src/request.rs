@@ -19,7 +19,7 @@ use super::buffer::{BUFFERS_MAX, BufferId};
 use super::file::{self, FileChange, FileIdentity, FileTarget, OpenError, SaveError};
 use super::recovery::{RecoveryHandle, RecoveryScan};
 use super::undo_file::{self, UndoRecord};
-use crate::file::SaveIntent;
+use crate::file::{SaveIntent, WriteNotice};
 use crate::open::close_state_directory;
 
 /// One file to load into a new buffer.
@@ -72,6 +72,8 @@ pub struct SaveRequest {
     /// The state directory that the caller injects. Without it, the save writes
     /// no persistent undo file.
     pub state_directory: Option<PathBuf>,
+    /// Receives the backup copy of a write in place, and the end of the write.
+    pub notice: WriteNotice,
 }
 
 /// One buffer to write to a path that the user named, as `:w <path>` does.
@@ -106,6 +108,8 @@ pub struct SaveAsRequest {
     /// Whether the caller formats before a save of the own file or before a
     /// save that names the buffer. A copy never formats.
     pub format_first: bool,
+    /// Receives the backup copy of a write in place, and the end of the write.
+    pub notice: WriteNotice,
 }
 
 /// The largest number of buffers that one reload request checks.
@@ -480,7 +484,12 @@ fn write(request: SaveRequest) -> DurableOutcome<SavedBuffer, SaveError> {
 /// a file takes the path as its name, so the save writes its undo file. A copy
 /// of a named buffer writes none.
 fn write_as(request: SaveAsRequest) -> SaveAs {
-    let refused = |error| SaveAs::Written(DurableOutcome::Unchanged(error));
+    let notice = request.notice.clone();
+    // A save that ends before the write changed nothing.
+    let refused = |error| {
+        notice.not_written();
+        SaveAs::Written(DurableOutcome::Unchanged(error))
+    };
     let resolved = match request.root.resolve(&request.path) {
         Ok(resolved) => resolved,
         Err(error) => return refused(error.into()),
@@ -518,6 +527,7 @@ fn write_as(request: SaveAsRequest) -> SaveAs {
     // A copy keeps the buffer as it is, so no format runs for it.
     let own_or_name = !copy || request.own.is_none();
     if request.format_first && own_or_name {
+        notice.not_written();
         return SaveAs::FormatFirst(target);
     }
     let outcome = write_recorded(
@@ -531,6 +541,7 @@ fn write_as(request: SaveAsRequest) -> SaveAs {
             snapshot: request.snapshot,
             files: request.files,
             state_directory: request.state_directory,
+            notice: request.notice,
         },
         undo,
     );
@@ -558,13 +569,14 @@ enum UndoFile {
 }
 
 fn write_recorded(request: SaveRequest, undo: UndoFile) -> DurableOutcome<SavedBuffer, SaveError> {
-    let saved = match file::save(
+    let saved = match file::save_noting(
         &request.target,
         &request.content,
         request.expected,
         request.intent,
         &request.files,
         request.state_directory.as_deref(),
+        &request.notice,
     ) {
         DurableOutcome::Unchanged(error) => return DurableOutcome::Unchanged(error),
         DurableOutcome::Indeterminate(report) => return DurableOutcome::Indeterminate(report),

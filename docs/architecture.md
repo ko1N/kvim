@@ -658,6 +658,16 @@ patch release must not intentionally break a documented public facade.
 - `kvim_core::COPIED_TEXT_BYTES_MAX` bounds a register value and a clipboard
   transfer. `kvim_editor` refuses a paste, a delete, a change, or a yank whose
   result would pass it, with `CommandOutcome::Rejected` (D-012, D-022).
+- `kvim_language::FORMATTER_DEADLINE` is removed, and an external formatter has
+  no deadline (D-012, D-023).
+- A `WorktreeEditor` sets no deadline for a file open, a reload, or a save. A
+  host that wants to end one calls `WorktreeEditor::stop_waiting` (D-012,
+  D-023).
+- `:wa`, `:wa!`, `:wqa`, and `:xa` go on after a failed write and report it
+  (D-012).
+- `WorktreeEditor::close` and `WorktreeEditor::shutdown` no longer cancel a
+  write that the driver accepted and that did not start yet. The write runs, and
+  the drain holds it past a deadline (D-012, D-023).
 
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays

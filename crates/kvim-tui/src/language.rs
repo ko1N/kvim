@@ -1160,6 +1160,12 @@ impl LanguageState {
             .map(|format| (format.buffer, format.save))
     }
 
+    /// Returns the path that the save behind the external format gives to its
+    /// buffer.
+    pub(super) fn format_name(&self) -> Option<&NamedPath> {
+        self.format.as_ref().and_then(|format| format.name.as_ref())
+    }
+
     /// Takes the formatter run that the event loop must submit.
     pub(super) fn take_format_request(&mut self) -> Option<FormatterRequest> {
         let pending = self.format.as_mut()?;

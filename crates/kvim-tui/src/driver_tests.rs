@@ -1,6 +1,7 @@
 use std::ops::Not;
 use std::path::{Path, PathBuf};
 
+use kvim_input::Command;
 use ratatui::layout::Rect;
 use tokio::time::timeout;
 
@@ -12,7 +13,7 @@ use kvim_workspace::temp::TempDir;
 use super::*;
 use crate::clipboard::SessionClipboard;
 use crate::embed::EditorEvent;
-use crate::session::test_root;
+use crate::session::{RunState, test_root};
 use crate::tree::GENERATED_NAMES;
 
 /// The publication slot of the parked job of one shutdown test.
@@ -108,8 +109,9 @@ async fn one_dispatch_hands_a_refused_format_and_the_save_behind_it_to_their_ser
     let _ = editor.handle_event(TerminalEvent::Key(Key::plain(KeyCode::Esc)), NOW);
     assert!(editor.buffer().is_modified());
 
-    let (runtime, _results) = Runtime::<EditorWork>::new();
-    let (recovery_runtime, _recovery_results) = Runtime::<EditorWork>::new();
+    let (runtime, _results) = Runtime::<EditorWork>::with_limits(RuntimeLimits::default());
+    let (recovery_runtime, _recovery_results) =
+        Runtime::<EditorWork>::with_limits(RuntimeLimits::default());
     let gate = PublicationGate::default();
     let recovery_gate = PublicationGate::default();
     // The editor runs without language services, so the formatter request of
@@ -162,8 +164,9 @@ async fn one_dispatch_runs_the_external_formatter_and_the_save_behind_it() {
     let _ = editor.handle_event(TerminalEvent::Key(Key::plain(KeyCode::Char(' '))), NOW);
     let _ = editor.handle_event(TerminalEvent::Key(Key::plain(KeyCode::Esc)), NOW);
 
-    let (runtime, mut results) = Runtime::<EditorWork>::new();
-    let (recovery_runtime, _recovery_results) = Runtime::<EditorWork>::new();
+    let (runtime, mut results) = Runtime::<EditorWork>::with_limits(RuntimeLimits::default());
+    let (recovery_runtime, _recovery_results) =
+        Runtime::<EditorWork>::with_limits(RuntimeLimits::default());
     let gate = PublicationGate::default();
     let recovery_gate = PublicationGate::default();
     let mut language = None;
@@ -383,8 +386,10 @@ async fn wrong_instance_completion_is_rejected_before_clock_or_result_mutation()
     let second_root = TempDir::new("driver-owner-second");
     let mut first_editor = editor_at(&first_root.path);
     let mut second_editor = editor_at(&second_root.path);
-    let (first_spawner, first_results) = Runtime::<EditorWork>::new();
-    let (second_spawner, second_results) = Runtime::<EditorWork>::new();
+    let (first_spawner, first_results) =
+        Runtime::<EditorWork>::with_limits(RuntimeLimits::default());
+    let (second_spawner, second_results) =
+        Runtime::<EditorWork>::with_limits(RuntimeLimits::default());
     let mut first_driver = EditorDriver::new(first_editor.instance(), first_spawner, first_results);
     let mut second_driver =
         EditorDriver::new(second_editor.instance(), second_spawner, second_results);
@@ -433,7 +438,7 @@ async fn the_driver_submits_every_syntax_request_through_the_caller_spawner() {
     let directory = TempDir::new("driver-analysis");
     let path = directory.write("main.rs", "fn main() {}\n");
     let mut editor = editor_at(&directory.path);
-    let (spawner, results) = Runtime::<EditorWork>::new();
+    let (spawner, results) = Runtime::<EditorWork>::with_limits(RuntimeLimits::default());
     let mut driver = EditorDriver::new(editor.instance(), spawner, results);
 
     editor.open_path(path);
@@ -476,7 +481,7 @@ async fn shutdown_drains_a_checkpoint_and_its_ordered_cleanup_successor() {
     let directory = TempDir::new("driver-shutdown-recovery-drain");
     let path = directory.write("main.rs", ORIGINAL);
     let mut editor = editor_at(&directory.path).with_state_directory(directory.join("state"));
-    let (spawner, results) = Runtime::<EditorWork>::new();
+    let (spawner, results) = Runtime::<EditorWork>::with_limits(RuntimeLimits::default());
     let mut driver = EditorDriver::new(editor.instance(), spawner, results);
     open_through(&mut driver, &mut editor, path).await;
     type_one_character(&mut editor);
@@ -500,7 +505,7 @@ async fn a_shutdown_waits_for_the_committed_write_and_publishes_its_fact() {
     let path = directory.write("main.rs", ORIGINAL);
     let saved = path.clone();
     let mut editor = editor_at(&directory.path);
-    let (spawner, results) = Runtime::<EditorWork>::new();
+    let (spawner, results) = Runtime::<EditorWork>::with_limits(RuntimeLimits::default());
     let mut driver = EditorDriver::new(editor.instance(), spawner, results);
     open_through(&mut driver, &mut editor, path).await;
     type_one_character(&mut editor);
@@ -540,8 +545,9 @@ async fn an_expired_deadline_returns_the_drain_that_publishes_the_write() {
     let (release, parked) = std::sync::mpsc::channel::<()>();
     let gate = PublicationGate::default();
     let handle = gate.begin(PARKED_SLOT, &spawner.cancellation_root());
+    // A shutdown waits for committing work alone, so the parked job commits.
     spawner
-        .submit_worker(handle, PARKED_DEADLINE, move |_cancellation| {
+        .submit_committing_worker(handle, PARKED_DEADLINE, move |_cancellation| {
             let _released = parked.recv();
             EditorWork(WorkResult::HostReport(String::new()))
         })
@@ -582,7 +588,12 @@ async fn an_expired_deadline_returns_the_drain_that_publishes_the_write() {
 async fn a_shutdown_right_after_a_yank_still_writes_the_clipboard() {
     // The exit can follow the yank before the loop took the write command, or
     // while the command runs.
-    for dispatched in [false, true] {
+    for (dispatched, deadline) in [
+        (false, Some(REGISTRATION_WAIT)),
+        (true, Some(REGISTRATION_WAIT)),
+        (false, None),
+        (true, None),
+    ] {
         let directory = TempDir::new("driver-clipboard-exit");
         let target = directory.join("clipboard");
         let mut editor = Session::new(
@@ -598,21 +609,224 @@ async fn a_shutdown_right_after_a_yank_still_writes_the_clipboard() {
         for key in ['y', 'y'] {
             let _ = editor.handle_event(TerminalEvent::Key(Key::plain(KeyCode::Char(key))), NOW);
         }
-        let (runtime, results) = Runtime::<EditorWork>::new();
+        let (runtime, results) = Runtime::<EditorWork>::with_limits(RuntimeLimits::default());
         let mut driver = EditorDriver::new(editor.instance(), runtime, results);
         if dispatched {
             let _ = driver.dispatch(&mut editor).unwrap();
         }
 
-        let drain = driver
-            .shutdown(&mut editor, REGISTRATION_WAIT)
-            .await
-            .unwrap();
-        assert!(drain.is_none(), "dispatched: {dispatched}");
+        let drain = driver.shutdown(&mut editor, deadline).await.unwrap();
+        assert!(drain.is_none(), "dispatched: {dispatched} {deadline:?}");
 
         let written = std::fs::read_to_string(&target).unwrap_or_default();
-        assert_eq!(written, "a\n", "dispatched: {dispatched}");
+        assert_eq!(written, "a\n", "dispatched: {dispatched} {deadline:?}");
     }
+}
+
+/// Waits until the driver holds the result of the running file operation, and
+/// applies every other one.
+async fn receive_file_result(driver: &mut EditorDriver, editor: &mut Session) -> Completed {
+    for _ in 0..DRIVER_STEPS_MAX {
+        let completed = driver.recv().await;
+        if matches!(&completed.outcome, Outcome::Work(event)
+            if matches!(event.as_ref(), Some(event) if event.request.slot() == FILE_SLOT
+                && event.result.is_ok()))
+        {
+            return completed;
+        }
+        let _ = driver.apply(editor, completed, NOW);
+    }
+    panic!("one open queues fewer results than the step bound");
+}
+
+/// Loads the file that the session already asked for.
+async fn load(driver: &mut EditorDriver, editor: &mut Session) {
+    let _ = driver.dispatch(editor);
+    let completed = receive_file_result(driver, editor).await;
+    let _ = driver.apply(editor, completed, NOW);
+}
+
+/// Puts a job that never ends in the place of the queued file operation, as a
+/// thread that waits in the system does. The sender releases it.
+async fn hang_file_job(
+    driver: &mut EditorDriver,
+    editor: &mut Session,
+    commits: bool,
+) -> std::sync::mpsc::Sender<()> {
+    let _replaced = editor
+        .take_file_request()
+        .expect("the transition queued one file request");
+    let (release, parked) = std::sync::mpsc::channel::<()>();
+    let (entered, started) = tokio::sync::oneshot::channel();
+    let handle = driver
+        .gate
+        .begin(FILE_SLOT, &driver.spawner.cancellation_root());
+    let job = move |_| {
+        entered.send(()).unwrap();
+        let _released = parked.recv();
+        EditorWork(WorkResult::HostReport(String::new()))
+    };
+    if commits {
+        driver.spawner.submit_committing_worker(handle, None, job)
+    } else {
+        driver.spawner.submit_worker(handle, None, job)
+    }
+    .expect("the spawner holds worker capacity");
+    // A job that did not start yet is stopped by its cancellation alone.
+    started.await.unwrap();
+    release
+}
+
+fn ctrl_c(editor: &mut Session) {
+    let _ = editor.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char('c'))), NOW);
+}
+
+#[tokio::test]
+async fn a_stopped_open_stops_neither_the_next_open_nor_the_exit() {
+    let directory = TempDir::new("driver-stopped-open");
+    let mut editor = editor_at(&directory.path);
+    let (spawner, results) = Runtime::<EditorWork>::with_limits(RuntimeLimits::default());
+    let mut driver = EditorDriver::new(editor.instance(), spawner, results);
+    let mut parked = Vec::new();
+
+    for round in 0..3 {
+        editor.open_path(directory.write(&format!("hung{round}.txt"), "hung\n"));
+        parked.push(hang_file_job(&mut driver, &mut editor, false).await);
+        ctrl_c(&mut editor);
+
+        let next = directory.write(&format!("next{round}.txt"), "next\n");
+        editor.open_path(next.clone());
+        load(&mut driver, &mut editor).await;
+        assert_eq!(editor.active_buffer().path(), Some(next.as_path()));
+    }
+
+    let drain = driver.shutdown(&mut editor, None).await.unwrap();
+    assert!(drain.is_none(), "no hung thread holds the exit");
+    drop(parked);
+}
+
+#[tokio::test]
+async fn a_late_result_of_a_stopped_open_never_reaches_the_editor() {
+    let directory = TempDir::new("driver-late-result");
+    let first = directory.write("first.txt", "first\n");
+    let second = directory.write("second.txt", "second\n");
+    let mut editor = editor_at(&directory.path);
+    let (spawner, results) = Runtime::<EditorWork>::with_limits(RuntimeLimits::default());
+    let mut driver = EditorDriver::new(editor.instance(), spawner, results);
+    editor.open_path(first);
+    let _ = driver.dispatch(&mut editor);
+    // The result of the open waits while the user stops it.
+    let late = receive_file_result(&mut driver, &mut editor).await;
+    ctrl_c(&mut editor);
+    editor.open_path(second.clone());
+
+    let _ = driver.apply(&mut editor, late, NOW);
+
+    assert_eq!(
+        editor.active_buffer().path(),
+        None,
+        "the result was dropped"
+    );
+    load(&mut driver, &mut editor).await;
+    assert_eq!(editor.active_buffer().path(), Some(second.as_path()));
+}
+
+#[tokio::test]
+async fn the_exit_does_not_wait_for_an_abandoned_write() {
+    let directory = TempDir::new("driver-abandoned-write");
+    let path = directory.write("main.rs", ORIGINAL);
+    let mut editor = editor_at(&directory.path);
+    let (spawner, results) = Runtime::<EditorWork>::with_limits(RuntimeLimits::default());
+    let mut driver = EditorDriver::new(editor.instance(), spawner, results);
+    open_through(&mut driver, &mut editor, path).await;
+    type_one_character(&mut editor);
+    let _ = editor.apply_command(Command::SaveBufferAndClose, None, None, NOW);
+    // The formatter has no server, so the dispatch moves on to the write.
+    while let Some(request) = editor.take_language_request() {
+        let _ = editor
+            .apply_language_dispatch(&request, Err(kvim_language::LspError::NoServerDeclared));
+    }
+    let release = hang_file_job(&mut driver, &mut editor, true).await;
+    ctrl_c(&mut editor);
+    assert_eq!(editor.run_state(), RunState::Finished);
+
+    let drain = driver.shutdown(&mut editor, None).await.unwrap();
+
+    assert!(drain.is_none());
+    drop(release);
+}
+
+#[tokio::test]
+async fn a_shutdown_right_after_a_save_still_writes_the_file() {
+    let directory = TempDir::new("driver-save-at-exit");
+    let path = directory.write("main.rs", ORIGINAL);
+    let saved = path.clone();
+    let mut editor = editor_at(&directory.path);
+    let (spawner, results) = Runtime::<EditorWork>::with_limits(RuntimeLimits::default());
+    let mut driver = EditorDriver::new(editor.instance(), spawner, results);
+    open_through(&mut driver, &mut editor, path).await;
+    type_one_character(&mut editor);
+    let _ = editor.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char('s'))), NOW);
+    // The formatter has no server, so the dispatch moves on to the write.
+    let _ = driver.dispatch(&mut editor);
+    while let Some(request) = editor.take_language_request() {
+        let _ = editor
+            .apply_language_dispatch(&request, Err(kvim_language::LspError::NoServerDeclared));
+    }
+    let _ = driver.dispatch(&mut editor);
+
+    // One thread runs this test, so the accepted write did not start yet.
+    let drain = driver.shutdown(&mut editor, None).await.unwrap();
+
+    assert!(drain.is_none());
+    assert_ne!(std::fs::read_to_string(saved).unwrap(), ORIGINAL);
+}
+
+#[tokio::test]
+async fn a_shutdown_without_a_deadline_waits_for_every_write_and_record() {
+    let directory = TempDir::new("driver-shutdown-no-deadline");
+    let path = directory.write("main.rs", ORIGINAL);
+    let saved = path.clone();
+    let mut editor = editor_at(&directory.path).with_state_directory(directory.join("state"));
+    let (spawner, results) = Runtime::<EditorWork>::with_limits(RuntimeLimits::default());
+    let mut driver = EditorDriver::new(editor.instance(), spawner, results);
+    open_through(&mut driver, &mut editor, path).await;
+    // A write in another slot that does not end yet.
+    let (release, parked) = std::sync::mpsc::channel::<()>();
+    let (entered, started) = tokio::sync::oneshot::channel();
+    let handle = driver
+        .gate
+        .begin(PARKED_SLOT, &driver.spawner.cancellation_root());
+    driver
+        .spawner
+        .submit_committing_worker(handle, None, move |_| {
+            entered.send(()).unwrap();
+            let _released = parked.recv();
+            EditorWork(WorkResult::HostReport(String::new()))
+        })
+        .expect("the spawner holds worker capacity");
+    started.await.unwrap();
+    type_one_character(&mut editor);
+    let _ = editor.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char('s'))), NOW);
+    let _ = driver.dispatch(&mut editor);
+    wait_for_commit(&saved, ORIGINAL).await;
+
+    {
+        let shutdown = driver.shutdown(&mut editor, None);
+        tokio::pin!(shutdown);
+        tokio::select! {
+            biased;
+            _ = &mut shutdown => panic!("the exit left a write behind"),
+            () = tokio::task::yield_now() => {}
+        }
+        release.send(()).unwrap();
+        assert!(shutdown.await.unwrap().is_none());
+    }
+
+    assert_ne!(std::fs::read_to_string(saved).unwrap(), ORIGINAL);
+    assert!(published_a_write(&mut editor));
+    assert!(!editor.has_queued_recovery_work());
+    assert!(!editor.has_submitted_recovery_work());
 }
 
 #[test]

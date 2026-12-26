@@ -1,0 +1,965 @@
+//! Tests for the wait for slow work and for the `Ctrl-C` that stops it.
+//!
+//! A queued request that no test runs stands for an operation that never ends,
+//! and the elapsed time of each event is the clock, so no test waits.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use kvim_input::Command;
+use kvim_settings::EditorSettings;
+use kvim_terminal::{Key, KeyCode, TerminalEvent};
+use kvim_workspace::temp::TempDir;
+use kvim_workspace::{DurableOutcome, FileRequest, FileResult, SaveError};
+use ratatui::layout::Rect;
+
+use super::*;
+use crate::embed::{EDITOR_EVENTS_MAX, EditorAccess};
+use crate::session::tests::*;
+use crate::session::{ConfirmedAction, RunState, Session, UnconfirmedSave, test_root};
+
+/// The last moment before the notice of a wait that started at zero.
+const BEFORE_NOTICE: Duration = Duration::from_millis(999);
+
+/// The moment of the notice of a wait that started at zero.
+const AT_NOTICE: Duration = WAIT_NOTICE_DELAY;
+
+fn ctrl_c(session: &mut Session) {
+    press_ctrl(session, 'c');
+}
+
+/// Creates a workspace of small files, with the first one open.
+fn workspace(label: &str, names: &[&str]) -> (TempDir, Session) {
+    let directory = TempDir::new(label);
+    for name in names {
+        directory.write(name, "one\n");
+    }
+    let mut session = file_session(&directory.path);
+    let _ = open_file(&mut session, directory.path.join(names[0]));
+    (directory, session)
+}
+
+/// Opens each name and leaves it with one unsaved character.
+fn modify(session: &mut Session, directory: &TempDir, names: &[&str]) {
+    for name in names {
+        let path = directory.path.join(name);
+        if session.active_buffer().path() != Some(path.as_path()) {
+            // A loaded file opens without a read.
+            session.open_path(path);
+            if session.take_file_request().map(|request| {
+                let _ = session.apply_file_result(request.run());
+            }) == None
+            {
+                assert_eq!(session.active_buffer().name(), *name);
+            }
+        }
+        type_an_edit(session);
+    }
+}
+
+/// Takes the queued write, which the test then never finishes.
+fn hang(session: &mut Session) -> FileRequest {
+    refuse_language_requests(session);
+    session
+        .take_file_request()
+        .expect("the transition queued one file request")
+}
+
+/// Takes the path of the queued write.
+fn written_name(request: &FileRequest) -> String {
+    match request {
+        FileRequest::Save(save) => save.target.as_path().to_path_buf(),
+        FileRequest::SaveAs(save) => save.path.as_path().to_path_buf(),
+        FileRequest::Open(_) | FileRequest::Reload(_) => panic!("expected a write"),
+    }
+    .file_name()
+    .expect("a written file has a name")
+    .to_string_lossy()
+    .into_owned()
+}
+
+fn unconfirmed(session: &mut Session) -> Vec<String> {
+    session
+        .take_unconfirmed_saves()
+        .iter()
+        .filter_map(UnconfirmedSave::report)
+        .collect()
+}
+
+/// Runs the queued recovery jobs, as the driver does before the editor ends.
+fn run_recovery(session: &mut Session) {
+    while let Some(checkpoint) = session.take_recovery_checkpoint() {
+        let _ = session.apply_recovery_checkpoint(checkpoint.run());
+    }
+}
+
+#[test]
+fn ctrl_c_stops_a_load_drops_the_held_keys_and_keeps_the_buffer() {
+    for (line, stopped) in [
+        ("e b.txt", "stopped opening b.txt"),
+        ("e!", "stopped reading a.txt"),
+    ] {
+        let (_directory, mut session) = workspace("wait-load", &["a.txt", "b.txt"]);
+        let a = session.active();
+
+        run_command(&mut session, line);
+        let _late = hang(&mut session);
+        type_an_edit(&mut session);
+        ctrl_c(&mut session);
+        run_held(&mut session);
+
+        assert_eq!(message(&session), stopped, "{line}");
+        assert_eq!(session.active(), a, "{line}");
+        assert_eq!(session.buffer().to_string(), "one\n", "{line}");
+        assert_eq!(session.take_stopped_work(), [StoppedWork::File], "{line}");
+
+        // The next load starts, so the stopped one holds nothing.
+        run_command(&mut session, "e b.txt");
+        run_file_request(&mut session);
+        assert_eq!(session.active_buffer().name(), "b.txt", "{line}");
+    }
+}
+
+#[test]
+fn ctrl_c_stops_a_check_of_the_open_files_and_the_write_behind_it_runs() {
+    for (line, finished) in [("w", RunState::Running), ("wq", RunState::Finished)] {
+        let (directory, mut session) = workspace("wait-check", &["a.txt"]);
+        type_an_edit(&mut session);
+        let _ = report_watch_change(&mut session, &directory.path);
+        let _late = hang(&mut session);
+
+        run_command(&mut session, line);
+        assert_eq!(session.run_state(), RunState::Running);
+        ctrl_c(&mut session);
+
+        assert_eq!(message(&session), "stopped checking the open files");
+        run_file_request(&mut session);
+        assert_eq!(read(&directory, "a.txt"), "xone\n", "{line}");
+        assert_eq!(session.run_state(), finished, "{line}");
+    }
+}
+
+#[test]
+fn ctrl_c_ends_the_format_and_the_save_writes_the_unformatted_text() {
+    // A formatting server, and an external formatter.
+    for name in ["main.rs", "flake.nix"] {
+        for (line, finished) in [("w", RunState::Running), ("wq", RunState::Finished)] {
+            let (directory, mut session) = workspace("wait-format", &[name]);
+            type_an_edit(&mut session);
+            run_command(&mut session, line);
+            assert!(session.take_file_request().is_none(), "{name} formats");
+
+            ctrl_c(&mut session);
+            run_file_request(&mut session);
+
+            assert_eq!(read(&directory, name), "xone\n", "{name} {line}");
+            assert_eq!(session.run_state(), finished, "{name} {line}");
+            assert!(
+                message(&session)
+                    .starts_with("the format was stopped, so the file holds unformatted content"),
+                "{name} {line}: {}",
+                message(&session)
+            );
+            // The server format asks for no job of the driver.
+            let stopped = session.take_stopped_work();
+            assert_eq!(
+                stopped.contains(&StoppedWork::Format),
+                name == "flake.nix",
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ctrl_c_ends_the_clipboard_read_of_a_paste() {
+    let mut session = yanked_session(&["alpha"]);
+    let before = session.buffer().to_string();
+
+    type_keys(&mut session, "p");
+    let _read = session.take_clipboard_request().expect("the paste reads");
+    type_keys(&mut session, "dd");
+    let _ = session.tick(AT_NOTICE);
+    assert_eq!(
+        message(&session),
+        "reading the clipboard; Ctrl-C stops waiting"
+    );
+    ctrl_c(&mut session);
+    run_held(&mut session);
+
+    assert_eq!(message(&session), "the paste was stopped");
+    assert_eq!(session.buffer().to_string(), before);
+    assert_eq!(session.take_stopped_work(), [StoppedWork::Clipboard]);
+}
+
+#[test]
+fn the_notice_of_a_paste_ends_with_the_answer() {
+    let mut session = yanked_session(&["alpha"]);
+    type_keys(&mut session, "p");
+    let _read = session.take_clipboard_request().expect("the paste reads");
+    let _ = session.tick(AT_NOTICE);
+
+    let _ = session.apply_clipboard_result(Ok(clipboard_output("beta")));
+    let _ = session.tick(AT_NOTICE);
+
+    assert_ne!(
+        message(&session),
+        "reading the clipboard; Ctrl-C stops waiting"
+    );
+}
+
+#[test]
+fn ctrl_c_while_a_window_close_waits_keeps_the_window_and_the_write() {
+    let (directory, mut session) = workspace("wait-release", &["a.txt"]);
+    session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Enter)), NOW);
+    type_an_edit(&mut session);
+    run_command(&mut session, "wq");
+    let write = hang(&mut session);
+    type_keys(&mut session, "dd");
+
+    ctrl_c(&mut session);
+    run_held(&mut session);
+
+    assert_eq!(
+        message(&session),
+        "kvim stopped waiting; a.txt is still being saved"
+    );
+    assert_eq!(session.buffer().to_string(), "xone\n", "no held key ran");
+    assert!(session.take_stopped_work().is_empty(), "the write goes on");
+
+    // A later save waits behind the released write.
+    type_an_edit(&mut session);
+    run_command(&mut session, "w");
+    assert!(session.take_file_request().is_none());
+    let _ = session.apply_file_result(write.run());
+    assert_eq!(session.windows().window_count(), 2, "the close was dropped");
+    run_file_request(&mut session);
+    assert_eq!(read(&directory, "a.txt"), "xxone\n");
+}
+
+#[test]
+fn ctrl_c_quits_at_once_when_only_a_save_holds_the_quit() {
+    let in_recovery = "; kvim keeps your text for recovery";
+    for (line, files) in [
+        ("wq", &["a.txt"][..]),
+        ("wqa", &["a.txt", "b.txt"][..]),
+        ("qa!", &["a.txt"][..]),
+    ] {
+        let directory = TempDir::new("wait-quit");
+        let path = directory.write("a.txt", "one\n");
+        directory.write("b.txt", "one\n");
+        let mut session = recovery_session(&directory, &path);
+        modify(&mut session, &directory, files);
+        run_recovery(&mut session);
+        // `:qa!` waits for the save that runs.
+        if line == "qa!" {
+            run_command(&mut session, "w");
+        }
+        let first = if line == "qa!" {
+            Some(hang(&mut session))
+        } else {
+            None
+        };
+        run_command(&mut session, line);
+        let write = first.unwrap_or_else(|| hang(&mut session));
+        let running = written_name(&write);
+
+        ctrl_c(&mut session);
+
+        assert_eq!(session.run_state(), RunState::Finished, "{line}");
+        assert_eq!(session.take_stopped_work(), [StoppedWork::File], "{line}");
+        let notes = unconfirmed(&mut session);
+        assert_eq!(notes.len(), files.len(), "{line}: {notes:?}");
+        for (note, file) in notes.iter().zip(files) {
+            let path = directory.path.join(file);
+            let expected = if *file == running {
+                format!("cannot confirm the save of {}{in_recovery}", path.display())
+            } else {
+                format!("{} is not saved{in_recovery}", path.display())
+            };
+            assert_eq!(note, &expected, "{line}");
+        }
+        run_recovery(&mut session);
+        holds_texts(&directory, &vec!["xone\n"; files.len()]);
+    }
+}
+
+#[test]
+fn a_buffer_that_the_quit_would_not_save_still_refuses_it() {
+    // The files that hold changes, and the commands around the hanging write.
+    for (files, before, after, blocker) in [
+        // Another buffer stays modified.
+        (&["b.txt", "a.txt"][..], None, "wq", "b.txt"),
+        // The text changed after the write started.
+        (&["a.txt"][..], Some("w"), "qa", "a.txt"),
+        // The write goes to another file.
+        (&["a.txt"][..], Some("w copy.txt"), "qa", "a.txt"),
+    ] {
+        let (directory, mut session) = workspace("wait-blocker", &["a.txt", "b.txt"]);
+        modify(&mut session, &directory, files);
+        let write = before.map(|line| {
+            run_command(&mut session, line);
+            hang(&mut session)
+        });
+        if before == Some("w") {
+            type_an_edit(&mut session);
+        }
+        run_command(&mut session, after);
+        let _write = write.unwrap_or_else(|| hang(&mut session));
+
+        // The notice promises no quit that the key then refuses.
+        let _ = session.tick(AT_NOTICE);
+        assert!(
+            message(&session).ends_with("Ctrl-C stops waiting"),
+            "{after}: {}",
+            message(&session)
+        );
+        ctrl_c(&mut session);
+
+        assert_eq!(session.run_state(), RunState::Running, "{before:?} {after}");
+        assert_eq!(session.active_buffer().name(), blocker, "{after}");
+    }
+}
+
+#[test]
+fn the_report_reads_what_the_write_did_after_the_editor_ended() {
+    let (directory, mut session) = workspace("wait-backup", &["a.txt"]);
+    let copy = directory.path.join("a.txt~");
+    type_an_edit(&mut session);
+    run_command(&mut session, "wq");
+    let write = hang(&mut session);
+    ctrl_c(&mut session);
+    let saves = session.take_unconfirmed_saves();
+    let FileRequest::Save(request) = &write else {
+        panic!("expected a save");
+    };
+    let unconfirmed = format!(
+        "cannot confirm the save of {}",
+        directory.path.join("a.txt").display()
+    );
+    assert_eq!(saves[0].report(), Some(unconfirmed.clone()));
+
+    // The worker makes the copy of a write in place after the editor ended.
+    request.notice.record_backup(copy.clone());
+    assert_eq!(
+        saves[0].report(),
+        Some(format!(
+            "{unconfirmed}; the old text is in {}",
+            copy.display()
+        ))
+    );
+
+    let _outcome = write.run();
+    assert_eq!(saves[0].report(), None, "the write finished");
+}
+
+/// Begins the end of the editor as a host does after a termination signal, and
+/// returns the reports after each queued request ran or was given up.
+fn reports_at_the_end(session: &mut Session, finished: Option<FileRequest>) -> Vec<String> {
+    let saves = session.take_unconfirmed_saves();
+    if let Some(write) = finished {
+        let _outcome = write.run();
+    }
+    saves.iter().filter_map(UnconfirmedSave::report).collect()
+}
+
+#[test]
+fn the_end_of_the_editor_names_each_requested_save_that_did_not_finish() {
+    // The commands after the first hanging write, whether that write finishes,
+    // and each reported file with whether it was running.
+    for (before, after, finishes, expected) in [
+        // Nothing was requested for the modified `b.txt`.
+        (&["w"][..], &[][..], false, &[("a.txt", true)][..]),
+        (&["w"], &[], true, &[]),
+        (&["w copy.txt"], &[], false, &[("copy.txt", true)]),
+        // `:qa!` discards, and it requests no further save.
+        (&["w", "qa!"], &[], false, &[("a.txt", true)]),
+        // A write of every modified buffer that did not reach `b.txt`.
+        (&["wa"], &[], true, &[("b.txt", false)]),
+        // `:wa` waits behind the running write.
+        (&["w", "wa"], &[], true, &[("b.txt", false)]),
+        (&["wa"], &[], false, &[("a.txt", true), ("b.txt", false)]),
+    ] {
+        let (directory, mut session) = workspace("wait-end", &["a.txt", "b.txt"]);
+        modify(&mut session, &directory, &["b.txt", "a.txt"]);
+        let mut write = None;
+        for line in before.iter().chain(after) {
+            run_command(&mut session, line);
+            write = write.or_else(|| {
+                refuse_language_requests(&mut session);
+                session.take_file_request()
+            });
+        }
+
+        let reports = reports_at_the_end(&mut session, write.filter(|_| finishes));
+
+        let expected: Vec<String> = expected
+            .iter()
+            .map(|(name, running)| {
+                let path = directory.path.join(name);
+                if *running {
+                    format!("cannot confirm the save of {}", path.display())
+                } else {
+                    format!("{} is not saved", path.display())
+                }
+            })
+            .collect();
+        assert_eq!(reports, expected, "{before:?} finishes {finishes}");
+    }
+}
+
+#[test]
+fn the_end_of_the_editor_names_a_save_that_still_formats_or_asks() {
+    // A format before a save, and a question about a changed file.
+    for (name, changed) in [("flake.nix", false), ("a.txt", true)] {
+        let (directory, mut session) = workspace("wait-end-unstarted", &[name]);
+        type_an_edit(&mut session);
+        if changed {
+            directory.write(name, "changed outside\n");
+        }
+        run_command(&mut session, "w");
+        if changed {
+            run_file_request(&mut session);
+            assert!(!question(&session).is_empty());
+        }
+
+        let reports = reports_at_the_end(&mut session, None);
+
+        let path = directory.path.join(name);
+        assert_eq!(
+            reports,
+            [format!("{} is not saved", path.display())],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_running_write_that_ends_without_writing_reads_as_not_saved() {
+    let (directory, mut session) = workspace("wait-end-refused", &["a.txt"]);
+    type_an_edit(&mut session);
+    run_command(&mut session, "w");
+    let write = hang(&mut session);
+    directory.write("a.txt", "changed outside\n");
+
+    let reports = reports_at_the_end(&mut session, Some(write));
+
+    let path = directory.path.join("a.txt");
+    assert_eq!(reports, [format!("{} is not saved", path.display())]);
+}
+
+#[test]
+fn the_end_of_the_editor_names_no_waiting_save_of_an_unchanged_buffer() {
+    let (directory, mut session) = workspace("wait-end-unchanged", &["a.txt", "b.txt"]);
+    session.open_path(directory.path.join("b.txt"));
+    run_file_request(&mut session);
+    modify(&mut session, &directory, &["a.txt"]);
+    run_command(&mut session, "w");
+    let _write = hang(&mut session);
+    session.open_path(directory.path.join("b.txt"));
+    run_command(&mut session, "wa");
+    assert_eq!(
+        session.waiting.writes.len(),
+        1,
+        "the write of all buffers waits"
+    );
+
+    let reports = reports_at_the_end(&mut session, None);
+
+    assert_eq!(reports.len(), 1, "{reports:?}");
+}
+
+#[test]
+fn the_end_of_the_editor_names_a_request_that_no_driver_took_as_not_saved() {
+    let (directory, mut session) = workspace("wait-end-queued", &["a.txt"]);
+    type_an_edit(&mut session);
+    run_command(&mut session, "w");
+    refuse_language_requests(&mut session);
+
+    let reports = reports_at_the_end(&mut session, None);
+
+    let path = directory.path.join("a.txt");
+    assert_eq!(reports, [format!("{} is not saved", path.display())]);
+}
+
+#[test]
+fn a_waiting_save_of_the_text_that_the_running_write_holds_counts_once() {
+    for finishes in [true, false] {
+        let (directory, mut session) = workspace("wait-end-covered", &["a.txt"]);
+        session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Enter)), NOW);
+        type_an_edit(&mut session);
+        run_command(&mut session, "wq");
+        let first = hang(&mut session);
+        ctrl_c(&mut session);
+        run_command(&mut session, "w");
+
+        let reports = reports_at_the_end(&mut session, finishes.then_some(first));
+
+        let path = directory.path.join("a.txt");
+        let expected: &[String] = &[format!("cannot confirm the save of {}", path.display())];
+        assert_eq!(reports, if finishes { &[] } else { expected });
+    }
+}
+
+#[test]
+fn the_notice_of_a_wait_appears_after_one_second_and_ends_with_the_wait() {
+    // The second name is the file that the save writes.
+    for (split, lines, notice) in [
+        (false, &["w"][..], "still saving a.txt"),
+        (false, &["w copy.txt"][..], "still saving copy.txt"),
+        (
+            false,
+            &["wq"][..],
+            "saving a.txt; Ctrl-C quits without waiting",
+        ),
+        (
+            false,
+            &["wqa"][..],
+            "saving a.txt; Ctrl-C quits without waiting",
+        ),
+        (
+            false,
+            &["w", "qa"][..],
+            "saving a.txt; Ctrl-C quits without waiting",
+        ),
+        (true, &["wq"][..], "saving a.txt; Ctrl-C stops waiting"),
+        (false, &["e!"][..], "reading a.txt; Ctrl-C stops waiting"),
+        (
+            false,
+            &["e b.txt"][..],
+            "opening b.txt; Ctrl-C stops waiting",
+        ),
+    ] {
+        let (_directory, mut session) = workspace("wait-notice", &["a.txt", "b.txt"]);
+        if split {
+            session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Enter)), NOW);
+        }
+        type_an_edit(&mut session);
+        let mut running = None;
+        for line in lines {
+            run_command(&mut session, line);
+            running = running.or_else(|| session.take_file_request());
+        }
+        let running = running.expect("one operation runs");
+
+        let _ = session.tick(BEFORE_NOTICE);
+        assert_ne!(message(&session), notice, "{lines:?}");
+        assert_eq!(session.next_deadline(), Some(AT_NOTICE), "{lines:?}");
+        let _ = session.tick(AT_NOTICE);
+        assert_eq!(message(&session), notice, "{lines:?}");
+
+        let _ = session.apply_file_result(running.run());
+        let _ = session.tick(AT_NOTICE);
+        assert_ne!(message(&session), notice, "{lines:?}");
+    }
+}
+
+#[test]
+fn a_check_of_the_open_files_shows_a_notice_only_while_the_user_waits() {
+    let (directory, mut session) = workspace("wait-check-notice", &["a.txt"]);
+    type_an_edit(&mut session);
+    let _ = report_watch_change(&mut session, &directory.path);
+    let _late = hang(&mut session);
+    // A key reads the message, so the notice could replace it.
+    press(&mut session, 'j');
+    let before = message(&session);
+    let _ = session.tick(AT_NOTICE);
+    assert_eq!(message(&session), before, "nothing waits for the check");
+
+    run_command(&mut session, "w");
+    let _ = session.tick(AT_NOTICE * 3);
+    assert_eq!(
+        message(&session),
+        "checking the open files; Ctrl-C stops waiting"
+    );
+
+    // Insert mode keeps `Ctrl-C`, so the notice does not offer it.
+    press(&mut session, 'i');
+    let _ = session.tick(AT_NOTICE * 3);
+    assert_eq!(message(&session), "checking the open files");
+    ctrl_c(&mut session);
+    assert_eq!(session.mode(), Mode::Normal);
+    assert!(session.take_stopped_work().is_empty());
+}
+
+#[test]
+fn a_released_save_keeps_its_report_until_a_write_waits_behind_it() {
+    let (_directory, mut session) = workspace("wait-released-notice", &["a.txt"]);
+    session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Enter)), NOW);
+    type_an_edit(&mut session);
+    run_command(&mut session, "wq");
+    let _write = hang(&mut session);
+    ctrl_c(&mut session);
+
+    let _ = session.tick(AT_NOTICE);
+    assert_eq!(
+        message(&session),
+        "kvim stopped waiting; a.txt is still being saved"
+    );
+
+    run_command(&mut session, "w");
+    let _ = session.tick(AT_NOTICE * 2);
+    assert_eq!(message(&session), "still saving a.txt");
+}
+
+#[test]
+fn the_notice_of_a_wait_keeps_an_unread_error() {
+    let (_directory, mut session) = workspace("wait-unread", &["a.txt"]);
+    type_an_edit(&mut session);
+    run_command(&mut session, "wq");
+    let _write = hang(&mut session);
+    session.set_message("boom", MessageLevel::Error);
+
+    let _ = session.tick(AT_NOTICE);
+
+    assert_eq!(message(&session), "boom");
+}
+
+#[test]
+fn ctrl_c_stops_a_format_that_nothing_waits_for_only_in_normal_mode() {
+    // The keys before `Ctrl-C`, and whether the format stops.
+    for (keys, stops) in [
+        ("", true),
+        ("i", false),
+        ("v", false),
+        ("V", false),
+        (":", false),
+        ("/", false),
+        ("d", false),
+        ("3", false),
+        ("g", false),
+        ("\"", false),
+        (" ff", false),
+    ] {
+        let (_directory, mut session) = workspace("wait-modes", &["flake.nix"]);
+        type_an_edit(&mut session);
+        run_command(&mut session, "w");
+        type_keys(&mut session, keys);
+        let _ = session.tick(AT_NOTICE);
+        // An open prompt covers the message line, and it keeps the key anyway.
+        let expected = if stops {
+            "formatting flake.nix; Ctrl-C saves without the format"
+        } else {
+            "formatting flake.nix"
+        };
+        assert_eq!(message(&session), expected, "{keys:?}");
+
+        ctrl_c(&mut session);
+
+        assert_eq!(
+            session.take_stopped_work().contains(&StoppedWork::Format),
+            stops,
+            "{keys:?}"
+        );
+        if keys == "i" || keys == "v" {
+            assert_eq!(session.mode(), Mode::Normal, "the binding ran");
+        }
+    }
+}
+
+#[test]
+fn ctrl_c_stops_a_format_in_every_mode_while_input_waits() {
+    let (_directory, mut session) = workspace("wait-modes-close", &["flake.nix"]);
+    type_an_edit(&mut session);
+    press(&mut session, 'i');
+    let _ = session.apply_command(Command::SaveBufferAndClose, None, None, NOW);
+    let _ = session.tick(AT_NOTICE);
+    assert_eq!(
+        message(&session),
+        "formatting flake.nix; Ctrl-C saves without the format"
+    );
+
+    ctrl_c(&mut session);
+
+    assert_eq!(session.take_stopped_work(), [StoppedWork::Format]);
+    run_file_request(&mut session);
+    assert_eq!(session.run_state(), RunState::Finished);
+}
+
+/// Hangs a save of `a.txt` in a split, releases it with `Ctrl-C`, and then
+/// queues a write to a named path and a closing save.
+fn released_save_with_two_writes(label: &str) -> (TempDir, Session, FileRequest) {
+    let (directory, mut session) = workspace(label, &["a.txt"]);
+    session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Enter)), NOW);
+    type_an_edit(&mut session);
+    run_command(&mut session, "wq");
+    let first = hang(&mut session);
+    ctrl_c(&mut session);
+    type_an_edit(&mut session);
+    run_command(&mut session, "w copy.txt");
+    run_command(&mut session, "wq");
+    (directory, session, first)
+}
+
+#[test]
+fn ctrl_c_keeps_both_requested_writes() {
+    let (directory, mut session, first) = released_save_with_two_writes("wait-two-writes");
+
+    ctrl_c(&mut session);
+
+    let _ = session.apply_file_result(first.run());
+    run_file_request(&mut session);
+    run_file_request(&mut session);
+    assert_eq!(read(&directory, "copy.txt"), "xxone\n");
+    assert_eq!(read(&directory, "a.txt"), "xxone\n");
+    assert_eq!(session.windows().window_count(), 2, "no window closed");
+    assert!(session.take_file_request().is_none());
+}
+
+#[test]
+fn ctrl_c_drops_the_quit_of_a_write_that_waits() {
+    let directory = TempDir::new("wait-queued-quit");
+    let path = directory.write("a.txt", "one\n");
+    let mut session = file_session(&directory.path);
+    // A modified buffer without a name refuses the quit of the first `Ctrl-C`.
+    type_an_edit(&mut session);
+    let unnamed = session.active();
+    let _ = open_file(&mut session, path);
+    session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Enter)), NOW);
+    type_an_edit(&mut session);
+    run_command(&mut session, "wq");
+    let first = hang(&mut session);
+    ctrl_c(&mut session);
+    type_an_edit(&mut session);
+    run_command(&mut session, "wqa");
+
+    ctrl_c(&mut session);
+    assert_eq!(session.active(), unnamed, "the quit was refused");
+    // Without the change, nothing refuses the quit of the waiting write.
+    press(&mut session, 'u');
+    assert_eq!(
+        session.buffer().to_string(),
+        "\n",
+        "no key waits for a quit"
+    );
+    let _ = session.apply_file_result(first.run());
+    run_file_request(&mut session);
+
+    assert_eq!(read(&directory, "a.txt"), "xxone\n");
+    assert_eq!(session.run_state(), RunState::Running);
+}
+
+#[test]
+fn a_third_closing_save_is_refused_and_a_write_of_all_keeps_a_named_path() {
+    let (directory, mut session, first) = released_save_with_two_writes("wait-bound");
+    ctrl_c(&mut session);
+
+    run_command(&mut session, "wq");
+    assert_eq!(message(&session), "one file operation is already running");
+    run_command(&mut session, "wa");
+
+    let _ = session.apply_file_result(first.run());
+    while let Some(request) = session.take_file_request() {
+        let _ = session.apply_file_result(request.run());
+    }
+    assert_eq!(read(&directory, "copy.txt"), "xxone\n");
+    assert_eq!(read(&directory, "a.txt"), "xxone\n");
+}
+
+#[test]
+fn a_released_closing_save_of_another_buffer_still_formats() {
+    let (directory, mut session) = workspace("wait-released-format", &["a.txt"]);
+    directory.write("flake.nix", "one\n");
+    let _ = open_file(&mut session, directory.path.join("flake.nix"));
+    session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Enter)), NOW);
+    type_an_edit(&mut session);
+    session.open_path(directory.path.join("a.txt"));
+    type_an_edit(&mut session);
+    run_command(&mut session, "w");
+    let first = hang(&mut session);
+    session.open_path(directory.path.join("flake.nix"));
+    run_command(&mut session, "wq");
+
+    ctrl_c(&mut session);
+    let _ = session.apply_file_result(first.run());
+
+    assert!(session.take_format_request().is_some(), "the save formats");
+    assert_eq!(session.windows().window_count(), 2, "no window closed");
+}
+
+/// Fails the queued write as a read-only file does.
+fn fail_write(session: &mut Session) {
+    let request = hang(session);
+    let FileRequest::Save(save) = request else {
+        panic!("expected a save");
+    };
+    let _ = session.apply_file_result(FileResult::Saved {
+        buffer: save.buffer,
+        requested: save.target.clone(),
+        outcome: DurableOutcome::Unchanged(SaveError::ReadOnly),
+    });
+}
+
+#[test]
+fn a_write_of_all_reports_every_buffer_that_it_did_not_write() {
+    // The named files, how many of the first ones fail, whether an unnamed
+    // buffer is modified, and the report around the first failure.
+    for (names, failures, unnamed, before, after) in [
+        (&["a", "b"][..], 1, false, "1 buffer written; ", ""),
+        (
+            &["a", "b", "c"],
+            2,
+            false,
+            "1 buffer written; ",
+            "; 1 more buffer not saved",
+        ),
+        (&["a", "b", "c"], 3, false, "", "; 2 more buffers not saved"),
+        (
+            &["a"],
+            0,
+            true,
+            "1 buffer written; 1 buffer holds no file name",
+            "",
+        ),
+        (&["a"], 1, true, "", "; 1 buffer holds no file name"),
+        (&[], 0, true, "1 buffer holds no file name", ""),
+    ] {
+        for line in ["wa", "wqa"] {
+            let directory = TempDir::new("wait-wa");
+            let mut session = file_session(&directory.path);
+            if unnamed {
+                type_an_edit(&mut session);
+            }
+            for name in names {
+                directory.write(name, "one\n");
+                let _ = open_file(&mut session, directory.path.join(name));
+                type_an_edit(&mut session);
+            }
+
+            run_command(&mut session, line);
+            for write in 0..names.len() {
+                if write < failures {
+                    fail_write(&mut session);
+                } else {
+                    run_file_request(&mut session);
+                }
+            }
+
+            let first = if failures > 0 {
+                format!(
+                    "cannot save {}: the file is read-only; use :w! to write it",
+                    directory.path.join(names[0]).display()
+                )
+            } else {
+                String::new()
+            };
+            let report = format!("{before}{first}{after}");
+            // A refused quit reports the blocking buffer unless a write failed.
+            assert_eq!(message(&session), report, "{line} {names:?}");
+            assert_eq!(session.run_state(), RunState::Running, "{line} {names:?}");
+        }
+    }
+}
+
+#[test]
+fn a_write_of_all_counts_a_save_that_cannot_start() {
+    let cases: [(fn(&mut Session), &str); 2] = [
+        (
+            |session| {
+                for _ in 0..EDITOR_EVENTS_MAX {
+                    let Ok(_slot) = session.events.reserve() else {
+                        return;
+                    };
+                }
+            },
+            "1 buffer written; cannot save b: ",
+        ),
+        (
+            |session| session.access = EditorAccess::ViewOnly,
+            "1 buffer written; cannot save b: ",
+        ),
+    ];
+    for (refuse, report) in cases {
+        let (directory, mut session) = workspace("wait-wa-refused", &["a", "b", "c"]);
+        modify(&mut session, &directory, &["a", "b", "c"]);
+        run_command(&mut session, "wa");
+        let first = hang(&mut session);
+        refuse(&mut session);
+
+        let _ = session.apply_file_result(first.run());
+
+        assert!(
+            message(&session).starts_with(report),
+            "{}",
+            message(&session)
+        );
+        assert!(
+            message(&session).ends_with("; 1 more buffer not saved"),
+            "{}",
+            message(&session)
+        );
+    }
+}
+
+#[test]
+fn ctrl_c_changes_nothing_while_nothing_waits_and_leaves_a_question_its_key() {
+    let (directory, mut session) = workspace("wait-nothing", &["a.txt"]);
+    let before = message(&session);
+    let redraw = session.stop_waiting(NOW);
+    assert_eq!(redraw.request(), None);
+    assert!(session.take_stopped_work().is_empty());
+    assert_eq!(message(&session), before);
+
+    type_an_edit(&mut session);
+    directory.write("a.txt", "changed outside\n");
+    run_command(&mut session, "wq");
+    run_file_request(&mut session);
+    assert!(!question(&session).is_empty());
+
+    ctrl_c(&mut session);
+
+    assert_eq!(question(&session), "", "`Ctrl-C` answered the question");
+    assert!(session.take_stopped_work().is_empty());
+    assert_eq!(read(&directory, "a.txt"), "changed outside\n");
+    assert_eq!(session.run_state(), RunState::Running);
+
+    // A question also keeps the key from the save behind it.
+    let (_directory, mut session) = workspace("wait-question", &["a.txt"]);
+    type_an_edit(&mut session);
+    run_command(&mut session, "wq");
+    let _write = hang(&mut session);
+    let buffer = session.active();
+    let _ = session.open_confirmation("Discard?", ConfirmedAction::DiscardOnReload { buffer });
+
+    ctrl_c(&mut session);
+
+    assert_eq!(question(&session), "");
+    assert_eq!(session.run_state(), RunState::Running);
+    assert!(session.take_stopped_work().is_empty(), "the write goes on");
+}
+
+#[test]
+fn a_stopped_load_leaves_the_next_path_alone() {
+    let (_directory, mut session) = workspace("wait-host-stop", &["a.txt"]);
+    let _ = session.open_path(PathBuf::from("b.txt"));
+    let _late = hang(&mut session);
+
+    let _ = session.stop_waiting(NOW);
+
+    assert_eq!(message(&session), "stopped opening b.txt");
+}
+
+#[test]
+fn the_report_promises_no_recovery_that_no_record_holds() {
+    let directory = TempDir::new("wait-unprotected");
+    let path = directory.write("a.txt", "one\n");
+    let mut settings = EditorSettings::default();
+    settings.files.recovery_max_bytes = 4;
+    let mut session = Session::new(
+        Rect::new(0, 0, 80, 24),
+        settings,
+        test_root(directory.path.clone()),
+    )
+    .with_state_directory(directory.join("state"));
+    let _ = open_file(&mut session, path.clone());
+    type_an_edit(&mut session);
+    run_command(&mut session, "wq");
+    let _write = hang(&mut session);
+
+    ctrl_c(&mut session);
+
+    assert_eq!(
+        unconfirmed(&mut session),
+        [format!("cannot confirm the save of {}", path.display())]
+    );
+}

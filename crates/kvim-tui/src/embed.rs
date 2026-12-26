@@ -57,7 +57,7 @@ use super::file_sidebar::{
 };
 use super::session::{
     RecoveryDecision, RecoveryDecisionError, RecoveryIdentity, RecoveryOutcome, RecoveryRefused,
-    RecoveryStatus, Redraw, RunState, Session,
+    RecoveryStatus, Redraw, RunState, Session, UnconfirmedSave,
 };
 use super::source_change_emphasis::{SourceChangeEmphasis, SourceChangeEmphasisRefusal};
 use super::source_presentation::{SourcePresentation, SourcePresentationRefusal};
@@ -1375,6 +1375,21 @@ impl EmbeddedEditor {
         self.editor.handle_event(event, now)
     }
 
+    /// Stops what the editor waits for, as `Ctrl-C` does (D-023).
+    ///
+    /// A host that resolves its own keys calls this for its `Ctrl-C`.
+    #[must_use]
+    pub fn stop_waiting(&mut self, now: Duration) -> Reduction {
+        self.editor.stop_waiting(now)
+    }
+
+    /// Takes the saves that are not confirmed.
+    /// [`Session::take_unconfirmed_saves`] states the rule.
+    #[must_use]
+    pub fn take_unconfirmed_saves(&mut self) -> Vec<UnconfirmedSave> {
+        self.editor.take_unconfirmed_saves()
+    }
+
     /// Applies one resolved editor command.
     ///
     /// The host owns the key-sequence resolver, so it supplies the command, its
@@ -1695,7 +1710,7 @@ impl EmbeddedEditor {
     /// The operation consumes the editor, so no caller can submit after it. It
     /// cancels every request that has not committed yet, waits for every task
     /// that can still commit, and returns the remaining events.
-    pub async fn shutdown(self, deadline: Duration) -> EditorShutdown {
+    pub async fn shutdown(self, deadline: impl Into<Option<Duration>>) -> EditorShutdown {
         let Self { mut editor, driver } = self;
         match driver
             .shutdown(&mut editor, deadline)

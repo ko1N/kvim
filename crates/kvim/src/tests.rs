@@ -1,14 +1,18 @@
 use std::ffi::OsStr;
+use std::future::Future as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
+use std::task::{Context, Waker};
 use std::time::Duration;
 
 use kvim_embed::{
     SurfaceOwnership, WorktreeBindingMode, WorktreeEditor, WorktreePresentation, WorktreeShutdown,
 };
+use kvim_terminal::{TerminationSignal, TerminationSource};
 use ratatui::layout::Rect;
 
-use crate::editor::{standalone_binary_preset, state_directory};
+use crate::editor::{given_up, standalone_binary_preset, state_directory};
 
 use clap::Parser as _;
 
@@ -269,4 +273,26 @@ async fn facade_lifecycle_runs_inside_the_binary_runtime() {
         .expect("the completion returns to its owner");
     let shutdown = editor.shutdown(Duration::from_secs(10)).await;
     assert!(matches!(shutdown, WorktreeShutdown::Finished { .. }));
+}
+
+#[test]
+fn a_hangup_never_gives_up_the_last_writes() {
+    for ending in [TerminationSignal::Interrupt, TerminationSignal::Terminate] {
+        let (requests, mut terminations) = TerminationSource::channel();
+        let mut wait = pin!(given_up(&mut terminations));
+        let mut context = Context::from_waker(Waker::noop());
+
+        // A closed terminal can send the signal twice.
+        for _ in 0..2 {
+            requests
+                .try_send(TerminationSignal::Hangup)
+                .expect("the wait took the signal before");
+            assert!(wait.as_mut().poll(&mut context).is_pending());
+        }
+        requests
+            .try_send(ending)
+            .expect("the wait took the signal before");
+
+        assert!(wait.as_mut().poll(&mut context).is_ready(), "{ending:?}");
+    }
 }

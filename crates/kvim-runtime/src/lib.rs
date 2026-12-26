@@ -215,6 +215,9 @@ pub struct RequestHandle {
     id: RequestId,
     slot: RequestSlot,
     cancellation: CancellationToken,
+    abandoned: CancellationToken,
+    /// Set by [`RequestHandle::cancel`] alone, never by the parent token.
+    withdrawn: CancellationToken,
 }
 
 impl RequestHandle {
@@ -238,7 +241,23 @@ impl RequestHandle {
 
     /// Cancels this request.
     pub fn cancel(&self) {
+        // The mark comes first, so the job sees it with the cancellation.
+        self.withdrawn.cancel();
         self.cancellation.cancel();
+    }
+
+    /// Cancels this request and gives up the wait for its blocking thread.
+    ///
+    /// No caller can end a thread that waits inside a system call. The runtime
+    /// therefore stops the tracking of that thread and frees its worker slot,
+    /// so the thread blocks no later request and no shutdown. An optional job
+    /// publishes [`RuntimeError::Cancelled`]. A committing job publishes
+    /// nothing, because its outcome is unknown, so only a user who accepts
+    /// that reaches this call for it (D-023, D-024).
+    pub fn abandon(&self) {
+        // The mark comes first, so the job sees it with the cancellation.
+        self.abandoned.cancel();
+        self.cancel();
     }
 }
 
@@ -283,6 +302,8 @@ impl PublicationGate {
             id: RequestId(id),
             slot,
             cancellation: parent.child_token(),
+            abandoned: CancellationToken::new(),
+            withdrawn: CancellationToken::new(),
         };
         let prior = self.lock_active().insert(slot, handle.clone());
         if let Some(prior) = prior {
@@ -303,6 +324,15 @@ impl PublicationGate {
     pub fn cancel_slot(&self, slot: RequestSlot) {
         if let Some(handle) = self.lock_active().remove(&slot) {
             handle.cancel();
+        }
+    }
+
+    /// Abandons the newest request in one publication slot.
+    ///
+    /// [`RequestHandle::abandon`] states the effect.
+    pub fn abandon_slot(&self, slot: RequestSlot) {
+        if let Some(handle) = self.lock_active().remove(&slot) {
+            handle.abandon();
         }
     }
 
@@ -459,7 +489,7 @@ pub enum ProcessPurpose {
 /// let mut request = ProcessRequest::new("rg");
 /// request.args = vec!["--json".into(), "needle".into()];
 /// assert_eq!(request.output_bytes_max, PROCESS_OUTPUT_BYTES_DEFAULT);
-/// assert_eq!(request.deadline, PROCESS_DEADLINE_DEFAULT);
+/// assert_eq!(request.deadline, Some(PROCESS_DEADLINE_DEFAULT));
 /// ```
 #[derive(Clone, Debug)]
 pub struct ProcessRequest {
@@ -482,8 +512,9 @@ pub struct ProcessRequest {
     pub stdin: Vec<u8>,
     /// The shared limit over standard output and standard error.
     pub output_bytes_max: usize,
-    /// The deadline for the complete run.
-    pub deadline: Duration,
+    /// The deadline for the complete run, or `None` for a run that only its
+    /// cancellation ends (D-023).
+    pub deadline: Option<Duration>,
     /// Whether the caller reads an answer or hands its input over.
     pub purpose: ProcessPurpose,
 }
@@ -500,7 +531,7 @@ impl ProcessRequest {
             child_variables: Vec::new(),
             stdin: Vec::new(),
             output_bytes_max: PROCESS_OUTPUT_BYTES_DEFAULT,
-            deadline: PROCESS_DEADLINE_DEFAULT,
+            deadline: Some(PROCESS_DEADLINE_DEFAULT),
             purpose: ProcessPurpose::Answer,
         }
     }
@@ -615,6 +646,9 @@ where
 
     /// Accepts one worker job without waiting for worker or result capacity.
     ///
+    /// A `deadline` of `None` lets the job run until it ends or until a caller
+    /// cancels or abandons its request.
+    ///
     /// The job receives the cancellation token of the request. A long job must
     /// check that token between its steps.
     ///
@@ -626,13 +660,13 @@ where
     pub fn submit_worker<F>(
         &self,
         request: RequestHandle,
-        deadline: Duration,
+        deadline: impl Into<Option<Duration>>,
         job: F,
     ) -> Result<(), SubmitError>
     where
         F: FnOnce(CancellationToken) -> T + Send + 'static,
     {
-        self.accept_worker(request, deadline, Commit::Optional, job)
+        self.accept_worker(request, deadline.into(), Commit::Optional, job)
     }
 
     /// Accepts one worker job that can commit a durable side effect.
@@ -693,22 +727,29 @@ where
     ///     runtime.shutdown().await;
     /// });
     /// ```
+    ///
+    /// A shutdown never cancels an accepted committing job, also one that did
+    /// not start yet (D-023). [`RequestHandle::cancel`], a deadline, and
+    /// [`RequestHandle::abandon`] still stop it before it starts. A cancelled
+    /// parent token stops it only while the runtime runs, because the runtime
+    /// cannot tell that cancellation from its own shutdown. The token of the
+    /// closure reports the shutdown.
     pub fn submit_committing_worker<F>(
         &self,
         request: RequestHandle,
-        deadline: Duration,
+        deadline: impl Into<Option<Duration>>,
         job: F,
     ) -> Result<(), SubmitError>
     where
         F: FnOnce(CancellationToken) -> T + Send + 'static,
     {
-        self.accept_worker(request, deadline, Commit::Committing, job)
+        self.accept_worker(request, deadline.into(), Commit::Committing, job)
     }
 
     fn accept_worker<F>(
         &self,
         request: RequestHandle,
-        deadline: Duration,
+        deadline: Option<Duration>,
         commit: Commit,
         job: F,
     ) -> Result<(), SubmitError>
@@ -804,6 +845,10 @@ where
     }
 
     /// Rejects new work, cancels owned work, and waits for cleanup.
+    ///
+    /// A worker job that commits nothing is cancelled and not awaited, because
+    /// its thread can wait in the system for ever (D-023). The wait covers
+    /// every process and every committing worker job.
     ///
     /// The operation consumes the runtime, so no caller can submit after it.
     pub async fn shutdown(self) {
@@ -911,7 +956,7 @@ enum Commit {
 
 async fn run_worker_job<T, F>(
     request: RequestHandle,
-    deadline: Duration,
+    deadline: Option<Duration>,
     commit: Commit,
     job: F,
     _worker_permit: OwnedSemaphorePermit,
@@ -926,7 +971,15 @@ async fn run_worker_job<T, F>(
     // starts. Starting a committing closure is its explicit commit point,
     // because the runtime cannot identify or stop a later durable mutation
     // inside an arbitrary closure.
-    if cancellation.is_cancelled() || shutdown.is_cancelled() {
+    let stopped = match commit {
+        Commit::Optional => cancellation.is_cancelled() || shutdown.is_cancelled(),
+        // A shutdown never stops an accepted committing job (D-023).
+        Commit::Committing => {
+            request.withdrawn.is_cancelled()
+                || cancellation.is_cancelled() && !shutdown.is_cancelled()
+        }
+    };
+    if stopped {
         result_slot.send(RuntimeEvent {
             request,
             kind: WorkKind::Worker,
@@ -935,6 +988,7 @@ async fn run_worker_job<T, F>(
         return;
     }
     let worker_cancellation = cancellation.clone();
+    let abandoned = request.abandoned.clone();
     let mut worker = tokio::task::spawn_blocking(move || job(worker_cancellation));
     let result = match commit {
         Commit::Optional => tokio::select! {
@@ -944,16 +998,16 @@ async fn run_worker_job<T, F>(
                 Err(RuntimeError::Cancelled)
             },
             () = cancellation.cancelled() => Err(RuntimeError::Cancelled),
-            result = time::timeout(deadline, &mut worker) => match result {
+            result = &mut worker => match result {
                 // A value that finished after cancellation is obsolete by decision,
                 // even though the worker produced it.
-                Ok(Ok(_)) if cancellation.is_cancelled() => Err(RuntimeError::Cancelled),
-                Ok(Ok(value)) => Ok(value),
-                Ok(Err(source)) => Err(RuntimeError::WorkerFailure(source)),
-                Err(_) => {
-                    cancellation.cancel();
-                    Err(RuntimeError::Timeout)
-                },
+                Ok(_) if cancellation.is_cancelled() => Err(RuntimeError::Cancelled),
+                Ok(value) => Ok(value),
+                Err(source) => Err(RuntimeError::WorkerFailure(source)),
+            },
+            () = expired(deadline) => {
+                cancellation.cancel();
+                Err(RuntimeError::Timeout)
             },
         },
         // Starting the closure is the commit point. Aborting a queued blocking
@@ -962,9 +1016,8 @@ async fn run_worker_job<T, F>(
         Commit::Committing => {
             let pre_commit_stop = tokio::select! {
                 biased;
-                () = shutdown.cancelled() => Some(RuntimeError::Cancelled),
-                () = cancellation.cancelled() => Some(RuntimeError::Cancelled),
-                () = time::sleep(deadline) => Some(RuntimeError::Timeout),
+                () = stopped_by_caller(&request, &shutdown) => Some(RuntimeError::Cancelled),
+                () = expired(deadline) => Some(RuntimeError::Timeout),
                 result = &mut worker => {
                     return publish_worker_result(result_slot, request, result);
                 },
@@ -972,10 +1025,15 @@ async fn run_worker_job<T, F>(
             let stop =
                 pre_commit_stop.expect("every pre-commit stop branch names its runtime error");
             worker.abort();
-            match (&mut worker).await {
-                Ok(value) => Ok(value),
-                Err(source) if source.is_cancelled() => Err(stop),
-                Err(source) => Err(RuntimeError::WorkerFailure(source)),
+            tokio::select! {
+                biased;
+                // The caller gave up the outcome, so nothing publishes.
+                () = abandoned.cancelled() => return,
+                result = &mut worker => match result {
+                    Ok(value) => Ok(value),
+                    Err(source) if source.is_cancelled() => Err(stop),
+                    Err(source) => Err(RuntimeError::WorkerFailure(source)),
+                },
             }
         }
     };
@@ -984,9 +1042,39 @@ async fn run_worker_job<T, F>(
         kind: WorkKind::Worker,
         result,
     });
-    // Shutdown must wait for the blocking thread, not only for this task.
+    // An optional job that still runs holds its worker slot until its thread
+    // ends. An abandonment frees the slot at once. A shutdown waits for no job
+    // that commits nothing (D-023).
     if !worker.is_finished() {
-        let _ = worker.await;
+        tokio::select! {
+            biased;
+            () = abandoned.cancelled() => {}
+            () = shutdown.cancelled() => {}
+            _ = &mut worker => {}
+        }
+    }
+}
+
+/// Completes when a caller cancels one request.
+///
+/// The token of a request is a child of its parent token, and the parent of a
+/// runtime request is the shutdown token. A shutdown therefore also cancels the
+/// token, and this wait does not count that.
+async fn stopped_by_caller(request: &RequestHandle, shutdown: &CancellationToken) {
+    tokio::select! {
+        () = request.withdrawn.cancelled() => return,
+        () = request.cancellation.cancelled() => {}
+    }
+    if shutdown.is_cancelled() {
+        request.withdrawn.cancelled().await;
+    }
+}
+
+/// Completes at the deadline, and never without one.
+async fn expired(deadline: Option<Duration>) {
+    match deadline {
+        Some(deadline) => time::sleep(deadline).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -1038,10 +1126,8 @@ async fn run_process<T, F>(
             Err(RuntimeError::Cancelled)
         },
         () = cancellation.cancelled() => Err(RuntimeError::Cancelled),
-        result = time::timeout(deadline, execute_process(process)) => match result {
-            Ok(result) => result.map(map),
-            Err(_) => Err(RuntimeError::Timeout),
-        },
+        result = execute_process(process) => result.map(map),
+        () = expired(deadline) => Err(RuntimeError::Timeout),
     };
     // Dropping the process future kills the child, because the command sets
     // `kill_on_drop`.

@@ -16,7 +16,6 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use kvim_core::{
     BufferRevision, BufferVersion, CharPosition, CharRange, EditTransaction, LineEnding,
@@ -39,13 +38,6 @@ pub const FORMATTER_ARGS_MAX: usize = 8;
 /// bounds one file at 4 MiB, so 8 MiB holds the formatted document beside the
 /// warnings of the program.
 pub const FORMATTER_OUTPUT_BYTES_MAX: usize = 8 * 1024 * 1024;
-
-/// The deadline of one formatter run.
-///
-/// A cold formatter reads its configuration before it formats. The value
-/// matches [`crate::LSP_FORMAT_DEADLINE`] and the process deadline default of
-/// `docs/responsiveness.md`.
-pub const FORMATTER_DEADLINE: Duration = Duration::from_secs(10);
 
 /// One argument of an external formatter command.
 ///
@@ -114,8 +106,8 @@ pub enum FormatterFailure {
     /// The formatter produced no usable document.
     ///
     /// The program reported a non-zero exit code, wrote no text, wrote bytes
-    /// that are not UTF-8, wrote more than its output bound, or passed its
-    /// deadline. The request may also have been cancelled or refused.
+    /// that are not UTF-8, or wrote more than its output bound. The request may
+    /// also have been cancelled or refused.
     Unavailable,
     /// The buffer changed after the request.
     ///
@@ -242,7 +234,8 @@ impl FormatterRequest {
             .collect();
         request.stdin = self.content.clone().into_bytes();
         request.output_bytes_max = FORMATTER_OUTPUT_BYTES_MAX;
-        request.deadline = FORMATTER_DEADLINE;
+        // The user ends a slow formatter with `Ctrl-C` (D-023).
+        request.deadline = None;
         request
     }
 

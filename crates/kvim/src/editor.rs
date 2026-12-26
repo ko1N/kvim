@@ -14,7 +14,7 @@
 
 use std::env;
 use std::ffi::OsString;
-use std::io::{self, stdout};
+use std::io::{self, Write as _, stderr, stdout};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -25,20 +25,23 @@ use thiserror::Error;
 use tokio::time::sleep;
 
 use kvim_embed::{
-    ServicePolicy, WorktreeBindingMode, WorktreeCapabilities, WorktreeCursorShape, WorktreeEditor,
-    WorktreeEvent, WorktreeInput, WorktreePresentation, WorktreeRunState, WorktreeShutdown,
-    WorktreeUpdate,
+    ServicePolicy, WAIT_NOTICE_DELAY, WorktreeBindingMode, WorktreeCapabilities,
+    WorktreeCursorShape, WorktreeEditor, WorktreeEvent, WorktreeInput, WorktreePresentation,
+    WorktreeRunState, WorktreeUnconfirmedSave, WorktreeUpdate,
 };
 use kvim_path::{WorktreeRelativePath, WorktreeRoot};
 use kvim_settings::EditorSettings;
 use kvim_terminal::{
     CrosstermControl, CursorShape, EventSource, TerminalControl, TerminalError, TerminalEvent,
-    TerminalSession, TerminationSource,
+    TerminalSession, TerminationSignal, TerminationSource,
 };
 
 /// Consecutive terminal read failures that end the editor.
 pub const EVENT_ERRORS_MAX: usize = 8;
-const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(15);
+/// The message of an exit that still writes after [`WAIT_NOTICE_DELAY`].
+///
+/// The terminal is restored then, so `Ctrl-C` reaches the editor as a signal.
+const EXIT_WAIT_NOTE: &str = "kvim: finishing writes; Ctrl-C quits without waiting";
 
 /// A failure that ends the editor.
 #[derive(Debug, Error)]
@@ -55,6 +58,15 @@ pub enum EditorError {
     /// The editor facade could not open.
     #[error("the worktree editor could not open")]
     Open(#[source] kvim_embed::WorktreeOpenError),
+}
+
+/// Whether every requested save of one run is confirmed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Saves {
+    /// No requested save was given up.
+    Confirmed,
+    /// The report names at least one file that may not hold its text.
+    Unconfirmed,
 }
 
 /// Whether the editor panics on purpose after its first frame.
@@ -83,18 +95,51 @@ pub(super) fn standalone_binary_preset() -> (WorktreeBindingMode, WorktreePresen
 }
 
 /// Runs the editor until it closes its last window.
+///
+/// The terminal is restored before the editor waits for its last writes. A
+/// write that does not end then never holds the terminal, and `Ctrl-C` of the
+/// restored terminal ends the wait (D-023, D-024). A termination signal and a
+/// closed terminal take the same path: kvim waits for the recovery records and
+/// the running write, and a further `SIGINT` or `SIGTERM` ends the wait. The
+/// result says whether a requested save was given up.
 pub async fn run(
     settings: EditorSettings,
     root: WorktreeRoot,
     path: Option<WorktreeRelativePath>,
     probe: PanicProbe,
-) -> Result<(), EditorError> {
+) -> Result<Saves, EditorError> {
     let mut terminal =
         TerminalSession::enter(CrosstermControl::new()).map_err(EditorError::Terminal)?;
-    let terminations = TerminationSource::from_process();
-    let outcome = drive(&mut terminal, terminations, settings, root, path, probe).await;
-    terminal.restore().map_err(EditorError::Terminal)?;
-    outcome
+    // One source serves the complete run, so no signal is lost while the
+    // terminal is restored.
+    let mut terminations = TerminationSource::from_process();
+    let outcome = drive(
+        &mut terminal,
+        &mut terminations,
+        settings,
+        root,
+        path,
+        probe,
+    )
+    .await;
+    // A closed terminal refuses the restore, and the writes still finish.
+    let restored = terminal.restore().map_err(EditorError::Terminal);
+    let (editor, outcome) = match outcome {
+        Ok(end) => (Some(end.editor), end.outcome),
+        Err(error) => (None, Err(error)),
+    };
+    let saves = match editor {
+        Some(editor) => close(editor, &mut terminations).await,
+        None => Saves::Confirmed,
+    };
+    restored?;
+    outcome.map(|()| saves)
+}
+
+/// The editor that left its event loop, and how the loop ended.
+struct DriveEnd {
+    editor: WorktreeEditor,
+    outcome: Result<(), EditorError>,
 }
 
 const fn terminal_shape(shape: WorktreeCursorShape) -> CursorShape {
@@ -106,12 +151,12 @@ const fn terminal_shape(shape: WorktreeCursorShape) -> CursorShape {
 
 async fn drive<C: TerminalControl>(
     session: &mut TerminalSession<C>,
-    mut terminations: TerminationSource,
+    terminations: &mut TerminationSource,
     settings: EditorSettings,
     root: WorktreeRoot,
     path: Option<WorktreeRelativePath>,
     probe: PanicProbe,
-) -> Result<(), EditorError> {
+) -> Result<DriveEnd, EditorError> {
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout())).map_err(EditorError::Draw)?;
     let size = terminal.size().map_err(EditorError::Draw)?;
     let area = Rect::new(0, 0, size.width, size.height);
@@ -220,8 +265,10 @@ async fn drive<C: TerminalControl>(
             Step::Failed(error) => {
                 errors += 1;
                 if errors >= EVENT_ERRORS_MAX {
-                    shutdown(editor).await;
-                    return Err(EditorError::EventStream(error));
+                    return Ok(DriveEnd {
+                        editor,
+                        outcome: Err(EditorError::EventStream(error)),
+                    });
                 }
             }
             Step::Input(_, _) | Step::Completed(_) => {
@@ -229,8 +276,10 @@ async fn drive<C: TerminalControl>(
             }
         }
     }
-    shutdown(editor).await;
-    Ok(())
+    Ok(DriveEnd {
+        editor,
+        outcome: Ok(()),
+    })
 }
 
 /// The state directory of this user, and why it is not the one that the
@@ -294,30 +343,47 @@ fn draw<C: TerminalControl>(
     Ok(shape)
 }
 
-async fn shutdown(editor: WorktreeEditor) {
-    let events = match editor.shutdown(SHUTDOWN_DEADLINE).await {
-        WorktreeShutdown::Finished { events } => events,
-        WorktreeShutdown::Draining(drain) => drain.complete().await,
-    };
-    // Shutdown reconciles every committed side effect before it returns these
-    // mandatory facts. The standalone process is exiting, so no observer can
-    // use them after terminal restoration. Consume them deliberately here.
-    for event in events {
-        match event {
-            WorktreeEvent::ActiveFileChanged { .. }
-            | WorktreeEvent::FileWritten { .. }
-            | WorktreeEvent::WorkspaceChanged { .. }
-            | WorktreeEvent::SaveReconciliationRequired { .. }
-            | WorktreeEvent::WorkspaceReconciliationRequired { .. }
-            | WorktreeEvent::RecoveryCandidate { .. }
-            | WorktreeEvent::RecoveryDecided { .. }
-            | WorktreeEvent::FileActivated { .. }
-            | WorktreeEvent::DialogAnswered(_)
-            | WorktreeEvent::RedrawRequested
-            | WorktreeEvent::FocusBoundary(_)
-            | WorktreeEvent::CloseRequested => {}
+/// Ends the editor and waits for its writes, until `interrupts` reports a
+/// request to give them up.
+async fn close(mut editor: WorktreeEditor, interrupts: &mut TerminationSource) -> Saves {
+    let unconfirmed = editor.take_unconfirmed_saves();
+    let closing = editor.close();
+    tokio::pin!(closing);
+    // Every remaining event is a fact of a committed side effect. The process
+    // is exiting, so no observer can use it.
+    let waiting = async {
+        tokio::select! {
+            _ = &mut closing => return,
+            () = sleep(WAIT_NOTICE_DELAY) => {}
         }
+        // A closed terminal takes no message.
+        let _ = writeln!(stderr(), "{EXIT_WAIT_NOTE}");
+        let _ = closing.await;
+    };
+    tokio::select! {
+        () = waiting => {}
+        () = given_up(interrupts) => {}
     }
+    report_unconfirmed(&unconfirmed)
+}
+
+/// Completes when a signal asks to give up the last writes.
+///
+/// `Ctrl-C` and `SIGTERM` come from a person or a supervisor. A closed terminal
+/// sends `SIGHUP` on its own, often twice, so `SIGHUP` gives up no write.
+pub(super) async fn given_up(terminations: &mut TerminationSource) {
+    while terminations.recv().await == TerminationSignal::Hangup {}
+}
+
+/// Writes each save without a confirmed outcome to the normal screen.
+fn report_unconfirmed(saves: &[WorktreeUnconfirmedSave]) -> Saves {
+    let mut confirmed = Saves::Confirmed;
+    for report in saves.iter().filter_map(WorktreeUnconfirmedSave::report) {
+        confirmed = Saves::Unconfirmed;
+        // A closed terminal takes no message.
+        let _ = writeln!(stderr(), "kvim: {report}");
+    }
+    confirmed
 }
 
 fn apply_event(event: Option<Result<TerminalEvent, TerminalError>>, now: Duration) -> Step {

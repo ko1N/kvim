@@ -14,12 +14,14 @@
 //! `docs/responsiveness.md`.
 //!
 //! [`EditorDriver::shutdown`] consumes the driver, rejects new work, cancels
-//! pre-commit work, closes the optional services, and observes one deadline. A
+//! the work that commits nothing, closes the optional services, and observes one
+//! deadline. It never cancels a write that the runtime accepted. A
 //! deadline that expires while a committed task can still hold a mandatory
 //! event returns a must-use [`ShutdownDrain`]. The host keeps its runtime alive
 //! until that drain completes.
 
 use std::fmt;
+use std::future::Future;
 use std::io;
 use std::time::Duration;
 
@@ -49,7 +51,7 @@ use super::picker::PickerFailure;
 use super::session::{
     AnalysisResult, FileRequestFailure, HELD_INPUTS_MAX, HostProbeFailure, JOB_ANALYSIS,
     JOB_OBSOLETE, JOB_REFUSED, JOB_WALK, MessageLevel, RecoveryLane, RecoverySubmissionFailure,
-    Redraw, Session,
+    Redraw, Session, StoppedWork,
 };
 
 /// One completed background operation of one editor instance.
@@ -394,6 +396,8 @@ impl EditorDriver {
             return Err(DriverApplyError { kind, completed });
         }
         editor.advance_clock(now);
+        // A result of a job that `Ctrl-C` gave up must not reach the editor.
+        stop_work(editor, &self.gate);
         Ok(match completed.outcome {
             Outcome::Work(event) => complete(editor, &self.gate, *event),
             Outcome::Recovery(event) => complete_recovery(editor, &self.recovery_gate, *event),
@@ -412,6 +416,9 @@ impl EditorDriver {
     /// entered its commit masks that cancellation and stays tracked, so the
     /// wait below covers its mandatory event. The driver aborts no such task.
     ///
+    /// A `deadline` of `None` waits for every committing task. The caller then
+    /// drops the future when its user will not wait longer (D-023).
+    ///
     /// Returns `None` after every tracked task finished and every remaining
     /// result reached `editor`, which leaves the mandatory events in the
     /// bounded outbox of the editor for the host to read.
@@ -426,7 +433,7 @@ impl EditorDriver {
     pub async fn shutdown(
         self,
         editor: &mut Session,
-        deadline: Duration,
+        deadline: impl Into<Option<Duration>>,
     ) -> Result<Option<ShutdownDrain>, DriverError> {
         DriverError::require(self.instance, editor.instance())?;
         let Self {
@@ -440,12 +447,13 @@ impl EditorDriver {
             language,
             watcher,
         } = self;
-        let expiry = Instant::now() + deadline;
+        stop_work(editor, &gate);
+        let expiry = deadline.into().map(|deadline| Instant::now() + deadline);
         if let Some(watcher) = watcher {
-            let _expired = timeout_at(expiry, watcher.shutdown()).await;
+            let _expired = within(expiry, watcher.shutdown()).await;
         }
         if let Some(language) = language {
-            let _expired = timeout_at(expiry, language.shutdown()).await;
+            let _expired = within(expiry, language.shutdown()).await;
         }
         // A yank right before the exit can still wait for its clipboard write.
         let _ = submit_clipboard_work(editor, &spawner, &gate);
@@ -454,7 +462,7 @@ impl EditorDriver {
         // exception, so the wait below covers it. Recovery remains alive
         // until its ordered active-plus-successor state becomes idle.
         let tasks = spawner.begin_shutdown();
-        if timeout_at(expiry, tasks.wait()).await.is_err() {
+        if within(expiry, tasks.wait()).await.is_none() {
             return Ok(Some(ShutdownDrain {
                 instance,
                 tasks,
@@ -466,7 +474,7 @@ impl EditorDriver {
             }));
         }
         drain_results(editor, &gate, &mut results);
-        if timeout_at(
+        if within(
             expiry,
             drive_recovery_until_idle(
                 editor,
@@ -476,7 +484,7 @@ impl EditorDriver {
             ),
         )
         .await
-        .is_err()
+        .is_none()
         {
             return Ok(Some(ShutdownDrain {
                 instance,
@@ -489,7 +497,7 @@ impl EditorDriver {
             }));
         }
         let recovery_tasks = recovery_spawner.begin_shutdown();
-        if timeout_at(expiry, recovery_tasks.wait()).await.is_err() {
+        if within(expiry, recovery_tasks.wait()).await.is_none() {
             return Ok(Some(ShutdownDrain {
                 instance,
                 tasks,
@@ -502,6 +510,15 @@ impl EditorDriver {
         }
         drain_recovery_results(editor, &recovery_gate, &mut recovery_results);
         Ok(None)
+    }
+}
+
+/// Waits for one step of a shutdown, or `None` when the deadline of the caller
+/// expired first. Without a deadline, the caller ends the wait itself.
+async fn within<F: Future>(expiry: Option<Instant>, step: F) -> Option<F::Output> {
+    match expiry {
+        Some(expiry) => timeout_at(expiry, step).await.ok(),
+        None => Some(step.await),
     }
 }
 
@@ -919,6 +936,7 @@ fn dispatch(
     // Each held input runs over drained outboxes, exactly as a typed one does.
     // No input arrives during this loop, so the queue only shrinks.
     for _ in 0..=HELD_INPUTS_MAX {
+        stop_work(editor, gate);
         redraw = redraw.or(submit_recovery_work(
             editor,
             recovery_spawner,
@@ -934,7 +952,25 @@ fn dispatch(
         redraw = Redraw::Needed;
     }
     // Held input and service results can free the keys or move the focus.
-    redraw.or(editor.reconcile_recovery_question())
+    redraw
+        .or(editor.reconcile_recovery_question())
+        .or(editor.refresh_wait())
+}
+
+/// Gives up the background jobs that `Ctrl-C` stopped.
+///
+/// This runs before every new submission and before every result, so a stopped
+/// job never reaches the request that replaced it.
+fn stop_work(editor: &mut Session, gate: &PublicationGate) {
+    for work in editor.take_stopped_work() {
+        match work {
+            // The thread of a file operation may wait in the system for ever.
+            StoppedWork::File => gate.abandon_slot(FILE_SLOT),
+            // The cancellation ends the program.
+            StoppedWork::Format => gate.cancel_slot(FORMAT_SLOT),
+            StoppedWork::Clipboard => gate.cancel_slot(CLIPBOARD_SLOT),
+        }
+    }
 }
 
 /// Hands the queued file and analysis jobs to the bounded worker service.
@@ -1306,10 +1342,11 @@ fn submit_file_work(
     // cancel them. See `docs/responsiveness.md`.
     let commits = request.commits();
     let job = |_cancellation: CancellationToken| EditorWork(WorkResult::File(request.run()));
+    // A file operation has no deadline. The user ends it with `Ctrl-C` (D-023).
     let submitted = if commits {
-        spawner.submit_committing_worker(handle, WORKER_DEADLINE_DEFAULT, job)
+        spawner.submit_committing_worker(handle, None, job)
     } else {
-        spawner.submit_worker(handle, WORKER_DEADLINE_DEFAULT, job)
+        spawner.submit_worker(handle, None, job)
     };
     if let Err(error) = submitted {
         return editor.abandon_file_request(match error {

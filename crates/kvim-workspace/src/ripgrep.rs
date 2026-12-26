@@ -81,7 +81,7 @@ pub fn ripgrep_command(root: &WorktreeRoot, query: &str) -> ProcessRequest {
     ];
     request.current_dir = Some(root.as_path().to_path_buf());
     request.output_bytes_max = RIPGREP_OUTPUT_BYTES_MAX;
-    request.deadline = RIPGREP_DEADLINE;
+    request.deadline = Some(RIPGREP_DEADLINE);
     request
 }
 

@@ -50,6 +50,7 @@ use kvim_tui::__private::{
     SourceChangeEmphasisRefusal as TuiSourceChangeEmphasisRefusal,
     SourceChangeRange as TuiSourceChangeRange, SourcePresentation as TuiSourcePresentation,
     SourcePresentationRefusal as TuiSourcePresentationRefusal, TerminalEvent as TuiTerminalEvent,
+    UnconfirmedSave as TuiUnconfirmedSave,
 };
 use kvim_ui::Direction;
 use kvim_workspace::{EntryKind, FileOperation, TransferMode};
@@ -534,6 +535,11 @@ pub enum EditorFormatterState {
 
 /// Maximum rows in one published host-owned file sidebar snapshot.
 pub const FILE_SIDEBAR_ROWS_MAX: usize = kvim_tui::__private::FILE_SIDEBAR_ROWS_MAX;
+
+/// The wait after which the message line names what the editor waits for.
+///
+/// The user agreed this value (D-023).
+pub const WAIT_NOTICE_DELAY: Duration = kvim_tui::__private::WAIT_NOTICE_DELAY;
 
 /// Maximum characters in one published file-sidebar row label.
 pub const FILE_SIDEBAR_LABEL_CHARS_MAX: usize = kvim_tui::__private::FILE_SIDEBAR_LABEL_CHARS_MAX;
@@ -2308,11 +2314,44 @@ impl fmt::Debug for WorktreeCompletion {
     }
 }
 
+/// One requested save that had no confirmed outcome when the editor ended or
+/// began to end (D-024).
+///
+/// The running write can still finish it, so ask [`Self::report`] after the
+/// last wait.
+#[derive(Clone, Debug)]
+pub struct WorktreeUnconfirmedSave(TuiUnconfirmedSave);
+
+impl WorktreeUnconfirmedSave {
+    /// Returns the report for the user, or `None` when the file holds the
+    /// requested text.
+    ///
+    /// The report names the file, whether kvim keeps the text for recovery, and
+    /// the backup copy of a write in place.
+    #[must_use]
+    pub fn report(&self) -> Option<String> {
+        self.0.report()
+    }
+}
+
 /// Remaining mandatory events after a bounded shutdown deadline.
 #[must_use = "complete the drain to observe durable-operation events"]
 pub struct WorktreeDrain {
-    runtime: TokioRuntime,
-    drain: kvim_tui::__private::EditorDrain,
+    /// `Some` until the drain ends. See the `Drop` implementation.
+    runtime: Option<TokioRuntime>,
+    drain: Option<kvim_tui::__private::EditorDrain>,
+}
+
+impl Drop for WorktreeDrain {
+    /// Gives up every write that did not end.
+    ///
+    /// This is the way out of a host that will not wait longer, also inside its
+    /// own runtime. A thread that waits in the system is not awaited.
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
 }
 
 impl fmt::Debug for WorktreeDrain {
@@ -2323,18 +2362,22 @@ impl fmt::Debug for WorktreeDrain {
 
 impl WorktreeDrain {
     /// Waits for committing work and returns all remaining events.
-    pub async fn complete(self) -> Vec<WorktreeEvent> {
-        let Self { runtime, drain } = self;
-        let _guard = runtime.enter();
-        let events = drain
+    ///
+    /// The wait has no deadline. A host drops the future to give up a write
+    /// that does not end.
+    pub async fn complete(mut self) -> Vec<WorktreeEvent> {
+        let drain = self.drain.take().expect("the drain completes only once");
+        let _guard = self
+            .runtime
+            .as_ref()
+            .expect("the drain keeps its executor until it is dropped")
+            .enter();
+        drain
             .complete()
             .await
             .into_iter()
             .map(convert_published)
-            .collect();
-        drop(_guard);
-        runtime.shutdown_background();
-        events
+            .collect()
     }
 }
 
@@ -4262,8 +4305,65 @@ impl WorktreeEditor {
             .expect("facade identity validation matches the internal owner");
         Ok(convert_redraw(redraw))
     }
+
+    /// Stops what the editor waits for, as `Ctrl-C` does (D-023, D-024).
+    ///
+    /// The editor waits for an open, a reload, a paste, a format, or a save.
+    /// A host that resolves its own keys calls this for its `Ctrl-C`; a host
+    /// that passes keys to [`Self::input`] needs no call. The call changes
+    /// nothing while the editor waits for nothing. The outcome is
+    /// [`WorktreeInputOutcome::Request`] when a quit that waited for a save
+    /// ends the editor at once.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// use kvim_embed::WorktreeEditor;
+    ///
+    /// fn interrupt(editor: &mut WorktreeEditor, now: Duration) {
+    ///     let _ = editor.stop_waiting(now);
+    ///     let _ = editor.dispatch();
+    /// }
+    /// ```
+    pub fn stop_waiting(&mut self, now: Duration) -> WorktreeInputOutcome {
+        convert_reduction(self.inner_mut().stop_waiting(now))
+    }
+
+    /// Takes the saves that are not confirmed.
+    ///
+    /// The list holds the saves that `Ctrl-C` gave up at a quit, and every
+    /// requested save that has not finished. A host calls this once, right
+    /// before it consumes the editor, and shows each
+    /// [`WorktreeUnconfirmedSave::report`] after its last wait.
+    #[must_use]
+    pub fn take_unconfirmed_saves(&mut self) -> Vec<WorktreeUnconfirmedSave> {
+        self.inner_mut()
+            .take_unconfirmed_saves()
+            .into_iter()
+            .map(WorktreeUnconfirmedSave)
+            .collect()
+    }
+
+    /// Consumes the editor and waits for every write, without a deadline.
+    ///
+    /// Work that commits nothing is cancelled and not awaited. The future waits
+    /// for file writes, recovery records, and a clipboard write. A host that
+    /// will not wait longer drops the future, which gives those writes up.
+    pub async fn close(self) -> Vec<WorktreeEvent> {
+        match self.shutdown_within(None).await {
+            WorktreeShutdown::Finished { events } => events,
+            WorktreeShutdown::Draining(drain) => drain.complete().await,
+        }
+    }
+
     /// Consumes the editor and performs bounded shutdown.
-    pub async fn shutdown(mut self, deadline: Duration) -> WorktreeShutdown {
+    pub async fn shutdown(self, deadline: Duration) -> WorktreeShutdown {
+        self.shutdown_within(Some(deadline)).await
+    }
+
+    async fn shutdown_within(mut self, deadline: Option<Duration>) -> WorktreeShutdown {
         let inner = self
             .inner
             .take()
@@ -4288,8 +4388,8 @@ impl WorktreeEditor {
                 drop(_guard);
                 let runtime = self.runtime.take().expect("shutdown owns the executor");
                 WorktreeShutdown::Draining(Box::new(WorktreeDrain {
-                    runtime,
-                    drain: *drain,
+                    runtime: Some(runtime),
+                    drain: Some(*drain),
                 }))
             }
         }
@@ -4298,15 +4398,12 @@ impl WorktreeEditor {
 
 impl Drop for WorktreeEditor {
     fn drop(&mut self) {
-        let inner = self.inner.take();
-        if inner.is_none() {
-            return;
+        // A shutdown future that its host drops still holds the executor, so
+        // both paths end it without a wait for its threads.
+        drop(self.inner.take());
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
         }
-        drop(inner);
-        self.runtime
-            .take()
-            .expect("a live editor owns its executor")
-            .shutdown_background();
     }
 }
 

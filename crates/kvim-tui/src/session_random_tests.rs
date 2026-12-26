@@ -13,7 +13,7 @@ use kvim_language::{FormatterFailure, FormatterRequest};
 use kvim_workspace::FileBuffer;
 
 use super::*;
-use crate::session::PointerDragState;
+use crate::session::{PointerDragState, StoppedWork};
 
 /// The number of seeds of the complete run. It is the bound of the crate audit
 /// of this session, which the user approved for this test.
@@ -53,6 +53,8 @@ enum Reached {
     TwoWindowsOfOneBuffer,
     HiddenWindow,
     Drag,
+    StoppedFileWork,
+    StoppedFormat,
 }
 
 const FILES: [&str; 3] = ["a.nix", "b.txt", "c.txt"];
@@ -237,6 +239,11 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
         let area = session.area();
         let column = random.below(usize::from(area.width) + 1) as u16;
         let row = random.below(usize::from(area.height) + 1) as u16;
+        // The user loses patience with a slow formatter or file operation.
+        if (file_request.is_some() || format_request.is_some()) && random.below(4) == 0 {
+            trace.push("stop waiting".to_owned());
+            key(&mut session, Key::ctrl(KeyCode::Char('c')), now);
+        }
         let revision = session.buffer().revision();
         let active = session.active();
         let step = random.below(24);
@@ -355,6 +362,20 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
         // The event loop drains each outbox, then runs one held input.
         loop {
             refuse_language_requests(&mut session);
+            // The event loop gives up the jobs that `Ctrl-C` stopped.
+            for work in session.take_stopped_work() {
+                match work {
+                    StoppedWork::File => {
+                        file_request = None;
+                        reached.insert(Reached::StoppedFileWork);
+                    }
+                    StoppedWork::Format => {
+                        format_request = None;
+                        reached.insert(Reached::StoppedFormat);
+                    }
+                    StoppedWork::Clipboard => {}
+                }
+            }
             file_request = file_request.or_else(|| session.take_file_request());
             format_request = format_request.or_else(|| session.take_format_request());
             if !session.run_held_input() {
@@ -407,6 +428,8 @@ fn run_seeds(seeds: u64) {
             Reached::TwoWindowsOfOneBuffer,
             Reached::HiddenWindow,
             Reached::Drag,
+            Reached::StoppedFileWork,
+            Reached::StoppedFormat,
         ]),
         "the seeds reach every state that this test exists for"
     );

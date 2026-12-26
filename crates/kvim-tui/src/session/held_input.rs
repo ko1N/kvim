@@ -15,7 +15,7 @@ use kvim_terminal::{PasteText, TerminalEvent};
 
 use super::{
     AfterSave, BlockingFile, ClipboardActivity, ClipboardWork, MessageLevel, PendingFile, Redraw,
-    ReloadOrigin, RunEnd, RunState, Session, Waiting,
+    ReloadOrigin, RunEnd, RunState, Session,
 };
 
 /// The largest number of held inputs.
@@ -35,7 +35,7 @@ pub(crate) const HELD_FILE_FULL_NOTE: &str =
 
 /// The operation that new input waits for (D-017).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum InputWait {
+pub(super) enum InputWait {
     /// A paste reads the system clipboard.
     ClipboardPaste,
     /// A file that the user opened or reads again loads.
@@ -79,11 +79,22 @@ pub(super) struct InputHold {
 }
 
 impl Session {
+    /// Reports whether any input waits in the queue.
+    pub(super) fn has_held_input(&self) -> bool {
+        !self.hold.inputs.is_empty()
+    }
+
+    /// Forgets every held input, as `Ctrl-C` does (D-023).
+    pub(super) fn drop_held_input(&mut self) {
+        self.hold.inputs.clear();
+        self.hold.full_reported = false;
+    }
+
     /// Returns the operation that new input waits for.
     ///
     /// The value follows from the pending state of each operation, so it cannot
     /// stay set after that operation ends.
-    fn input_wait(&self) -> Option<InputWait> {
+    pub(super) fn input_wait(&self) -> Option<InputWait> {
         if matches!(
             self.clipboard_activity,
             ClipboardActivity::Queued {
@@ -99,19 +110,19 @@ impl Session {
         if !self.discards.is_empty() {
             return Some(InputWait::FileLoad);
         }
-        match &self.waiting {
-            Some(Waiting::Blocking(operation) | Waiting::WriteThenBlocking(_, operation)) => {
-                return Some(match operation {
-                    BlockingFile::Open { .. } | BlockingFile::Reload { .. } => InputWait::FileLoad,
-                    BlockingFile::CloseSave { .. }
-                    | BlockingFile::CloseWindow { .. }
-                    | BlockingFile::QuitAll { .. }
-                    | BlockingFile::RemoveBuffer { .. } => InputWait::ClosingSave,
-                });
+        match &self.waiting.blocking {
+            Some(BlockingFile::Open { .. } | BlockingFile::Reload { .. }) => {
+                return Some(InputWait::FileLoad);
             }
-            Some(Waiting::Write(write)) if write.quits() => return Some(InputWait::ClosingSave),
+            Some(
+                BlockingFile::CloseSave { .. }
+                | BlockingFile::CloseWindow { .. }
+                | BlockingFile::QuitAll { .. }
+                | BlockingFile::RemoveBuffer { .. },
+            ) => return Some(InputWait::ClosingSave),
             // A plain write makes no input wait.
-            Some(Waiting::Write(_)) | None => {}
+            None if self.waiting.write_quits() => return Some(InputWait::ClosingSave),
+            None => {}
         }
         let save = match &self.file_pending {
             Some(

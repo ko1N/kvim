@@ -19,8 +19,8 @@
 //! including a panic. Restoration never depends on unwinding: the session
 //! installs a panic hook that writes every [`RestoreStep`], because a panic
 //! aborts without running a destructor on some platforms. [`TerminationSource`]
-//! covers the remaining exit path: it reports the first termination signal of
-//! the process, so the event loop leaves and the ordinary restore runs.
+//! covers the remaining exit path: it reports each termination signal of the
+//! process, so the event loop leaves and the ordinary restore runs.
 //! [`EventSource`] delivers normalized events. This crate produces events only.
 //! The event loop in `tui` consumes them.
 

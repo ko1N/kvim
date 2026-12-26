@@ -389,7 +389,7 @@ fn the_status_stage_carries_the_bounds_of_one_status_read() {
         "the pathspec follows the separator, so a root cannot become a flag"
     );
     assert_eq!(command.output_bytes_max, GIT_STATUS_OUTPUT_BYTES_MAX);
-    assert_eq!(command.deadline, GIT_STATUS_DEADLINE);
+    assert_eq!(command.deadline, Some(GIT_STATUS_DEADLINE));
 }
 
 #[test]

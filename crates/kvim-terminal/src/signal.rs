@@ -6,8 +6,8 @@
 //! keyboard flags. No restore step runs, and the user must repair the shell
 //! blind.
 //!
-//! [`TerminationSource`] turns the first of those signals into one value that
-//! the event loop reads beside its terminal events. The loop then leaves
+//! [`TerminationSource`] turns each of those signals into one value that the
+//! event loop reads beside its terminal events. At the first one the loop leaves
 //! exactly as it leaves after the last window closes, so the ordinary restore
 //! runs and writes the same steps as the panic hook. See
 //! `docs/responsiveness.md`.
@@ -18,8 +18,8 @@ use tokio::sync::mpsc;
 
 /// The number of termination requests that one source holds.
 ///
-/// The editor leaves its event loop on the first request, so the listener
-/// reports one request and needs no queue behind it.
+/// The editor takes each request before the next one matters, and the listener
+/// waits while the queue is full, so one slot is enough.
 const TERMINATION_QUEUE_CAPACITY: usize = 1;
 
 /// One operating system signal that asks the editor to end.
@@ -60,10 +60,10 @@ pub struct TerminationSource {
 impl TerminationSource {
     /// Listens for the termination signals of this process.
     ///
-    /// The listener reports the first signal and then ends, because the editor
-    /// leaves its event loop on that request and shuts its background services
-    /// down under their own deadlines. One process creates one source, so the
-    /// listener is one task for the life of the editor.
+    /// The listener reports each signal. The first one ends the event loop of
+    /// the editor, and a later one ends its wait for the last writes. One
+    /// process creates one source for its complete run, so no signal is lost
+    /// between those two steps.
     ///
     /// The call spawns that task, so it must run inside a Tokio runtime
     /// context.
@@ -108,7 +108,7 @@ impl TerminationSource {
     }
 }
 
-/// Reports the first termination signal of the process to `requests`.
+/// Reports each termination signal of the process to `requests`.
 ///
 /// A registration that fails leaves the default action of every signal in
 /// place, so the process still ends. The listener reports nothing then, which
@@ -125,14 +125,18 @@ fn spawn_listener(requests: mpsc::Sender<TerminationSignal>) {
         ) else {
             return;
         };
-        let received = tokio::select! {
-            _ = interrupt.recv() => TerminationSignal::Interrupt,
-            _ = hangup.recv() => TerminationSignal::Hangup,
-            _ = terminate.recv() => TerminationSignal::Terminate,
-        };
-        // The queue holds one request and the editor leaves on it, so this send
-        // never waits. The task ends here.
-        let _ = requests.send(received).await;
+        loop {
+            let received = tokio::select! {
+                _ = interrupt.recv() => TerminationSignal::Interrupt,
+                _ = hangup.recv() => TerminationSignal::Hangup,
+                _ = terminate.recv() => TerminationSignal::Terminate,
+            };
+            // The queue is bounded, so a signal waits here until the editor
+            // took the one before it. The task ends with its receiver.
+            if requests.send(received).await.is_err() {
+                return;
+            }
+        }
     });
 }
 

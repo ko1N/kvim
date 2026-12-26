@@ -851,6 +851,19 @@ impl Session {
         }
     }
 
+    /// Reports whether a crash-recovery record holds the text of one modified
+    /// buffer, once the queued checkpoint work ends.
+    pub(super) fn keeps_recovery_record(&self, buffer: BufferId) -> bool {
+        let fits = self.buffers.get(buffer).is_some_and(|file| {
+            render_content(file.text()).len() as u64 <= self.settings.files.recovery_max_bytes
+        });
+        fits && self
+            .recovery
+            .lanes
+            .get(&RecoveryLane::Buffer(buffer))
+            .is_some_and(|lane| !lane.warned)
+    }
+
     pub(crate) fn has_queued_recovery_work(&self) -> bool {
         self.recovery
             .lanes

@@ -14,8 +14,8 @@ use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{PermissionsExt as _, fchown};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 use cap_std::fs::{MetadataExt as _, OpenOptionsExt as _};
@@ -454,7 +454,106 @@ pub fn save(
     files: &FileSettings,
     state_directory: Option<&Path>,
 ) -> DurableOutcome<SavedFile, SaveError> {
-    match save_inner(target, content, expected, intent, files, state_directory) {
+    let notice = WriteNotice::default();
+    save_noting(
+        target,
+        content,
+        expected,
+        intent,
+        files,
+        state_directory,
+        &notice,
+    )
+}
+
+/// What the worker of one write tells a caller that no longer waits for it.
+///
+/// The worker fills the backup copy before it changes the target, and it fills
+/// the end when the write is over. A caller that gives up a write can therefore
+/// name the copy and learn whether the write finished (D-024). Two values are
+/// equal when they belong to one write.
+#[derive(Clone, Debug, Default)]
+pub struct WriteNotice(Arc<WriteFacts>);
+
+#[derive(Debug, Default)]
+struct WriteFacts {
+    backup: OnceLock<PathBuf>,
+    end: OnceLock<WriteEnd>,
+}
+
+/// How one write ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WriteEnd {
+    /// The target holds the requested text.
+    Committed,
+    /// The target holds what it held before.
+    NotWritten,
+    /// Nothing proves what the target holds.
+    Unknown,
+}
+
+impl WriteNotice {
+    /// Returns the path of the backup copy, when the write made one.
+    #[must_use]
+    pub fn backup(&self) -> Option<&Path> {
+        self.0.backup.get().map(PathBuf::as_path)
+    }
+
+    /// Records the backup copy, as the write in place does.
+    #[doc(hidden)]
+    pub fn record_backup(&self, path: PathBuf) {
+        let _first = self.0.backup.set(path);
+    }
+
+    /// Returns how the write ended, or `None` while it runs or before it starts.
+    #[must_use]
+    pub fn end(&self) -> Option<WriteEnd> {
+        self.0.end.get().copied()
+    }
+
+    /// Records that the request ended before it wrote.
+    pub(crate) fn not_written(&self) {
+        let _first = self.0.end.set(WriteEnd::NotWritten);
+    }
+
+    /// Records the first end of the write.
+    pub(crate) fn finish<T, E>(&self, outcome: &DurableOutcome<T, E>) {
+        let end = match outcome {
+            DurableOutcome::Committed(_) => WriteEnd::Committed,
+            DurableOutcome::Unchanged(_) => WriteEnd::NotWritten,
+            DurableOutcome::Indeterminate(_) => WriteEnd::Unknown,
+        };
+        let _first = self.0.end.set(end);
+    }
+}
+
+impl PartialEq for WriteNotice {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for WriteNotice {}
+
+/// [`save`], which also reports to the notice of the caller.
+pub(crate) fn save_noting(
+    target: &FileTarget,
+    content: &str,
+    expected: Option<FileIdentity>,
+    intent: SaveIntent,
+    files: &FileSettings,
+    state_directory: Option<&Path>,
+    notice: &WriteNotice,
+) -> DurableOutcome<SavedFile, SaveError> {
+    let outcome = match save_inner(
+        target,
+        content,
+        expected,
+        intent,
+        files,
+        state_directory,
+        notice,
+    ) {
         Ok(saved) => DurableOutcome::Committed(saved),
         Err(SaveFailure::Unchanged(error)) => DurableOutcome::Unchanged(error),
         Err(SaveFailure::Indeterminate { primary, recovery }) => {
@@ -466,7 +565,9 @@ pub fn save(
                 primary, recovery, affected,
             ))
         }
-    }
+    };
+    notice.finish(&outcome);
+    outcome
 }
 
 enum SaveFailure {
@@ -490,6 +591,7 @@ fn save_inner(
     intent: SaveIntent,
     files: &FileSettings,
     state_directory: Option<&Path>,
+    notice: &WriteNotice,
 ) -> Result<SavedFile, SaveFailure> {
     let resolved = validate_stored_target(target).map_err(SaveError::from)?;
     let parent_path = resolved
@@ -546,6 +648,7 @@ fn save_inner(
         expected,
         intent,
         state_directory,
+        notice,
     };
 
     if !files.atomic_save {
@@ -615,6 +718,7 @@ struct Job<'a> {
     expected: Option<FileIdentity>,
     intent: SaveIntent,
     state_directory: Option<&'a Path>,
+    notice: &'a WriteNotice,
 }
 
 impl Job<'_> {
@@ -752,6 +856,10 @@ fn write_in_place(job: &Job<'_>, backup: Backup) -> Result<(), SaveFailure> {
         },
         (Backup::Off, _) | (Backup::Keep, None) => None,
     };
+    if let Some(copy) = &copy {
+        // Set once: one job makes one copy.
+        job.notice.record_backup(copy.path.clone());
+    }
     // Only a forced save reaches a file without the write bit of its owner.
     let read_only = job
         .existing

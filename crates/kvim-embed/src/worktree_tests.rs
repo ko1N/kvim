@@ -2621,3 +2621,77 @@ fn rust_feature_populates_the_registry_used_by_the_facade() {
 
     assert!(request.run().contains("rust-analyzer"));
 }
+
+/// Opens `note.txt` with one unsaved change.
+async fn modified_editor(root: &TestRoot) -> WorktreeEditor {
+    fs::write(root.0.join("note.txt"), "hello\n").unwrap();
+    let area = Rect::new(0, 0, 40, 8);
+    let mut editor = WorktreeEditor::builder(&root.0, area).open().unwrap();
+    editor.open_file(WorktreeRelativePath::new("note.txt").unwrap());
+    drive_until(&mut editor, |event| {
+        matches!(event, WorktreeEvent::ActiveFileChanged { path: Some(_) })
+    })
+    .await;
+    editor
+        .command(Command::InsertBeforeCursor, None, None, Duration::ZERO)
+        .unwrap();
+    editor.literal("new ", Duration::ZERO);
+    editor
+        .command(Command::ReturnToNormal, None, None, Duration::ZERO)
+        .unwrap();
+    editor
+}
+
+#[tokio::test]
+async fn stop_waiting_ends_a_save_and_close_that_does_not_end() {
+    let root = TestRoot::new("stop-waiting");
+    let mut editor = modified_editor(&root).await;
+    assert_eq!(
+        editor.stop_waiting(Duration::ZERO),
+        WorktreeInputOutcome::Applied
+    );
+    assert!(editor.take_unconfirmed_saves().is_empty());
+
+    // Without a dispatch, the write never starts, so it never ends.
+    editor
+        .command(Command::SaveBufferAndClose, None, None, Duration::ZERO)
+        .unwrap();
+    assert!(matches!(
+        editor.stop_waiting(Duration::ZERO),
+        WorktreeInputOutcome::Request(_)
+    ));
+
+    assert_eq!(editor.run_state(), WorktreeRunState::ExitRequested);
+    let notes: Vec<String> = editor
+        .take_unconfirmed_saves()
+        .iter()
+        .filter_map(WorktreeUnconfirmedSave::report)
+        .collect();
+    assert_eq!(notes.len(), 1);
+    // No driver took the request, so the write is known not to have started.
+    assert!(notes[0].ends_with("/note.txt is not saved"), "{notes:?}");
+    let events = editor.close().await;
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, WorktreeEvent::SaveReconciliationRequired { .. }))
+    );
+}
+
+#[tokio::test]
+async fn close_waits_for_an_accepted_write() {
+    let root = TestRoot::new("close-waits");
+    let mut editor = modified_editor(&root).await;
+    editor
+        .command(Command::SaveBuffer, None, None, Duration::ZERO)
+        .unwrap();
+    let _ = editor.dispatch();
+    let events = editor.close().await;
+
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, WorktreeEvent::FileWritten { .. })),
+        "{events:?}"
+    );
+}

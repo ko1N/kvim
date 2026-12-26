@@ -151,7 +151,7 @@ Target workflow: agent-orchestration
   Depends on: 13
   Parallel: no - session.rs and the file target
 
-- [ ] Slice 13b: Stop waiting work with `Ctrl-C`
+- [x] Slice 13b: Stop waiting work with `Ctrl-C`
   Goal: D-023 and D-024 apply to file operations, formatters, and quits. A wait of more than 1 second shows its reason. Each later slice uses the same mechanism for its own work. `:wa` continues after a failed write, and names it, as `docs/neovim-parity.md` states.
   Acceptance: No open, reload, format, or save can lock the user in. `Ctrl-C` during `:wq` stops as Neovim does, from a real run. The user approves the message texts.
   Verification: Tests with a paused clock and a file operation that never ends, and terminal runs.
@@ -434,6 +434,12 @@ Target workflow: agent-orchestration
   with the user in the slice for language processes.
 - A held host input cannot return `OpenCommandLine` or `FocusBoundary` to its caller. The
   slice "Correct the embedded surfaces" delivers these requests as events after the replay.
+- Six tests in `editor::markup` need the Rust grammar, and they fail in
+  `cargo test -p kvim-language` without a grammar. Select them with the feature
+  `grammar-rust`, in the slice "Remove real time from the tests" or before.
+- The name of the editor can change before the Maschine integration. The user looks for a
+  name that fits Fabrik and Maschine. Ask again before that plan starts, because the name
+  is in the command, the crate names, and the state directories.
 - The command catalog of `kvim-embed` has no identity for `:wq!`, `:x`, `:wa`, and `:wqa`. The
   present bound of 16 entries has no anchor. Bound the catalog by the number of commands, and
   add the four, in the slice "Correct the embedded surfaces".

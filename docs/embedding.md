@@ -528,10 +528,11 @@ Closing one editor cannot cancel or drain another editor's services. Every
 completion carries its instance identity. Several editors can use one root or
 different roots without sharing request or cancellation namespaces.
 
-Shutdown consumes the editor. It rejects new work, cancels pre-commit work,
-closes optional services, and waits for tracked work until the supplied
+Shutdown consumes the editor. It rejects new work, cancels the work that commits
+nothing, closes optional services, and waits for tracked work until the supplied
 deadline. If the deadline expires while mandatory delivery remains, shutdown
-returns a bounded, must-use `WorktreeDrain`. The drain owns the private runtime,
+returns a bounded, must-use `WorktreeDrain`. An accepted write is never cancelled
+(D-023). The drain owns the private runtime,
 remaining tasks, reservations, and event delivery until `complete` returns.
 
 ## Embedded Editor
@@ -968,6 +969,31 @@ that produced them. One reduction reports one outcome: applied, one host
 request, or one typed refusal. A refused operation performs no side effect. A
 full event queue returns a typed `Saturated` refusal and drops no event
 silently.
+
+## Slow Work And The End Of An Editor
+
+A file operation and an external formatter have no deadline (D-023). A host has
+these calls:
+
+- `WorktreeEditor::stop_waiting` does what `Ctrl-C` does. A host that resolves
+  its own keys calls it for its `Ctrl-C`. The call changes nothing while the
+  editor waits for nothing. Call `dispatch` afterwards, so the facade gives up
+  the stopped job.
+- `WorktreeEditor::take_unconfirmed_saves` returns each requested save that did
+  not finish, and each save that `Ctrl-C` gave up at a quit (D-024). Call it
+  right before the editor is consumed. After the last wait, show each
+  `WorktreeUnconfirmedSave::report`. It is `None` when the write finished.
+- `WorktreeEditor::close` consumes the editor and waits for every write that the
+  driver accepted, without a deadline. A shutdown never cancels such a write
+  (D-023). A host that will not wait longer drops the future, which gives those
+  writes up.
+- `WorktreeEditor::shutdown(deadline)` consumes the editor and waits only until
+  the deadline. It returns a `WorktreeDrain` while mandatory delivery remains.
+
+`WAIT_NOTICE_DELAY` is the time after which the editor shows the notice of a
+wait. [`responsiveness.md`](responsiveness.md#waiting-for-slow-work) owns the
+rules. The [migration notes](architecture.md#migration-notes) list each change
+of behavior or signature (D-012).
 
 ## Mandatory Event Lifecycle
 

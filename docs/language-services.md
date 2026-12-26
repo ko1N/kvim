@@ -345,6 +345,12 @@ existing editor-service surface. Use `default-features = false` for the
 grammar-free `DiagnosticsRegistry` and `HeadlessDiagnosticsProject` surface.
 Every `grammar-*` feature implies `editor-services`.
 
+### Formatter deadline
+
+`kvim_language::FORMATTER_DEADLINE` is removed. The process request of an
+external formatter carries no deadline. A caller that needs a bound sets its own
+deadline or cancels the request (D-012, D-023).
+
 ### Syntax selection
 
 `kvim-syntax` no longer owns language aliases or path selectors. It removed
@@ -1843,8 +1849,14 @@ A format belongs to the buffer that asked for it. kvim applies the answer to tha
 buffer also when it is hidden or unfocused, and the save that waits for the answer
 writes that buffer.
 
-Formatting has an explicit deadline. A timeout leaves the buffer unchanged and
-does not block terminal input.
+A formatting request to a server has the deadline `LSP_FORMAT_DEADLINE`. A
+timeout leaves the buffer unchanged and does not block terminal input. An
+external formatter has no deadline (D-023).
+
+`Ctrl-C` ends either formatter. The external program ends, and a late answer of
+a server changes nothing. The save then writes the unformatted text, keeps its
+close, and reports that the format was stopped.
+[`responsiveness.md`](responsiveness.md#waiting-for-slow-work) owns the rule.
 
 ### The External Formatter
 
@@ -1881,7 +1893,6 @@ the row must always agree.
 |---|---|---|---|
 | Arguments of one formatter | `FORMATTER_ARGS_MAX` | 8 arguments | One formatter names a subcommand, a standard-input flag, and the document path. Eight covers that practice and still bounds the command of one buffer. |
 | Captured output | `FORMATTER_OUTPUT_BYTES_MAX` | 8 MiB | The limit counts standard output and standard error together. [`text-model.md`](text-model.md) bounds one file at 4 MiB, so 8 MiB holds the formatted document beside the warnings of the program. |
-| Deadline of one run | `FORMATTER_DEADLINE` | 10 s | A cold formatter reads its configuration before it formats. The value matches `LSP_FORMAT_DEADLINE` and the process deadline of [`responsiveness.md`](responsiveness.md). |
 
 kvim also rejects a formatted document above the maximum file size of
 [`text-model.md`](text-model.md), because that document would build a buffer

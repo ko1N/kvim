@@ -1390,7 +1390,7 @@ fn with_capture_settings(mut request: ProcessRequest) -> ProcessRequest {
             .iter()
             .map(|(name, value)| (OsString::from(name), OsString::from(value))),
     );
-    request.deadline = DIFF_CAPTURE_DEADLINE;
+    request.deadline = Some(DIFF_CAPTURE_DEADLINE);
     request
 }
 

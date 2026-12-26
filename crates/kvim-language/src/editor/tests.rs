@@ -23,12 +23,12 @@ use kvim_syntax::NeverCancelled;
 use super::{
     ANALYSIS_DEADLINE, ANALYSIS_DEPTH_MAX, ANALYSIS_HIGHLIGHT_SPANS_MAX, ANALYSIS_SOURCE_BYTES_MAX,
     ANALYSIS_SOURCE_LINES_MAX, Analysis, AnalysisError, AnalysisInput, BoundMeasure, BufferSyntax,
-    CommentStyle, FORMATTER_ARGS_MAX, FORMATTER_DEADLINE, FORMATTER_OUTPUT_BYTES_MAX, FormatEdits,
-    FormattedDocument, FormatterArgument, FormatterDeclaration, FormatterFailure, FormatterRequest,
-    Grammar, HighlightLimits, IndentRule, IndentScope, JsonAdapter, LanguageAdapter,
-    LanguageCatalogEntry, LanguageFormatter, LanguageRegistry, MarkdownAdapter, NixAdapter,
-    Publication, RegistryError, RustAdapter, SyntaxHighlighter, SyntaxRole, SyntaxTree,
-    buffer_position, buffer_span, document_position,
+    CommentStyle, FORMATTER_ARGS_MAX, FORMATTER_OUTPUT_BYTES_MAX, FormatEdits, FormattedDocument,
+    FormatterArgument, FormatterDeclaration, FormatterFailure, FormatterRequest, Grammar,
+    HighlightLimits, IndentRule, IndentScope, JsonAdapter, LanguageAdapter, LanguageCatalogEntry,
+    LanguageFormatter, LanguageRegistry, MarkdownAdapter, NixAdapter, Publication, RegistryError,
+    RustAdapter, SyntaxHighlighter, SyntaxRole, SyntaxTree, buffer_position, buffer_span,
+    document_position,
 };
 
 /// The node kind that a test adapter indents.
@@ -2343,7 +2343,7 @@ fn the_formatter_command_substitutes_the_document_path() {
     );
     assert_eq!(command.stdin, b"#  Title\n", "the buffer reaches stdin");
     assert_eq!(command.output_bytes_max, FORMATTER_OUTPUT_BYTES_MAX);
-    assert_eq!(command.deadline, FORMATTER_DEADLINE);
+    assert_eq!(command.deadline, None);
 }
 
 #[test]

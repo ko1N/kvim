@@ -287,17 +287,15 @@ async fn a_request_cancelled_during_work_publishes_no_value() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_expired_worker_deadline_reports_timeout_and_waits_for_cleanup() {
+async fn an_expired_worker_deadline_reports_timeout() {
     let (runtime, mut events) = Runtime::new();
     let gate = PublicationGate::default();
     let request = gate.begin(RequestSlot::new(1), &runtime.cancellation_root());
-    let cleaned = Arc::new(AtomicUsize::new(0));
-    let job_cleaned = Arc::clone(&cleaned);
+    let (release, parked) = std::sync::mpsc::channel::<()>();
 
     runtime
         .submit_worker(request, Duration::from_millis(5), move |_| {
-            std::thread::sleep(Duration::from_millis(30));
-            job_cleaned.store(1, Ordering::Release);
+            let _released = parked.recv();
             7_u32
         })
         .unwrap();
@@ -306,18 +304,18 @@ async fn an_expired_worker_deadline_reports_timeout_and_waits_for_cleanup() {
         events.recv().await.unwrap().result,
         Err(RuntimeError::Timeout)
     ));
+    // The job commits nothing, so the shutdown does not wait for it.
     runtime.shutdown().await;
-    assert_eq!(cleaned.load(Ordering::Acquire), 1);
+    drop(release);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn shutdown_cancels_owned_work_and_waits_for_cleanup() {
+async fn shutdown_cancels_owned_work() {
     let (runtime, _events) = Runtime::<()>::new();
     let gate = PublicationGate::default();
     let started = Arc::new(AtomicUsize::new(0));
-    let cleaned = Arc::new(AtomicUsize::new(0));
+    let (cleaned, cleanup) = std::sync::mpsc::channel();
     let job_started = Arc::clone(&started);
-    let job_cleaned = Arc::clone(&cleaned);
     // An independent root proves that shutdown cancels the work itself, not
     // only the requests that share the runtime token.
     let independent_root = CancellationToken::new();
@@ -327,7 +325,7 @@ async fn shutdown_cancels_owned_work_and_waits_for_cleanup() {
         .submit_worker(request, Duration::from_secs(10), move |cancellation| {
             job_started.store(1, Ordering::Release);
             until_cancelled(cancellation);
-            job_cleaned.store(1, Ordering::Release);
+            let _ = cleaned.send(());
         })
         .unwrap();
     // Wait until the job holds the worker thread, so the shutdown below finds
@@ -337,7 +335,8 @@ async fn shutdown_cancels_owned_work_and_waits_for_cleanup() {
     }
 
     runtime.shutdown().await;
-    assert_eq!(cleaned.load(Ordering::Acquire), 1);
+    // The job commits nothing, so it can end after the shutdown.
+    cleanup.recv().expect("the cancelled job ends");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -392,7 +391,7 @@ async fn the_process_deadline_and_the_shared_output_limit_are_typed() {
     let root = runtime.cancellation_root();
 
     let mut slow = shell("sleep 10");
-    slow.deadline = Duration::from_millis(5);
+    slow.deadline = Some(Duration::from_millis(5));
     runtime
         .submit_process(gate.begin(RequestSlot::new(1), &root), slow, |_| ())
         .unwrap();
@@ -550,6 +549,145 @@ async fn a_started_shutdown_keeps_the_tracked_tasks_of_its_drain() {
 
     let event = events.recv().await.expect("the request keeps its slot");
     assert_eq!(event.result.unwrap(), COMMITTED_VALUE);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_abandoned_job_frees_its_worker_while_its_thread_still_waits() {
+    // Only a committing job publishes nothing, because its outcome is unknown.
+    for committing in [false, true] {
+        let (runtime, mut events) =
+            Runtime::<u32>::with_limits(RuntimeLimits::new(8, 1, 1).unwrap());
+        let gate = PublicationGate::default();
+        let root = runtime.cancellation_root();
+        let slot = RequestSlot::new(1);
+        let (entered, started) = std::sync::mpsc::channel();
+        let (release, parked) = std::sync::mpsc::channel::<()>();
+        let job = move |_| {
+            entered.send(()).unwrap();
+            let _released = parked.recv();
+            1_u32
+        };
+        let request = gate.begin(slot, &root);
+        if committing {
+            runtime.submit_committing_worker(request, None, job)
+        } else {
+            runtime.submit_worker(request, None, job)
+        }
+        .unwrap();
+        started.recv().unwrap();
+
+        gate.abandon_slot(slot);
+
+        // The one worker is free once the runtime gave up the thread.
+        loop {
+            let next = gate.begin(RequestSlot::new(2), &root);
+            match runtime.submit_worker(next, None, |_| 2_u32) {
+                Ok(()) => break,
+                Err(SubmitError::Saturated(SaturatedResource::Workers)) => {
+                    tokio::task::yield_now().await;
+                }
+                Err(error) => panic!("unexpected refusal: {error}"),
+            }
+        }
+        let mut values = Vec::new();
+        loop {
+            let event = events.recv().await.unwrap();
+            let last = event.request.slot() == RequestSlot::new(2);
+            values.push(event.result);
+            if last {
+                break;
+            }
+        }
+        assert!(
+            matches!(
+                (committing, values.as_slice()),
+                (false, [Err(RuntimeError::Cancelled), Ok(2)]) | (true, [Ok(2)])
+            ),
+            "committing {committing}: {values:?}"
+        );
+        runtime.shutdown().await;
+        drop(release);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shutdown_waits_for_no_job_that_commits_nothing() {
+    let (runtime, _events) = Runtime::<u32>::new();
+    let gate = PublicationGate::default();
+    let root = runtime.cancellation_root();
+    let (entered, started) = std::sync::mpsc::channel();
+    let (release, parked) = std::sync::mpsc::channel::<()>();
+    runtime
+        .submit_worker(gate.begin(RequestSlot::new(1), &root), None, move |_| {
+            entered.send(()).unwrap();
+            let _released = parked.recv();
+            1
+        })
+        .unwrap();
+    started.recv().unwrap();
+
+    // The job ignores its cancellation and is still parked.
+    runtime.shutdown().await;
+
+    drop(release);
+}
+
+/// What happens to a committing job before its closure starts.
+#[derive(Clone, Copy, Debug)]
+enum BeforeStart {
+    Shutdown,
+    ShutdownThenCancel,
+    Cancel,
+    ParentCancel,
+}
+
+#[tokio::test]
+async fn a_shutdown_never_cancels_an_accepted_committing_job() {
+    for (before, runs) in [
+        (BeforeStart::Shutdown, true),
+        (BeforeStart::ShutdownThenCancel, false),
+        (BeforeStart::Cancel, false),
+        (BeforeStart::ParentCancel, false),
+    ] {
+        let (runtime, mut events) = Runtime::<u32>::new();
+        let gate = PublicationGate::default();
+        let parent = match before {
+            BeforeStart::ParentCancel => runtime.cancellation_root().child_token(),
+            _ => runtime.cancellation_root(),
+        };
+        let request = gate.begin(RequestSlot::new(1), &parent);
+        runtime
+            .submit_committing_worker(request.clone(), None, |_| 7)
+            .unwrap();
+        // One thread runs this test, so the job does not start before a wait.
+        let mut drain = None;
+        match before {
+            BeforeStart::Shutdown => drain = Some(runtime.begin_shutdown()),
+            BeforeStart::ShutdownThenCancel => {
+                drain = Some(runtime.begin_shutdown());
+                request.cancel();
+            }
+            BeforeStart::Cancel => {
+                request.cancel();
+                drain = Some(runtime.begin_shutdown());
+            }
+            // A parent counts only while the runtime runs.
+            BeforeStart::ParentCancel => parent.cancel(),
+        }
+
+        let result = events.recv().await.unwrap().result;
+
+        if let Some(drain) = drain {
+            drain.wait().await;
+        }
+        assert!(
+            matches!(
+                (runs, &result),
+                (true, Ok(7)) | (false, Err(RuntimeError::Cancelled))
+            ),
+            "{before:?}: {result:?}"
+        );
+    }
 }
 
 /// A directory of one test, which the drop removes.

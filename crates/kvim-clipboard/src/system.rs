@@ -595,7 +595,7 @@ fn run_read(
     command: ClipboardCommand,
 ) -> Result<String, ClipboardFailure> {
     let mut request = request(command);
-    request.deadline = READ_DEADLINE;
+    request.deadline = Some(READ_DEADLINE);
     let output = executor.run(request)?;
     if output.status_code != Some(0) {
         return Err(ClipboardFailure::Failed);

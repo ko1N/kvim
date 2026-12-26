@@ -604,6 +604,7 @@ fn an_open_request_builds_one_buffer_and_a_save_request_writes_it() {
     assert!(file.text.is_modified());
 
     let saved = FileRequest::Save(SaveRequest {
+        notice: crate::WriteNotice::default(),
         buffer: super::BufferId::new(1),
         target: file.target.clone(),
         content: file.text.to_string(),
@@ -649,6 +650,7 @@ fn the_undo_history_persists_only_under_a_given_state_directory() {
         let mut file = open(None);
         edit(&mut file.text, 0, 0, "// note\n");
         let FileResult::Saved { outcome, .. } = FileRequest::Save(SaveRequest {
+            notice: crate::WriteNotice::default(),
             buffer: super::BufferId::new(1),
             target: file.target.clone(),
             content: file::render_content(&file.text),
@@ -739,6 +741,7 @@ fn a_save_that_changes_nothing_keeps_every_byte_and_ends_the_last_line() {
         );
 
         let saved = FileRequest::Save(SaveRequest {
+            notice: crate::WriteNotice::default(),
             buffer: super::BufferId::new(1),
             target: file.target.clone(),
             content: file::render_content(&file.text),
@@ -1237,6 +1240,7 @@ fn every_state_file_is_closed_to_other_users() {
     fs::write(&undo_path, "older").expect("the directory is writable");
     fs::set_permissions(&undo_path, fs::Permissions::from_mode(0o644)).expect("the test owns it");
     let saved = FileRequest::Save(SaveRequest {
+        notice: crate::WriteNotice::default(),
         buffer: super::buffer::BufferId::new(1),
         target: loaded.target.clone(),
         content: "new\n".to_owned(),

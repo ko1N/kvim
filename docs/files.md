@@ -126,12 +126,18 @@ and a window that shows another buffer, stay as they are.
 A save that formatted while another file operation started waits for that
 operation and then writes. It is not refused.
 
-Two operations can wait at most:
+Three operations can wait at most:
 
 - One operation that input waits for: an open, a reload, a close, a quit, or a
   save that closes a window. [`input-actions.md`](input-actions.md#held-input)
   owns that wait.
-- One write that input does not wait for. It runs first.
+- Two writes. They run first, in their order. One is a plain write. The other is
+  a closing save that `Ctrl-C` released, so both requested writes happen.
+
+The user can end the wait with `Ctrl-C`.
+[`responsiveness.md`](responsiveness.md#waiting-for-slow-work) owns that rule.
+`Ctrl-C` drops an open, a reload, a close, or a quit. It never takes back a
+requested save.
 
 Only these requests get the message that one file operation is already running:
 
@@ -441,9 +447,24 @@ not formatted, and it changes no text of the buffer.
 `:wq <path>` writes and then acts as `:q`. `:x` writes only a modified buffer and
 then acts as `:q`.
 
-`:wa`, `:wqa`, and `:xa` write every modified buffer in turn. A changed file
-asks the question of its own save, and a failed save ends the run. `:wqa` and
-`:xa` then act as `:qa`, so a buffer that stays modified keeps the editor open.
+`:wa`, `:wa!`, `:wqa`, and `:xa` write every modified buffer in turn, as Neovim
+does. A changed file asks the question of its own save. A failed save, or a save
+that cannot start, does not end the run. The last report names the count of
+written buffers, the first failure, the count of further buffers that were not
+saved, and the count of modified buffers without a file name, for example
+`2 buffers written; cannot save ro.txt: the file is read-only; use :w! to write
+it`. `:wqa` and `:xa` then act as `:qa`, so a buffer that stays modified keeps
+the editor open.
+
+### Unconfirmed Saves
+
+A save can wait without an end, for example on a network drive that does not
+answer. `Ctrl-C` then ends the editor when only the save holds the quit (D-024).
+The write can still commit later, or never. The editor also ends for a
+termination signal or a closed terminal. Each time, it reports each requested
+save that is not confirmed.
+[`responsiveness.md`](responsiveness.md#the-report-of-unconfirmed-saves) owns
+the lines of the report and the exit status.
 
 ## External Change Detection
 
@@ -785,7 +806,8 @@ the lock of the record first. They refuse when a living process holds it or the
 record is gone.
 
 A successful current save, a confirmed reload discard, a discard of changes, and
-a clean buffer delete the record of the session. Failed or obsolete saves,
+a clean buffer delete the record of the session. A quit that `Ctrl-C` forces
+during a save keeps the record. Failed or obsolete saves,
 cancelled prompts, and failed cleanup preserve it. A cleanup failure warns but
 never changes a successful save into a failed save. Shutdown rejects new
 checkpoint work and drains accepted committing checkpoint writes and their

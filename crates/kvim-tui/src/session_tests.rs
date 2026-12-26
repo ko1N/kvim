@@ -62,7 +62,7 @@ use crate::source_presentation::{
 use crate::tree::TREE_TITLE_ROWS;
 use kvim_ui::{SidebarSide, WindowId};
 
-const NOW: Duration = Duration::ZERO;
+pub(super) const NOW: Duration = Duration::ZERO;
 
 fn source_change(path: &str) -> SourceChangeEmphasis {
     SourceChangeEmphasis::new(
@@ -216,7 +216,7 @@ fn wheel(column: u16, row: u16, direction: PointerWheelDirection) -> TerminalEve
     ))
 }
 
-fn draw(session: &Session) -> CellBuffer {
+pub(super) fn draw(session: &Session) -> CellBuffer {
     let area = session.area();
     let backend = TestBackend::new(area.width, area.height);
     let mut terminal = Terminal::new(backend).expect("the test backend never fails");
@@ -1960,17 +1960,17 @@ fn integrated_session(width: u16, height: u16) -> Session {
 }
 
 /// Feeds one plain character key and returns the redraw request.
-fn press(session: &mut Session, value: char) -> Redraw {
+pub(super) fn press(session: &mut Session, value: char) -> Redraw {
     session.handle_event(TerminalEvent::Key(Key::plain(KeyCode::Char(value))), NOW)
 }
 
 /// Feeds one plain key without a character.
-fn press_code(session: &mut Session, code: KeyCode) -> Redraw {
+pub(super) fn press_code(session: &mut Session, code: KeyCode) -> Redraw {
     session.handle_event(TerminalEvent::Key(Key::plain(code)), NOW)
 }
 
 /// Feeds one character key with the control chord.
-fn press_ctrl(session: &mut Session, value: char) -> Redraw {
+pub(super) fn press_ctrl(session: &mut Session, value: char) -> Redraw {
     session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char(value))), NOW)
 }
 
@@ -1980,14 +1980,14 @@ fn press_ctrl_code(session: &mut Session, code: KeyCode) -> Redraw {
 }
 
 /// Feeds a run of plain character keys.
-fn type_keys(session: &mut Session, keys: &str) {
+pub(super) fn type_keys(session: &mut Session, keys: &str) {
     for value in keys.chars() {
         press(session, value);
     }
 }
 
 /// Answers the open yes/no dialog through its direct key.
-fn answer(session: &mut Session, text: &str) -> Redraw {
+pub(super) fn answer(session: &mut Session, text: &str) -> Redraw {
     let key = if text.eq_ignore_ascii_case("y") || text.eq_ignore_ascii_case("yes") {
         'y'
     } else {
@@ -1997,7 +1997,7 @@ fn answer(session: &mut Session, text: &str) -> Redraw {
 }
 
 /// Returns the open question, or an empty text while none waits.
-fn question(session: &Session) -> String {
+pub(super) fn question(session: &Session) -> String {
     session
         .visible()
         .confirmation
@@ -2062,7 +2062,7 @@ fn completion_outcome(session: &Session) -> CompletionOutcome {
 }
 
 /// Returns the message text, or an empty text while the line is empty.
-fn message(session: &Session) -> String {
+pub(super) fn message(session: &Session) -> String {
     session
         .message()
         .map_or_else(String::new, |message| message.text().to_owned())
@@ -3264,7 +3264,7 @@ fn modified_session() -> Session {
 }
 
 /// Runs one command line and returns nothing, like a typed command.
-fn run_command(session: &mut Session, line: &str) {
+pub(super) fn run_command(session: &mut Session, line: &str) {
     press(session, ':');
     type_keys(session, line);
     press_code(session, KeyCode::Enter);
@@ -4023,7 +4023,7 @@ fn the_viewport_follows_the_text_area_instead_of_the_window_rectangle() {
 }
 
 /// Creates a session over real files that has no state directory.
-fn file_session(root: &Path) -> Session {
+pub(super) fn file_session(root: &Path) -> Session {
     Session::new(
         Rect::new(0, 0, 80, 24),
         EditorSettings::default(),
@@ -4035,7 +4035,7 @@ fn file_session(root: &Path) -> Session {
 ///
 /// The event loop performs the same step, so a save that waits for a formatter
 /// continues instead of stalling. See `docs/language-services.md`.
-fn refuse_language_requests(session: &mut Session) {
+pub(super) fn refuse_language_requests(session: &mut Session) {
     asks_a_question(session);
 }
 
@@ -4078,7 +4078,7 @@ fn move_focus(session: &mut Session, command: Command) {
 }
 
 /// Runs the queued file request, like the event loop and the worker service.
-fn run_file_request(session: &mut Session) {
+pub(super) fn run_file_request(session: &mut Session) {
     refuse_language_requests(session);
     let request = session
         .take_file_request()
@@ -4152,7 +4152,7 @@ fn written(checkpoint: &RecoveryCheckpoint) -> &RecoveryRecord {
 
 /// Opens one file of a session that keeps recovery records below `state`, for
 /// a host that asks about them itself.
-fn recovery_session(directory: &TempDir, path: &Path) -> Session {
+pub(super) fn recovery_session(directory: &TempDir, path: &Path) -> Session {
     let mut session = Session::new_with_registry_and_presentation(
         Rect::new(0, 0, 80, 24),
         EditorSettings::default(),
@@ -4167,7 +4167,7 @@ fn recovery_session(directory: &TempDir, path: &Path) -> Session {
 }
 
 /// Returns the texts of every record below `state`, in name order.
-fn recovery_texts(directory: &TempDir) -> Vec<(String, String)> {
+pub(super) fn recovery_texts(directory: &TempDir) -> Vec<(String, String)> {
     let Ok(entries) = std::fs::read_dir(directory.join("state/kvim/recovery")) else {
         return Vec::new();
     };
@@ -4187,7 +4187,7 @@ fn recovery_texts(directory: &TempDir) -> Vec<(String, String)> {
     records
 }
 
-fn holds_texts(directory: &TempDir, expected: &[&str]) {
+pub(super) fn holds_texts(directory: &TempDir, expected: &[&str]) {
     let records = recovery_texts(directory);
     assert!(
         records.len() == expected.len()
@@ -5565,7 +5565,7 @@ fn space_x_shows_the_most_recently_used_buffer_and_skips_unloaded_ones() {
 }
 
 /// Opens one file into the session and returns the buffer that holds it.
-fn open_file(session: &mut Session, path: PathBuf) -> BufferId {
+pub(super) fn open_file(session: &mut Session, path: PathBuf) -> BufferId {
     session.open_path(path);
     run_file_request(session);
     session.active()
@@ -5798,7 +5798,10 @@ fn save_all_buffers_never_writes_the_scratch_buffer() {
         std::fs::read_to_string(&path).expect("the file exists"),
         "zone\n"
     );
-    assert_eq!(message(&session), "1 buffer written");
+    assert_eq!(
+        message(&session),
+        "1 buffer written; 1 buffer holds no file name"
+    );
     assert!(
         session
             .buffers()
@@ -5835,7 +5838,7 @@ fn save_all_buffers_reports_no_modified_buffer_and_starts_no_file_operation() {
 }
 
 #[test]
-fn save_all_buffers_stops_the_run_on_a_failed_save() {
+fn save_all_buffers_goes_on_past_a_failed_save() {
     let directory = TempDir::new("session-save-all-failure");
     let first_path = directory.write("first.rs", "one\n");
     let second_path = directory.write("second.rs", "two\n");
@@ -5859,19 +5862,23 @@ fn save_all_buffers_stops_the_run_on_a_failed_save() {
         outcome: DurableOutcome::Unchanged(SaveError::ReadOnly),
     });
 
-    assert!(message(&session).contains("cannot save"));
+    run_file_request(&mut session);
+
+    assert_eq!(
+        message(&session),
+        format!(
+            "1 buffer written; cannot save {}: the file is read-only; use :w! to write it",
+            first_path.display()
+        )
+    );
     assert_eq!(
         session.message().map(|message| message.level()),
         Some(MessageLevel::Error)
     );
-    assert!(
-        session.take_file_request().is_none(),
-        "the failed save ends the run"
-    );
     assert_eq!(
         std::fs::read_to_string(&second_path).expect("the second file exists"),
-        "two\n",
-        "the run wrote no later buffer"
+        "ztwo\n",
+        "the run wrote the later buffer"
     );
 }
 
@@ -5883,7 +5890,7 @@ fn save_all_buffers_stops_the_run_on_a_failed_save() {
 /// `root` is the worktree root of the session under test. The session drops a
 /// burst of another root, so a burst that names the working directory of the
 /// test process would reach no buffer of a session over a temporary directory.
-fn report_watch_change(session: &mut Session, root: &Path) -> Redraw {
+pub(super) fn report_watch_change(session: &mut Session, root: &Path) -> Redraw {
     let watched = test_root(root.to_path_buf());
     let mut batch = WatchBatch::default();
     batch.push(
@@ -7426,7 +7433,7 @@ fn clipboard_text(session: &mut Session) -> String {
 }
 
 /// Returns the output of one clipboard command that succeeded.
-fn clipboard_output(stdout: &str) -> ProcessOutput {
+pub(super) fn clipboard_output(stdout: &str) -> ProcessOutput {
     ProcessOutput {
         status_code: Some(0),
         stdout: stdout.as_bytes().to_vec(),
@@ -7747,7 +7754,7 @@ fn a_clipboard_output_without_a_pending_operation_changes_nothing() {
 
 /// Returns a session whose unnamed register holds the first line, with the
 /// system clipboard idle again.
-fn yanked_session(lines: &[&str]) -> Session {
+pub(super) fn yanked_session(lines: &[&str]) -> Session {
     let mut session = clipboard_session(lines);
     type_keys(&mut session, "yy");
     let _ = clipboard_text(&mut session);
@@ -7756,14 +7763,14 @@ fn yanked_session(lines: &[&str]) -> Session {
 }
 
 /// Runs every held input that no clipboard read blocks, like the event loop.
-fn run_held(session: &mut Session) {
+pub(super) fn run_held(session: &mut Session) {
     while session.run_held_input() {
         refuse_language_requests(session);
     }
 }
 
 /// Answers the clipboard read that one paste waits for.
-fn answer_paste(session: &mut Session, clipboard: &str) {
+pub(super) fn answer_paste(session: &mut Session, clipboard: &str) {
     let _ = session
         .take_clipboard_request()
         .expect("the paste reads the system clipboard");
@@ -8057,12 +8064,12 @@ fn mark(session: &mut Session, marker: &str) {
 }
 
 /// Returns the content of one file of the test directory.
-fn read(directory: &TempDir, name: &str) -> String {
+pub(super) fn read(directory: &TempDir, name: &str) -> String {
     std::fs::read_to_string(directory.path.join(name)).expect("the file exists")
 }
 
 /// Returns the text of one loaded buffer.
-fn text_of(session: &Session, buffer: BufferId) -> String {
+pub(super) fn text_of(session: &Session, buffer: BufferId) -> String {
     session
         .buffers()
         .get(buffer)
@@ -8072,7 +8079,7 @@ fn text_of(session: &Session, buffer: BufferId) -> String {
 }
 
 /// Returns whether one loaded buffer holds unsaved changes.
-fn dirty(session: &Session, buffer: BufferId) -> bool {
+pub(super) fn dirty(session: &Session, buffer: BufferId) -> bool {
     session
         .buffers()
         .get(buffer)
@@ -9346,7 +9353,7 @@ fn hold_session(label: &str) -> (TempDir, Session) {
 }
 
 /// Types `ix` and `Esc`, which changes the text of the focused buffer.
-fn type_an_edit(session: &mut Session) {
+pub(super) fn type_an_edit(session: &mut Session) {
     type_keys(session, "ix");
     press_code(session, KeyCode::Esc);
 }

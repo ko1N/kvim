@@ -30,9 +30,9 @@ deadline, or an accepted background result requests a render.
 
 ### Time-Driven Transitions
 
-The elapsed time alone drives two state changes: the which-key overlay and the
-notification overlay. The session reports the earlier elapsed time of the two,
-and the loop wakes for it.
+The elapsed time alone drives three state changes: the which-key overlay, the
+notification overlay, and the notice of a wait. The session reports the earliest
+elapsed time of the three, and the loop wakes for it.
 
 The loop passes that same elapsed time into every entry point of the session,
 so the session reads no clock. The editor log stamps every entry with it, and
@@ -97,9 +97,11 @@ state, so a cancellation or deadline drops it and the caller keeps its previous
 visible state. A committing job can change durable state. File save, workspace
 mutation, and recovery checkpoint work use committing jobs. For the current
 blocking-worker API, starting its closure is the explicit commit point. Before
-that point, cancellation or a deadline aborts a queued closure. If the closure
+that point, cancellation or a deadline aborts a queued closure. A shutdown never
+does, because kvim awaits each accepted write (D-023). If the closure
 already started, Tokio cannot stop it, so the runtime waits for its actual
-result. The job keeps its result reservation and tracked task until publication.
+result. The job keeps its result reservation and tracked task until publication,
+unless the caller [abandons](#abandoned-work) it.
 Shutdown remains bounded through the must-use drain, which a host can wait on
 again after its own shutdown deadline. See [Mandatory Event
 Delivery](#mandatory-event-delivery).
@@ -120,7 +122,8 @@ below must always agree.
 | Process output maximum | `PROCESS_OUTPUT_BYTES_MAX` | 16 MiB | No caller may raise the limit above this value. The editor never needs more than four times the largest loaded file. |
 | Process deadline default | `PROCESS_DEADLINE_DEFAULT` | 10 s | A cold formatter or a large search needs seconds. Ten seconds reports a stuck command before the user waits longer. |
 | Worker deadline default | `WORKER_DEADLINE_DEFAULT` | 5 s | A parse or a highlight of a bounded file finishes far below this value. Five seconds reports a runaway job. |
-| File operations that wait | the `Waiting` type | 1 blocking operation and 1 plain write | A structural bound, not a tunable limit: input waits behind the blocking operation, and a second plain write is refused or covered. [`files.md`](files.md#file-operations) owns the rule (D-017). |
+| File operations that wait | the `Waiting` type and `WAITING_WRITES_MAX` | 1 blocking operation and 2 writes | A structural bound, not a tunable limit: input waits behind the blocking operation. One plain write waits, and one closing save that `Ctrl-C` released. [`files.md`](files.md#file-operations) owns the rule (D-017). |
+| Notice of a wait | `WAIT_NOTICE_DELAY` | 1 s | After this time the message line names what kvim waits for. The user agreed this value (D-023). |
 | Held input | `HELD_INPUTS_MAX` | 4,096 inputs | Input waits for a clipboard read, a file load, or a closing save. The Linux terminal input buffer holds 4,096 bytes. A held key gives a few hundred key presses before the clipboard deadline (D-017). |
 
 kvim uses a smaller process-output maximum than ReviewGraph, which allows
@@ -330,6 +333,50 @@ one value, and such an entry would name no outcome that a reader can act on.
 A background operation that cannot meet its deadline returns a typed timeout
 result. The previous visible state stays usable.
 
+## Waiting For Slow Work
+
+A file open, a reload, a check of the loaded files, a save, and an external
+formatter have no deadline. They run until they end, until the user presses
+`Ctrl-C`, or until a newer request replaces them (D-023). The other deadlines
+stay: the workspace mutation, recovery checkpoint, picker, completion, analysis,
+and host probe jobs, each other external program, and the language server
+requests. A clipboard read keeps its 10 seconds.
+
+After `WAIT_NOTICE_DELAY` the message line names what kvim waits for. The notice
+ends with the wait. It does not replace an error that no key followed. The
+session reads no clock, so the time counts from the elapsed time of the host.
+The notice names `Ctrl-C` only while the key ends that work.
+
+| Wait | Notice | Effect of `Ctrl-C` |
+|---|---|---|
+| Open or reload that input waits for | `opening <name>; Ctrl-C stops waiting` or `reading <name>; …` | The result is dropped, and the window keeps its buffer. A save that waits still runs. |
+| Check of the loaded files that something waits for | `checking the open files; Ctrl-C stops waiting` | The check is dropped. |
+| Format before a save | `formatting <name>; Ctrl-C saves without the format` | The formatter ends. The save writes the unformatted text and keeps its close, as in Neovim. |
+| Paste | `reading the clipboard; Ctrl-C stops waiting` | The clipboard read ends, and the paste changes nothing. |
+| Save that nothing waits for, such as `:w` | `still saving <name>` | None. The key keeps its meaning. |
+| Save that a close waits for | `saving <name>; Ctrl-C stops waiting` | The close is dropped, and the write goes on. A later save waits behind it. |
+| Save after which the editor would end | `saving <name>; Ctrl-C quits without waiting` | The editor ends at once (D-024). |
+
+`Ctrl-C` never waits behind [held input](input-actions.md#held-input), and it
+drops the held input. A visible question keeps its own `Ctrl-C`.
+[`input-actions.md`](input-actions.md#ctrl-c-while-kvim-waits) owns the key in
+each mode. A host that resolves its own keys calls `stop_waiting`.
+
+A quit that ends the editor during a save still refuses a modified buffer that
+the quit would not save. The quit keeps the recovery record of each buffer whose
+save has no confirmed outcome. The editor reports each such save, and for a
+write in place the path of the backup copy.
+
+### Abandoned Work
+
+No program can end a thread that waits inside a system call. After `Ctrl-C` the
+driver therefore abandons the file job with `PublicationGate::abandon_slot`. The
+runtime frees the worker slot and stops the tracking of the thread, so the
+thread delays no later request and no shutdown. Its late result never reaches
+the editor. A hung thread costs its stack and the data that it holds until the
+system call returns or the process ends. kvim sets no bound on the count,
+because each one needs its own `Ctrl-C`.
+
 ## Shutdown
 
 The standalone binary shuts down through the driver of its own editor, so both
@@ -339,6 +386,43 @@ paths run the same order:
 2. Reject new work.
 3. Cancel all owned work.
 4. Wait for accepted tasks to finish ordered cleanup and committed recovery checkpoint writes.
+
+The runtime waits for processes and for committing jobs. It does not wait for a
+job that commits nothing. It also waits for an accepted committing job that did
+not start yet, and it never cancels one (D-023). `RequestHandle::cancel`, a
+deadline, and `RequestHandle::abandon` still stop such a job before its commit.
+A cancelled parent token stops it only while the runtime runs. A save that the
+driver did not take yet is not accepted, so the exit does not write it.
+
+The standalone binary restores the terminal first, and then it waits for the
+writes without a deadline. After `WAIT_NOTICE_DELAY` it prints
+`kvim: finishing writes; Ctrl-C quits without waiting`. `Ctrl-C` or `SIGTERM`
+ends that wait, also after a first `SIGHUP`. `SIGHUP` never ends it, because a
+closed terminal can send that signal more than once.
+
+### The Report Of Unconfirmed Saves
+
+The report names each requested save that is not confirmed after the last wait
+(D-024). It holds the same lines for each way the editor ends. The session
+collects the saves before the shutdown, and the worker of each write records its
+end. The report omits a write that finished during the wait.
+
+| State of the save | Line |
+|---|---|
+| The write runs, or its end is unknown | `kvim: cannot confirm the save of <path>` |
+| The write never started, or changed nothing | `kvim: <path> is not saved` |
+
+A line adds `; kvim keeps your text for recovery` while a recovery record holds
+the text. A running write in place adds `; the old text is in <backup>`. A
+modified buffer whose save the user never requested has no line. Its recovery
+record keeps its text after a termination signal.
+
+### Exit Status
+
+The standalone binary ends with status 0 when each requested save is confirmed.
+It ends with the failure status 1 when the report has a line, so a caller such
+as `git commit` stops. It prints no further line for that status. An error of
+the editor also ends with status 1.
 
 The recovery checkpoint drain retains at most one active and one newest pending
 revision for each file-backed buffer. It completes accepted writes before
@@ -367,15 +451,18 @@ a best-effort safety net. Normal editor shutdown must use the explicit consuming
 shutdown operation.
 
 Embedded shutdown consumes one `WorktreeEditor`. It rejects new work, cancels
-pre-commit work, closes its optional services, and waits only until the supplied
-deadline. It does not abort a task that can have committed a side effect. If the
-deadline expires first, shutdown returns a bounded, must-use `WorktreeDrain`.
-The drain owns the private executor, remaining tasks, event reservations, and
-mandatory delivery until `WorktreeDrain::complete` returns.
+the work that commits nothing, and closes its optional services. It never
+cancels an accepted write (D-023). `shutdown(deadline)` waits
+only until the supplied deadline. It does not abort a task that can have
+committed a side effect. If the deadline expires first, it returns a bounded,
+must-use `WorktreeDrain`. The drain owns the private executor, remaining tasks,
+event reservations, and mandatory delivery until `WorktreeDrain::complete`
+returns. `close()` waits for the writes without a deadline, and the host ends
+that wait when it drops the future.
 
-Terminal restoration runs after runtime shutdown and also runs while the process
-unwinds from a panic. See [`architecture.md`](architecture.md) for the release
-profile that keeps unwinding available.
+Terminal restoration also runs while the process unwinds from a panic. See
+[`architecture.md`](architecture.md) for the release profile that keeps
+unwinding available.
 
 ### Termination Signals
 
@@ -384,8 +471,8 @@ the editor still holds raw mode, the alternate screen, and the enhanced keyboard
 flags. No restore step runs, so a terminated editor would leave the terminal
 unusable.
 
-The terminal crate owns a termination source. It reports the first of those
-three signals as one value. The event loop reads that value beside its terminal
+The terminal crate owns a termination source. It reports each of those three
+signals as one value. The event loop reads that value beside its terminal
 events, its worker results, and its language events, in every wait it performs.
 The loop must observe a termination in each of its waits, including the wait
 that holds a deadline.
@@ -395,10 +482,11 @@ closed window. The shutdown order above then runs, and terminal restoration runs
 after it. The signal path adds no second exit path and no second restore step
 list.
 
-The source reports one request and then reports nothing again. A second signal
-therefore needs no handling: shutdown after the first request is bounded by the
-worker deadlines, the process deadlines, and the language server shutdown
-deadline.
+The standalone binary keeps one source for its whole run, so no signal is lost
+between the event loop and the shutdown. The first signal ends the event loop.
+A further `SIGINT` or `SIGTERM` ends the wait for the writes, and `SIGHUP` does
+not. The queue of the source holds one request, and a further signal waits until
+the binary takes it.
 
 Only Unix defines these signals. macOS and Linux are the supported platforms. On
 another platform the source reports no request, and the remaining exit paths

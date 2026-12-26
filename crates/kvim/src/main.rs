@@ -64,7 +64,10 @@ fn main() -> ExitCode {
         }
     };
     match run(arguments) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(editor::Saves::Confirmed) => ExitCode::SUCCESS,
+        // The report already names each file, so it needs no second line. The
+        // status lets the calling program, such as `git commit`, stop.
+        Ok(editor::Saves::Unconfirmed) => ExitCode::FAILURE,
         Err(message) => {
             eprintln!("kvim: {message}");
             ExitCode::FAILURE
@@ -72,10 +75,10 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(arguments: Arguments) -> Result<(), String> {
+fn run(arguments: Arguments) -> Result<editor::Saves, String> {
     if arguments.diagnostics {
         print!("{}", host_report());
-        return Ok(());
+        return Ok(editor::Saves::Confirmed);
     }
     start_editor(arguments.path)
 }
@@ -87,7 +90,7 @@ fn run(arguments: Arguments) -> Result<(), String> {
 /// reads the named file through that runtime, never on the event loop. The
 /// composition root also resolves the workspace root once, because the language
 /// services perform no filesystem lookup.
-fn start_editor(path: Option<PathBuf>) -> Result<(), String> {
+fn start_editor(path: Option<PathBuf>) -> Result<editor::Saves, String> {
     let (root, relative) = editor_start(path.as_deref())?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
