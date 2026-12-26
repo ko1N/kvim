@@ -113,6 +113,10 @@ directory rows above it carry the rest of the path, the mark column carries the
 repository state, and the header of the diff carries the counts. A truncated
 file names its bound, because the panel is the one place that can state it.
 
+A file that uses a filter has no lines in a section that reads the worktree
+(D-013). Its row reads `name … not checked` and carries the mark `?` of the file
+tree instead of the mark of the section. It never dims as complete.
+
 A file that the reader finished dims. It reads as complete when no hunk stays
 unread and no bound truncated it, so a truncated file never dims: the candidate
 holds content that the reader cannot reach.

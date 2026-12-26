@@ -19,8 +19,10 @@
 //! This module reads the repository and never writes it. No function here
 //! stages, unstages, reverts, or discards anything. See `docs/git.md`.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Read as _;
+use std::os::unix::ffi::OsStrExt as _;
 use std::str;
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,7 +30,7 @@ use std::time::Duration;
 use blake3::Hasher;
 use cap_std::fs::MetadataExt as _;
 use kvim_path::{ResolvedTargetState, WorktreeRelativePath, WorktreeRoot};
-use kvim_runtime::{ProcessOutput, ProcessRequest, RuntimeError};
+use kvim_runtime::{PROCESS_OUTPUT_BYTES_MAX, ProcessOutput, ProcessRequest, RuntimeError};
 
 use crate::diff::{
     BaseRevision, CandidateAuthority, DIFF_FILE_HUNKS_MAX, DIFF_FILES_MAX, DIFF_HUNK_LINES_MAX,
@@ -38,6 +40,7 @@ use crate::diff::{
     TextDiff, WorktreeDiff, absorb,
 };
 use crate::git::GitExecutionPolicy;
+use crate::git_filter::{ATTRIBUTE_ARGUMENTS, FilterDrivers, write_paths};
 
 /// The largest number of capture attempts of one request.
 ///
@@ -108,12 +111,13 @@ const HEAD_ARGUMENTS: [&str; 4] = ["rev-parse", "--verify", "--quiet", "HEAD"];
 const INDEX_ARGUMENTS: [&str; 3] = ["ls-files", "--stage", "-z"];
 
 /// The arguments that read the status records of the fingerprint.
-const STATUS_ARGUMENTS: [&str; 5] = [
+const STATUS_ARGUMENTS: [&str; 6] = [
     "status",
     "--porcelain=v2",
     "-z",
     "--ignored=no",
     "--untracked-files=all",
+    "--ignore-submodules=dirty",
 ];
 
 /// The arguments that list every untracked file that no ignore rule names.
@@ -124,12 +128,16 @@ const UNTRACKED_ARGUMENTS: [&str; 4] = ["ls-files", "--others", "--exclude-stand
 /// The exact-byte rule of `docs/git.md` demands `--no-ext-diff` and
 /// `--no-textconv`. The remaining arguments keep the record order and the
 /// rename pairing of the two diff reads identical.
-const DIFF_ARGUMENTS: [&str; 5] = [
+const DIFF_ARGUMENTS: [&str; 6] = [
     "diff",
     "--no-ext-diff",
     "--no-textconv",
     "--find-renames",
-    "--ignore-submodules=none",
+    // Git starts no command inside a submodule, whose own configuration can
+    // name filter drivers that the listing above it does not hold.
+    "--ignore-submodules=dirty",
+    // The host setting can name another form, which the parser cannot read.
+    "--submodule=short",
 ];
 
 /// The arguments that name the paths, modes, and kinds of every changed file.
@@ -306,12 +314,16 @@ enum CaptureStep {
     Head,
     /// Read the index authority.
     Index,
+    /// List the filter drivers.
+    Drivers,
     /// Read the status records.
     Status,
     /// List every untracked file.
     Untracked,
     /// Read the paths, modes, and kinds of every changed file.
     Raw,
+    /// Name the filter attribute of each changed file.
+    Attributes,
     /// Read the exact lines of every changed file.
     Patch,
 }
@@ -360,6 +372,9 @@ struct PassReads {
     status: Option<[u8; DIGEST_BYTES]>,
     untracked: Option<Vec<WorktreeRelativePath>>,
     raw: Option<Vec<RawRecord>>,
+    drivers: FilterDrivers,
+    /// The changed files that use a filter, when the pass reads the worktree.
+    filtered: BTreeSet<WorktreeRelativePath>,
 }
 
 /// One bounded read-only capture of one worktree diff.
@@ -470,6 +485,7 @@ impl WorktreeDiffRequest {
                 arguments.extend(INDEX_ARGUMENTS);
                 DIFF_PROCESS_OUTPUT_BYTES_MAX
             }
+            CaptureStep::Drivers => DIFF_PROCESS_OUTPUT_BYTES_MAX,
             CaptureStep::Status => {
                 arguments.extend(STATUS_ARGUMENTS);
                 DIFF_PROCESS_OUTPUT_BYTES_MAX
@@ -484,6 +500,10 @@ impl WorktreeDiffRequest {
                 extend_comparison(&mut arguments, self.comparison, &base, &new_commit);
                 DIFF_PROCESS_OUTPUT_BYTES_MAX
             }
+            CaptureStep::Attributes => {
+                arguments.extend(ATTRIBUTE_ARGUMENTS);
+                PROCESS_OUTPUT_BYTES_MAX
+            }
             CaptureStep::Patch => {
                 arguments.extend(DIFF_ARGUMENTS);
                 arguments.extend(PATCH_ARGUMENTS);
@@ -492,7 +512,21 @@ impl WorktreeDiffRequest {
             }
         };
 
-        let mut request = self.policy.command(&arguments);
+        let mut request = if self.step == CaptureStep::Drivers {
+            self.policy.filter_listing()
+        } else {
+            self.policy
+                .command_without_filters(&arguments, &self.reads.drivers)
+        };
+        if self.step == CaptureStep::Attributes {
+            let records = self.reads.raw.iter().flatten();
+            write_paths(
+                &mut request,
+                records
+                    .flat_map(RawRecord::paths)
+                    .map(|path| path.as_path().as_os_str().as_bytes()),
+            );
+        }
         // The pathspec follows the separator, so a path that starts with a
         // hyphen stays a path. A path is not always valid text, so the argument
         // keeps its exact bytes.
@@ -518,7 +552,10 @@ impl WorktreeDiffRequest {
     /// records instead, so a one-path capture still names only its own file.
     fn pathspec(&self) -> Option<OsString> {
         match self.step {
-            CaptureStep::BaseKind | CaptureStep::Head => None,
+            CaptureStep::BaseKind
+            | CaptureStep::Head
+            | CaptureStep::Drivers
+            | CaptureStep::Attributes => None,
             CaptureStep::Raw | CaptureStep::Patch => Some(OsString::from(ROOT_PATHSPEC)),
             CaptureStep::Index | CaptureStep::Status | CaptureStep::Untracked => {
                 Some(match &self.target {
@@ -572,6 +609,11 @@ impl WorktreeDiffRequest {
             CaptureStep::Index => {
                 let stdout = require(succeeded, &output.stdout)?;
                 self.reads.index = Some(IndexAuthority::from_digest(digest(INDEX_DOMAIN, stdout)));
+                self.step = CaptureStep::Drivers;
+            }
+            CaptureStep::Drivers => {
+                let stdout = require(succeeded, &output.stdout)?;
+                self.reads.drivers = FilterDrivers::parse(stdout);
                 self.step = CaptureStep::Status;
             }
             CaptureStep::Status => {
@@ -591,8 +633,28 @@ impl WorktreeDiffRequest {
             }
             CaptureStep::Raw => {
                 let stdout = require(succeeded, &output.stdout)?;
-                self.reads.raw =
-                    Some(parse_raw_records(stdout).ok_or(WorktreeDiffFailure::Unavailable)?);
+                let records = parse_raw_records(stdout).ok_or(WorktreeDiffFailure::Unavailable)?;
+                // Only a comparison with the worktree converts file content.
+                // Two stored blobs compare without a filter.
+                let asks = self.comparison.reads_worktree()
+                    && self.reads.drivers.any_converts()
+                    && !records.is_empty();
+                self.reads.raw = Some(records);
+                self.step = if asks {
+                    CaptureStep::Attributes
+                } else {
+                    CaptureStep::Patch
+                };
+            }
+            CaptureStep::Attributes => {
+                let stdout = require(succeeded, &output.stdout)?;
+                self.reads.filtered = self
+                    .reads
+                    .drivers
+                    .filtered(stdout)
+                    .into_iter()
+                    .filter_map(|path| relative_path(path.as_bytes()))
+                    .collect();
                 self.step = CaptureStep::Patch;
             }
             CaptureStep::Patch => {
@@ -620,8 +682,8 @@ impl WorktreeDiffRequest {
             .ok_or(WorktreeDiffFailure::Unavailable)?;
 
         let sections = split_sections(patch).ok_or(WorktreeDiffFailure::Unavailable)?;
-        let mut collected =
-            collect_files(&raw, &sections).ok_or(WorktreeDiffFailure::Unavailable)?;
+        let mut collected = collect_files(&raw, &sections, &self.reads.filtered)
+            .ok_or(WorktreeDiffFailure::Unavailable)?;
         collected.extend(untracked_files(self.policy.root(), &untracked));
 
         let (files, truncation) = select_files(collected, &self.target);
@@ -837,6 +899,15 @@ impl RawRecord {
         }
     }
 
+    /// Returns every path that the record names.
+    fn paths(&self) -> impl Iterator<Item = &WorktreeRelativePath> {
+        let new = self
+            .new_path
+            .as_ref()
+            .filter(|new| Some(*new) != self.old_path.as_ref());
+        self.old_path.iter().chain(new)
+    }
+
     /// Returns the two published sides of the change.
     fn change(&self) -> Option<DiffChange> {
         let old = self
@@ -868,7 +939,15 @@ impl RawRecord {
     /// The published modes decide the kind, so a symbolic link, a submodule,
     /// and a mode that this release does not read never carry text hunks. Only
     /// a change whose every side stores file content reaches the patch body.
-    fn content(&self, section: &Section<'_>) -> DiffContent {
+    ///
+    /// A file of `filtered` publishes no line, because Git compared its worktree
+    /// content without the filter that the repository names (D-013). A removal
+    /// compares no worktree content, so it keeps its lines.
+    fn content(
+        &self,
+        section: &Section<'_>,
+        filtered: &BTreeSet<WorktreeRelativePath>,
+    ) -> DiffContent {
         let modes = self.published_modes();
         if modes
             .iter()
@@ -881,6 +960,9 @@ impl RawRecord {
         }
         if modes.contains(&FileMode::SymbolicLink) {
             return DiffContent::SymbolicLink;
+        }
+        if self.status != RawStatus::Deleted && self.paths().any(|path| filtered.contains(path)) {
+            return DiffContent::NotChecked;
         }
         if section.binary {
             return DiffContent::Binary;
@@ -1156,7 +1238,11 @@ fn build_hunk(id: HunkId, parsed: &ParsedHunk<'_>) -> Option<Hunk> {
 /// The two diff reads carry the same rename detection, so their file order is
 /// one order. A listing that does not account for every section returns `None`,
 /// because the capture must never attach the lines of one file to another.
-fn collect_files(records: &[RawRecord], sections: &[Section<'_>]) -> Option<Vec<FileDiff>> {
+fn collect_files(
+    records: &[RawRecord],
+    sections: &[Section<'_>],
+    filtered: &BTreeSet<WorktreeRelativePath>,
+) -> Option<Vec<FileDiff>> {
     let mut files = Vec::new();
     let mut index = 0;
     for record in records {
@@ -1168,7 +1254,7 @@ fn collect_files(records: &[RawRecord], sections: &[Section<'_>]) -> Option<Vec<
         let Some(change) = record.change() else {
             continue;
         };
-        if let Ok(file) = FileDiff::new(change, record.content(section)) {
+        if let Ok(file) = FileDiff::new(change, record.content(section, filtered)) {
             files.push(file);
         }
     }

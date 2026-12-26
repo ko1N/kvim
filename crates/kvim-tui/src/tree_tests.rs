@@ -2879,8 +2879,8 @@ fn git_output() -> String {
 
 /// Answers one command of the status read with a recorded output.
 ///
-/// The read takes one prefix command and one status command, so the session
-/// receives one answer for each and publishes after the second.
+/// The session receives one answer for each command of the read and publishes
+/// after the last one.
 fn answer_git(session: &mut Session, root: &Path, stdout: &[u8]) {
     let request = session
         .take_git_request()
@@ -2913,6 +2913,9 @@ fn publish_git(session: &mut Session, root: &Path, output: &str) {
     // The workspace root of every test is its own repository top level, so the
     // prefix command reports an empty prefix.
     answer_git(session, root, b"\n");
+    // No filter driver and no tracked entry, so nothing stays unchecked.
+    answer_git(session, root, b"");
+    answer_git(session, root, b"");
     answer_git(session, root, output.as_bytes());
 }
 
@@ -3124,15 +3127,17 @@ fn a_snapshot_of_another_workspace_never_reaches_the_rows() {
         stdout: stdout.to_vec(),
         stderr: Vec::new(),
     };
-    let GitStatusRead::Pending(records) = GitStatusRequest::new(root)
-        .publish(&answered(b"\n"))
-        .expect("the prefix command answered")
-    else {
-        panic!("the first stage never publishes one snapshot");
-    };
-    let published = records
-        .publish(&answered(b"? new.rs\0"))
-        .expect("the status command answered");
+    // The prefix, the empty driver and tracked listings, and the records.
+    let mut read = GitStatusRead::Pending(GitStatusRequest::new(root));
+    for answer in [b"\n".as_slice(), b"", b"", b"? new.rs\0"] {
+        let GitStatusRead::Pending(request) = read else {
+            panic!("only the last command publishes one snapshot");
+        };
+        read = request
+            .publish(&answered(answer))
+            .expect("the command answered");
+    }
+    let published = read;
     let _ = session.apply_git_result(Ok(published));
 
     assert_eq!(

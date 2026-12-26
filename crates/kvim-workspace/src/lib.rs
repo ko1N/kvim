@@ -33,6 +33,8 @@ mod file;
 #[cfg(feature = "services")]
 mod git;
 #[cfg(feature = "services")]
+mod git_filter;
+#[cfg(feature = "services")]
 mod hash;
 #[cfg(feature = "services")]
 mod mutation;

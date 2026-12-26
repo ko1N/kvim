@@ -123,12 +123,19 @@ Target workflow: agent-orchestration
   Depends on: 10
   Parallel: no - kvim-editor
 
-- [ ] Slice 12: Stop Git reads from starting programs
+- [x] Slice 12: Stop Git reads from starting programs
   Goal: No repository configuration starts a program when kvim opens a folder. A file with a filter shows as not checked (D-013).
   Acceptance: Every finding is fixed: WS-1, WS-14.
   Verification: A test repository with clean, process, and lazy-fetch commands leaves no marker file.
   Depends on: 1
   Parallel: yes - kvim-workspace git files only
+
+- [ ] Slice 12b: Read each submodule with the same protection
+  Goal: An uncommitted change inside a submodule shows as modified in the tree and in the review (D-025).
+  Acceptance: Each submodule, also a nested one, gets its own guarded read. No configuration of a submodule starts a program. `?` stays only for content that kvim cannot check.
+  Verification: A test repository with nested submodules that name filter and monitor commands leaves no marker file.
+  Depends on: 12
+  Parallel: no - the status read and the diff capture
 
 - [ ] Slice 13: Open and save files safely
   Goal: A named pipe never blocks kvim. Private files stay private. `:w <path>` and `:w!` work. D-009 and D-010 apply. The command line uses clap and accepts any file name.
@@ -470,6 +477,10 @@ Target workflow: agent-orchestration
   slice "Update the dependencies" asks the user before it takes this version.
 - `docs/language-services.md` names a wrong path for the vendored HCL query. The file is in
   `crates/kvim-syntax/queries/hcl/`.
+- Gate for the first release: the status read lists every tracked file. Above 16 MiB of
+  listing, or 8 MiB of paths while a filter exists, the tree shows no marks. A large file
+  with a filter can pass the 8 MiB bound of the review. Remove these bounds with the
+  streamed process output before a release.
 - Neovim parity plan: the missing keys and features in `docs/neovim-parity.md`. Add these
   differences, which the comparison of operator ranges found:
   - Inside an automatic indent, `Ctrl-W` stops at the line start in Neovim, and `Backspace`

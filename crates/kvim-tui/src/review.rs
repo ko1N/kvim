@@ -1489,6 +1489,8 @@ pub enum ReviewPanelRowId {
 /// One repository state used by the panel painter.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReviewPanelGitState {
+    /// The file uses a filter, so kvim did not check its working tree.
+    NotChecked,
     /// Staged repository state.
     Staged,
     /// Modified repository state.
@@ -1586,8 +1588,9 @@ fn build_panel_rows(
                         entry.map_or_else(|| name.clone().into_owned(), |entry| entry.label());
                     // The mark and the color are the ones that the file tree
                     // draws for the same repository state.
-                    let status = section.git_status();
-                    let truncated = entry.and_then(|entry| entry.truncation);
+                    let status = entry
+                        .map_or_else(|| section.git_status(), |entry| entry.git_status(*section));
+                    let truncated = entry.and_then(|entry| entry.reading.truncation());
                     let guide_cells = guides.chars().count();
                     PanelRow {
                         text: format!("{mark}{guides}{FILE_ICON} {label}"),
@@ -1653,7 +1656,8 @@ fn panel_git(status: GitStatus) -> ReviewPanelGitState {
     match status {
         GitStatus::Staged => ReviewPanelGitState::Staged,
         GitStatus::Modified => ReviewPanelGitState::Modified,
-        _ => unreachable!("review sections only use staged and modified repository states"),
+        GitStatus::NotChecked => ReviewPanelGitState::NotChecked,
+        _ => unreachable!("review rows only use staged, modified, and unchecked states"),
     }
 }
 
@@ -1661,6 +1665,7 @@ fn painter_git(status: ReviewPanelGitState) -> GitStatus {
     match status {
         ReviewPanelGitState::Staged => GitStatus::Staged,
         ReviewPanelGitState::Modified => GitStatus::Modified,
+        ReviewPanelGitState::NotChecked => GitStatus::NotChecked,
     }
 }
 
@@ -1682,6 +1687,7 @@ fn host_git_state(status: GitStatus) -> GitStatus {
 fn git_mark(status: GitStatus) -> &'static str {
     match status {
         GitStatus::Ignored => "☑",
+        GitStatus::NotChecked => "?",
         GitStatus::Untracked => "□",
         GitStatus::Staged => "■",
         GitStatus::Modified => "●",

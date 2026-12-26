@@ -119,7 +119,7 @@ fn a_truncated_file_never_reads_as_complete() {
 
     let entries = entries(&review);
     assert_eq!(entries[0].unread, 0);
-    assert_eq!(entries[0].truncation, Some(DiffLimit::Hunks));
+    assert_eq!(entries[0].reading, FileReading::Truncated(DiffLimit::Hunks));
     assert!(!entries[0].is_complete());
     assert!(
         entries[0].label().contains('…'),
@@ -349,4 +349,26 @@ fn the_guide_width_matches_depth_times_the_indent_cells() {
             "row {index} at depth {depth} costs depth guide levels",
         );
     }
+}
+
+#[test]
+fn a_file_that_kvim_did_not_check_says_so_and_claims_no_change() {
+    let file = FileDiff::new(
+        DiffChange::Added {
+            new: FileSide::new(path("table.dat"), FileMode::Regular),
+        },
+        DiffContent::NotChecked,
+    )
+    .expect("a regular file can stay unchecked");
+    let review = review(vec![file], [9; 32]);
+
+    let entry = &entries(&review)[0];
+
+    assert_eq!(entry.label(), "table.dat … not checked");
+    assert_eq!(
+        entry.git_status(ChangeSection::Unstaged),
+        GitStatus::NotChecked,
+        "the mark of the section would claim a change"
+    );
+    assert!(!entry.is_complete(), "the reader saw no line of the file");
 }

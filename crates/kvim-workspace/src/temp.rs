@@ -17,8 +17,28 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(test)]
+use kvim_runtime::ProcessRequest;
+
 use super::GIT_PROGRAM;
 use super::durable::{FailurePoint, inject_failure};
+
+/// Keeps one Git command of a test away from the configuration of the host.
+///
+/// The read of the editor inherits the environment of its process. A filter
+/// driver or an ignore file of the developer would otherwise change the result
+/// of a test.
+#[cfg(test)]
+pub(crate) fn isolate_from_host(request: &mut ProcessRequest) {
+    // Git reads no file below a device, so each variable names no configuration.
+    // The global variable replaces the file of the user, and the directory
+    // variable replaces the place of the default ignore and attribute files.
+    for name in ["XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"] {
+        request
+            .child_variables
+            .push((name.into(), "/dev/null".into()));
+    }
+}
 
 /// The counter that keeps two temporary directories of one process apart.
 static DIRECTORY_COUNTER: AtomicU64 = AtomicU64::new(0);

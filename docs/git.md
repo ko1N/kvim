@@ -23,9 +23,58 @@ changes the process current directory.
 The policy disables optional locks, external diff, text conversion, pagers,
 prompts, filesystem monitors, and hooks. It also drops every inherited helper
 variable that names a program or redirects the read to another repository,
-another index, or another configuration file. Command-line configuration
-outranks the repository and the host, so neither can start another program
-during a Git read.
+another index, another attribute source, or another configuration.
+Command-line configuration outranks the repository and the host. With the three
+rules below, neither can start another program during a Git read.
+
+### No Filter
+
+Kvim runs no filter program (D-013). No Git option turns every filter driver
+off, and `.git/info/attributes` outranks every attribute source that the command
+line can name. A read therefore lists the configuration first:
+
+```
+git config --list -z
+```
+
+Every `filter.<name>` section of that answer, from every file and include, gets
+these overrides for the commands that follow:
+
+```
+filter.<name>.clean=      filter.<name>.smudge=
+filter.<name>.process=    filter.<name>.required=false
+```
+
+A name takes `-c`. Git splits that argument at its first `=`, so a name that
+holds `=` takes `--config-env` instead. A Git release before 2.31 does not know
+that option, so it refuses the read and runs nothing.
+
+The listing includes the system file, which every other read excludes. The
+listing runs no program, and a driver of that file then counts for its files.
+
+One gap stays. The listing and the reads are separate processes. A program that
+adds a driver to the configuration between them, such as `git lfs install`, can
+have that driver run once. A repository that does not change during the read has
+no such gap.
+
+### No Transport
+
+A partial clone fetches a missing object during a read, through a program that
+the repository can name, such as `remote.<name>.uploadpack`. Each command sets
+two variables:
+
+| Variable | Effect |
+|---|---|
+| `GIT_NO_LAZY_FETCH=1` | Git starts no fetch. Git 2.39.4 obeys it, and Git 2.39.3 does not. |
+| `GIT_ALLOW_PROTOCOL=` | An empty list allows no transport. An older Git starts the fetch, and the fetch refuses every transport. No configuration outranks the list. |
+
+A read that needs a missing object fails as a normal failure.
+
+### No Submodule
+
+A submodule has its own configuration, so its filter drivers are not in the
+listing. Every status and diff command carries `--ignore-submodules=dirty`. Git
+then compares only the commit of a submodule and starts nothing inside it.
 
 Diff capture uses plumbing commands or explicit `--no-ext-diff --no-textconv`
 reads for exact bytes. Kvim classifies failures through typed outcomes, exit
@@ -38,18 +87,25 @@ builds one request, the event loop hands it to the bounded process service, and
 the typed snapshot returns through one transition. See
 [`responsiveness.md`](responsiveness.md).
 
-One read runs two commands. The `-z` record format always names a path against
-the top level of the repository, and that top level can sit above the workspace
-root. The first command therefore asks Git where the root sits inside its
-repository, and the second collects the records:
+One read runs up to five commands, one after the other. The `-z` record format
+always names a path against the top level of the repository, and that top level
+can sit above the workspace root. The first command therefore asks Git where the
+root sits inside its repository. The next commands find what the read cannot
+check, and the last one collects the records:
 
 ```
 git rev-parse --show-prefix
+git config --list -z
+git ls-files --stage -z -- .
+git check-attr -z --stdin filter
 git status --porcelain=v2 -z \
-    --ignored=traditional --untracked-files=normal -- .
+    --ignored=traditional --untracked-files=normal \
+    --ignore-submodules=dirty -- .
 ```
 
-Both commands carry the execution policy above.
+Every command carries the execution policy above. `git check-attr` runs only
+while one driver names a `clean` or `process` command or is required. It reads
+the path of every tracked regular file and starts no filter.
 
 Each argument of the status command answers one requirement:
 
@@ -59,6 +115,7 @@ Each argument of the status command answers one requirement:
 | `-z` | Records are NUL separated, so a name with a space, a quote, or a line break stays one entry. |
 | `--ignored=traditional` | Git names one ignored directory instead of every file below it. |
 | `--untracked-files=normal` | Git collapses an untracked directory the same way. The ignored mode above collapses only while this mode does. |
+| `--ignore-submodules=dirty` | Git starts no command inside a submodule. |
 | `-- .` | The pathspec keeps the report inside the workspace root, and the separator keeps a root that starts with a hyphen a path. |
 
 Git runs with the canonical worktree root as its explicit working directory.
@@ -182,21 +239,26 @@ change that returns to its first value.
 The final authority of a refused attempt becomes the initial authority of the
 next one, because it names the state that the retry starts from.
 
-One pass runs six commands, all under the execution policy above and all with a
-fixed locale, so every marker of the patch format stays the same on every host:
+One pass runs up to eight commands, all under the execution policy above and all
+with a fixed locale, so every marker of the patch format stays the same on every
+host:
 
 | Command | Answer |
 |---|---|
 | `rev-parse --verify --quiet HEAD` | The commit of `HEAD`. Git separates an unborn branch from every other refusal by its exit code, so the capture reads no message text. |
 | `ls-files --stage -z` | The index authority. The staged listing names every stage of every entry, so an unresolved merge changes it exactly as a staged change does. |
+| `config --list -z` | The filter drivers that the commands below turn off. |
 | `status --porcelain=v2 -z --ignored=no --untracked-files=all` | The status records of the fingerprint. |
 | `ls-files --others --exclude-standard -z` | Every untracked file. The listing writes paths against the working directory, so the capture needs no repository prefix. |
 | `diff --raw -z --relative <base>` | The paths, modes, and kinds of every changed file. NUL separation keeps every name one field. |
+| `check-attr -z --stdin filter` | The changed files that use a filter. It runs only for a comparison with the worktree, while one driver converts content. |
 | `diff --patch --unified=3 --relative <base>` | The exact lines of every changed file. |
 
-Both diff reads carry `--no-ext-diff`, `--no-textconv`, `--find-renames`, and
-`--ignore-submodules=none`, so their file order is one order and the capture
-joins them by that order. A Git blob holds no kind, so Git publishes a type
+Both diff reads carry `--no-ext-diff`, `--no-textconv`, `--find-renames`,
+`--ignore-submodules=dirty`, and `--submodule=short`, so their file order is one
+order and the capture joins them by that order. The host setting
+`diff.submodule` therefore changes nothing. A submodule appears only when its
+commit changed. A Git blob holds no kind, so Git publishes a type
 change as one removal section and one creation section while the raw listing
 names one record. A listing that does not account for every section publishes
 nothing, because the capture must never attach the lines of one file to another.
@@ -211,6 +273,12 @@ Git publishes no patch for an untracked file. The capture reads the exact source
 bytes of such a file through the confined worktree root and publishes them as one
 run of added lines. The published mode comes from the entry itself, never from
 the target of a link.
+
+A comparison with the worktree publishes no line of a changed file that uses a
+filter. Its content is `NotChecked`, because Git compared it without the filter
+(D-013). A removal keeps its lines, because it compares no worktree content. A
+comparison of two stored states, such as the staged half, converts nothing and
+keeps its lines. An untracked file publishes its own bytes.
 
 An unborn `HEAD` is a state of the authority, not a refusal. A caller-supplied
 base that the repository still holds stays reviewable against it.
@@ -261,12 +329,25 @@ still hold another match.
 | `StagedAndModified` | The index and the working tree each hold a change. | `◆` |
 | `Untracked` | The repository tracks no entry of this path. | `□` |
 | `Ignored` | The Git ignore rules name the entry. | `☑` |
+| `NotChecked` | Kvim does not know whether the working tree holds a change. | `?` |
 | `Conflicted` | The entry holds an unresolved merge conflict. | `▲` |
 
 Git records the staged half and the worktree half of one change separately, and
 both halves can hold a change at one time. The combined state is therefore one
 variant, never two flags, so no value of the editor can report a change of a
 half that Git did not report.
+
+`NotChecked` covers two cases:
+
+- A tracked regular file whose `filter` attribute names a driver that converts
+  content. It takes this state whether Git reports a change or not (D-013). It
+  also replaces a staged state, because one row holds one mark. A conflict and a
+  removal stay, because Git sees them without reading content.
+- A submodule that holds a working tree and that Git reports as unchanged. A
+  moved commit still reads as changed.
+
+A filter attribute without a configured driver converts nothing, so such a file
+keeps the state that Git reports.
 
 The variants rise by severity, so a comparison ranks two states the way a reader
 ranks them. The marks are presentation data beside the icon table, so
@@ -282,6 +363,8 @@ records:
 - Every reported entry merges its state into each directory above it, up to the
   workspace root.
 - A conflict wins over every other state.
+- `NotChecked` wins only over `Ignored`, so a directory with no other change
+  below it does not read as unchanged.
 - A staged half and a worktree half combine into `StagedAndModified`, so a
   directory that holds staged work and unstaged work reports both.
 - An ignored entry never reaches the directories above it. An ordinary
@@ -343,7 +426,7 @@ marks of the last successful read.
 |---|---|
 | The host holds no `git` command. | The editor names it once for each session and shows no mark. |
 | The directory is inside no repository. | The editor shows no mark and reports nothing. |
-| The read was cancelled, passed its deadline, or passed its output bound. | The editor keeps the marks of the last successful read and reports nothing. |
+| The read was cancelled, passed its deadline, or passed its output or input bound. | The editor keeps the marks of the last successful read and reports nothing. |
 | The submission was refused. | The same as above. The next trigger asks again. |
 
 ## Bounds
@@ -351,6 +434,8 @@ marks of the last successful read.
 | Bound | Constant | Value | Rationale |
 |---|---|---|---|
 | Captured output | `GIT_STATUS_OUTPUT_BYTES_MAX` | 1 MiB | The collapsed ignored listing keeps one status far below this value. |
+| Output of the tracked and attribute listings | `PROCESS_OUTPUT_BYTES_MAX` | 16 MiB | Both name every tracked file, so they take the bound of the process service. |
+| Input of the attribute read | `PROCESS_INPUT_BYTES_MAX` | 8 MiB | The bound of the process service. |
 | Records of one snapshot | `GIT_STATUS_ENTRIES_MAX` | 4096 | A larger set of changes leaves the remaining entries unmarked, and the marks are decoration. |
 | Deadline of one read | `GIT_STATUS_DEADLINE` | 5 s | One status read of a large repository finishes far below this value. |
 | Levels of one path walk | `GIT_PATH_DEPTH_MAX` | 64 | The search for the repository, the roll-up, and the inherited lookup each stop here, so no malformed path costs unbounded time. |

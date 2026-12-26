@@ -3,15 +3,15 @@
 //! The editor never runs `git` itself. [`GitStatusRequest::command`] builds one
 //! [`ProcessRequest`], the bounded process service runs it, and
 //! [`GitStatusRequest::publish`] turns the captured output into the next step of
-//! the read. One read takes two commands: the first names the place of the
-//! worktree root inside its repository, and the second collects the status
-//! records. The record parser is pure and defensive: a malformed record is
-//! dropped, never a panic.
+//! the read. The read first names the place of the worktree root inside its
+//! repository, lists the filter drivers, and finds the files that it cannot
+//! check. The last command collects the status records. The record parser is
+//! pure and defensive: a malformed record is dropped, never a panic.
 //!
 //! This module reads the repository and never writes it. No function here
 //! stages, unstages, reverts, or discards anything. See `docs/git.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::str;
@@ -19,7 +19,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kvim_path::{WorktreeRelativePath, WorktreeRoot};
-use kvim_runtime::{ProcessOutput, ProcessRequest};
+use kvim_runtime::{
+    PROCESS_INPUT_BYTES_MAX, PROCESS_OUTPUT_BYTES_MAX, ProcessOutput, ProcessRequest,
+};
+
+use crate::git_filter::{ATTRIBUTE_ARGUMENTS, FilterDrivers, LIST_ARGUMENTS, write_paths};
 
 /// The external command that reads the repository state.
 pub const GIT_PROGRAM: &str = "git";
@@ -76,15 +80,17 @@ const POLICY_CONFIGURATION: [&str; 14] = [
 ///
 /// Each name either redirects the read to another repository, another index, or
 /// another configuration file, or names a program that Git would start.
-const DROPPED_VARIABLES: [&str; 22] = [
+const DROPPED_VARIABLES: [&str; 24] = [
     "EDITOR",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_ASKPASS",
+    "GIT_ATTR_SOURCE",
     "GIT_CEILING_DIRECTORIES",
     "GIT_COMMON_DIR",
     "GIT_CONFIG",
     "GIT_CONFIG_COUNT",
     "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_PARAMETERS",
     "GIT_CONFIG_SYSTEM",
     "GIT_DIR",
     "GIT_EDITOR",
@@ -102,17 +108,27 @@ const DROPPED_VARIABLES: [&str; 22] = [
 ];
 
 /// The variables that every Git command of kvim sets explicitly.
-const CHILD_VARIABLES: [(&str, &str); 3] = [
+const CHILD_VARIABLES: [(&str, &str); 5] = [
+    // No transport is allowed. A partial clone fetches a missing object through
+    // a program that the repository can name. Every Git release with a protocol
+    // policy obeys this list, and no configuration outranks it.
+    ("GIT_ALLOW_PROTOCOL", ""),
     // The host configuration cannot name an external program for the read.
-    ("GIT_CONFIG_NOSYSTEM", "1"),
+    (SYSTEM_CONFIGURATION_OFF, "1"),
+    // A missing object stays missing. An older Git release can ignore this, and
+    // the list above covers it.
+    ("GIT_NO_LAZY_FETCH", "1"),
     // The read gives up every optional lock, so it writes nothing.
     ("GIT_OPTIONAL_LOCKS", "0"),
     // A read that would ask the user fails instead of blocking the service.
     ("GIT_TERMINAL_PROMPT", "0"),
 ];
 
+/// The variable that keeps the system configuration out of a read.
+const SYSTEM_CONFIGURATION_OFF: &str = "GIT_CONFIG_NOSYSTEM";
+
 /// The arguments of the bounded status read.
-const STATUS_ARGUMENTS: [&str; 7] = [
+const STATUS_ARGUMENTS: [&str; 8] = [
     "status",
     "--porcelain=v2",
     // The records are NUL separated, so a name that holds a space, a quote, or
@@ -124,6 +140,9 @@ const STATUS_ARGUMENTS: [&str; 7] = [
     // The mode is explicit, because the ignored mode above collapses a
     // directory only while the untracked mode collapses one too.
     "--untracked-files=normal",
+    // Git starts no command inside a submodule, whose own configuration can
+    // name filter drivers that the listing above it does not hold.
+    "--ignore-submodules=dirty",
     // The pathspec follows the separator, so a workspace root that starts with
     // a hyphen stays a path.
     "--",
@@ -132,12 +151,27 @@ const STATUS_ARGUMENTS: [&str; 7] = [
     ".",
 ];
 
+/// The arguments that list every tracked entry below the root with its mode.
+const TRACKED_ARGUMENTS: [&str; 5] = ["ls-files", "--stage", "-z", "--", "."];
+
+/// The mode prefix of a regular file in the tracked listing.
+const REGULAR_MODE_PREFIX: &[u8] = b"100";
+
+/// The mode prefix of a submodule in the tracked listing.
+const SUBMODULE_MODE_PREFIX: &[u8] = b"160000 ";
+
+/// The entry that a populated submodule holds.
+const SUBMODULE_GIT_ENTRY: &str = ".git";
+
 /// The arguments that name the place of the worktree root in its repository.
 const PREFIX_ARGUMENTS: [&str; 2] = ["rev-parse", "--show-prefix"];
 
 /// The character that `git status --porcelain=v2` writes for an unchanged half
 /// of one two-character state field.
 const UNCHANGED: char = '.';
+
+/// The character that names a removal in one half of a state field.
+const REMOVED: char = 'D';
 
 /// The suffix that marks one collapsed directory record.
 ///
@@ -179,6 +213,11 @@ const UNMERGED_FIELDS: usize = 10;
 pub enum GitStatus {
     /// The Git ignore rules name the entry.
     Ignored,
+    /// kvim does not know whether the working tree holds a change.
+    ///
+    /// The entry is a file that uses a filter, which kvim never runs (D-013),
+    /// or a submodule, whose working tree kvim does not read.
+    NotChecked,
     /// The repository tracks no entry of this path.
     Untracked,
     /// The index holds a change that the last commit does not hold.
@@ -311,10 +350,38 @@ impl GitExecutionPolicy {
     ///
     /// The default output bound and deadline of the process service apply. A
     /// caller that needs another bound sets it on the returned request.
+    ///
+    /// The command turns no filter driver off, so it must read no content of
+    /// the working tree. The status read and the diff capture of this crate
+    /// list the drivers first. See `docs/git.md`.
     #[must_use]
     pub fn command(&self, arguments: &[&str]) -> ProcessRequest {
+        self.command_without_filters(arguments, &FilterDrivers::default())
+    }
+
+    /// Returns the command that lists the filter drivers of the repository.
+    ///
+    /// The listing reads the system configuration too, which names no program
+    /// for this command. A driver of that file then counts for the files that
+    /// use it, so they do not read as modified.
+    pub(crate) fn filter_listing(&self) -> ProcessRequest {
+        let mut request = self.command(&LIST_ARGUMENTS);
+        request
+            .child_variables
+            .retain(|(name, _)| name != SYSTEM_CONFIGURATION_OFF);
+        request
+    }
+
+    /// Returns one command that carries the policy and turns every listed
+    /// filter driver off.
+    pub(crate) fn command_without_filters(
+        &self,
+        arguments: &[&str],
+        drivers: &FilterDrivers,
+    ) -> ProcessRequest {
         let mut request = ProcessRequest::new(GIT_PROGRAM);
-        let mut args = Vec::with_capacity(3 + POLICY_CONFIGURATION.len() + arguments.len());
+        let (overrides, variables) = drivers.overrides();
+        let mut args = Vec::new();
         // The read must change nothing, so it refreshes no index cache, and it
         // writes to no terminal that a pager would own.
         args.push(OsString::from("--no-pager"));
@@ -322,6 +389,7 @@ impl GitExecutionPolicy {
         // A pathspec is a literal path, never a magic expression.
         args.push(OsString::from("--literal-pathspecs"));
         args.extend(POLICY_CONFIGURATION.iter().map(OsString::from));
+        args.extend(overrides);
         args.extend(arguments.iter().map(OsString::from));
         request.args = args;
         request.current_dir = Some(self.root.as_path().to_path_buf());
@@ -330,6 +398,7 @@ impl GitExecutionPolicy {
             .iter()
             .map(|(name, value)| (OsString::from(name), OsString::from(value)))
             .collect();
+        request.child_variables.extend(variables);
         request
     }
 }
@@ -375,8 +444,79 @@ impl RepositoryPrefix {
 enum GitStatusStage {
     /// Ask Git where the worktree root sits inside its repository.
     Prefix,
+    /// List the filter drivers.
+    Drivers(RepositoryPrefix),
+    /// List the tracked entries.
+    Tracked(RepositoryPrefix, FilterDrivers),
+    /// Name the filter attribute of each tracked regular file.
+    Attributes(RepositoryPrefix, FilterDrivers, TrackedEntries),
     /// Read the status records against the known prefix.
-    Records(RepositoryPrefix),
+    Records(RepositoryPrefix, FilterDrivers, UncheckedPaths),
+}
+
+/// The tracked entries that decide what one status read cannot check.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct TrackedEntries {
+    /// The regular files, as Git wrote their paths below the root.
+    files: Vec<Vec<u8>>,
+    /// The submodules.
+    submodules: Vec<WorktreeRelativePath>,
+}
+
+impl TrackedEntries {
+    /// Parses the `git ls-files --stage -z` listing.
+    ///
+    /// One record holds the mode, the object, and the stage, then a tab and the
+    /// path.
+    fn parse(listing: &[u8]) -> Self {
+        let mut tracked = Self::default();
+        for record in listing.split(|byte| *byte == 0) {
+            let Some(tab) = record.iter().position(|byte| *byte == b'\t') else {
+                continue;
+            };
+            let path = &record[tab + 1..];
+            if record.starts_with(REGULAR_MODE_PREFIX) {
+                tracked.files.push(path.to_vec());
+            } else if record.starts_with(SUBMODULE_MODE_PREFIX)
+                && let Ok(path) = str::from_utf8(path)
+                && let Ok(path) = WorktreeRelativePath::new(path)
+            {
+                tracked.submodules.push(path);
+            }
+        }
+        tracked
+    }
+}
+
+/// The paths whose working tree one status read cannot check.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct UncheckedPaths {
+    /// The files that use a filter.
+    filtered: BTreeSet<PathBuf>,
+    /// The submodules that hold a working tree.
+    submodules: BTreeSet<PathBuf>,
+}
+
+impl UncheckedPaths {
+    /// Keeps the submodules that hold a working tree.
+    ///
+    /// Git reports an empty submodule directory as unchanged, and that answer is
+    /// complete, because the directory holds no file.
+    fn with_submodules(root: &WorktreeRoot, submodules: &[WorktreeRelativePath]) -> Self {
+        Self {
+            filtered: BTreeSet::new(),
+            submodules: submodules
+                .iter()
+                .map(WorktreeRelativePath::as_path)
+                .filter(|path| {
+                    root.directory()
+                        .symlink_metadata(path.join(SUBMODULE_GIT_ENTRY))
+                        .is_ok()
+                })
+                .map(Path::to_path_buf)
+                .collect(),
+        }
+    }
 }
 
 /// The next step of one bounded status read.
@@ -390,10 +530,12 @@ pub enum GitStatusRead {
 
 /// One bounded read of the repository state of one workspace root.
 ///
-/// The read takes two commands. The first learns the place of the root inside
-/// its repository. The second collects the status records. The caller submits
-/// the command of [`GitStatusRequest::command`] and hands the captured output
-/// back to [`GitStatusRequest::publish`] until the read publishes a snapshot.
+/// The read takes several commands. The first learns the place of the root inside
+/// its repository. The next ones find the filter drivers and the files that the
+/// read cannot check. The last one collects the status records. The caller
+/// submits the command of [`GitStatusRequest::command`] and hands the captured
+/// output back to [`GitStatusRequest::publish`] until the read publishes a
+/// snapshot.
 ///
 /// # Examples
 ///
@@ -438,11 +580,34 @@ impl GitStatusRequest {
     /// Returns the bounded command of the current stage.
     #[must_use]
     pub fn command(&self) -> ProcessRequest {
-        let (arguments, output_bytes_max): (&[&str], usize) = match self.stage {
-            GitStatusStage::Prefix => (&PREFIX_ARGUMENTS, GIT_PREFIX_OUTPUT_BYTES_MAX),
-            GitStatusStage::Records(_) => (&STATUS_ARGUMENTS, GIT_STATUS_OUTPUT_BYTES_MAX),
+        let (mut request, output_bytes_max) = match &self.stage {
+            GitStatusStage::Prefix => (
+                self.policy.command(&PREFIX_ARGUMENTS),
+                GIT_PREFIX_OUTPUT_BYTES_MAX,
+            ),
+            GitStatusStage::Drivers(_) => {
+                (self.policy.filter_listing(), GIT_STATUS_OUTPUT_BYTES_MAX)
+            }
+            // The listings name every tracked file, so they take the bound of
+            // the process service instead of the bound of the status records.
+            GitStatusStage::Tracked(_, drivers) => (
+                self.policy
+                    .command_without_filters(&TRACKED_ARGUMENTS, drivers),
+                PROCESS_OUTPUT_BYTES_MAX,
+            ),
+            GitStatusStage::Attributes(_, drivers, tracked) => {
+                let mut request = self
+                    .policy
+                    .command_without_filters(&ATTRIBUTE_ARGUMENTS, drivers);
+                write_paths(&mut request, tracked.files.iter().map(Vec::as_slice));
+                (request, PROCESS_OUTPUT_BYTES_MAX)
+            }
+            GitStatusStage::Records(_, drivers, _) => (
+                self.policy
+                    .command_without_filters(&STATUS_ARGUMENTS, drivers),
+                GIT_STATUS_OUTPUT_BYTES_MAX,
+            ),
         };
-        let mut request = self.policy.command(arguments);
         request.output_bytes_max = output_bytes_max;
         request.deadline = GIT_STATUS_DEADLINE;
         request
@@ -456,27 +621,57 @@ impl GitStatusRequest {
     /// # Errors
     ///
     /// Returns [`GitStatusFailure::Unavailable`] when Git refused the command,
-    /// which includes a root that sits inside no repository, and when the
-    /// reported prefix is malformed.
+    /// which includes a root that sits inside no repository, when the reported
+    /// prefix is malformed, and when the tracked paths pass the input bound of
+    /// the process service.
     pub fn publish(self, output: &ProcessOutput) -> Result<GitStatusRead, GitStatusFailure> {
         // Git reports every refusal, including a directory outside a
         // repository, through its exit code. No branch reads its message text.
         if output.status_code != Some(0) {
             return Err(GitStatusFailure::Unavailable);
         }
-        match self.stage {
-            GitStatusStage::Prefix => {
-                let prefix =
-                    RepositoryPrefix::parse(&output.stdout).ok_or(GitStatusFailure::Unavailable)?;
-                Ok(GitStatusRead::Pending(Self {
-                    policy: self.policy,
-                    stage: GitStatusStage::Records(prefix),
-                }))
+        let Self { policy, stage } = self;
+        let stage = match stage {
+            GitStatusStage::Prefix => GitStatusStage::Drivers(
+                RepositoryPrefix::parse(&output.stdout).ok_or(GitStatusFailure::Unavailable)?,
+            ),
+            GitStatusStage::Drivers(prefix) => {
+                GitStatusStage::Tracked(prefix, FilterDrivers::parse(&output.stdout))
             }
-            GitStatusStage::Records(prefix) => Ok(GitStatusRead::Published(
-                GitStatusSnapshot::parse(self.policy.root_handle(), &prefix, &output.stdout),
-            )),
-        }
+            GitStatusStage::Tracked(prefix, drivers) => {
+                let tracked = TrackedEntries::parse(&output.stdout);
+                if drivers.any_converts() && !tracked.files.is_empty() {
+                    let input_bytes: usize = tracked.files.iter().map(|path| path.len() + 1).sum();
+                    if input_bytes > PROCESS_INPUT_BYTES_MAX {
+                        return Err(GitStatusFailure::Unavailable);
+                    }
+                    GitStatusStage::Attributes(prefix, drivers, tracked)
+                } else {
+                    let unchecked =
+                        UncheckedPaths::with_submodules(policy.root(), &tracked.submodules);
+                    GitStatusStage::Records(prefix, drivers, unchecked)
+                }
+            }
+            GitStatusStage::Attributes(prefix, drivers, tracked) => {
+                let mut unchecked =
+                    UncheckedPaths::with_submodules(policy.root(), &tracked.submodules);
+                unchecked.filtered = drivers
+                    .filtered(&output.stdout)
+                    .into_iter()
+                    .map(PathBuf::from)
+                    .collect();
+                GitStatusStage::Records(prefix, drivers, unchecked)
+            }
+            GitStatusStage::Records(prefix, _, unchecked) => {
+                return Ok(GitStatusRead::Published(GitStatusSnapshot::parse(
+                    policy.root_handle(),
+                    &prefix,
+                    &unchecked,
+                    &output.stdout,
+                )));
+            }
+        };
+        Ok(GitStatusRead::Pending(Self { policy, stage }))
     }
 }
 
@@ -513,8 +708,18 @@ impl GitStatusSnapshot {
     /// that holds too few fields, every record whose path leaves the workspace
     /// root, and the last record when the output bound stopped inside it. It
     /// keeps at most [`GIT_STATUS_ENTRIES_MAX`] records.
+    ///
+    /// A file of `unchecked` never reads as modified and never as unchanged: it
+    /// takes [`GitStatus::NotChecked`], unless Git reports a fact that needs no
+    /// content, which is a conflict or a removal. A submodule of `unchecked`
+    /// keeps the state of its record and takes that state without one.
     #[must_use]
-    fn parse(root: Arc<WorktreeRoot>, prefix: &RepositoryPrefix, stdout: &[u8]) -> Self {
+    fn parse(
+        root: Arc<WorktreeRoot>,
+        prefix: &RepositoryPrefix,
+        unchecked: &UncheckedPaths,
+        stdout: &[u8],
+    ) -> Self {
         let mut snapshot = Self {
             root,
             entries: BTreeMap::new(),
@@ -543,7 +748,18 @@ impl GitStatusSnapshot {
                 continue;
             };
             kept += 1;
-            snapshot.insert(path.as_path(), record.status, record.reach);
+            let status = if unchecked.filtered.contains(path.as_path()) && record.needs_content {
+                GitStatus::NotChecked
+            } else {
+                record.status
+            };
+            snapshot.insert(path.as_path(), status, record.reach);
+        }
+        // An entry without a record would read as unchanged.
+        for path in unchecked.filtered.iter().chain(&unchecked.submodules) {
+            if !snapshot.entries.contains_key(path) {
+                snapshot.insert(path, GitStatus::NotChecked, Reach::Entry);
+            }
         }
         snapshot
     }
@@ -634,6 +850,8 @@ enum Reach {
 /// One parsed record of `git status --porcelain=v2`.
 struct StatusRecord<'a> {
     status: GitStatus,
+    /// The state rests on a comparison of the content of a tracked file.
+    needs_content: bool,
     reach: Reach,
     path: &'a str,
 }
@@ -641,13 +859,17 @@ struct StatusRecord<'a> {
 /// Returns the record of one status line, or `None` for a malformed line.
 fn parse_record(record: &str) -> Option<StatusRecord<'_>> {
     let (kind, rest) = record.split_at_checked(2)?;
+    let mut needs_content = false;
     let (status, path) = match kind {
-        "1 " => {
-            let (state, path) = split_entry(rest, ORDINARY_FIELDS)?;
-            (tracked_status(state)?, path)
-        }
-        "2 " => {
-            let (state, path) = split_entry(rest, RENAMED_FIELDS)?;
+        "1 " | "2 " => {
+            let fields = if kind == "1 " {
+                ORDINARY_FIELDS
+            } else {
+                RENAMED_FIELDS
+            };
+            let (state, path) = split_entry(rest, fields)?;
+            // Git sees a removed file without reading content.
+            needs_content = !state.ends_with(REMOVED);
             (tracked_status(state)?, path)
         }
         // Both halves of an unmerged entry name a conflict, so the state field
@@ -667,6 +889,7 @@ fn parse_record(record: &str) -> Option<StatusRecord<'_>> {
     };
     Some(StatusRecord {
         status,
+        needs_content,
         reach,
         path,
     })

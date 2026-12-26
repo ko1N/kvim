@@ -1388,6 +1388,7 @@ fn host_row_kind(row: &TreeRow) -> FileRowKind {
 pub(super) const fn host_git_state(status: GitStatus) -> FileRowGit {
     match status {
         GitStatus::Ignored => FileRowGit::Ignored,
+        GitStatus::NotChecked => FileRowGit::NotChecked,
         GitStatus::Untracked => FileRowGit::Untracked,
         GitStatus::Staged => FileRowGit::Staged,
         GitStatus::Modified => FileRowGit::Modified,

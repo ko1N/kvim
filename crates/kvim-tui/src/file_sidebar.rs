@@ -187,6 +187,9 @@ impl FileRowKind {
 pub enum FileRowGit {
     /// The Git ignore rules name the entry.
     Ignored,
+    /// kvim does not know whether the working tree holds a change, because the
+    /// file uses a filter or the entry is a submodule.
+    NotChecked,
     /// The repository tracks no entry of this path.
     Untracked,
     /// The index holds a change that the last commit does not hold.
@@ -214,6 +217,7 @@ impl FileRowGit {
             Self::StagedAndModified => "◆",
             Self::Untracked => "□",
             Self::Ignored => "☑",
+            Self::NotChecked => "?",
             Self::Conflicted => "▲",
         }
     }

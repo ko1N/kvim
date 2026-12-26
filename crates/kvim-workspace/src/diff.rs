@@ -1518,6 +1518,9 @@ pub enum DiffContent {
     Submodule,
     /// A side holds a published mode that this release does not read.
     Unsupported,
+    /// The file uses a filter, which kvim never runs, so kvim cannot compare
+    /// its worktree content (D-013).
+    NotChecked,
 }
 
 impl DiffContent {
@@ -1528,6 +1531,7 @@ impl DiffContent {
             Self::SymbolicLink => 2,
             Self::Submodule => 3,
             Self::Unsupported => 4,
+            Self::NotChecked => 5,
         }
     }
 }
@@ -1563,7 +1567,9 @@ impl FileDiff {
         ];
         let mut published = modes.into_iter().flatten();
         let matches = match &content {
-            DiffContent::Text(_) | DiffContent::Binary => published.all(FileMode::stores_text),
+            DiffContent::Text(_) | DiffContent::Binary | DiffContent::NotChecked => {
+                published.all(FileMode::stores_text)
+            }
             DiffContent::SymbolicLink => published.any(|mode| mode == FileMode::SymbolicLink),
             DiffContent::Submodule => published.any(|mode| mode == FileMode::Submodule),
             DiffContent::Unsupported => {
@@ -1752,7 +1758,8 @@ impl WorktreeDiff {
                     DiffContent::Binary
                     | DiffContent::SymbolicLink
                     | DiffContent::Submodule
-                    | DiffContent::Unsupported => absorb(&mut hasher, &[]),
+                    | DiffContent::Unsupported
+                    | DiffContent::NotChecked => absorb(&mut hasher, &[]),
                 }
             }
         }

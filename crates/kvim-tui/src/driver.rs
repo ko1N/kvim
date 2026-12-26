@@ -20,6 +20,7 @@
 //! until that drain completes.
 
 use std::fmt;
+use std::io;
 use std::time::Duration;
 
 use thiserror::Error;
@@ -1038,10 +1039,13 @@ fn submit_diff_work(
 ///
 /// A command that cannot start is a normal state: the editor names it once and
 /// stays usable without the repository state.
-const fn git_failure(error: &RuntimeError) -> GitStatusFailure {
+fn git_failure(error: &RuntimeError) -> GitStatusFailure {
     match error {
-        RuntimeError::ProcessSpawn(_) => GitStatusFailure::CommandMissing,
-        RuntimeError::Cancelled
+        RuntimeError::ProcessSpawn(source) if source.kind() == io::ErrorKind::NotFound => {
+            GitStatusFailure::CommandMissing
+        }
+        RuntimeError::ProcessSpawn(_)
+        | RuntimeError::Cancelled
         | RuntimeError::Timeout
         | RuntimeError::WorkerFailure(_)
         | RuntimeError::ProcessRead(_)

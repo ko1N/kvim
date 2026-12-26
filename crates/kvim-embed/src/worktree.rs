@@ -589,6 +589,8 @@ pub enum FileSidebarRowKind {
 pub enum FileSidebarGitState {
     /// Ignored by Git.
     Ignored,
+    /// Not checked, because the file uses a filter or the entry is a submodule.
+    NotChecked,
     /// Not tracked by Git.
     Untracked,
     /// Changed in the index.
@@ -4344,6 +4346,7 @@ fn convert_file_sidebar_row(row: TuiFileRow) -> FileSidebarRow {
     };
     let git = row.git().map(|git| match git {
         TuiFileRowGit::Ignored => FileSidebarGitState::Ignored,
+        TuiFileRowGit::NotChecked => FileSidebarGitState::NotChecked,
         TuiFileRowGit::Untracked => FileSidebarGitState::Untracked,
         TuiFileRowGit::Staged => FileSidebarGitState::Staged,
         TuiFileRowGit::Modified => FileSidebarGitState::Modified,

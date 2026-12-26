@@ -614,6 +614,8 @@ pub enum ReviewPanelSection {
 /// One repository state drawn for a changed-file row or section.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReviewPanelGitState {
+    /// The file uses a filter, so kvim did not check its working tree.
+    NotChecked,
     /// The candidate belongs to the index.
     Staged,
     /// The candidate belongs to the working tree.
@@ -2268,6 +2270,7 @@ const fn convert_panel_git(git: PrivatePanelGitState) -> ReviewPanelGitState {
     match git {
         PrivatePanelGitState::Staged => ReviewPanelGitState::Staged,
         PrivatePanelGitState::Modified => ReviewPanelGitState::Modified,
+        PrivatePanelGitState::NotChecked => ReviewPanelGitState::NotChecked,
     }
 }
 

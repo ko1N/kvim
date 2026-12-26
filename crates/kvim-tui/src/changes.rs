@@ -87,17 +87,50 @@ pub(super) struct ChangeEntry {
     pub(super) removed: usize,
     /// The number of published hunks that stay unread.
     pub(super) unread: usize,
-    /// The bound that stopped collection of this file, if any.
-    pub(super) truncation: Option<DiffLimit>,
+    /// How much of the file the candidate holds.
+    pub(super) reading: FileReading,
+}
+
+/// How much of one changed file the candidate holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum FileReading {
+    /// The candidate holds every change that it can show.
+    Complete,
+    /// A bound stopped collection of the file.
+    Truncated(DiffLimit),
+    /// The file uses a filter, so no comparison of its content exists.
+    NotChecked,
+}
+
+impl FileReading {
+    /// Returns the bound that stopped collection of the file, if any.
+    pub(super) const fn truncation(self) -> Option<DiffLimit> {
+        match self {
+            Self::Truncated(limit) => Some(limit),
+            Self::Complete | Self::NotChecked => None,
+        }
+    }
 }
 
 impl ChangeEntry {
     /// Reports whether the reader finished every published hunk of the file.
     ///
     /// A truncated file never reads as complete, because the candidate holds
-    /// content that the reader cannot reach.
+    /// content that the reader cannot reach. The same holds for a file that
+    /// kvim did not check.
     pub(super) const fn is_complete(&self) -> bool {
-        self.unread == 0 && self.truncation.is_none()
+        self.unread == 0 && matches!(self.reading, FileReading::Complete)
+    }
+
+    /// Returns the repository state that the row of the entry draws.
+    ///
+    /// A file that kvim did not check takes its own state, so no section states
+    /// that it changed.
+    pub(super) const fn git_status(&self, section: ChangeSection) -> GitStatus {
+        match self.reading {
+            FileReading::NotChecked => GitStatus::NotChecked,
+            FileReading::Complete | FileReading::Truncated(_) => section.git_status(),
+        }
     }
 
     /// Returns the row text of the entry.
@@ -105,8 +138,8 @@ impl ChangeEntry {
     /// The row names the file alone, exactly as the file tree names one entry.
     /// The directory rows above it carry the rest of the path, the mark column
     /// carries the repository state, and the header of the diff carries the
-    /// counts. A truncated file names its bound, because the panel is the one
-    /// place that can state it.
+    /// counts. A truncated file names its bound, and a file that kvim did not
+    /// check says so, because the panel is the one place that can state it.
     pub(super) fn label(&self) -> String {
         let name = self
             .path
@@ -114,12 +147,16 @@ impl ChangeEntry {
             .file_name()
             .unwrap_or_else(|| self.path.as_path().as_os_str())
             .to_string_lossy();
-        if let Some(limit) = self.truncation {
-            return format!("{name} … {}", truncation_label(limit));
+        match self.reading {
+            FileReading::Complete => name.into_owned(),
+            FileReading::Truncated(limit) => format!("{name} … {}", truncation_label(limit)),
+            FileReading::NotChecked => format!("{name} … {NOT_CHECKED_LABEL}"),
         }
-        name.into_owned()
     }
 }
+
+/// The words that follow the name of a file that kvim did not check (D-013).
+const NOT_CHECKED_LABEL: &str = "not checked";
 
 fn truncation_label(limit: DiffLimit) -> &'static str {
     match limit {
@@ -236,7 +273,7 @@ const ONE_ROW: NonZeroU16 = NonZeroU16::new(1).expect("the literal one is not ze
 
 /// Returns the entry of one changed file.
 fn entry(review: &ReviewState, file: &FileDiff) -> ChangeEntry {
-    let (added, removed, truncation) = match file.content() {
+    let (added, removed, reading) = match file.content() {
         DiffContent::Text(text) => {
             let mut added = 0;
             let mut removed = 0;
@@ -253,13 +290,17 @@ fn entry(review: &ReviewState, file: &FileDiff) -> ChangeEntry {
                 added,
                 removed,
                 match text.truncation() {
-                    DiffTruncation::Complete => None,
-                    DiffTruncation::Truncated(limit) => Some(limit),
+                    DiffTruncation::Complete => FileReading::Complete,
+                    DiffTruncation::Truncated(limit) => FileReading::Truncated(limit),
                 },
             )
         }
+        DiffContent::NotChecked => (0, 0, FileReading::NotChecked),
         // A file without text publishes no line to count and no hunk to read.
-        _ => (0, 0, None),
+        DiffContent::Binary
+        | DiffContent::SymbolicLink
+        | DiffContent::Submodule
+        | DiffContent::Unsupported => (0, 0, FileReading::Complete),
     };
     ChangeEntry {
         path: file.path().clone(),
@@ -267,7 +308,7 @@ fn entry(review: &ReviewState, file: &FileDiff) -> ChangeEntry {
         added,
         removed,
         unread: review.unread_hunks(file.path()),
-        truncation,
+        reading,
     }
 }
 

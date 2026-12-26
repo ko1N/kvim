@@ -185,11 +185,14 @@ fn answer_git(session: &mut Session, stdout: &[u8]) {
 
 /// Publishes one recorded status output, as the event loop does.
 ///
-/// The read takes two commands: the first learns the place of the workspace
-/// root inside its repository, and the workspace root of every test is its own
-/// repository top level, so the first answer reports an empty prefix.
+/// The first command learns the place of the workspace root inside its
+/// repository, and the workspace root of every test is its own repository top
+/// level, so the first answer reports an empty prefix. The next two list no
+/// filter driver and no tracked entry, and the last one collects the records.
 fn publish_git(session: &mut Session, output: &str) {
     answer_git(session, b"\n");
+    answer_git(session, b"");
+    answer_git(session, b"");
     answer_git(session, output.as_bytes());
 }
 

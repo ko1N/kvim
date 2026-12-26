@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -11,7 +12,8 @@ use crate::diff::{
     DiffChange, DiffComparison, DiffContent, DiffOldSide, DiffSide, DiffTarget, FileMode,
     LineOrigin, WorktreeDiff,
 };
-use crate::temp::TempRepository;
+use crate::git::{GitStatusRead, GitStatusRequest};
+use crate::temp::{TempRepository, isolate_from_host};
 
 use super::{
     BaseRevision, DIFF_CAPTURE_ATTEMPTS_MAX, RawStatus, Section, WorktreeDiffFailure,
@@ -19,20 +21,24 @@ use super::{
 };
 
 /// The number of commands that one complete pass of the capture runs.
-const PASS_COMMANDS: usize = 6;
+const PASS_COMMANDS: usize = 7;
 
 /// The largest number of commands that one exhausted capture runs.
 ///
 /// The base check runs once. The first attempt adds one authority pass, and
-/// every attempt adds one collection pass and one authority pass.
-const CAPTURE_COMMANDS_MAX: usize =
-    1 + PASS_COMMANDS + DIFF_CAPTURE_ATTEMPTS_MAX * 2 * PASS_COMMANDS;
+/// every attempt adds one collection pass and one authority pass. A repository
+/// with a filter adds one attribute read to a pass.
+const CAPTURE_COMMANDS_MAX: usize = 1 + (PASS_COMMANDS + 1) * (1 + DIFF_CAPTURE_ATTEMPTS_MAX * 2);
 
 /// The identifier that names no object of any fixture repository.
 const ABSENT_BASE: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// Runs one bounded command through the process service of the editor.
-async fn run(command: ProcessRequest) -> ProcessOutput {
+async fn run(mut command: ProcessRequest) -> ProcessOutput {
+    // A test can name its own files, which win over this isolation.
+    let named = std::mem::take(&mut command.child_variables);
+    isolate_from_host(&mut command);
+    command.child_variables.extend(named);
     let limits = RuntimeLimits::new(1, 1, 1).expect("every capacity is nonzero");
     let (runtime, mut events) = Runtime::<ProcessOutput>::with_limits(limits);
     let handle =
@@ -383,52 +389,452 @@ fn rejects_a_candidate_of_an_index_that_returns_to_its_first_state() {
     assert_eq!(diff.revision(), settled.revision());
 }
 
-#[test]
-fn starts_no_program_that_the_repository_names() {
+/// One way in which a repository can name a program.
+#[derive(Clone, Copy, Debug)]
+enum Hostile {
+    /// Variables of the repository configuration.
+    Local(&'static [(&'static str, &'static str)]),
+    /// Hook scripts in the Git directory.
+    Hooks,
+    /// A filter driver that the in-tree attributes select.
+    Filter {
+        name: &'static str,
+        variables: &'static [&'static str],
+        place: DriverPlace,
+    },
+    /// A partial clone that lacks one object, with one way to fetch it.
+    Promisor(&'static [(&'static str, &'static str)]),
+    /// A submodule whose own configuration names a filter driver and a monitor.
+    Submodule,
+}
+
+/// The file that declares one filter driver and the file that selects it.
+#[derive(Clone, Copy, Debug)]
+enum DriverPlace {
+    Local,
+    /// `include.path` of the repository configuration.
+    Included,
+    /// `includeIf` of the repository configuration.
+    IncludedIf,
+    /// The configuration of one linked working tree.
+    WorkingTree,
+    /// The attributes of the Git directory, which no option turns off.
+    InfoAttributes,
+    /// The attributes file that the repository configuration names.
+    NamedAttributes,
+}
+
+/// The stand-in for the hostile program in the values of one case.
+const PROGRAM: &str = "PROGRAM";
+
+const DIRECT: DriverPlace = DriverPlace::Local;
+
+const HOSTILE_CASES: &[Hostile] = &[
+    Hostile::Local(&[
+        ("core.askPass", PROGRAM),
+        ("core.editor", PROGRAM),
+        ("core.fsmonitor", PROGRAM),
+        ("core.pager", PROGRAM),
+        ("pager.diff", PROGRAM),
+        ("pager.status", PROGRAM),
+        ("core.sshCommand", PROGRAM),
+        ("core.alternateRefsCommand", PROGRAM),
+        ("credential.helper", PROGRAM),
+        ("gpg.program", PROGRAM),
+        ("log.showSignature", "true"),
+        ("diff.external", PROGRAM),
+    ]),
+    Hostile::Local(&[("diff.hostile.textconv", PROGRAM)]),
+    Hostile::Local(&[("diff.hostile.command", PROGRAM)]),
+    Hostile::Hooks,
+    Hostile::Filter {
+        name: "evil",
+        variables: &["clean"],
+        place: DIRECT,
+    },
+    Hostile::Filter {
+        name: "evil",
+        variables: &["process"],
+        place: DIRECT,
+    },
+    Hostile::Filter {
+        name: "evil",
+        variables: &["clean", "smudge", "required"],
+        place: DIRECT,
+    },
+    Hostile::Filter {
+        name: "Two.Dots.and-\u{e9}",
+        variables: &["clean"],
+        place: DIRECT,
+    },
+    Hostile::Filter {
+        name: "with=equals",
+        variables: &["clean", "required"],
+        place: DIRECT,
+    },
+    Hostile::Filter {
+        name: "evil",
+        variables: &["clean"],
+        place: DriverPlace::Included,
+    },
+    Hostile::Filter {
+        name: "conditional",
+        variables: &["clean"],
+        place: DriverPlace::IncludedIf,
+    },
+    Hostile::Filter {
+        name: "evil",
+        variables: &["clean"],
+        place: DriverPlace::WorkingTree,
+    },
+    Hostile::Filter {
+        name: "evil",
+        variables: &["clean"],
+        place: DriverPlace::InfoAttributes,
+    },
+    Hostile::Filter {
+        name: "evil",
+        variables: &["clean"],
+        place: DriverPlace::NamedAttributes,
+    },
+    Hostile::Promisor(&[("remote.origin.uploadpack", PROGRAM)]),
+    Hostile::Promisor(&[
+        ("remote.origin.url", "ext::PROGRAM"),
+        ("protocol.ext.allow", "always"),
+    ]),
+    Hostile::Promisor(&[
+        ("remote.origin.url", "ssh://host.invalid/x"),
+        ("core.sshCommand", PROGRAM),
+    ]),
+    Hostile::Promisor(&[
+        ("remote.origin.url", "git://host.invalid/x"),
+        ("core.gitProxy", PROGRAM),
+    ]),
+    Hostile::Submodule,
+];
+
+/// Builds one repository of one case and returns it with its review base.
+///
+/// Every program of the case creates the file `marker` of the repository.
+fn hostile_repository(case: Hostile) -> (TempRepository, String) {
     let repository = TempRepository::new("diff-hostile");
-    let marker = repository.join("marker");
     let program = repository.join("hostile.sh");
+    let marker = repository.join("marker");
     std::fs::write(
         &program,
         format!(
-            "#!/bin/sh\ntouch {}\nexit 0\n",
+            "#!/bin/sh\ntouch '{}'\ncat\n",
             marker.to_str().expect("the fixture path is text")
         ),
     )
     .expect("the fixture writes one script");
     set_executable(&program);
     let named = program.to_str().expect("the fixture path is text");
+    let configure = |values: &[(&str, &str)]| {
+        for (name, value) in values {
+            repository.git(&["config", name, &value.replace(PROGRAM, named)]);
+        }
+    };
 
     repository.file("source.txt", "one\n");
     repository.file(".gitattributes", "* diff=hostile\n");
+    if let Hostile::Filter { name, place, .. } = case {
+        let line = format!("*.txt filter={name}\n");
+        match place {
+            DriverPlace::InfoAttributes => {
+                repository.file(".git/info/attributes", &line);
+            }
+            DriverPlace::NamedAttributes => {
+                repository.file("named-attributes", &line);
+                configure(&[("core.attributesFile", "named-attributes")]);
+            }
+            _ => {
+                repository.file(".gitattributes", &line);
+            }
+        }
+    }
+    if matches!(case, Hostile::Submodule) {
+        let library = TempRepository::new("diff-hostile-library");
+        library.file("inner.txt", "one\n");
+        library.file(".gitattributes", "*.txt filter=inner\n");
+        library.commit("record the library");
+        repository.git(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            library.path().to_str().expect("the fixture path is text"),
+            "nested",
+        ]);
+    }
     repository.commit("base");
     let base = repository.head();
-    repository.file("source.txt", "two\n");
 
-    for (name, value) in [
-        ("core.askPass", named),
-        ("core.editor", named),
-        ("core.fsmonitor", named),
-        ("core.pager", named),
-        ("credential.helper", named),
-        ("diff.external", named),
-        ("diff.hostile.textconv", named),
-    ] {
-        repository.git(&["config", name, value]);
+    match case {
+        Hostile::Local(values) => configure(values),
+        Hostile::Hooks => {
+            for hook in ["post-index-change", "pre-auto-gc", "reference-transaction"] {
+                let installed = repository.join(&format!(".git/hooks/{hook}"));
+                std::fs::copy(&program, &installed).expect("the fixture installs one hook");
+                set_executable(&installed);
+            }
+        }
+        Hostile::Filter {
+            name,
+            variables,
+            place,
+        } => {
+            let file: &[&str] = match place {
+                DriverPlace::Included => {
+                    configure(&[("include.path", "../driver.config")]);
+                    &["--file", "driver.config"]
+                }
+                DriverPlace::IncludedIf => {
+                    configure(&[("includeIf.gitdir:**.path", "../driver.config")]);
+                    &["--file", "driver.config"]
+                }
+                DriverPlace::WorkingTree => {
+                    configure(&[("extensions.worktreeConfig", "true")]);
+                    &["--worktree"]
+                }
+                _ => &["--local"],
+            };
+            for variable in variables {
+                let key = format!("filter.{name}.{variable}");
+                let value = if *variable == "required" {
+                    "true"
+                } else {
+                    named
+                };
+                let mut arguments = vec!["config"];
+                arguments.extend(file);
+                arguments.extend([key.as_str(), value]);
+                repository.git(&arguments);
+            }
+        }
+        Hostile::Promisor(values) => {
+            configure(&[
+                ("core.repositoryformatversion", "1"),
+                ("extensions.partialClone", "origin"),
+                ("remote.origin.promisor", "true"),
+                (
+                    "remote.origin.url",
+                    repository
+                        .path()
+                        .to_str()
+                        .expect("the fixture path is text"),
+                ),
+            ]);
+            configure(values);
+            remove_object(&repository, "HEAD:source.txt");
+        }
+        Hostile::Submodule => {
+            configure(&[
+                ("diff.submodule", "diff"),
+                ("submodule.nested.ignore", "none"),
+            ]);
+            for name in ["filter.inner.clean", "core.fsmonitor"] {
+                repository.git(&["-C", "nested", "config", name, named]);
+            }
+            repository.file("nested/inner.txt", "two\n");
+        }
     }
-    for hook in ["post-index-change", "pre-auto-gc", "reference-transaction"] {
-        let installed = repository.join(&format!(".git/hooks/{hook}"));
-        std::fs::copy(&program, &installed).expect("the fixture installs one hook");
-        set_executable(&installed);
+    repository.file("source.txt", "two\n");
+    (repository, base)
+}
+
+/// Removes one loose object, so the repository no longer holds it.
+fn remove_object(repository: &TempRepository, revision: &str) {
+    let answer = std::process::Command::new("git")
+        .args(["rev-parse", revision])
+        .current_dir(repository.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .output()
+        .expect("the development shell and the build sandbox both provide git");
+    let object = String::from_utf8(answer.stdout).expect("git writes one identifier");
+    let (directory, file) = object.trim().split_at(2);
+    std::fs::remove_file(repository.join(&format!(".git/objects/{directory}/{file}")))
+        .expect("the fixture stores a loose object");
+}
+
+/// Runs every command of one status read, and ignores its outcome.
+fn run_status_read(root: &Path) {
+    let root = Arc::new(WorktreeRoot::open(root).expect("the fixture root is one directory"));
+    let tokio = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("the test host starts one Tokio runtime");
+    tokio.block_on(async move {
+        let mut request = GitStatusRequest::new(root);
+        loop {
+            let output = run(request.command()).await;
+            match request.publish(&output) {
+                Ok(GitStatusRead::Pending(next)) => request = next,
+                Ok(GitStatusRead::Published(_)) | Err(_) => return,
+            }
+        }
+    });
+}
+
+#[test]
+fn starts_no_program_that_the_repository_names() {
+    let mut started = Vec::new();
+    for case in HOSTILE_CASES {
+        let (repository, base) = hostile_repository(*case);
+        let commit = revision(&base);
+
+        run_status_read(repository.path());
+        let mut outcomes = Vec::new();
+        // The review reads the last two, and a host can name the first.
+        for comparison in [
+            DiffComparison::CommitToWorktree(commit),
+            DiffComparison::IndexToWorktree,
+            DiffComparison::HeadToIndex,
+        ] {
+            outcomes.push(capture_comparison(
+                repository.path(),
+                comparison,
+                DiffTarget::Worktree,
+            ));
+        }
+
+        // A missing object leaves no review, and every other case keeps one.
+        if !matches!(case, Hostile::Promisor(_)) {
+            assert!(
+                outcomes.iter().all(Result::is_ok),
+                "{case:?} keeps the read usable: {outcomes:?}"
+            );
+        }
+        if repository.join("marker").exists() {
+            started.push(case);
+        }
     }
+    assert!(started.is_empty(), "programs ran for {started:#?}");
+}
+
+#[test]
+fn publishes_no_line_of_a_file_whose_filter_it_left_off() {
+    let repository = TempRepository::new("diff-filtered");
+    repository.git(&["config", "filter.upper.clean", "tr a-z A-Z"]);
+    repository.file(".gitattributes", "*.f filter=upper\n");
+    for name in ["changed.f", "removed.f", "staged.f", "plain.rs"] {
+        repository.file(name, "one\n");
+    }
+    repository.commit("base");
+    let base = repository.head();
+    repository.file("changed.f", "two\n");
+    repository.file("plain.rs", "two\n");
+    repository.file("staged.f", "two\n");
+    repository.git(&["add", "staged.f"]);
+    std::fs::remove_file(repository.join("removed.f")).expect("the fixture holds the file");
+
+    let unstaged = capture_comparison(
+        repository.path(),
+        DiffComparison::IndexToWorktree,
+        DiffTarget::Worktree,
+    )
+    .expect("the repository captures");
+    let content = |name: &str| unstaged.file(&path(name)).map(|file| file.content());
+    assert_eq!(content("changed.f"), Some(&DiffContent::NotChecked));
+    assert_eq!(new_bytes(&unstaged, "plain.rs"), b"two\n");
+    // Git sees a removal without reading content, and the old lines are stored.
+    assert!(matches!(content("removed.f"), Some(DiffContent::Text(_))));
+
+    let since_base =
+        capture(repository.path(), &base, DiffTarget::Worktree).expect("the repository captures");
+    assert_eq!(
+        since_base
+            .file(&path("staged.f"))
+            .map(|file| file.content()),
+        Some(&DiffContent::NotChecked)
+    );
+
+    // Two stored contents compare without a filter, so the staged half stays.
+    let staged = capture_comparison(
+        repository.path(),
+        DiffComparison::HeadToIndex,
+        DiffTarget::Worktree,
+    )
+    .expect("the repository captures");
+    assert_eq!(new_bytes(&staged, "staged.f"), b"TWO\n");
+}
+
+#[test]
+fn counts_a_filter_driver_of_the_system_configuration() {
+    let repository = TempRepository::new("diff-system-filter");
+    repository.file(
+        "system.config",
+        "[filter \"upper\"]\n\tclean = tr a-z A-Z\n",
+    );
+    repository.file(".gitattributes", "*.f filter=upper\n");
+    repository.file("changed.f", "one\n");
+    repository.commit("base");
+    repository.file("changed.f", "two\n");
+
+    let root = Arc::new(WorktreeRoot::open(repository.path()).expect("one directory"));
+    let tokio = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("the test host starts one Tokio runtime");
+    let system = repository.join("system.config");
+    let diff = tokio.block_on(async move {
+        let mut request =
+            WorktreeDiffRequest::new(root, DiffComparison::IndexToWorktree, DiffTarget::Worktree);
+        loop {
+            let mut command = request.command();
+            command
+                .child_variables
+                .push(("GIT_CONFIG_SYSTEM".into(), system.clone().into()));
+            let output = run(command).await;
+            match request.publish(&output).expect("the repository captures") {
+                WorktreeDiffRead::Pending(next) => request = *next,
+                WorktreeDiffRead::Published(diff) => return diff,
+            }
+        }
+    });
+
+    assert_eq!(
+        diff.file(&path("changed.f")).map(|file| file.content()),
+        Some(&DiffContent::NotChecked)
+    );
+}
+
+#[test]
+fn a_host_setting_for_submodules_keeps_the_review() {
+    let library = TempRepository::new("diff-log-library");
+    library.file("inner.txt", "one\n");
+    library.commit("record the library");
+    let repository = TempRepository::new("diff-submodule-log");
+    repository.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        library.path().to_str().expect("the fixture path is text"),
+        "nested",
+    ]);
+    repository.commit("base");
+    let base = repository.head();
+    repository.git(&["config", "diff.submodule", "log"]);
+    repository.git(&[
+        "-C",
+        "nested",
+        "commit",
+        "--allow-empty",
+        "--message",
+        "move",
+    ]);
 
     let diff = capture(repository.path(), &base, DiffTarget::Worktree)
-        .expect("the policy keeps the read usable");
+        .expect("the capture names its own submodule format");
 
-    assert_eq!(new_bytes(&diff, "source.txt"), b"two\n");
-    assert!(
-        !marker.exists(),
-        "the policy must start no program that the repository names"
+    assert_eq!(
+        diff.file(&path("nested")).map(|file| file.content()),
+        Some(&DiffContent::Submodule)
     );
 }
 
@@ -457,7 +863,8 @@ fn publishes_a_submodule_side_without_lines() {
     let patch = b"diff --git a/nested b/nested\nindex 1111111..2222222 160000\n--- a/nested\n+++ b/nested\n@@ -1 +1 @@\n-Subproject commit 1111111\n+Subproject commit 2222222\n";
     let records = parse_raw_records(listing).expect("the listing is well formed");
 
-    let files = collect_files(&records, &sections(patch)).expect("every section is owned");
+    let files = collect_files(&records, &sections(patch), &BTreeSet::new())
+        .expect("every section is owned");
 
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].content(), &DiffContent::Submodule);
@@ -476,7 +883,8 @@ fn publishes_an_unmerged_side_as_unsupported() {
     let records = parse_raw_records(listing).expect("the listing is well formed");
     assert_eq!(records[0].status, RawStatus::Other);
 
-    let files = collect_files(&records, &sections(patch)).expect("every section is owned");
+    let files = collect_files(&records, &sections(patch), &BTreeSet::new())
+        .expect("every section is owned");
 
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].content(), &DiffContent::Unsupported);
@@ -489,7 +897,8 @@ fn owns_two_sections_for_one_type_change() {
     let records = parse_raw_records(listing).expect("the listing is well formed");
     assert_eq!(sections(patch).len(), 2);
 
-    let files = collect_files(&records, &sections(patch)).expect("every section is owned");
+    let files = collect_files(&records, &sections(patch), &BTreeSet::new())
+        .expect("every section is owned");
 
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].content(), &DiffContent::SymbolicLink);
@@ -501,7 +910,7 @@ fn refuses_a_listing_that_leaves_one_section_unowned() {
     let patch = b"diff --git a/one.txt b/one.txt\n--- a/one.txt\n+++ b/one.txt\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/two.txt b/two.txt\n--- a/two.txt\n+++ b/two.txt\n@@ -1 +1 @@\n-c\n+d\n";
     let records = parse_raw_records(listing).expect("the listing is well formed");
 
-    assert!(collect_files(&records, &sections(patch)).is_none());
+    assert!(collect_files(&records, &sections(patch), &BTreeSet::new()).is_none());
 }
 
 #[test]
@@ -510,7 +919,8 @@ fn keeps_a_final_line_that_holds_no_line_feed() {
     let patch = b"diff --git a/tail.txt b/tail.txt\n--- a/tail.txt\n+++ b/tail.txt\n@@ -1,2 +1,2 @@\n keep\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n";
     let records = parse_raw_records(listing).expect("the listing is well formed");
 
-    let files = collect_files(&records, &sections(patch)).expect("every section is owned");
+    let files = collect_files(&records, &sections(patch), &BTreeSet::new())
+        .expect("every section is owned");
 
     let DiffContent::Text(text) = files[0].content() else {
         panic!("a regular mode publishes text");

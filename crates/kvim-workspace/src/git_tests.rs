@@ -7,18 +7,20 @@ use kvim_runtime::{
     SubmitError,
 };
 
-use crate::temp::{TempDir, TempRepository};
+use crate::temp::{TempDir, TempRepository, isolate_from_host};
 
 use super::{
     GIT_STATUS_DEADLINE, GIT_STATUS_ENTRIES_MAX, GIT_STATUS_OUTPUT_BYTES_MAX, GitStatus,
     GitStatusFailure, GitStatusRead, GitStatusRequest, GitStatusSnapshot, RepositoryPrefix,
+    UncheckedPaths,
 };
 
-/// The number of commands that one complete status read runs.
-const READ_COMMANDS: usize = 2;
+/// The largest number of commands that one complete status read runs.
+const READ_COMMANDS: usize = 5;
 
 /// Runs one bounded command through the process service of the editor.
-async fn run(command: ProcessRequest) -> ProcessOutput {
+async fn run(mut command: ProcessRequest) -> ProcessOutput {
+    isolate_from_host(&mut command);
     let limits = RuntimeLimits::new(1, 1, 1).expect("every capacity is nonzero");
     let (runtime, mut events) = Runtime::<ProcessOutput>::with_limits(limits);
     let handle =
@@ -82,7 +84,12 @@ fn relative(path: &str) -> WorktreeRelativePath {
 
 /// Builds one snapshot whose workspace root is the repository top level.
 fn snapshot(output: &str) -> GitStatusSnapshot {
-    GitStatusSnapshot::parse(root(), &RepositoryPrefix::default(), output.as_bytes())
+    GitStatusSnapshot::parse(
+        root(),
+        &RepositoryPrefix::default(),
+        &UncheckedPaths::default(),
+        output.as_bytes(),
+    )
 }
 
 /// Returns the state of one path below the workspace root.
@@ -268,7 +275,12 @@ fn a_record_outside_the_workspace_root_is_dropped() {
         "1 .M N... 100644 100644 100644 aa bb crates/kvim/src/main.rs\0",
         "1 .M N... 100644 100644 100644 aa bb docs/other.md\0",
     );
-    let snapshot = GitStatusSnapshot::parse(root(), &prefix, output.as_bytes());
+    let snapshot = GitStatusSnapshot::parse(
+        root(),
+        &prefix,
+        &UncheckedPaths::default(),
+        output.as_bytes(),
+    );
     assert_eq!(
         snapshot.state(&relative("src/main.rs")),
         Some(GitStatus::Modified)
@@ -331,6 +343,8 @@ fn every_command_drops_the_inherited_helper_variables() {
     // Each of these either redirects the read to another repository or
     // names a program that Git would start.
     for name in [
+        "GIT_ATTR_SOURCE",
+        "GIT_CONFIG_PARAMETERS",
         "GIT_DIR",
         "GIT_EXTERNAL_DIFF",
         "GIT_PAGER",
@@ -348,12 +362,22 @@ fn the_status_stage_carries_the_bounds_of_one_status_read() {
         stdout: b"\n".to_vec(),
         stderr: Vec::new(),
     };
-    let GitStatusRead::Pending(request) = request
-        .publish(&prefix)
-        .expect("the prefix command answered")
-    else {
-        panic!("the first stage never publishes one snapshot");
+    let empty = ProcessOutput {
+        status_code: Some(0),
+        stdout: Vec::new(),
+        stderr: Vec::new(),
     };
+    let mut request = request;
+    // The prefix, the driver listing, and the tracked listing come first.
+    for answer in [&prefix, &empty, &empty] {
+        let GitStatusRead::Pending(next) = request
+            .publish(answer)
+            .expect("the earlier command answered")
+        else {
+            panic!("no earlier stage publishes one snapshot");
+        };
+        request = next;
+    }
     let command = request.command();
     let args: Vec<String> = command
         .args
@@ -457,4 +481,99 @@ fn a_directory_outside_a_repository_reports_no_status() {
         Err(GitStatusFailure::Unavailable),
         "the refusal is a normal state, never an error of the editor"
     );
+}
+
+#[test]
+fn a_file_with_a_filter_and_a_submodule_report_no_change_state() {
+    let library = TempRepository::new("git-library");
+    library.file("lib.rs", "one\n");
+    library.commit("record the library");
+
+    let repository = TempRepository::new("git-filtered");
+    // The command fails, so a read that ran it would report no status at all.
+    repository.git(&["config", "filter.upper.clean", "false"]);
+    // A smudge command converts no content that a status read compares, and a
+    // name without a configured driver converts nothing.
+    repository.git(&["config", "filter.smudge-only.smudge", "false"]);
+    repository.file(
+        ".gitattributes",
+        "*.f filter=upper\n*.s filter=smudge-only\n*.u filter=unconfigured\n",
+    );
+    for name in [
+        "src/clean.f",
+        "src/modified.f",
+        "src/removed.f",
+        "src/staged.f",
+        "src/modified.s",
+        "src/modified.u",
+        "src/clean.rs",
+        "docs/clean.f",
+    ] {
+        repository.file(name, "one\n");
+    }
+    let source = library.path().to_str().expect("the fixture path is text");
+    for name in ["vendor/held", "vendor/moved"] {
+        repository.git(&[
+            "-c",
+            "protocol.file.allow=always",
+            "-c",
+            "filter.upper.clean=cat",
+            "submodule",
+            "add",
+            source,
+            name,
+        ]);
+    }
+    repository.git(&["-c", "filter.upper.clean=cat", "add", "--all"]);
+    repository.git(&["commit", "--message", "record the first state"]);
+
+    repository.file("src/modified.f", "two\n");
+    repository.file("src/modified.s", "two\n");
+    repository.file("src/modified.u", "two\n");
+    repository.file("src/staged.f", "two\n");
+    repository.git(&["-c", "filter.upper.clean=cat", "add", "src/staged.f"]);
+    std::fs::remove_file(repository.join("src/removed.f")).expect("the fixture holds the file");
+    // One submodule moves to another commit, which Git sees without entering it.
+    repository.git(&[
+        "-C",
+        "vendor/moved",
+        "commit",
+        "--allow-empty",
+        "--message",
+        "move",
+    ]);
+
+    let snapshot = read_status(repository.path()).expect("the directory is one repository");
+
+    let cases = [
+        ("src/clean.f", Some(GitStatus::NotChecked)),
+        ("src/modified.f", Some(GitStatus::NotChecked)),
+        ("src/staged.f", Some(GitStatus::NotChecked)),
+        ("src/removed.f", Some(GitStatus::Modified)),
+        ("src/modified.s", Some(GitStatus::Modified)),
+        ("src/modified.u", Some(GitStatus::Modified)),
+        ("src/clean.rs", None),
+        // A directory with no other change must not read as unchanged.
+        ("docs", Some(GitStatus::NotChecked)),
+        ("vendor/held", Some(GitStatus::NotChecked)),
+        ("vendor/moved", Some(GitStatus::Modified)),
+    ];
+    for (name, expected) in cases {
+        assert_eq!(snapshot.state(&relative(name)), expected, "{name}");
+    }
+}
+
+#[test]
+fn every_command_allows_no_transport() {
+    // Either variable alone stops the fetch of a partial clone, so no run can
+    // show the loss of one. An older Git release obeys only the protocol list.
+    let command = GitStatusRequest::new(root()).command();
+    for (name, value) in [("GIT_ALLOW_PROTOCOL", ""), ("GIT_NO_LAZY_FETCH", "1")] {
+        assert!(
+            command
+                .child_variables
+                .contains(&(name.into(), value.into())),
+            "{name} is missing"
+        );
+    }
 }

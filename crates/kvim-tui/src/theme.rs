@@ -24,6 +24,8 @@ use kvim_language::{MarkupRole, SyntaxRole};
 pub enum FileRowGit {
     /// Ignored by source control.
     Ignored,
+    /// Not checked, because the file uses a filter or the entry is a submodule.
+    NotChecked,
     /// Not tracked by source control.
     Untracked,
     /// Changed in the index only.
@@ -511,7 +513,9 @@ impl Theme {
             }
             ThemeRole::TreeGit(FileRowGit::Staged) => Style::new().fg(HINT),
             ThemeRole::TreeGit(FileRowGit::Untracked) => Style::new().fg(INFO),
-            ThemeRole::TreeGit(FileRowGit::Ignored) => Style::new().fg(TEXT_MUTED),
+            ThemeRole::TreeGit(FileRowGit::Ignored | FileRowGit::NotChecked) => {
+                Style::new().fg(TEXT_MUTED)
+            }
             ThemeRole::TreeGit(FileRowGit::Conflicted) => Style::new().fg(ERROR),
             // A diff paints the change and not the syntax, so a context line
             // keeps the ordinary text color and the two changed sides take the

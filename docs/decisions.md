@@ -271,6 +271,20 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   kvim opened the folder. On 2026-12-25 the user chose "Off, mark as unknown".
 - Consequences/constraints: Files in Git Large File Storage show no change state.
 - Owning architecture section: [Git](git.md)
+- Amendment (2026-12-26, user): The file tree shows the mark `?` in the muted color. The
+  review shows the row `name … not checked` with the same mark.
+
+**D-025 - kvim reads each submodule with the same protection**
+- Status: Accepted
+- Decision: kvim reads each submodule with its own guarded Git read, so an uncommitted
+  change inside a submodule shows as modified.
+- Alternatives considered: Never look inside a submodule and always show `?`. Let Git
+  enter the submodules with all their filters overridden.
+- Rationale: A submodule has its own configuration, which can name a program. On
+  2026-12-26 the user chose "Check them safely".
+- Consequences/constraints: Git itself never enters a submodule. Until the guarded read
+  exists, a submodule with an unchanged commit shows `?`.
+- Owning architecture section: [Git](git.md#no-submodule)
 
 ## Process
 
