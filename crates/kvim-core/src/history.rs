@@ -6,6 +6,7 @@
 
 use std::collections::VecDeque;
 
+use super::buffer::BufferLines;
 use super::coordinates::CharPosition;
 
 /// The largest number of applied transactions that one buffer keeps.
@@ -40,6 +41,8 @@ pub(super) struct AppliedTransaction {
     pub(super) changes: Vec<AppliedChange>,
     pub(super) cursor_before: CharPosition,
     pub(super) cursor_after: CharPosition,
+    pub(super) lines_before: BufferLines,
+    pub(super) lines_after: BufferLines,
 }
 
 impl AppliedTransaction {

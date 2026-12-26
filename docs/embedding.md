@@ -486,7 +486,15 @@ The host owns:
 - terminal lifecycle and terminal events,
 - polling facade readiness and applying returned completions,
 - surface composition and final event effects,
-- cursor application and redraw scheduling.
+- cursor application and redraw scheduling,
+- the `ropey` features of its build.
+
+kvim needs `ropey` without the `cr_lines` and `unicode_lines` features. Both are
+default features of `ropey`. Cargo merges the features of one dependency over a
+complete build. Thus a host that depends on `ropey` 1 must set
+`default-features = false`, and so must each of its dependencies. If one of them
+does not, kvim panics when it makes its first buffer. See
+[`text-model.md`](text-model.md).
 
 Each `WorktreeEditor` owns a private Tokio executor and its bounded worker,
 process, result, and event capacity. The host selects those bounds with

@@ -163,7 +163,7 @@ impl FileBuffer {
         let path = target.as_path().to_path_buf();
         let name = display_name(&path);
         let recovery_baseline = identity.map_or(RecoveryBaseline::Missing, |_| {
-            RecoveryBaseline::saved(&render_content(&text))
+            RecoveryBaseline::saved(&loaded_content(&text))
         });
         Self {
             text,
@@ -298,10 +298,22 @@ impl FileBuffer {
         self.identity = identity;
         self.history_baseline = HistoryBaseline::Current;
         self.recovery_baseline = self.identity.map_or(RecoveryBaseline::Missing, |_| {
-            RecoveryBaseline::saved(&render_content(&self.text))
+            RecoveryBaseline::saved(&loaded_content(&self.text))
         });
         self.external = None;
     }
+}
+
+/// Returns the bytes that the file of a freshly loaded buffer holds.
+///
+/// A save writes a last line ending that the file can lack, so the recovery
+/// baseline must leave out the ending that the load added.
+fn loaded_content(text: &TextBuffer) -> String {
+    let mut content = render_content(text);
+    if let Some(ending) = text.added_line_ending() {
+        content.truncate(content.len() - ending.as_str().len());
+    }
+    content
 }
 
 /// Returns the short name of one path.

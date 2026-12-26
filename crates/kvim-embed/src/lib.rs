@@ -371,14 +371,14 @@ impl MemoryEditor {
         })
     }
 
-    /// Returns the logical text, without a synthetic final line ending.
+    /// Returns the text that a save writes.
+    ///
+    /// Each line keeps its own ending, and text that is not empty ends with
+    /// one, also when the loaded text had none. A buffer that holds no line
+    /// returns an empty text.
     #[must_use]
     pub fn text(&self) -> String {
-        let mut text = self.buffer.to_string();
-        if self.buffer.final_line_ending() == kvim_core::FinalLineEnding::Absent {
-            text.truncate(self.buffer.logical_len_bytes());
-        }
-        text
+        self.buffer.file_content()
     }
 
     /// Returns the active modal editing mode.
@@ -790,6 +790,11 @@ fn measure(value: char, cell: usize, tab_width: usize) -> (usize, Option<char>) 
     if value == '\t' {
         return (tab_width - cell % tab_width, None);
     }
+    // A line or paragraph separator is text of its line, and writing it could
+    // break the terminal row.
+    if matches!(value, '\u{2028}' | '\u{2029}') {
+        return (1, None);
+    }
     match value.width() {
         None => (1, None),
         Some(0) => (0, None),
@@ -850,6 +855,9 @@ fn layout_row(text: &str, tab_width: usize, first_cell: usize, width: usize) -> 
 }
 
 fn char_cells(value: char) -> usize {
+    if matches!(value, '\u{2028}' | '\u{2029}') {
+        return 1;
+    }
     value.width().unwrap_or(1)
 }
 

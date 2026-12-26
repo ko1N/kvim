@@ -258,24 +258,25 @@ impl DocumentMirror {
         }
     }
 
-    /// Returns the byte range of one line, without its line feed.
-    ///
-    /// A carriage return stays part of its line, because the server counts the
-    /// bytes that it received.
+    /// Returns the byte range of one line, without its line end.
     fn line_range(&self, index: u32) -> Result<Range<usize>, LspError> {
         let index = usize::try_from(index).map_err(|_| LspError::InvalidPosition)?;
         let start = *self
             .line_starts
             .get(index)
             .ok_or(LspError::InvalidPosition)?;
-        let end = self
-            .line_starts
-            .get(index + 1)
-            .map_or(self.text.len(), |next| next - 1);
+        let end = match self.line_starts.get(index + 1) {
+            Some(&next) => {
+                let line = &self.text[start..next];
+                let line = line.strip_suffix('\n').unwrap_or(line);
+                start + line.strip_suffix('\r').unwrap_or(line).len()
+            }
+            None => self.text.len(),
+        };
         Ok(start..end)
     }
 
-    /// Returns the text of one line, without its line feed.
+    /// Returns the text of one line, without its line end.
     fn line(&self, index: u32) -> Result<&str, LspError> {
         let range = self.line_range(index)?;
         Ok(&self.text[range])
@@ -338,12 +339,17 @@ impl DocumentMirror {
 
 /// Returns the byte offset of the first byte of each line.
 ///
-/// A line feed terminates its line, so a text that ends with one carries one
-/// more empty line. The result therefore matches a split on the line feed.
+/// The protocol ends a line at LF, at CRLF, and at a lone carriage return. A
+/// text that ends with a line end carries one more empty line.
 fn line_starts(text: &str) -> Vec<usize> {
     let mut starts = Vec::with_capacity(text.len() / LINE_BYTES_TYPICAL + 1);
     starts.push(0);
-    starts.extend(text.match_indices('\n').map(|(offset, _)| offset + 1));
+    let bytes = text.as_bytes();
+    starts.extend(
+        text.match_indices(['\r', '\n'])
+            .filter(|&(offset, end)| end == "\n" || bytes.get(offset + 1) != Some(&b'\n'))
+            .map(|(offset, _)| offset + 1),
+    );
     starts
 }
 

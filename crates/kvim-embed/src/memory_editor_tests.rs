@@ -119,13 +119,14 @@ fn text_and_insert_bounds_refuse_without_mutation() {
         Err(MemoryEditorError::Text(LoadError::TooLarge { .. }))
     ));
 
-    let mut editor = MemoryEditor::open("12345", settings, Rect::new(0, 0, 8, 2))
-        .expect("the text fits exactly");
+    // The bound counts the line ending that the text gains.
+    let mut editor =
+        MemoryEditor::open("1234", settings, Rect::new(0, 0, 8, 2)).expect("the text fits exactly");
     editor
         .command(Command::InsertAtLineEnd, None, None)
         .expect("the command has no register");
     assert_eq!(editor.literal("6"), LiteralOutcome::Rejected);
-    assert_eq!(editor.text(), "12345");
+    assert_eq!(editor.text(), "1234\n");
 }
 
 #[test]

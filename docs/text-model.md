@@ -149,12 +149,28 @@ characters only, and an ASCII line needs no segmentation, because every ASCII
 character is its own cluster. A line that holds other characters is segmented,
 and the file settings bound one buffer, so they bound that work.
 
-kvim detects the line ending of the loaded file. It records that line ending
-with the buffer. It writes the same line ending on save. A file with mixed line
-endings uses the first detected line ending for new lines and keeps existing
-lines unchanged. A paste follows the same rule, so the buffer line ending
-applies to every line that the pasted text opens. The buffer model treats a
-line ending as a line terminator, not as text inside the line.
+Only a line feed (LF) and a carriage return with a line feed (CRLF) end a line.
+Every other character is text inside its line. That includes a lone carriage
+return, a vertical tab, a form feed, U+0085, U+2028, and U+2029. A line ending is
+a terminator, not text of its line. `core` owns this definition.
+
+`ropey` can end lines at more characters. The workspace disables that feature,
+so `TextBuffer` counts the same lines. A `ropey` feature applies to a complete
+build. A host that enables `cr_lines` or `unicode_lines` therefore breaks the
+definition, and `core` asserts when it creates the first buffer.
+
+Each line keeps its own ending, so one file can hold LF and CRLF lines. An edit
+that moves a line moves its ending with it. kvim uses the ending of the first
+line for new lines. Text that is new to the buffer takes that ending for each of
+its lines. Such text is typed text, pasted text, and the edit of a formatter or
+of a language server.
+
+A register holds lines that end with LF alone, whatever buffer it came from. The
+clipboard receives that form. A paste gives the lines the ending of its buffer.
+
+An external formatter answers with a complete document. kvim gives that document
+CRLF endings when every line of the buffer ends with CRLF. Otherwise kvim takes
+the document as the formatter wrote it.
 
 ## Lines And The File End
 
@@ -167,21 +183,20 @@ The buffer text always ends with a line ending. The last line then carries a
 terminator like every other line, so `o`, `Enter`, and a paste open a new line
 behind it. `core` terminates the last line when the loaded text ends without one.
 
-`core` records the file end that the loaded file held. The save writes that file
-end, so a file that ended without a line ending receives none, and a file that
-ended with one keeps exactly one. A save that changes nothing writes the bytes
-that the file held. `files.md` owns the save.
+A save writes the buffer text. Text that is not empty therefore always ends with
+a line ending, also for a new file and for a file that had none. The load does
+not mark such a buffer as modified.
 
-An empty file holds one empty line. The buffer text is one line ending, and the
-save writes an empty file again.
+A buffer can hold no line, as in the reference editor. That is the state of a
+new file, of an empty file, and of a buffer after a linewise delete of every
+line, also when that delete removes only one empty line. It shows one empty
+line, and its save writes no byte. A buffer with one empty line writes one line
+ending. An insert gives the buffer a line, and undo restores the earlier state.
+`files.md` owns the save.
 
-A buffer always holds at least one line, so a delete of every line keeps one
-empty line. Every planned edit keeps the terminator of the last line, because a
-buffer text without it would lose the last line of the file. A selection that
-reaches behind the last line therefore removes the text in front of that
-terminator only. A file without a final line ending must keep the line ending of
-the buffer there, so a delete of its last lines removes the terminator of the
-line before them when that one differs.
+A buffer always shows at least one line, so a delete of every line keeps one
+line ending in the buffer text. Every planned edit keeps the terminator of the
+last line.
 
 ## Size Limits
 
@@ -191,11 +206,10 @@ redo, reload transfer, and snapshots preserve it. A staged change above the
 limit returns a typed error before it changes text, generation, version, dirty
 state, or history.
 
-The limit applies to logical file-content bytes. When a file has no final line
-ending, the internal rope adds one synthetic terminator for editing. That
-terminator does not count against `BufferBytesMax`. The internal rope therefore
-holds at most the logical limit plus the selected terminator width: one byte for
-line feed or two bytes for carriage return and line feed.
+The limit applies to logical file-content bytes, which are the bytes that a
+save writes. A last line ending that the load added counts. A file that would
+pass the limit after a save is therefore refused at load, so kvim can open every
+file that it saved. A buffer that holds no line counts zero bytes.
 
 Each transaction calculates the exact resulting logical UTF-8 byte size from
 the current logical size, removed ranges, and replacement strings. It uses

@@ -94,11 +94,8 @@ impl PasteText {
     /// Converts every `\r\n` and every remaining lone `\r` of `text` to `\n`
     /// before either bound applies, so the stored text is exactly the text
     /// that the editor inserts. A terminal reports a carriage return as the
-    /// line separator inside a bracketed paste, and ropey treats a lone `\r`
-    /// as a line break on its own, so an unconverted block would render as
-    /// separate lines on screen while the buffer held carriage returns; a
-    /// save would then write a file that every other tool reads as one long
-    /// line.
+    /// line separator inside a bracketed paste, and the buffer counts a lone
+    /// `\r` as text, so an unconverted block would arrive as one line.
     ///
     /// # Errors
     ///

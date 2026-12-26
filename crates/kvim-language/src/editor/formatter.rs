@@ -19,7 +19,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kvim_core::{
-    BufferRevision, BufferVersion, CharPosition, CharRange, EditTransaction, TextBuffer, TextChange,
+    BufferRevision, BufferVersion, CharPosition, CharRange, EditTransaction, LineEnding,
+    TextBuffer, TextChange,
 };
 use kvim_runtime::{ProcessOutput, ProcessRequest, RuntimeError};
 use kvim_settings::FILE_BYTES_MAX;
@@ -277,12 +278,24 @@ impl FormatterRequest {
         if formatted.len() as u64 > FILE_BYTES_MAX {
             return Err(FormatterFailure::Unavailable);
         }
+        // The answer is new text, so it follows a buffer that ends every line
+        // with CRLF. A buffer with mixed endings takes the answer as it is.
+        let ending = LineEnding::detect(&self.content);
+        let uniform = ending.ending_lines(&self.content) == self.content;
+        let mut formatted = if uniform {
+            ending.ending_lines(formatted).into_owned()
+        } else {
+            formatted.to_owned()
+        };
+        if !formatted.is_empty() && !formatted.ends_with('\n') {
+            formatted.push_str(ending.as_str());
+        }
         if formatted == self.content {
             return Ok(None);
         }
         Ok(Some(FormattedDocument {
             revision: self.revision,
-            text: formatted.to_owned(),
+            text: formatted,
         }))
     }
 }

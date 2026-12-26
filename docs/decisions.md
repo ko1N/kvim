@@ -294,6 +294,26 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
 - Consequences/constraints: The seeds are fixed, so a failure is reproducible.
 - Owning architecture section: none; the test file states the rule.
 
+**D-022 - A limit never rests on a measurement of one machine**
+- Status: Accepted
+- Decision: Each limit has an anchor that is real and that does not depend on a specific
+  machine or setup. A measurement on a machine is no anchor.
+- Alternatives considered: A measured value with a margin, as the limit audit of
+  2026-12-25 proposed for many limits.
+- Rationale: On 2026-12-26 the user said: "Regarding kvim limits, a measurement
+  on the machine does not count. All limits need to be anchored to something real that's
+  not tied to a specific machine or setup".
+- Consequences/constraints: Each constant names its anchor. A time, a memory size, or a
+  file count that was read on one machine can show that a limit is wrong, but it cannot
+  justify the value. When no anchor exists, first look for a design without the limit. The
+  reasons of D-017, D-018, and D-021 need a check against this rule.
+- Amendment (2026-12-26, user): Fable chooses the limits of kvim, as in D-007. A limit with
+  such an anchor needs no question to the user. The user said: "The limits can be chosen by
+  consulting fable and the rule is clear, no need to consult me on those limits if they are
+  anchored". A limit without an anchor still needs the user.
+- Owning architecture section: none; the constants and the tables in `docs/` state the
+  anchors.
+
 ## Agent Integration
 
 **D-015 - kvim takes Maschine as a library and adapts to it**

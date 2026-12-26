@@ -8,12 +8,10 @@
 //! The module builds no plan that changes text outside one
 //! [`EditTransaction`], which `docs/text-model.md` requires.
 
-use std::borrow::Cow;
-
 use icu_casemap::{CaseMapper, CaseMapperBorrowed};
 use kvim_core::{
-    CharPosition, CharRange, EditTransaction, FinalLineEnding, IndentPolicy, LineEnding, LineIndex,
-    ShiftDirection, TextBuffer, TextChange,
+    CharPosition, CharRange, EditTransaction, IndentPolicy, LineIndex, ShiftDirection, TextBuffer,
+    TextChange,
 };
 use kvim_input::Command;
 
@@ -190,74 +188,36 @@ pub(super) struct PendingBlockInsert {
     pub(super) edge: BlockEdge,
 }
 
-/// Returns the text of one character range.
-///
-/// The reader joins the lines with the line ending of the buffer, because the
-/// buffer keeps one line ending for the whole file.
-pub(super) fn text_in_range(buffer: &TextBuffer, range: CharRange) -> String {
-    let first = buffer.char_to_line(range.start());
-    let last = buffer.char_to_line(range.end());
-    let start_column = buffer.char_to_column(range.start()).get();
-    let end_column = buffer.char_to_column(range.end()).get();
-    if first == last {
-        return line_slice(buffer, first, start_column, end_column);
-    }
-
-    let ending = buffer.line_ending().as_str();
-    let mut text = line_slice(buffer, first, start_column, usize::MAX);
-    for index in (first.get() + 1)..last.get() {
-        let line = line_at(buffer, index);
-        text.push_str(ending);
-        text.push_str(&buffer.line_text(line));
-    }
-    text.push_str(ending);
-    text.push_str(&line_slice(buffer, last, 0, end_column));
-    text
+/// Returns the text of complete lines, with the ending of each line.
+pub(super) fn lines_text(buffer: &TextBuffer, first: LineIndex, last: LineIndex) -> String {
+    buffer.range_text(whole_lines_range(buffer, first, last))
 }
 
-/// Returns the text of complete lines, with one line ending after each line.
-pub(super) fn lines_text(buffer: &TextBuffer, first: LineIndex, last: LineIndex) -> String {
-    let ending = buffer.line_ending().as_str();
-    let mut text = String::new();
-    for index in first.get()..=last.get() {
-        text.push_str(&buffer.line_text(line_at(buffer, index)));
-        text.push_str(ending);
-    }
-    text
+/// Returns the range of complete lines, with the ending of each line.
+fn whole_lines_range(buffer: &TextBuffer, first: LineIndex, last: LineIndex) -> CharRange {
+    let end = if last.get() + 1 < buffer.line_count() {
+        buffer.line_start(line_at(buffer, last.get() + 1)).get()
+    } else {
+        buffer.len_chars()
+    };
+    char_range(buffer, buffer.line_start(first).get(), end)
 }
 
 /// Returns the range that a linewise delete removes.
 ///
 /// The range holds the line ending of the last removed line, so the remaining
-/// lines keep their own terminators. A delete of every line keeps the line
-/// ending of the buffer instead, because the buffer always holds one line and
-/// that line carries its terminator.
+/// lines keep their own endings. A delete of every line keeps the last line
+/// ending, because the buffer text always ends with one.
 pub(super) fn linewise_delete_range(
     buffer: &TextBuffer,
     first: LineIndex,
     last: LineIndex,
 ) -> CharRange {
-    let start = buffer.line_start(first).get();
-    // A file without a final line ending must end with the line ending of the
-    // buffer. Where the line before the removed lines holds another one, the
-    // delete takes it and keeps the last one.
-    if last.get() + 1 == buffer.line_count()
-        && first.get() > 0
-        && buffer.final_line_ending() == FinalLineEnding::Absent
-    {
-        let previous = line_content_end(buffer, line_at(buffer, first.get() - 1));
-        if start - previous != buffer.line_ending().as_str().len() {
-            return char_range(buffer, previous, line_content_end(buffer, last));
-        }
+    let range = whole_lines_range(buffer, first, last);
+    if range.start().get() == 0 && range.end().get() == buffer.len_chars() {
+        return line_content_range(buffer, first, last);
     }
-    let end = if last.get() + 1 < buffer.line_count() {
-        buffer.line_start(line_at(buffer, last.get() + 1)).get()
-    } else if start == 0 {
-        line_content_end(buffer, last)
-    } else {
-        buffer.len_chars()
-    };
-    char_range(buffer, start, end)
+    range
 }
 
 /// Returns the range that holds the content of complete lines.
@@ -434,15 +394,14 @@ pub(super) fn plan_toggle_case(
             right,
         }) => {
             let range = line_content_range(buffer, first_line, last_line);
-            let mut replacement = String::new();
-            for index in first_line.get()..=last_line.get() {
-                if index > first_line.get() {
-                    replacement.push_str(buffer.line_ending().as_str());
-                }
+            let original = buffer.range_text(range);
+            let mut replacement = String::with_capacity(original.len());
+            // Each piece keeps the line ending behind its content.
+            let pieces = original.split_inclusive('\n');
+            for (index, piece) in (first_line.get()..=last_line.get()).zip(pieces) {
                 let line = line_at(buffer, index);
-                let text = buffer.line_text(line);
                 let columns = span::covered_columns(buffer, line, left.get(), right.get());
-                for (column, character) in text.chars().enumerate() {
+                for (column, character) in piece.chars().enumerate() {
                     if columns.contains(&column) {
                         push_toggled_case(&mut replacement, character);
                     } else {
@@ -450,7 +409,6 @@ pub(super) fn plan_toggle_case(
                     }
                 }
             }
-            let original = text_in_range(buffer, range);
             let transaction = (replacement != original).then(|| {
                 EditTransaction::single(cursor_before, TextChange::replace(range, replacement))
             });
@@ -488,7 +446,7 @@ fn plan_toggle_range(
     cursor_after: usize,
     next_mode: NextMode,
 ) -> EditPlan {
-    let original = text_in_range(buffer, range);
+    let original = buffer.range_text(range);
     let replacement = toggled_case(&original);
     let transaction = (replacement != original)
         .then(|| EditTransaction::single(cursor_before, TextChange::replace(range, replacement)));
@@ -534,18 +492,19 @@ pub(super) fn plan_open_line(
     let ending = buffer.line_ending().as_str();
     let rendered = indent.render(auto_indent_columns(buffer, indent, line, auto));
     let column = rendered.chars().count();
-    let (at, new_line, text) = match direction {
-        OpenDirection::Below => (
-            line_content_end(buffer, line),
-            line.get() + 1,
-            format!("{ending}{rendered}"),
-        ),
-        OpenDirection::Above => (
-            buffer.line_start(line).get(),
-            line.get(),
-            format!("{rendered}{ending}"),
-        ),
+    // The new line goes in front of a line start, so no existing line changes
+    // its ending.
+    let new_line = match direction {
+        OpenDirection::Below => line.get() + 1,
+        OpenDirection::Above => line.get(),
     };
+    let at = whole_lines_range(buffer, line, line);
+    let at = match direction {
+        OpenDirection::Below => at.end(),
+        OpenDirection::Above => at.start(),
+    }
+    .get();
+    let text = format!("{rendered}{ending}");
     let at = position(buffer, at);
     EditPlan {
         transaction: Some(EditTransaction::single(
@@ -657,18 +616,6 @@ pub(super) fn plan_delete_word_backward(
     }
 }
 
-/// Rewrites each `\n` of `text` to the line ending of `buffer`.
-///
-/// Returns the borrowed text unchanged when the buffer holds
-/// [`LineEnding::Lf`] or when the text holds no line feed, because both are
-/// the common case for typed input and this runs on the terminal event loop.
-fn rewrite_insert_text<'a>(buffer: &TextBuffer, text: &'a str) -> Cow<'a, str> {
-    if buffer.line_ending() == LineEnding::Lf || !text.contains('\n') {
-        return Cow::Borrowed(text);
-    }
-    Cow::Owned(text.replace('\n', buffer.line_ending().as_str()))
-}
-
 /// Plans one insertion of typed text at the cursor.
 ///
 /// Each `\n` of `text` becomes the line ending of `buffer` before the plan
@@ -676,7 +623,7 @@ fn rewrite_insert_text<'a>(buffer: &TextBuffer, text: &'a str) -> Cow<'a, str> {
 /// instead of a bare line feed. See `docs/text-model.md`.
 pub(super) fn plan_insert_text(buffer: &TextBuffer, cursor: Cursor, text: &str) -> EditPlan {
     let at = cursor.position(buffer);
-    let text = rewrite_insert_text(buffer, text);
+    let text = buffer.line_ending().ending_lines(text);
     let end = at.get() + text.chars().count();
     EditPlan {
         transaction: Some(EditTransaction::single(
@@ -699,6 +646,7 @@ pub(super) fn plan_block_insert(
     block: PendingBlockInsert,
     text: &str,
 ) -> EditPlan {
+    let text = buffer.line_ending().ending_lines(text);
     let mut changes = Vec::new();
     let mut cursor_column = block.left;
     for index in block.first_line..=block.last_line.min(buffer.line_count() - 1) {
@@ -716,7 +664,7 @@ pub(super) fn plan_block_insert(
             cursor_column = column;
         }
         let at = position(buffer, buffer.line_start(line).get() + column);
-        changes.push(TextChange::insert(at, text));
+        changes.push(TextChange::insert(at, text.as_ref()));
     }
 
     let Ok(transaction) = EditTransaction::new(cursor.position(buffer), changes) else {
@@ -868,21 +816,38 @@ pub(super) fn plan_move_lines(
         }
     };
 
-    let mut lines: Vec<String> = (first.get()..=last.get())
-        .map(|index| buffer.line_text(line_at(buffer, index)))
-        .collect();
+    // Each line moves with its own ending.
+    let mut lines = Vec::new();
+    let mut endings = Vec::new();
+    for index in region_first..=region_last {
+        let line = line_at(buffer, index);
+        let content = buffer.line_text(line);
+        let whole = buffer.range_text(whole_lines_range(buffer, line, line));
+        endings.push(whole[content.len()..].to_owned());
+        lines.push(content);
+    }
     match direction {
-        MoveDirection::Down => lines.insert(0, buffer.line_text(line_at(buffer, region_last))),
-        MoveDirection::Up => lines.push(buffer.line_text(line_at(buffer, region_first))),
+        MoveDirection::Down => {
+            lines.rotate_right(1);
+            endings.rotate_right(1);
+        }
+        MoveDirection::Up => {
+            lines.rotate_left(1);
+            endings.rotate_left(1);
+        }
     }
     reindent_block(indent, buffer, &mut lines, region_first, block_offset, auto);
 
-    let range = char_range(
+    let range = whole_lines_range(
         buffer,
-        buffer.line_start(line_at(buffer, region_first)).get(),
-        line_content_end(buffer, line_at(buffer, region_last)),
+        line_at(buffer, region_first),
+        line_at(buffer, region_last),
     );
-    let replacement = lines.join(buffer.line_ending().as_str());
+    let replacement: String = lines
+        .into_iter()
+        .zip(endings)
+        .flat_map(|(content, ending)| [content, ending])
+        .collect();
     Some(EditPlan {
         transaction: Some(EditTransaction::single(
             cursor.position(buffer),
@@ -925,15 +890,13 @@ pub(super) fn plan_visual_paste(
     value: &RegisterValue,
 ) -> EditPlan {
     let ending = buffer.line_ending().as_str();
+    let pasted = buffer.line_ending().ending_lines(value.text());
+    let pasted: &str = &pasted;
     match selection {
         Selection::Linewise { first, last } => {
             let text = match value.shape() {
-                RegisterShape::Linewise => value
-                    .text()
-                    .strip_suffix(ending)
-                    .unwrap_or(value.text())
-                    .to_owned(),
-                RegisterShape::Characterwise | RegisterShape::Blockwise => value.text().to_owned(),
+                RegisterShape::Linewise => pasted.strip_suffix(ending).unwrap_or(pasted).to_owned(),
+                RegisterShape::Characterwise | RegisterShape::Blockwise => pasted.to_owned(),
             };
             let range = line_content_range(buffer, first, last);
             EditPlan {
@@ -953,12 +916,11 @@ pub(super) fn plan_visual_paste(
             // Where the selection reaches the final line break, that break
             // already ends the last pasted line.
             let text = match value.shape() {
-                RegisterShape::Linewise if range != selected => format!(
-                    "{ending}{}",
-                    value.text().strip_suffix(ending).unwrap_or(value.text())
-                ),
-                RegisterShape::Linewise => format!("{ending}{}", value.text()),
-                RegisterShape::Characterwise | RegisterShape::Blockwise => value.text().to_owned(),
+                RegisterShape::Linewise if range != selected => {
+                    format!("{ending}{}", pasted.strip_suffix(ending).unwrap_or(pasted))
+                }
+                RegisterShape::Linewise => format!("{ending}{pasted}"),
+                RegisterShape::Characterwise | RegisterShape::Blockwise => pasted.to_owned(),
             };
             let end = range.start().get() + text.chars().count();
             EditPlan {
@@ -994,7 +956,7 @@ pub(super) fn plan_visual_paste(
                         changes.push(TextChange::delete(range));
                     }
                 } else {
-                    changes.push(TextChange::replace(range, value.text()));
+                    changes.push(TextChange::replace(range, pasted));
                     written = true;
                 }
             }
@@ -1032,11 +994,12 @@ fn plan_characterwise_paste(
     let line = cursor.line();
     let column = paste_column(buffer, cursor, placement);
     let at = position(buffer, buffer.line_start(line).get() + column);
-    let end = at.get() + value.text().chars().count();
+    let text = buffer.line_ending().ending_lines(value.text());
+    let end = at.get() + text.chars().count();
     EditPlan {
         transaction: Some(EditTransaction::single(
             cursor.position(buffer),
-            TextChange::insert(at, value.text()),
+            TextChange::insert(at, text),
         )),
         value: None,
         cursor: CursorTarget::Position(end.saturating_sub(1)),
@@ -1050,31 +1013,14 @@ fn plan_linewise_paste(
     value: &RegisterValue,
     placement: PastePlacement,
 ) -> EditPlan {
-    let ending = buffer.line_ending().as_str();
     let line = cursor.line();
-    let (at, text, first_line) = match placement {
-        PastePlacement::Before => (
-            buffer.line_start(line).get(),
-            value.text().to_owned(),
-            line.get(),
-        ),
-        PastePlacement::After if line.get() + 1 < buffer.line_count() => (
-            buffer.line_start(line_at(buffer, line.get() + 1)).get(),
-            value.text().to_owned(),
-            line.get() + 1,
-        ),
-        // No line follows the last line, so the paste opens the new lines at
-        // the end of the cursor line. The terminator of that line then ends the
-        // last pasted line, which keeps the buffer terminated.
-        PastePlacement::After => (
-            line_content_end(buffer, line),
-            format!(
-                "{ending}{}",
-                value.text().strip_suffix(ending).unwrap_or(value.text())
-            ),
-            line.get() + 1,
-        ),
+    let around = whole_lines_range(buffer, line, line);
+    let (at, first_line) = match placement {
+        PastePlacement::Before => (around.start(), line.get()),
+        PastePlacement::After => (around.end(), line.get() + 1),
     };
+    let at = at.get();
+    let text = buffer.line_ending().ending_lines(value.text()).into_owned();
     let at = position(buffer, at);
     EditPlan {
         transaction: Some(EditTransaction::single(
@@ -1099,7 +1045,7 @@ fn plan_blockwise_paste(
 
     let mut changes = Vec::new();
     let mut appended = String::new();
-    for (offset, block_line) in value.block_lines(buffer.line_ending()).iter().enumerate() {
+    for (offset, block_line) in value.block_lines().iter().enumerate() {
         let index = cursor.line().get() + offset;
         // The last line of the buffer ends with its own terminator, so an
         // appended line starts at the buffer end and carries its terminator
@@ -1202,14 +1148,6 @@ fn line_at(buffer: &TextBuffer, index: usize) -> LineIndex {
 
 fn line_content_end(buffer: &TextBuffer, line: LineIndex) -> usize {
     span::content_end(buffer, line).get()
-}
-
-fn line_slice(buffer: &TextBuffer, line: LineIndex, start: usize, end: usize) -> String {
-    let text = buffer.line_text(line);
-    text.chars()
-        .skip(start)
-        .take(end.saturating_sub(start))
-        .collect()
 }
 
 fn position(buffer: &TextBuffer, at: usize) -> CharPosition {

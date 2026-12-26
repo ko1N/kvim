@@ -54,6 +54,8 @@ fn a_combining_mark_joins_the_cell_before_it() {
 #[test]
 fn a_control_character_renders_as_one_blank() {
     assert_eq!(row("a\u{7}b", 0, 3), "a b");
+    // These are text of their line, so they must not reach the terminal.
+    assert_eq!(row("a\r\u{c}\u{2028}\u{2029}b", 0, 6), "a    b");
 }
 
 #[test]

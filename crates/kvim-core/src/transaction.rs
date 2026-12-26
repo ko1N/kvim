@@ -188,6 +188,7 @@ impl TextChange {
 pub struct EditTransaction {
     cursor_before: CharPosition,
     changes: Vec<TextChange>,
+    removes_every_line: bool,
 }
 
 impl EditTransaction {
@@ -197,7 +198,44 @@ impl EditTransaction {
         Self {
             cursor_before,
             changes: vec![change],
+            removes_every_line: false,
         }
+    }
+
+    /// Creates the transaction of a linewise delete of every line.
+    ///
+    /// The buffer then holds no line, so a save writes no byte. `range` covers
+    /// the whole text except the last line ending, which every buffer keeps.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kvim_core::{BufferBytesMax, CharRange, EditTransaction, TextBuffer};
+    ///
+    /// let mut buffer = TextBuffer::from_text("one\n", BufferBytesMax::default())
+    ///     .expect("the text is small");
+    /// let start = buffer.char_position(0).expect("the position exists");
+    /// let end = buffer.char_position(3).expect("the position exists");
+    /// let range = CharRange::new(start, end).expect("the range ascends");
+    ///
+    /// buffer
+    ///     .apply(EditTransaction::removing_every_line(start, range))
+    ///     .expect("the range fits the buffer");
+    /// assert_eq!(buffer.file_content(), "");
+    /// ```
+    #[must_use]
+    pub fn removing_every_line(cursor_before: CharPosition, range: CharRange) -> Self {
+        Self {
+            cursor_before,
+            changes: vec![TextChange::delete(range)],
+            removes_every_line: true,
+        }
+    }
+
+    /// Reports whether the buffer holds no line after this transaction.
+    #[must_use]
+    pub const fn removes_every_line(&self) -> bool {
+        self.removes_every_line
     }
 
     /// Creates a transaction from several changes.
@@ -257,6 +295,7 @@ impl EditTransaction {
         Ok(Self {
             cursor_before,
             changes,
+            removes_every_line: false,
         })
     }
 

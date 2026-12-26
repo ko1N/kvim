@@ -1400,6 +1400,18 @@ Python, TypeScript, Bash, fish, Lua, SQL, Terraform, XML, and YAML all omit the
 field. A gate that demands UTF-8 therefore refuses almost every declared
 server.
 
+The protocol ends a line at LF, at CRLF, and at a lone carriage return. The
+buffer does not count a lone carriage return as a line end. Every position of
+the language service boundary uses the protocol count. The mirror counts lines
+that way, and `document_position` and `buffer_position` convert between the two.
+The renderer converts diagnostic spans to buffer lines. A form feed, U+2028, and
+the other characters end no line on either side.
+
+The buffer text ends with a line ending, so the protocol holds one empty line
+behind the last buffer line. `buffer_position` accepts column 0 of that line as
+the end of the text. When formatting edits would leave no line ending at the end
+of the text, the transaction adds the ending of the buffer.
+
 A UTF-16 column indexes the line that its position names, so the conversion
 needs the exact text of that line. A UTF-16 session mirrors the text of every
 document that it holds open. The mirror holds the exact text that the session

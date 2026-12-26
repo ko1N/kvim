@@ -14,9 +14,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use kvim_core::{CharRange, EditTransaction, FinalLineEnding, LineEnding, TextBuffer, TextChange};
+use kvim_core::{CharRange, EditTransaction, LineEnding, TextBuffer, TextChange};
 
-use super::file::{FileTarget, render_content};
+use super::file::FileTarget;
 use super::hash::content_hash;
 
 /// The first bytes of every undo file.
@@ -81,6 +81,9 @@ impl UndoRecord {
     pub fn capture(buffer: &TextBuffer) -> Self {
         let mut history = buffer.clone();
         let mut newer = history.to_string();
+        // The base keeps an empty text for a state without a line, so a
+        // restored undo to it writes no byte again.
+        let mut base = history.file_content();
         let mut steps = Vec::new();
         let mut bytes = 0;
         while steps.len() < UNDO_FILE_STEPS_MAX {
@@ -100,9 +103,10 @@ impl UndoRecord {
                 inserted,
             });
             newer = older;
+            base = history.file_content();
         }
         steps.reverse();
-        Self { base: newer, steps }
+        Self { base, steps }
     }
 
     /// Reports whether the record holds no undo step.
@@ -203,11 +207,6 @@ impl UndoRecord {
             return None;
         }
         let mut buffer = TextBuffer::from_text(&self.base, content_buffer.bytes_max()).ok()?;
-        // The base text is a buffer text, which always ends with a line ending.
-        // The file decides what a later save writes at the end.
-        buffer
-            .set_final_line_ending(FinalLineEnding::of_text(content))
-            .ok()?;
         for step in &self.steps {
             let cursor = buffer.char_position(step.cursor_before).ok()?;
             let start = buffer.char_position(step.start).ok()?;
@@ -218,9 +217,11 @@ impl UndoRecord {
             let change = TextChange::replace(range, step.inserted.clone());
             buffer.apply(EditTransaction::single(cursor, change)).ok()?;
         }
-        if render_content(&buffer) != content {
+        let file = TextBuffer::from_text(content, content_buffer.bytes_max()).ok()?;
+        if buffer.to_string() != file.to_string() {
             return None;
         }
+        buffer.adopt_load_state(&file);
         buffer.mark_saved();
         Some(buffer)
     }

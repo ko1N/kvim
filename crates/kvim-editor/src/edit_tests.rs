@@ -1195,7 +1195,7 @@ fn paste_before_and_after_follows_the_linewise_shape() {
     let mut after = Session::new("one\ntwo\n");
     set_register(
         &mut after,
-        RegisterValue::linewise("new", LineEnding::Lf).expect("the value is bounded"),
+        RegisterValue::linewise("new").expect("the value is bounded"),
     );
     after.apply(Command::PasteAfter, None);
     assert_eq!(after.text(), "one\nnew\ntwo\n");
@@ -1204,7 +1204,7 @@ fn paste_before_and_after_follows_the_linewise_shape() {
     let mut before = Session::new("one\ntwo\n");
     set_register(
         &mut before,
-        RegisterValue::linewise("new", LineEnding::Lf).expect("the value is bounded"),
+        RegisterValue::linewise("new").expect("the value is bounded"),
     );
     before.apply(Command::PasteBefore, None);
     assert_eq!(before.text(), "new\none\ntwo\n");
@@ -1217,7 +1217,7 @@ fn a_linewise_paste_after_the_last_line_opens_a_new_line() {
         let mut session = Session::new(text);
         set_register(
             &mut session,
-            RegisterValue::linewise("new", LineEnding::Lf).expect("the value is bounded"),
+            RegisterValue::linewise("new").expect("the value is bounded"),
         );
         session.apply(Command::PasteAfter, None);
         assert_eq!(session.text(), "one\nnew\n", "{text:?}");
@@ -1228,8 +1228,7 @@ fn a_linewise_paste_after_the_last_line_opens_a_new_line() {
 #[test]
 fn paste_before_and_after_follows_the_blockwise_shape() {
     let block = || {
-        RegisterValue::blockwise(&["XX".to_owned(), "YY".to_owned()], LineEnding::Lf)
-            .expect("the value is bounded")
+        RegisterValue::blockwise(&["XX".to_owned(), "YY".to_owned()]).expect("the value is bounded")
     };
 
     let mut before = Session::new("ab\ncd\n");
@@ -1248,7 +1247,7 @@ fn a_blockwise_paste_past_the_last_line_opens_the_missing_lines() {
     let mut session = Session::new("ab");
     set_register(
         &mut session,
-        RegisterValue::blockwise(&["XX".to_owned(), "YY".to_owned()], LineEnding::Lf)
+        RegisterValue::blockwise(&["XX".to_owned(), "YY".to_owned()])
             .expect("the value is bounded"),
     );
     session.apply(Command::PasteBefore, None);
@@ -2263,12 +2262,15 @@ fn an_operator_that_cannot_move_changes_nothing() {
         ("abc\ndef\n", "j2D", "abc\ndef\n", None),
         // A count that starts above the last line stops there.
         ("aa\nbb\ncc\n", "j5dj", "aa\n", Some(("bb\ncc\n", Lines))),
-        // An empty buffer holds nothing to remove.
-        ("\n", "dd", "\n", None),
-        ("\n", "dG", "\n", None),
+        // A linewise delete removes the one empty line of a file. A
+        // characterwise one holds nothing to remove.
+        ("\n", "dd", "\n", Some(("\n", Lines))),
+        ("\n", "dG", "\n", Some(("\n", Lines))),
         ("\n", "de", "\n", None),
         ("\n", "vd", "\n", None),
-        ("\n", "Vd", "\n", None),
+        ("\n", "Vd", "\n", Some(("\n", Lines))),
+        // A buffer without a line holds nothing to remove.
+        ("", "dd", "\n", None),
         ("\n", "v~", "\n", None),
     ]);
 }
@@ -2288,23 +2290,36 @@ fn a_visual_selection_takes_the_break_of_an_empty_line_but_not_the_last_one() {
         ("ab\n\n", "vjd", "\n", Some(("ab\n", Chars))),
         ("ab\ncd\n\n", "jvjd", "ab\n\n", Some(("cd\n", Chars))),
         ("ab\n\n", "jvd", "ab\n\n", None),
-        (
-            "ab\r\n\r\ncd\r\n",
-            "vjd",
-            "cd\r\n",
-            Some(("ab\r\n\r\n", Chars)),
-        ),
-        ("ab\r\n\r\n", "vjd", "\r\n", Some(("ab\r\n", Chars))),
+        ("ab\r\n\r\ncd\r\n", "vjd", "cd\r\n", Some(("ab\n\n", Chars))),
+        ("ab\r\n\r\n", "vjd", "\r\n", Some(("ab\n", Chars))),
         ("ab\n\n", "vj~", "AB\n\n", None),
     ]);
 }
 
 #[test]
-fn a_linewise_delete_at_the_end_of_a_mixed_file_keeps_a_final_terminator() {
+fn a_linewise_delete_in_a_mixed_file_keeps_the_ending_of_each_line() {
     assert_ranges(&[
-        ("a\r\nb\nc", "Gdd", "a\r\nb\r\n", Some(("c\r\n", Lines))),
-        ("a\nb\r\nc", "Gdd", "a\nb\n", Some(("c\n", Lines))),
+        ("a\r\nb\nc\r\n", "Gdd", "a\r\nb\n", Some(("c\n", Lines))),
+        ("a\nb\r\nc", "Gdd", "a\nb\r\n", Some(("c\n", Lines))),
     ]);
+}
+
+// Neovim writes no byte after `dd` on the only empty line. A second `dd` does
+// nothing, so one undo brings the line back.
+#[test]
+fn a_delete_of_the_only_empty_line_leaves_a_buffer_without_a_line() {
+    for text in ["\n", "\r\n"] {
+        let mut session = Session::new(text);
+        let delete = [Command::DeleteOverMotion, Command::DeleteOverMotion];
+        session.run(&delete);
+        assert_eq!(session.buffer.file_content(), "", "{text:?}");
+        let version = session.buffer.version();
+        session.run(&delete);
+        assert_eq!(session.buffer.version(), version, "{text:?}");
+        session.apply(Command::Undo, None);
+        assert_eq!(session.buffer.file_content(), text);
+        assert!(!session.buffer.is_modified(), "{text:?}");
+    }
 }
 
 #[test]
@@ -2412,3 +2427,99 @@ const PAGE_MOVES: [Command; 4] = [
     Command::MoveFullPageDown,
     Command::MoveFullPageUp,
 ];
+
+// The expected texts come from Neovim 0.12, with one rule of kvim: a mixed file
+// keeps the ending of each line, and new lines take the ending of its first one.
+#[test]
+fn an_edit_keeps_the_ending_and_the_control_characters_of_each_line() {
+    use Command::{
+        DeleteOverMotion, EnterVisualBlock, EnterVisualLine, MoveDown, MoveLastLine,
+        MoveSelectionDown, OpenLineBelow, PasteAfter, ToggleCase, YankOverMotion,
+    };
+    let cases: &[(&str, &[Command], &str)] = &[
+        (
+            "a\u{c}b\nc\n",
+            &[YankOverMotion, YankOverMotion, PasteAfter],
+            "a\u{c}b\na\u{c}b\nc\n",
+        ),
+        (
+            "a\u{2028}b\rc\nd\n",
+            &[EnterVisualLine, ToggleCase],
+            "A\u{2028}B\rC\nd\n",
+        ),
+        (
+            "a\u{c}\r\nb\nc\r\n",
+            &[EnterVisualLine, MoveSelectionDown],
+            "b\na\u{c}\r\nc\r\n",
+        ),
+        (
+            "ab\r\ncd\n",
+            &[EnterVisualLine, MoveDown, ToggleCase],
+            "AB\r\nCD\n",
+        ),
+        (
+            "ab\r\ncd\n",
+            &[EnterVisualBlock, MoveDown, ToggleCase],
+            "Ab\r\nCd\n",
+        ),
+        ("a\r\nb\n", &[OpenLineBelow], "a\r\n\r\nb\n"),
+        ("a\nb\r\n", &[MoveDown, OpenLineBelow], "a\nb\r\n\n"),
+        (
+            "a\r\nb\nc\n",
+            &[YankOverMotion, YankOverMotion, MoveLastLine, PasteAfter],
+            "a\r\nb\nc\na\r\n",
+        ),
+        // A delete of every line leaves a buffer that holds no line.
+        ("a\r\nb\n", &[DeleteOverMotion, MoveLastLine], ""),
+    ];
+    for &(text, keys, expected) in cases {
+        let mut session = Session::new(text);
+        for &command in keys {
+            session.apply(command, None);
+        }
+        assert_eq!(
+            session.buffer.file_content(),
+            expected,
+            "{keys:?} on {text:?}"
+        );
+    }
+}
+
+#[test]
+fn a_register_takes_the_line_ending_of_the_buffer_that_it_is_pasted_into() {
+    let cases = [
+        (RegisterValue::linewise("x\ny\n"), "a\r\nx\r\ny\r\nb\r\n"),
+        (RegisterValue::characterwise("x\ny"), "ax\r\ny\r\nb\r\n"),
+        (
+            RegisterValue::blockwise(&["x".to_owned(), "y".to_owned()]),
+            "ax\r\nby\r\n",
+        ),
+    ];
+    for (value, expected) in cases {
+        let mut session = Session::new("a\r\nb\r\n");
+        set_register(&mut session, value.expect("the value is bounded"));
+        session.apply(Command::PasteAfter, None);
+        assert_eq!(session.text(), expected);
+    }
+
+    // Text with CRLF, such as a clipboard of another program, takes the ending
+    // of the buffer too.
+    let mut lf = Session::new("a\nb\n");
+    set_register(
+        &mut lf,
+        RegisterValue::characterwise("x\r\ny").expect("the value is bounded"),
+    );
+    lf.apply(Command::PasteAfter, None);
+    assert_eq!(lf.text(), "ax\ny\nb\n");
+
+    // A rectangle of CRLF lines keeps its rows in a buffer of LF lines.
+    let mut crlf = Session::new("ab\r\ncd\r\n");
+    for command in [
+        Command::EnterVisualBlock,
+        Command::MoveDown,
+        Command::YankSelection,
+    ] {
+        crlf.apply(command, None);
+    }
+    assert_eq!(crlf.register(), Some(("a\nc", RegisterShape::Blockwise)));
+}

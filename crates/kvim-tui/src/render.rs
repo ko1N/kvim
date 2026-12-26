@@ -4,6 +4,9 @@
 //! input, no output, and no state change, so a frame is a pure function of the
 //! session. See `docs/responsiveness.md`.
 
+use std::borrow::Cow;
+
+use kvim_language::buffer_span;
 use ratatui::Frame;
 use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::{Position, Rect};
@@ -134,6 +137,13 @@ pub(super) fn draw(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Positi
                     region.area,
                     focus == RegionFocus::Focused && presentation.is_some(),
                 );
+                // The renderer marks buffer lines, and a server counts its own.
+                let mut diagnostics = Cow::Borrowed(view.diagnostics(id));
+                if !diagnostics.is_empty() && !text.lone_carriage_returns().is_empty() {
+                    for diagnostic in diagnostics.to_mut() {
+                        diagnostic.span = buffer_span(diagnostic.span, text);
+                    }
+                }
                 let window = WindowView {
                     buffer: text,
                     name: file.name(),
@@ -150,7 +160,7 @@ pub(super) fn draw(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Positi
                     matches: if searched { matches } else { &[] },
                     match_chars: if searched { match_chars } else { 0 },
                     highlights: view.highlights(id),
-                    diagnostics: view.diagnostics(id),
+                    diagnostics: &diagnostics,
                     source_change_emphasis: emphasis.map_or(&[][..], |emphasis| emphasis.ranges()),
                     source_presentation: presentation.map(|presentation| {
                         let annotation = presentation.selected();

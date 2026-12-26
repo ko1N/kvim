@@ -5,6 +5,7 @@
 //! register. A clipboard failure never removes the value that this module
 //! holds. See `docs/clipboard.md`.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -66,13 +67,15 @@ impl std::error::Error for RegisterValueError {}
 
 /// One register value: the stored text and the shape that a paste follows.
 ///
+/// The text ends each line with a line feed alone, for every buffer and for
+/// the clipboard. A paste gives the lines the line ending of its buffer.
+///
 /// # Examples
 ///
 /// ```
-/// use kvim_core::LineEnding;
 /// use kvim_editor::{RegisterShape, RegisterValue};
 ///
-/// let value = RegisterValue::linewise("one", LineEnding::Lf).expect("the value is bounded");
+/// let value = RegisterValue::linewise("one").expect("the value is bounded");
 /// assert_eq!(value.shape(), RegisterShape::Linewise);
 /// // A linewise value always ends with one line ending.
 /// assert_eq!(value.text(), "one\n");
@@ -94,11 +97,14 @@ impl RegisterValue {
     /// register byte limit. Returns [`RegisterValueError::MalformedLinewise`]
     /// when explicit linewise text has no line ending.
     pub fn new(text: impl Into<String>, shape: RegisterShape) -> Result<Self, RegisterValueError> {
-        let text = text.into();
+        let mut text = text.into();
+        if let Cow::Owned(normalized) = LineEnding::with_line_feeds(&text) {
+            text = normalized;
+        }
         if text.len() > REGISTER_BYTES_MAX {
             return Err(RegisterValueError::TooLarge { bytes: text.len() });
         }
-        if shape == RegisterShape::Linewise && !(text.ends_with('\n') || text.ends_with('\r')) {
+        if shape == RegisterShape::Linewise && !text.ends_with('\n') {
             return Err(RegisterValueError::MalformedLinewise);
         }
         Ok(Self { text, shape })
@@ -110,7 +116,7 @@ impl RegisterValue {
             "the caller checked the register byte limit"
         );
         debug_assert!(
-            shape != RegisterShape::Linewise || text.ends_with('\n') || text.ends_with('\r'),
+            shape != RegisterShape::Linewise || text.ends_with('\n'),
             "the caller normalized linewise register text"
         );
         Self { text, shape }
@@ -131,18 +137,15 @@ impl RegisterValue {
     ///
     /// Returns [`RegisterValueError::TooLarge`] when the normalized text
     /// exceeds the limit.
-    pub fn linewise(
-        text: impl Into<String>,
-        line_ending: LineEnding,
-    ) -> Result<Self, RegisterValueError> {
+    pub fn linewise(text: impl Into<String>) -> Result<Self, RegisterValueError> {
         let mut text = text.into();
-        if !text.ends_with(line_ending.as_str()) {
-            if text.len().saturating_add(line_ending.as_str().len()) > REGISTER_BYTES_MAX {
+        if !text.ends_with('\n') {
+            if text.len() >= REGISTER_BYTES_MAX {
                 return Err(RegisterValueError::TooLarge {
-                    bytes: text.len().saturating_add(line_ending.as_str().len()),
+                    bytes: text.len().saturating_add(1),
                 });
             }
-            text.push_str(line_ending.as_str());
+            text.push('\n');
         }
         Self::new(text, RegisterShape::Linewise)
     }
@@ -156,11 +159,8 @@ impl RegisterValue {
     ///
     /// Returns [`RegisterValueError::TooLarge`] when the joined text exceeds
     /// the limit.
-    pub fn blockwise(
-        lines: &[String],
-        line_ending: LineEnding,
-    ) -> Result<Self, RegisterValueError> {
-        Self::new(lines.join(line_ending.as_str()), RegisterShape::Blockwise)
+    pub fn blockwise(lines: &[String]) -> Result<Self, RegisterValueError> {
+        Self::new(lines.join("\n"), RegisterShape::Blockwise)
     }
 
     /// Returns the stored text.
@@ -183,8 +183,8 @@ impl RegisterValue {
 
     /// Returns one text for each line of a blockwise value.
     #[must_use]
-    pub fn block_lines(&self, line_ending: LineEnding) -> Vec<&str> {
-        self.text.split(line_ending.as_str()).collect()
+    pub fn block_lines(&self) -> Vec<&str> {
+        self.text.split('\n').collect()
     }
 
     /// Repeats the value, as a count before a paste command requests.
@@ -197,27 +197,26 @@ impl RegisterValue {
     /// # Examples
     ///
     /// ```
-    /// use kvim_core::LineEnding;
     /// use kvim_editor::RegisterValue;
     ///
     /// let value = RegisterValue::characterwise("ab")
     ///     .expect("the value is bounded")
-    ///     .repeated(3, LineEnding::Lf);
+    ///     .repeated(3);
     /// assert_eq!(value.text(), "ababab");
     /// ```
     #[must_use]
-    pub fn repeated(&self, times: usize, line_ending: LineEnding) -> Self {
+    pub fn repeated(&self, times: usize) -> Self {
         if times <= 1 || self.text.len().saturating_mul(times) > REGISTER_BYTES_MAX {
             return self.clone();
         }
         let text = match self.shape {
             RegisterShape::Characterwise | RegisterShape::Linewise => self.text.repeat(times),
             RegisterShape::Blockwise => self
-                .block_lines(line_ending)
+                .block_lines()
                 .iter()
                 .map(|line| line.repeat(times))
                 .collect::<Vec<_>>()
-                .join(line_ending.as_str()),
+                .join("\n"),
         };
         Self::from_validated(text, self.shape)
     }
@@ -232,25 +231,24 @@ impl RegisterValue {
     /// # Examples
     ///
     /// ```
-    /// use kvim_core::LineEnding;
     /// use kvim_editor::RegisterValue;
     ///
-    /// let first = RegisterValue::linewise("one", LineEnding::Lf)
+    /// let first = RegisterValue::linewise("one")
     ///     .expect("the value is bounded");
-    /// let second = RegisterValue::linewise("two", LineEnding::Lf)
+    /// let second = RegisterValue::linewise("two")
     ///     .expect("the value is bounded");
-    /// let joined = first.appended(&second, LineEnding::Lf);
+    /// let joined = first.appended(&second);
     /// assert_eq!(joined.text(), "one\ntwo\n");
     /// ```
     #[must_use]
-    pub fn appended(&self, other: &Self, line_ending: LineEnding) -> Self {
+    pub fn appended(&self, other: &Self) -> Self {
         if self.text.len().saturating_add(other.text.len()) > REGISTER_BYTES_MAX {
             return self.clone();
         }
         let mut text = self.text.clone();
         text.push_str(&other.text);
         match self.shape {
-            RegisterShape::Linewise => Self::linewise(text, line_ending)
+            RegisterShape::Linewise => Self::linewise(text)
                 .expect("the append byte check keeps normalized linewise text bounded"),
             RegisterShape::Characterwise | RegisterShape::Blockwise => {
                 Self::from_validated(text, self.shape)
@@ -299,7 +297,6 @@ impl RegisterTarget {
 /// # Examples
 ///
 /// ```
-/// use kvim_core::LineEnding;
 /// use kvim_editor::{RegisterValue, Registers};
 ///
 /// let mut registers = Registers::default();
@@ -315,7 +312,6 @@ impl RegisterTarget {
 /// registers.write(
 ///     Some('a'),
 ///     RegisterValue::characterwise("beta").expect("the value is bounded"),
-///     LineEnding::Lf,
 /// );
 /// assert_eq!(registers.value(Some('a')).map(RegisterValue::text), Some("beta"));
 /// assert_eq!(registers.revision(), 1);
@@ -360,9 +356,7 @@ impl Registers {
     /// means. An upper-case name appends to its lower-case register. Every other
     /// name replaces the stored value.
     ///
-    /// The line ending belongs to the buffer that produced the value, and the
-    /// append needs it, because a linewise value keeps its final line ending.
-    pub fn write(&mut self, register: Option<char>, value: RegisterValue, line_ending: LineEnding) {
+    pub fn write(&mut self, register: Option<char>, value: RegisterValue) {
         match RegisterTarget::of(register) {
             RegisterTarget::Unnamed => self.set_unnamed(value),
             RegisterTarget::Named(name) => {
@@ -370,7 +364,7 @@ impl Registers {
             }
             RegisterTarget::Append(name) => {
                 let joined = match self.named.get(&name) {
-                    Some(stored) => stored.appended(&value, line_ending),
+                    Some(stored) => stored.appended(&value),
                     None => value,
                 };
                 self.named.insert(name, joined);

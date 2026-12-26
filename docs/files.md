@@ -176,10 +176,11 @@ completed load compares the resolved target again before publication.
 Opening a path that holds no file starts an empty buffer. The first save writes
 a new file at that path.
 
-A buffer records its dirty state, its loaded line ending, the file end that the
-file held, and the file metadata that kvim observed at load time or at the last
-successful save. The save writes the recorded file end, so a file without a
-final line ending never receives one. See [`text-model.md`](text-model.md).
+A buffer records its dirty state, the line ending of its first line, and the
+file metadata that kvim observed at load time or at the last successful save. A
+save writes the buffer text, which ends with a line ending unless the buffer
+holds no line. See [`text-model.md`](text-model.md). The recovery baseline of a
+loaded buffer names the bytes of the file, which can lack that last ending.
 
 Unloading a buffer removes it from the buffer list, as Neovim's `:bd` does. The
 focused window moves to the previously used buffer, as `:bd` shows the alternate

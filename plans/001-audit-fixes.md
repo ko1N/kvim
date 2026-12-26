@@ -15,7 +15,8 @@ Target workflow: agent-orchestration
 
 - `docs/decisions.md` and `docs/neovim-parity.md` are binding.
 - The plan runs on the branch `audit-fixes`. Nobody pushes it without a request.
-- The user agrees to each limit value before the slice that adds it.
+- Fable chooses each limit value before the slice that adds it, and names its anchor. The
+  user decides only a limit without an anchor (D-022).
 - Each fix has a regression test at the lowest layer that owns the behavior.
 - The macOS jobs must pass before the merge.
 
@@ -101,7 +102,7 @@ Target workflow: agent-orchestration
   Depends on: 7
   Parallel: no - shares kvim-editor with 9 to 11
 
-- [ ] Slice 9: Use one definition of a line end
+- [x] Slice 9: Use one definition of a line end
   Goal: Only LF and CRLF end a line. A mixed file keeps each ending. A save ends text with a line ending. A format edit changes the correct line.
   Acceptance: Every finding is fixed: LANG-4, TXT-11, TXT-16, WS-10, FLOW-15.
   Verification: Core, workspace, and language tests with a form feed, U+2028, CRLF, and mixed files.
@@ -234,6 +235,12 @@ Target workflow: agent-orchestration
 - [ ] Slice 27: Limits for editing, keys, and settings (groups B and C)
   Goal: Each limit has an agreed value, or it is gone. No limit fails silently.
   Acceptance: Every finding is fixed: TXT-12.
+  Each value has an anchor that does not depend on a machine (D-022). `audit-limits.md`
+  bases many proposed values on measurements of one machine. Use it for the list and the
+  failure behavior only. Fable chooses each value and its anchor, in `limit-decisions.md`
+  of the audit directory. Ask the user only about a limit without an anchor.
+  Check the values of D-017, D-018, and D-021 too. The rule also applies to slices 28 and
+  29, and to each new limit of an earlier slice.
   Verification: Tests at and above each limit.
   Depends on: 18
   Parallel: no - session.rs
@@ -248,7 +255,7 @@ Target workflow: agent-orchestration
 - [ ] Slice 29: Limits for files, Git, highlighting, servers, and interface (groups A, H, I, J, K)
   Goal: As slice 27. Related limits agree with each other.
   Acceptance: The goal holds.
-  Verification: As slice 27, with memory and time at each new cap.
+  Verification: As slice 27. Memory and time at each cap are a check, not a reason.
   Depends on: 28
   Parallel: no - shared settings
 
@@ -343,6 +350,14 @@ Target workflow: agent-orchestration
 
 ## Open Items / Follow-ups
 
+- A server answer in UTF-8 with a column behind the end of its line loses the complete
+  answer. The protocol says that such a column means the line end. A column that points
+  behind the line end characters is read as the next line. Repair it in the slice "Correct
+  language requests".
+- `TextBuffer::lone_carriage_returns` reads the complete text after each edit, on the event
+  loop. The slice "Move search and analysis off the event loop" updates the list from the
+  change, or moves the work.
+- An external formatter that returns no text changes nothing and shows a failure.
 - Diagnostics from `rust-analyzer` (part of the slice "Correct language requests"): an
   empty pull answer counts as final before the `rustc` findings arrive. The server also
   repeats an old `rustc` finding for a newer text. The strict test failed in every run.
@@ -378,7 +393,7 @@ Target workflow: agent-orchestration
   save rules.
 - A rename of a directory moves the recovery records of loaded files only. The records of
   other files below it stay under the old path, and kvim does not find them. A fix scans the
-  recovery directory, which can need a limit that the user agrees.
+  recovery directory, which can need a limit (D-022).
 - After an operator key, Neovim reads a click as the motion, keeps the operator through a
   paste, and moves by a WORD for `Ctrl-Left` and `Ctrl-Right`. kvim aborts the operator.
 - `d99999j` deletes in Neovim. kvim drops a count above `COUNT_MAX` (9,999) together with the
@@ -402,7 +417,7 @@ Target workflow: agent-orchestration
   user cannot leave kvim from inside. Decide a way out together with the deadline of a
   write to a language server.
 - Held pastes have no bound for their total size. The worst case is 4,096 pastes of 64 KiB,
-  which is 256 MiB. Agree a total with the user before a slice raises `PASTE_BYTES_MAX`.
+  which is 256 MiB. Decide a total by D-022 before a slice raises `PASTE_BYTES_MAX`.
 - A host that resolves keys itself reads an old mode while kvim holds input. A held command
   also cannot send its request to the host. The slice "Correct the embedded surfaces" needs
   a design for it, for example a public state that tells the host to hold the keys.

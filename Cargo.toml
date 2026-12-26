@@ -63,7 +63,10 @@ blake3 = "1.5"
 icu_casemap = "2.3"
 
 # Text storage
-ropey = "1.6"
+#
+# `kvim-core` owns the line definition: only LF and CRLF end a line. The default
+# features of `ropey` end lines at more characters, so they stay disabled.
+ropey = { version = "1.6", default-features = false, features = ["simd"] }
 
 # Text segmentation
 #

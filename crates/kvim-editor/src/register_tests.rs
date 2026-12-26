@@ -9,7 +9,6 @@ fn a_named_write_leaves_the_unnamed_register_and_the_revision_unchanged() {
     registers.write(
         Some('a'),
         RegisterValue::characterwise("named").expect("the value is bounded"),
-        LineEnding::Lf,
     );
 
     assert_eq!(
@@ -31,7 +30,6 @@ fn the_quote_name_and_no_name_both_reach_the_unnamed_register() {
     registers.write(
         Some('"'),
         RegisterValue::characterwise("alpha").expect("the value is bounded"),
-        LineEnding::Lf,
     );
     assert_eq!(registers.unnamed().map(RegisterValue::text), Some("alpha"));
     assert_eq!(
@@ -48,7 +46,6 @@ fn the_black_hole_register_discards_a_write_and_holds_no_value() {
     registers.write(
         Some('_'),
         RegisterValue::characterwise("dropped").expect("the value is bounded"),
-        LineEnding::Lf,
     );
 
     assert_eq!(registers.unnamed().map(RegisterValue::text), Some("kept"));
@@ -61,13 +58,11 @@ fn an_upper_case_name_appends_to_its_lower_case_register() {
     let mut registers = Registers::default();
     registers.write(
         Some('a'),
-        RegisterValue::linewise("one", LineEnding::Lf).expect("the value is bounded"),
-        LineEnding::Lf,
+        RegisterValue::linewise("one").expect("the value is bounded"),
     );
     registers.write(
         Some('A'),
-        RegisterValue::linewise("two", LineEnding::Lf).expect("the value is bounded"),
-        LineEnding::Lf,
+        RegisterValue::linewise("two").expect("the value is bounded"),
     );
 
     assert_eq!(
@@ -87,7 +82,6 @@ fn an_append_to_an_empty_register_stores_the_value() {
     registers.write(
         Some('Z'),
         RegisterValue::characterwise("first").expect("the value is bounded"),
-        LineEnding::Lf,
     );
     assert_eq!(
         registers.value(Some('z')).map(RegisterValue::text),
@@ -99,10 +93,7 @@ fn an_append_to_an_empty_register_stores_the_value() {
 fn a_characterwise_append_joins_the_two_texts() {
     let value = RegisterValue::characterwise("ab")
         .expect("the value is bounded")
-        .appended(
-            &RegisterValue::characterwise("cd").expect("the value is bounded"),
-            LineEnding::Lf,
-        );
+        .appended(&RegisterValue::characterwise("cd").expect("the value is bounded"));
     assert_eq!(value.text(), "abcd");
     assert_eq!(value.shape(), RegisterShape::Characterwise);
 }

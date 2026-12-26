@@ -653,8 +653,7 @@ impl EditingState {
     /// [`INSERT_TEXT_BYTES_MAX`]. A larger text returns
     /// [`CommandOutcome::Rejected`] and changes nothing. A CRLF buffer rewrites
     /// each `\n` of the supplied text to `\r\n`, so the bound applies after
-    /// that rewrite; a block insert holds no such rewrite, so its bound still
-    /// applies to the supplied text.
+    /// that rewrite; a block insert bounds the supplied text.
     pub fn insert_text(
         &mut self,
         context: &mut EditContext<'_>,
@@ -675,10 +674,9 @@ impl EditingState {
         if text.is_empty() {
             return CommandOutcome::Applied;
         }
-        // A block insert repeats the supplied text on each selected line and
-        // rewrites no line ending, so its bound applies to that text. The
-        // check runs before the take, so a rejection leaves the pending block
-        // in place.
+        // A block insert repeats the supplied text on each selected line, so
+        // its bound applies to that text. The check runs before the take, so a
+        // rejection leaves the pending block in place.
         if self.block_insert.is_some() && text.len() > INSERT_TEXT_BYTES_MAX {
             return CommandOutcome::Rejected;
         }
@@ -1318,7 +1316,7 @@ impl EditingState {
         placement: PastePlacement,
     ) -> CommandOutcome {
         let value = match context.registers.value(self.register) {
-            Some(stored) => stored.repeated(repeat_count(count), context.buffer.line_ending()),
+            Some(stored) => stored.repeated(repeat_count(count)),
             None => return CommandOutcome::RegisterEmpty,
         };
 
@@ -1563,8 +1561,7 @@ impl EditingState {
         plan: EditPlan,
     ) -> CommandOutcome {
         if let Some(value) = plan.value {
-            let line_ending = context.buffer.line_ending();
-            context.registers.write(self.register, value, line_ending);
+            context.registers.write(self.register, value);
         }
         let mut changed = false;
         if let Some(transaction) = plan.transaction {

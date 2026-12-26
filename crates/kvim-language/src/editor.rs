@@ -178,7 +178,7 @@ pub use cpp::CppAdapter;
 #[cfg(feature = "grammar-css")]
 pub use css::CssAdapter;
 pub use document::{
-    DiagnosticSet, FormatEdits, MarkupKind, MarkupText, buffer_position, buffer_range,
+    DiagnosticSet, FormatEdits, MarkupKind, MarkupText, buffer_position, buffer_range, buffer_span,
     content_changes, document_position,
 };
 #[cfg(feature = "grammar-fish")]

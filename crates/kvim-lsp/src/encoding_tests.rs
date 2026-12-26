@@ -125,12 +125,17 @@ fn a_line_index_records_every_line_start() {
 }
 
 #[test]
-fn a_mirror_reads_one_line_without_its_line_feed() {
-    let mirror = DocumentMirror::new("one\r\ntwo\n");
-    assert_eq!(mirror.line(0).expect("the line exists"), "one\r");
+fn a_mirror_reads_one_line_without_its_line_end() {
+    // The protocol ends a line at LF, CRLF, and a lone CR, and at nothing else.
+    let mirror = DocumentMirror::new("one\r\ntwo\rth\u{c}\u{2028}ree\n");
+    assert_eq!(mirror.line(0).expect("the line exists"), "one");
     assert_eq!(mirror.line(1).expect("the line exists"), "two");
-    assert_eq!(mirror.line(2).expect("the line exists"), "");
-    assert!(matches!(mirror.line(3), Err(LspError::InvalidPosition)));
+    assert_eq!(
+        mirror.line(2).expect("the line exists"),
+        "th\u{c}\u{2028}ree"
+    );
+    assert_eq!(mirror.line(3).expect("the line exists"), "");
+    assert!(matches!(mirror.line(4), Err(LspError::InvalidPosition)));
 }
 
 #[test]

@@ -579,6 +579,21 @@ patch release must not intentionally break a documented public facade.
 
 ### Migration Notes
 
+- `kvim_core::FinalLineEnding`, `TextBuffer::final_line_ending`, and
+  `TextBuffer::set_final_line_ending` are removed. A save writes
+  `TextBuffer::file_content`, which ends text that is not empty with a line
+  ending. `TextBuffer::added_line_ending` names the ending that the load added.
+  The byte limit counts that ending (D-012).
+- `kvim_embed::MemoryEditor::text` returns the text that a save writes, so it
+  ends with a line ending also when the host text had none. A host text that
+  would pass the byte limit with that ending is refused (D-012).
+- `kvim_editor::RegisterValue` ends each line with LF. `linewise`, `blockwise`,
+  `block_lines`, `repeated`, `appended`, and `Registers::write` no longer take a
+  line ending (D-012).
+- The line numbers of a `kvim_lsp::DocumentPosition` follow the protocol, which
+  also ends a line at a lone carriage return (D-012).
+- The `ropey` features `cr_lines` and `unicode_lines` must stay disabled in a
+  build that holds kvim. `kvim-core` asserts it (D-012).
 - Input now also waits while a file loads and while a save that closes a window
   runs. A host input in that time answers as applied, and a request that it
   produces later, such as `OpenCommandLine` or `FocusBoundary`, does not reach

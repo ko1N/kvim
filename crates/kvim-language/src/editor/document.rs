@@ -220,15 +220,57 @@ impl FormatEdits {
         let mut changes = Vec::with_capacity(self.edits.len());
         for edit in &self.edits {
             let range = buffer_range(edit.span, buffer)?;
-            changes.push(TextChange::replace(range, edit.text.clone()));
+            // The answer is new text, so its lines take the ending of the buffer.
+            let text = buffer.line_ending().ending_lines(&edit.text);
+            changes.push(TextChange::replace(range, text.into_owned()));
         }
+        end_the_last_line(buffer, &mut changes);
         EditTransaction::new(cursor, changes)
             .map(Some)
             .map_err(|_| LspError::MalformedResponse)
     }
 }
 
+/// Adds the line ending of the buffer to changes that would leave none.
+///
+/// The text of a buffer always ends with a line ending. A server can send a new
+/// end of the document without one, and the format must not be lost for that.
+/// `changes` ascend and do not overlap.
+fn end_the_last_line(buffer: &TextBuffer, changes: &mut [TextChange]) {
+    let len_chars = buffer.len_chars();
+    // Walk back from the end of the text to the last character of the result.
+    let mut end = len_chars;
+    let mut last = None;
+    for change in changes.iter().rev() {
+        if change.range().end().get() < end {
+            break;
+        }
+        last = change.replacement().chars().next_back();
+        if last.is_some() {
+            break;
+        }
+        end = change.range().start().get();
+    }
+    let kept = || {
+        let start = buffer.char_position(end.checked_sub(1)?).ok()?;
+        let end = buffer.char_position(end).ok()?;
+        let range = CharRange::new(start, end).ok()?;
+        buffer.range_text(range).chars().next_back()
+    };
+    if last.or_else(kept) == Some('\n') {
+        return;
+    }
+    // Only a change that reaches the end of the text can remove its ending.
+    if let Some(change) = changes.last_mut() {
+        let text = format!("{}{}", change.replacement(), buffer.line_ending().as_str());
+        *change = TextChange::replace(change.range(), text);
+    }
+}
+
 /// Returns the protocol position of one buffer character.
+///
+/// The protocol counts a lone carriage return as a line end, and the buffer
+/// does not. This function and [`buffer_position`] convert between the two.
 ///
 /// The buffer bound of `settings` keeps every line index and every byte column
 /// inside the 32-bit protocol range.
@@ -248,14 +290,23 @@ impl FormatEdits {
 #[must_use]
 pub fn document_position(buffer: &TextBuffer, position: CharPosition) -> DocumentPosition {
     let line = buffer.char_to_line(position);
-    let line_start = buffer.char_to_byte(buffer.line_start(line)).get();
-    let byte_column = buffer.char_to_byte(position).get() - line_start;
+    let returns = buffer.lone_carriage_returns();
+    let before = returns.partition_point(|at| *at < position);
+    let mut start = buffer.line_start(line).get();
+    if let Some(last) = before.checked_sub(1) {
+        start = start.max(returns[last].get() + 1);
+    }
+    let start = buffer
+        .char_position(start)
+        .expect("a line start at or before the position is inside the buffer");
+    let byte_column = buffer.char_to_byte(position).get() - buffer.char_to_byte(start).get();
+    let line = line.get() + before;
     debug_assert!(
-        u32::try_from(line.get()).is_ok() && u32::try_from(byte_column).is_ok(),
+        u32::try_from(line).is_ok() && u32::try_from(byte_column).is_ok(),
         "the file size bound of settings keeps every buffer offset below 32 bits"
     );
     DocumentPosition::new(
-        u32::try_from(line.get()).unwrap_or(u32::MAX),
+        u32::try_from(line).unwrap_or(u32::MAX),
         u32::try_from(byte_column).unwrap_or(u32::MAX),
     )
 }
@@ -272,11 +323,7 @@ pub fn buffer_position(
     buffer: &TextBuffer,
 ) -> Result<CharPosition, LspError> {
     let index = usize::try_from(position.line).map_err(|_| LspError::MalformedResponse)?;
-    let line = buffer
-        .line_index(index)
-        .map_err(|_| LspError::MalformedResponse)?;
-    let start_byte = buffer.char_to_byte(buffer.line_start(line)).get();
-    let end_byte = line_end_byte(buffer, line);
+    let (start_byte, end_byte) = protocol_line(buffer, index).ok_or(LspError::MalformedResponse)?;
     let column = usize::try_from(position.byte_column).map_err(|_| LspError::MalformedResponse)?;
     // The column must stay inside its own line, so a large column cannot
     // address the following lines.
@@ -304,11 +351,77 @@ pub fn buffer_range(span: SourceSpan, buffer: &TextBuffer) -> Result<CharRange, 
     CharRange::new(start, end).map_err(|_| LspError::MalformedResponse)
 }
 
+/// Returns the byte range of one protocol line, with its line end.
+///
+/// Returns `None` for a line that the buffer does not hold.
+fn protocol_line(buffer: &TextBuffer, index: usize) -> Option<(usize, usize)> {
+    let returns = buffer.lone_carriage_returns();
+    // The protocol line that follows lone carriage return `n` rises with `n`.
+    let follows = |n: usize| buffer.char_to_line(returns[n]).get() + n + 1;
+    let (mut low, mut high) = (0, returns.len());
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if follows(middle) <= index {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    // `low` counts the lone carriage returns in front of the protocol line.
+    let (line, start) = match low.checked_sub(1) {
+        Some(last) if follows(last) == index => (
+            buffer.char_to_line(returns[last]),
+            buffer.char_to_byte(returns[last]).get() + 1,
+        ),
+        // The text ends with a line ending, so the protocol holds one empty
+        // line behind the last buffer line. Its only position is the end.
+        _ if index - low == buffer.line_count() => {
+            let end = buffer.len_bytes();
+            return Some((end, end));
+        }
+        _ => {
+            let line = buffer.line_index(index - low).ok()?;
+            (line, buffer.char_to_byte(buffer.line_start(line)).get())
+        }
+    };
+    // A later lone carriage return of the same line ends the protocol line.
+    let end = match returns.get(low) {
+        Some(at) if buffer.char_to_line(*at) == line => buffer.char_to_byte(*at).get() + 1,
+        _ => line_end_byte(buffer, line),
+    };
+    Some((start, end))
+}
+
 /// Returns the byte after the last byte of one line, including its terminator.
 fn line_end_byte(buffer: &TextBuffer, line: LineIndex) -> usize {
     match buffer.line_index(line.get() + 1) {
         Ok(next) => buffer.char_to_byte(buffer.line_start(next)).get(),
         Err(_) => buffer.len_bytes(),
+    }
+}
+
+/// Returns one protocol span in buffer lines and buffer byte columns.
+///
+/// The two differ only behind a lone carriage return, which the protocol counts
+/// as a line end. A span that the buffer does not hold stays as it is. A caller
+/// that draws a span of a server against buffer lines uses this.
+#[must_use]
+pub fn buffer_span(span: SourceSpan, buffer: &TextBuffer) -> SourceSpan {
+    if buffer.lone_carriage_returns().is_empty() {
+        return span;
+    }
+    let convert = |position| {
+        let at = buffer_position(position, buffer).ok()?;
+        let line = buffer.char_to_line(at);
+        let start = buffer.char_to_byte(buffer.line_start(line)).get();
+        Some(DocumentPosition::new(
+            u32::try_from(line.get()).ok()?,
+            u32::try_from(buffer.char_to_byte(at).get() - start).ok()?,
+        ))
+    };
+    match (convert(span.start), convert(span.end)) {
+        (Some(start), Some(end)) => SourceSpan::new(start, end),
+        _ => span,
     }
 }
 

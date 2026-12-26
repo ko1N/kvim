@@ -12,7 +12,7 @@ use crate::{
     LanguageServerDeclaration, LanguageServiceProfile, ServerFormatting,
 };
 use kvim_core::{EditTransaction, TextBuffer, TextChange};
-use kvim_lsp::CompletionPolicy;
+use kvim_lsp::{CompletionPolicy, DocumentPosition, SourceSpan, TextEdit};
 use kvim_runtime::{ProcessOutput, PublicationGate, RequestSlot, Runtime, RuntimeLimits};
 use kvim_settings::LanguageSettings;
 
@@ -23,11 +23,12 @@ use kvim_syntax::NeverCancelled;
 use super::{
     ANALYSIS_DEADLINE, ANALYSIS_DEPTH_MAX, ANALYSIS_HIGHLIGHT_SPANS_MAX, ANALYSIS_SOURCE_BYTES_MAX,
     ANALYSIS_SOURCE_LINES_MAX, Analysis, AnalysisError, AnalysisInput, BoundMeasure, BufferSyntax,
-    CommentStyle, FORMATTER_ARGS_MAX, FORMATTER_DEADLINE, FORMATTER_OUTPUT_BYTES_MAX,
+    CommentStyle, FORMATTER_ARGS_MAX, FORMATTER_DEADLINE, FORMATTER_OUTPUT_BYTES_MAX, FormatEdits,
     FormattedDocument, FormatterArgument, FormatterDeclaration, FormatterFailure, FormatterRequest,
     Grammar, HighlightLimits, IndentRule, IndentScope, JsonAdapter, LanguageAdapter,
     LanguageCatalogEntry, LanguageFormatter, LanguageRegistry, MarkdownAdapter, NixAdapter,
     Publication, RegistryError, RustAdapter, SyntaxHighlighter, SyntaxRole, SyntaxTree,
+    buffer_position, buffer_span, document_position,
 };
 
 /// The node kind that a test adapter indents.
@@ -2472,4 +2473,149 @@ async fn a_formatter_that_the_host_does_not_hold_reports_that_it_is_not_installe
         run_formatter(request).await,
         Err(FormatterFailure::NotInstalled)
     );
+}
+
+#[test]
+fn a_formatter_answer_ends_its_lines_as_a_crlf_buffer_does() {
+    let cases = [
+        // A buffer with CRLF lines only takes the answer with CRLF.
+        ("{  }\r\n", "{ }\n", "{ }\r\n"),
+        // A buffer with mixed endings takes the answer as the program wrote it.
+        ("{\r\n  }\n", "{\r\n }\n", "{\r\n }\n"),
+        // The text of a buffer ends with a line ending.
+        ("{  }\n", "{ }", "{ }\n"),
+    ];
+    for (content, answer, expected) in cases {
+        let (mut text, request) = nix_run(content);
+        let document = request
+            .publish(&process_output(Some(0), answer.as_bytes()))
+            .expect("the program reported success")
+            .expect("the program changed the document");
+        let cursor = text.char_position(0).expect("the position exists");
+        let transaction = document
+            .transaction(&text, cursor)
+            .expect("the buffer still holds the version of the request");
+        text.apply(transaction).expect("the range fits the buffer");
+        assert_eq!(text.to_string(), expected, "{answer:?} for {content:?}");
+    }
+}
+
+// The language server protocol ends a line at LF, CRLF, and a lone CR. The
+// buffer ends a line at LF and CRLF only.
+#[test]
+fn a_protocol_position_counts_a_lone_carriage_return_as_a_line_end() {
+    let text = buffer("a\u{c}b\u{2028}c\rde\r\nfg\r\r\nh\n");
+    // The buffer character, then the protocol line and byte column.
+    let cases = [
+        (0, 0, 0),
+        (4, 0, 6),
+        (6, 1, 0),
+        (8, 1, 2),
+        (10, 2, 0),
+        (12, 2, 2),
+        (13, 3, 0),
+        (15, 4, 0),
+    ];
+    for (character, line, column) in cases {
+        let position = text.char_position(character).expect("the position exists");
+        let protocol = DocumentPosition::new(line, column);
+        assert_eq!(document_position(&text, position), protocol, "{character}");
+        assert_eq!(
+            buffer_position(protocol, &text).expect("the buffer holds the position"),
+            position,
+            "{protocol:?}"
+        );
+    }
+    assert_eq!(
+        buffer_span(
+            SourceSpan::new(DocumentPosition::new(1, 0), DocumentPosition::new(2, 1)),
+            &text
+        ),
+        SourceSpan::new(DocumentPosition::new(0, 8), DocumentPosition::new(1, 1)),
+    );
+}
+
+// The end of the text is the empty protocol line behind the last buffer line,
+// so no position of a buffer is lost on the way to a server and back.
+#[test]
+fn every_buffer_position_returns_from_the_protocol_unchanged() {
+    for content in [
+        "",
+        "a\nbc\n",
+        "a\r\nbc\r\n",
+        "a\rbc\rd\n",
+        "a\r\nb\nc\rd\r\r\n\u{e9}\n",
+    ] {
+        let text = buffer(content);
+        for character in 0..=text.len_chars() {
+            let position = text.char_position(character).expect("the position exists");
+            let protocol = document_position(&text, position);
+            assert_eq!(
+                buffer_position(protocol, &text).ok(),
+                Some(position),
+                "{character} of {content:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_format_of_the_whole_document_keeps_the_final_line_ending() {
+    // The buffer, the start of the edited span, the new text, and the result.
+    // Each span reaches the end of the text.
+    let cases = [
+        ("a\nb\n", (0, 0), "A\nB\n", "A\nB\n"),
+        ("a\nb\n", (0, 0), "A\nB", "A\nB\n"),
+        ("a\r\nb\r\n", (0, 0), "A\nB", "A\r\nB\r\n"),
+        ("a\rb\n", (0, 0), "A\rB", "A\rB\n"),
+        ("a\nb\n", (0, 0), "", "\n"),
+        // The server removes the last line ending only, or the last line.
+        ("a\nb\n", (1, 1), "", "a\nb\n"),
+        ("a\nb\n", (1, 0), "", "a\n"),
+    ];
+    for (content, start, new_text, expected) in cases {
+        let mut text = buffer(content);
+        let span = SourceSpan::new(
+            DocumentPosition::new(start.0, start.1),
+            DocumentPosition::new(2, 0),
+        );
+        let edits = FormatEdits::new(
+            PathBuf::from("/workspace/main.rs"),
+            text.revision(),
+            vec![TextEdit {
+                span,
+                text: new_text.to_owned(),
+            }],
+        );
+        let cursor = text.char_position(0).expect("the position exists");
+        let transaction = edits
+            .transaction(&text, cursor)
+            .expect("the buffer holds the range")
+            .expect("the edit changes the text");
+        text.apply(transaction).expect("the text keeps its ending");
+        assert_eq!(text.to_string(), expected, "{new_text:?} for {content:?}");
+    }
+}
+
+// A formatter or a language server counts lines as the buffer does, and its
+// new text takes the line ending of the buffer.
+#[test]
+fn a_formatting_edit_changes_the_line_that_it_names() {
+    let mut text = buffer("a\u{c}\u{2028}\r\nb\r\nc\r\n");
+    let span = SourceSpan::new(DocumentPosition::new(2, 0), DocumentPosition::new(2, 1));
+    let edits = FormatEdits::new(
+        PathBuf::from("/workspace/main.rs"),
+        text.revision(),
+        vec![TextEdit {
+            span,
+            text: "C\nd".to_owned(),
+        }],
+    );
+    let cursor = text.char_position(0).expect("the position exists");
+    let transaction = edits
+        .transaction(&text, cursor)
+        .expect("the buffer holds the range")
+        .expect("the edit changes the text");
+    text.apply(transaction).expect("the range fits the buffer");
+    assert_eq!(text.to_string(), "a\u{c}\u{2028}\r\nb\r\nC\r\nd\r\n");
 }

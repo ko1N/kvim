@@ -12,7 +12,6 @@ use kvim_input::{Command, Operator};
 use super::cursor::Cursor;
 use super::edit::{
     CursorTarget, EditPlan, NextMode, line_content_range, lines_text, linewise_delete_range,
-    text_in_range,
 };
 use super::register::RegisterValue;
 use super::selection::Selection;
@@ -227,7 +226,7 @@ fn plan_characterwise(
 ) -> EditPlan {
     // An empty range writes no register, so it keeps the clipboard.
     let value = (range.len_chars() > 0).then(|| {
-        RegisterValue::characterwise(text_in_range(buffer, range)).expect("the value is bounded")
+        RegisterValue::characterwise(buffer.range_text(range)).expect("the value is bounded")
     });
     let start = range.start();
     let target = CursorTarget::At {
@@ -258,11 +257,11 @@ fn plan_linewise(
     first: LineIndex,
     last: LineIndex,
 ) -> EditPlan {
-    let value = RegisterValue::linewise(lines_text(buffer, first, last), buffer.line_ending())
-        .expect("the value is bounded");
-    // A delete or a change of an empty buffer removes nothing, so it keeps the
-    // register.
-    let empty = buffer.line_count() == 1 && buffer.line_len_chars(first) == 0;
+    let value =
+        RegisterValue::linewise(lines_text(buffer, first, last)).expect("the value is bounded");
+    // A delete or a change of a buffer without a line removes nothing, so it
+    // keeps the register.
+    let empty = buffer.logical_len_bytes() == 0;
     let removed = (!empty).then(|| value.clone());
     match operator {
         Operator::Yank => EditPlan {
@@ -276,8 +275,16 @@ fn plan_linewise(
         },
         Operator::Delete => {
             let range = linewise_delete_range(buffer, first, last);
-            let transaction = (range.len_chars() > 0).then(|| {
-                EditTransaction::single(cursor.position(buffer), TextChange::delete(range))
+            let every_line = first.get() == 0 && last.get() + 1 == buffer.line_count();
+            // One empty line has no character to remove, but a delete of it
+            // still leaves a buffer without a line.
+            let transaction = (range.len_chars() > 0 || (every_line && !empty)).then(|| {
+                let at = cursor.position(buffer);
+                if every_line {
+                    EditTransaction::removing_every_line(at, range)
+                } else {
+                    EditTransaction::single(at, TextChange::delete(range))
+                }
             });
             EditPlan {
                 transaction,
@@ -337,14 +344,13 @@ fn plan_block(
             .char_position(buffer.line_start(line).get() + columns.end)
             .expect("the right edge clamps to the line length");
         let range = CharRange::new(start, end).expect("the left edge precedes the right edge");
-        pieces.push(text_in_range(buffer, range));
+        pieces.push(buffer.range_text(range));
         if range.len_chars() > 0 {
             changes.push(TextChange::delete(range));
         }
     }
 
-    let value =
-        RegisterValue::blockwise(&pieces, buffer.line_ending()).expect("the value is bounded");
+    let value = RegisterValue::blockwise(&pieces).expect("the value is bounded");
     let transaction = match operator {
         Operator::Yank => None,
         // A block larger than the transaction bound applies no change, so the

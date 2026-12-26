@@ -7807,9 +7807,8 @@ impl Session {
             .map_or(self.active, |target| target.origin.buffer);
         let notice = match read {
             ClipboardRead::Value(value) => {
-                if let Some(file) = self.buffers.get(buffer) {
-                    let ending = file.text().line_ending();
-                    self.registers.set_unnamed(register_value(value, ending));
+                if self.buffers.get(buffer).is_some() {
+                    self.registers.set_unnamed(register_value(value));
                     // The value came from the system clipboard, so it needs no
                     // write back.
                     self.clipboard_revision = self.registers.revision();

@@ -3,15 +3,24 @@
 //! The buffer owns the rope, the detected line ending, the buffer version, and
 //! the bounded undo history. It performs no input and no output. A caller loads
 //! the text elsewhere and hands the text to [`TextBuffer::from_text`].
+//!
+//! # Line ends
+//!
+//! This module owns the one definition of a line end. Only a line feed (LF) and
+//! a carriage return with a line feed (CRLF) end a line. Every other character,
+//! such as a lone carriage return, a form feed, or U+2028, is text inside its
+//! line. Each line keeps its own ending. See `docs/text-model.md`.
 
+use std::borrow::Cow;
 use std::fmt;
+use std::sync::OnceLock;
 
 use ropey::{Rope, RopeSlice};
 use thiserror::Error;
 
 use super::coordinates::{ByteOffset, CharPosition, CoordinateError, LineIndex, SourceColumn};
 use super::history::{AppliedChange, AppliedTransaction, UndoHistory};
-use super::transaction::EditTransaction;
+use super::transaction::{CharRange, EditTransaction};
 
 /// The default and largest supported text-buffer size, in bytes.
 pub const BUFFER_BYTES_MAX: u64 = 4 * 1024 * 1024;
@@ -58,13 +67,6 @@ pub struct BufferBytesMaxError {
     /// The rejected limit, in bytes.
     pub bytes: u64,
 }
-
-/// The line-break characters that the rope counts as a line terminator.
-///
-/// The rope follows the Unicode line-break set. The list mirrors that set
-/// without the line feed, which the buffer strips first, so that a carriage
-/// return and a line feed strip as one terminator.
-const LINE_BREAK_CHARS: [char; 6] = ['\u{0b}', '\u{0c}', '\r', '\u{85}', '\u{2028}', '\u{2029}'];
 
 /// A rejected buffer load.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
@@ -251,45 +253,65 @@ impl LineEnding {
             Self::Crlf => "\r\n",
         }
     }
-}
 
-/// What the file behind one buffer holds at its end.
-///
-/// A text file normally ends with a line ending, and that byte terminates its
-/// last line. The buffer text always ends with a line ending, so the last line
-/// is a line like every other one: a motion reaches it, and a new line opens
-/// behind it. This value records what the file held, so the save writes the
-/// bytes that the file had instead of the bytes that the buffer keeps.
-///
-/// # Examples
-///
-/// ```
-/// use kvim_core::FinalLineEnding;
-///
-/// assert_eq!(FinalLineEnding::of_text("one\n"), FinalLineEnding::Present);
-/// assert_eq!(FinalLineEnding::of_text("one"), FinalLineEnding::Absent);
-/// assert_eq!(FinalLineEnding::of_text(""), FinalLineEnding::Absent);
-/// ```
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FinalLineEnding {
-    /// The file ended with a line ending, and the save writes it.
-    Present,
-    /// The file ended without a line ending, and the save writes none.
-    Absent,
-}
-
-impl FinalLineEnding {
-    /// Reports what one loaded text holds at its end.
+    /// Ends each line of new text with this line ending.
     ///
-    /// Empty text ends with no line ending, so an empty file stays an empty
-    /// file through a save that changes nothing.
+    /// A line feed that already follows a carriage return stays as it is, and a
+    /// lone carriage return is text. [`LineEnding::Lf`] changes nothing, so a
+    /// CRLF line of the new text keeps its ending.
+    ///
+    /// Use this only for text that is new to the buffer. Text that moves inside
+    /// one buffer keeps the ending of each line.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kvim_core::LineEnding;
+    ///
+    /// assert_eq!(LineEnding::Crlf.ending_lines("a\nb\r\nc"), "a\r\nb\r\nc");
+    /// assert_eq!(LineEnding::Lf.ending_lines("a\r\n"), "a\r\n");
+    /// ```
     #[must_use]
-    pub fn of_text(text: &str) -> Self {
-        match text.chars().next_back() {
-            Some(value) if is_line_break(value) => Self::Present,
-            _ => Self::Absent,
+    pub fn ending_lines(self, text: &str) -> Cow<'_, str> {
+        if self == Self::Lf || !text.contains('\n') {
+            return Cow::Borrowed(text);
+        }
+        Cow::Owned(Self::with_line_feeds(text).replace('\n', self.as_str()))
+    }
+
+    /// Ends each line of one text with a line feed alone.
+    ///
+    /// This is the form that a text holds outside a buffer, such as a register
+    /// value.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kvim_core::LineEnding;
+    ///
+    /// assert_eq!(LineEnding::with_line_feeds("a\r\nb\rc\n"), "a\nb\rc\n");
+    /// ```
+    #[must_use]
+    pub fn with_line_feeds(text: &str) -> Cow<'_, str> {
+        if text.contains("\r\n") {
+            Cow::Owned(text.replace("\r\n", "\n"))
+        } else {
+            Cow::Borrowed(text)
         }
     }
+}
+
+/// Whether the buffer holds a line, as the reference editor counts it.
+///
+/// The rope always ends with a line ending, so its text alone cannot tell an
+/// empty buffer from a buffer with one empty line. A save writes no byte for the
+/// first and one line ending for the second.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum BufferLines {
+    /// A new or empty file, or a linewise delete of every line.
+    NoLine,
+    /// At least one line, which can be empty.
+    Held,
 }
 
 /// Bounded mutable text with validated coordinates and undoable transactions.
@@ -320,7 +342,13 @@ pub struct TextBuffer {
     /// buffer, including the last one, carries its own terminator.
     rope: Rope,
     line_ending: LineEnding,
-    final_line_ending: FinalLineEnding,
+    /// The ending that the load added to the last line, which the loaded text
+    /// held without one.
+    added_line_ending: Option<LineEnding>,
+    lines: BufferLines,
+    /// The position of each carriage return that no line feed follows. The
+    /// first read of one text state computes it.
+    lone_carriage_returns: OnceLock<Vec<CharPosition>>,
     bytes_max: BufferBytesMax,
     generation: BufferGeneration,
     version: BufferVersion,
@@ -347,34 +375,41 @@ pub struct LineSplice {
 impl TextBuffer {
     /// Creates a buffer from text that a caller already holds in memory.
     ///
-    /// The buffer detects the line ending of the text and keeps it for save. It
-    /// also records whether the text ended with that line ending, and it
-    /// terminates the last line when the text did not. The buffer text
-    /// therefore always ends with a line ending, and the save writes the file
-    /// end that [`FinalLineEnding`] records.
+    /// The buffer detects the line ending of the text and uses it for new
+    /// lines. It ends the last line with that ending when the text did not, so
+    /// the buffer text always ends with a line ending, and a save writes it.
+    /// Empty text loads as a buffer that holds no line.
     ///
     /// # Errors
     ///
-    /// Returns [`LoadError::TooLarge`] when the supplied logical file content
-    /// exceeds `bytes_max`. A synthetic final line terminator does not count
-    /// against this limit.
+    /// Returns [`LoadError::TooLarge`] when the text that a save writes exceeds
+    /// `bytes_max`. That includes an added last line ending.
     ///
     /// # Examples
     ///
     /// ```
     /// use kvim_core::{BufferBytesMax, LoadError, TextBuffer};
     ///
-    /// let bytes_max = BufferBytesMax::new(4).expect("the limit is valid");
-    /// assert!(TextBuffer::from_text("four", bytes_max).is_ok());
+    /// let bytes_max = BufferBytesMax::new(5).expect("the limit is valid");
+    /// let buffer = TextBuffer::from_text("four", bytes_max).expect("five bytes fit");
+    /// assert_eq!(buffer.file_content(), "four\n");
     /// assert_eq!(
     ///     TextBuffer::from_text("hello", bytes_max).unwrap_err(),
-    ///     LoadError::TooLarge { bytes: 5, max_bytes: 4 },
+    ///     LoadError::TooLarge { bytes: 6, max_bytes: 5 },
     /// );
     /// ```
     pub fn from_text(text: &str, bytes_max: BufferBytesMax) -> Result<Self, LoadError> {
+        assert_rope_line_ends();
         let line_ending = LineEnding::detect(text);
-        let final_line_ending = FinalLineEnding::of_text(text);
-        let bytes = text.len() as u64;
+        let lines = if text.is_empty() {
+            BufferLines::NoLine
+        } else {
+            BufferLines::Held
+        };
+        let added_line_ending =
+            (lines == BufferLines::Held && !text.ends_with('\n')).then_some(line_ending);
+        let added_bytes = added_line_ending.map_or(0, |ending| ending.as_str().len());
+        let bytes = text.len().saturating_add(added_bytes) as u64;
         if bytes > bytes_max.get() {
             return Err(LoadError::TooLarge {
                 bytes,
@@ -383,30 +418,53 @@ impl TextBuffer {
         }
 
         let mut rope = Rope::from_str(text);
-        if final_line_ending == FinalLineEnding::Absent {
+        if !text.ends_with('\n') {
             rope.insert(rope.len_chars(), line_ending.as_str());
         }
-        debug_assert!(
-            logical_len_bytes(rope.len_bytes(), line_ending, final_line_ending) as u64
-                <= bytes_max.get(),
-            "construction validates logical file-content bytes before creating the rope"
-        );
-        debug_assert!(
-            rope.len_bytes() as u64
-                <= bytes_max.get()
-                    + synthetic_terminator_bytes(line_ending, final_line_ending) as u64,
-            "the internal rope adds at most the selected synthetic terminator"
-        );
         Ok(Self {
             rope,
             line_ending,
-            final_line_ending,
+            added_line_ending,
+            lines,
+            lone_carriage_returns: OnceLock::new(),
             bytes_max,
             generation: BufferGeneration::default(),
             version: BufferVersion(0),
             history: UndoHistory::new(),
             line_splices: Vec::new(),
         })
+    }
+
+    /// Returns the text that a save writes.
+    ///
+    /// Each line carries its own ending, and the last line always carries one.
+    /// A buffer that holds no line writes no byte.
+    #[must_use]
+    pub fn file_content(&self) -> String {
+        match self.lines {
+            BufferLines::NoLine => String::new(),
+            BufferLines::Held => self.to_string(),
+        }
+    }
+
+    /// Returns the line ending that the load added to the last line.
+    ///
+    /// A caller that needs the bytes of the loaded file removes this ending
+    /// from the [`TextBuffer::file_content`] of the unchanged buffer.
+    #[must_use]
+    pub const fn added_line_ending(&self) -> Option<LineEnding> {
+        self.added_line_ending
+    }
+
+    /// Takes the load state of the buffer that holds the file of this text.
+    ///
+    /// A restored undo history rebuilds the text from an older state, so it
+    /// cannot know what the file holds. Call this only when both buffers hold
+    /// the same text.
+    pub fn adopt_load_state(&mut self, file: &Self) {
+        debug_assert_eq!(self.rope, file.rope, "the caller compared both texts");
+        self.added_line_ending = file.added_line_ending;
+        self.lines = file.lines;
     }
 
     /// Returns the persistent logical file-content byte limit of this buffer.
@@ -417,25 +475,20 @@ impl TextBuffer {
 
     /// Returns the internal buffer length, in bytes.
     ///
-    /// This includes the synthetic final line terminator when
-    /// [`FinalLineEnding::Absent`] records that the file had none. Use
+    /// A buffer that holds no line still keeps one line ending here. Use
     /// [`TextBuffer::logical_len_bytes`] for the bounded file-content measure.
     #[must_use]
     pub fn len_bytes(&self) -> usize {
         self.rope.len_bytes()
     }
 
-    /// Returns the logical file-content length, in bytes.
-    ///
-    /// This subtracts only the synthetic final line terminator that the buffer
-    /// keeps when [`FinalLineEnding::Absent`] records that the file had none.
+    /// Returns the length of [`TextBuffer::file_content`], in bytes.
     #[must_use]
     pub fn logical_len_bytes(&self) -> usize {
-        logical_len_bytes(
-            self.rope.len_bytes(),
-            self.line_ending,
-            self.final_line_ending,
-        )
+        match self.lines {
+            BufferLines::NoLine => 0,
+            BufferLines::Held => self.rope.len_bytes(),
+        }
     }
 
     /// Returns the buffer length, in characters.
@@ -463,55 +516,12 @@ impl TextBuffer {
     /// ```
     #[must_use]
     pub fn line_count(&self) -> usize {
-        let lines = self.rope.len_lines();
         // The terminator of the last line is the end of the text, so the rope
         // counts the empty text behind it as one more line.
-        if self.ends_with_line_ending() {
-            lines - 1
-        } else {
-            lines
-        }
+        self.rope.len_lines() - 1
     }
 
-    /// Returns what the file behind the buffer holds at its end.
-    #[must_use]
-    pub const fn final_line_ending(&self) -> FinalLineEnding {
-        self.final_line_ending
-    }
-
-    /// Records what the file behind the buffer holds at its end.
-    ///
-    /// A caller that reads the file bytes elsewhere, such as a restored undo
-    /// history, records what that file held, so the next save writes the same
-    /// file end.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`EditError::TooLarge`] if the selected state would make the
-    /// logical file content exceed the persistent byte limit.
-    pub fn set_final_line_ending(&mut self, ending: FinalLineEnding) -> Result<(), EditError> {
-        let bytes = logical_len_bytes(self.rope.len_bytes(), self.line_ending, ending) as u64;
-        if bytes > self.bytes_max.get() {
-            return Err(EditError::TooLarge {
-                bytes,
-                max_bytes: self.bytes_max.get(),
-            });
-        }
-        self.final_line_ending = ending;
-        Ok(())
-    }
-
-    /// Reports whether the buffer text ends with a line terminator.
-    ///
-    /// The invariant of [`TextBuffer::from_text`] makes this true, and every
-    /// edit keeps it true. The check stays here so that a broken invariant
-    /// reports one line too few instead of an impossible line count of zero.
-    fn ends_with_line_ending(&self) -> bool {
-        let len_chars = self.rope.len_chars();
-        len_chars > 0 && is_line_break(self.rope.char(len_chars - 1))
-    }
-
-    /// Returns the line ending that the buffer writes on save.
+    /// Returns the line ending that the buffer gives a new line.
     #[must_use]
     pub const fn line_ending(&self) -> LineEnding {
         self.line_ending
@@ -580,7 +590,9 @@ impl TextBuffer {
         Self {
             rope: self.rope.clone(),
             line_ending: self.line_ending,
-            final_line_ending: self.final_line_ending,
+            added_line_ending: self.added_line_ending,
+            lines: self.lines,
+            lone_carriage_returns: self.lone_carriage_returns.clone(),
             bytes_max: self.bytes_max,
             generation: self.generation,
             version: self.version,
@@ -767,6 +779,47 @@ impl TextBuffer {
         self.line_slice(line).chunks().all(str::is_ascii)
     }
 
+    /// Returns the text of one character range, with each line ending in it.
+    ///
+    /// The range must come from this text state.
+    #[must_use]
+    pub fn range_text(&self, range: CharRange) -> String {
+        self.rope
+            .slice(range.start().get()..range.end().get())
+            .into()
+    }
+
+    /// Returns the position of each carriage return without a line feed.
+    ///
+    /// Such a character is text for the buffer. A protocol that counts it as a
+    /// line end converts its lines with these positions.
+    #[must_use]
+    pub fn lone_carriage_returns(&self) -> &[CharPosition] {
+        self.lone_carriage_returns.get_or_init(|| {
+            let mut found = Vec::new();
+            let mut chunk_start = 0;
+            // This runs after each edit, and a CRLF file holds one carriage
+            // return on each line. Thus it reads the next byte from the chunk,
+            // not with one rope lookup for each carriage return.
+            let mut chunks = self.rope.chunks().peekable();
+            while let Some(chunk) = chunks.next() {
+                for (index, _) in chunk.match_indices('\r') {
+                    let next = chunk.as_bytes().get(index + 1).or_else(|| {
+                        chunks
+                            .peek()
+                            .and_then(|following| following.as_bytes().first())
+                    });
+                    if next != Some(&b'\n') {
+                        let at = chunk_start + index;
+                        found.push(CharPosition::from_validated(self.rope.byte_to_char(at)));
+                    }
+                }
+                chunk_start += chunk.len();
+            }
+            found
+        })
+    }
+
     /// Applies one transaction as one state change and records it for undo.
     ///
     /// # Errors
@@ -823,37 +876,31 @@ impl TextBuffer {
             .last()
             .expect("a transaction holds at least one change");
         let cursor_after = CharPosition::from_validated(last.new_start + last.inserted_chars);
+        let lines_after = if transaction.removes_every_line() {
+            BufferLines::NoLine
+        } else {
+            BufferLines::Held
+        };
         let entry = AppliedTransaction {
             changes,
             cursor_before,
             cursor_after,
+            lines_before: self.lines,
+            lines_after,
         };
         let mut staged_rope = self.rope.clone();
         replay(&mut staged_rope, &entry);
-        let staged_len_chars = staged_rope.len_chars();
-        let has_final_terminator = match self.final_line_ending {
-            FinalLineEnding::Present => {
-                staged_len_chars > 0 && is_line_break(staged_rope.char(staged_len_chars - 1))
-            }
-            FinalLineEnding::Absent => match self.line_ending {
-                LineEnding::Lf => {
-                    staged_len_chars > 0 && staged_rope.char(staged_len_chars - 1) == '\n'
-                }
-                LineEnding::Crlf => {
-                    staged_len_chars >= 2
-                        && staged_rope.char(staged_len_chars - 2) == '\r'
-                        && staged_rope.char(staged_len_chars - 1) == '\n'
-                }
-            },
-        };
-        if !has_final_terminator {
+        if !ends_with_line_ending(&staged_rope) {
             return Err(EditError::MissingFinalLineTerminator);
         }
-        let resulting_bytes = logical_len_bytes(
-            staged_rope.len_bytes(),
-            self.line_ending,
-            self.final_line_ending,
-        ) as u64;
+        debug_assert!(
+            lines_after == BufferLines::Held || staged_rope.len_lines() == 2,
+            "a transaction that removes every line leaves one line ending"
+        );
+        let resulting_bytes = match lines_after {
+            BufferLines::NoLine => 0,
+            BufferLines::Held => staged_rope.len_bytes() as u64,
+        };
         if resulting_bytes > self.bytes_max.get() {
             return Err(EditError::TooLarge {
                 bytes: resulting_bytes,
@@ -869,16 +916,8 @@ impl TextBuffer {
                 .map(|change| (change.new_start, &*change.removed, &*change.inserted)),
         );
         self.rope = staged_rope;
-        debug_assert_eq!(
-            self.rope.len_bytes() as u64,
-            resulting_bytes
-                + synthetic_terminator_bytes(self.line_ending, self.final_line_ending) as u64,
-            "the staged logical size and persistent final-line state determine internal bytes"
-        );
-        debug_assert!(
-            self.logical_len_bytes() as u64 <= self.bytes_max.get(),
-            "the staged transaction result was validated against the persistent limit"
-        );
+        self.lines = lines_after;
+        self.lone_carriage_returns = OnceLock::new();
         self.history.push(entry);
         self.version = self.version.next();
         Ok(self.version)
@@ -891,7 +930,8 @@ impl TextBuffer {
     pub fn undo(&mut self) -> Option<CharPosition> {
         let Self {
             rope,
-            bytes_max,
+            lines,
+            lone_carriage_returns,
             version,
             history,
             line_splices: splices,
@@ -912,14 +952,11 @@ impl TextBuffer {
         );
         let cursor = entry.cursor_before;
         debug_assert!(
-            rope.len_chars() > 0 && is_line_break(rope.char(rope.len_chars() - 1)),
+            ends_with_line_ending(rope),
             "undo restores a state with a final rope terminator"
         );
-        debug_assert!(
-            logical_len_bytes(rope.len_bytes(), self.line_ending, self.final_line_ending) as u64
-                <= bytes_max.get(),
-            "undo restores a state that previously satisfied the persistent limit"
-        );
+        *lines = entry.lines_before;
+        *lone_carriage_returns = OnceLock::new();
         *version = version.next();
         Some(cursor)
     }
@@ -931,7 +968,8 @@ impl TextBuffer {
     pub fn redo(&mut self) -> Option<CharPosition> {
         let Self {
             rope,
-            bytes_max,
+            lines,
+            lone_carriage_returns,
             version,
             history,
             line_splices: splices,
@@ -947,14 +985,11 @@ impl TextBuffer {
                 .map(|change| (change.new_start, &*change.removed, &*change.inserted)),
         );
         debug_assert!(
-            rope.len_chars() > 0 && is_line_break(rope.char(rope.len_chars() - 1)),
+            ends_with_line_ending(rope),
             "redo restores a state with a final rope terminator"
         );
-        debug_assert!(
-            logical_len_bytes(rope.len_bytes(), self.line_ending, self.final_line_ending) as u64
-                <= bytes_max.get(),
-            "redo restores a state that previously satisfied the persistent limit"
-        );
+        *lines = entry.lines_after;
+        *lone_carriage_returns = OnceLock::new();
         let cursor = entry.cursor_after;
         *version = version.next();
         Some(cursor)
@@ -977,8 +1012,6 @@ impl TextBuffer {
             if end > 0 && slice.char(end - 1) == '\r' {
                 end -= 1;
             }
-        } else if end > 0 && LINE_BREAK_CHARS.contains(&slice.char(end - 1)) {
-            end -= 1;
         }
         slice.slice(..end)
     }
@@ -1003,7 +1036,7 @@ fn line_splices<'a>(
     changes: impl Iterator<Item = (usize, &'a str, &'a str)>,
 ) -> Vec<LineSplice> {
     let breaks = |text: &str| RopeSlice::from(text).len_lines() - 1;
-    let ends_a_line = |text: &str| text.chars().next_back().is_none_or(is_line_break);
+    let ends_a_line = |text: &str| text.is_empty() || text.ends_with('\n');
     changes
         .map(|(start, old, new)| {
             let line = rope.char_to_line(start);
@@ -1021,34 +1054,23 @@ fn line_splices<'a>(
         .collect()
 }
 
-/// Reports whether one character terminates a line.
+/// Reports whether the text ends with a line ending.
+fn ends_with_line_ending(rope: &Rope) -> bool {
+    let len_chars = rope.len_chars();
+    len_chars > 0 && rope.char(len_chars - 1) == '\n'
+}
+
+/// Asserts that the rope ends lines where this module does.
 ///
-/// The list of [`LINE_BREAK_CHARS`] leaves out the line feed, so the check adds
-/// it here.
-fn is_line_break(value: char) -> bool {
-    value == '\n' || LINE_BREAK_CHARS.contains(&value)
-}
-
-/// Returns the number of internal bytes that do not belong to file content.
-fn synthetic_terminator_bytes(
-    line_ending: LineEnding,
-    final_line_ending: FinalLineEnding,
-) -> usize {
-    match final_line_ending {
-        FinalLineEnding::Present => 0,
-        FinalLineEnding::Absent => line_ending.as_str().len(),
-    }
-}
-
-/// Returns the one byte measure governed by [`BufferBytesMax`].
-fn logical_len_bytes(
-    internal_bytes: usize,
-    line_ending: LineEnding,
-    final_line_ending: FinalLineEnding,
-) -> usize {
-    internal_bytes
-        .checked_sub(synthetic_terminator_bytes(line_ending, final_line_ending))
-        .expect("an absent final line ending means the rope holds its synthetic terminator")
+/// The `ropey` line features are global to one build. A dependent that enables
+/// `cr_lines` or `unicode_lines` would make the rope count other line ends, so
+/// every line number and every edit would be wrong.
+fn assert_rope_line_ends() {
+    assert_eq!(
+        Rope::from_str("\r\u{b}\u{c}\u{85}\u{2028}\u{2029}").len_lines(),
+        1,
+        "kvim needs ropey without its `cr_lines` and `unicode_lines` features"
+    );
 }
 
 /// Applies one recorded transaction to the rope.

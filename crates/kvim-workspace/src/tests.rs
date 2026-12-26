@@ -666,23 +666,21 @@ fn the_undo_history_persists_only_under_a_given_state_directory() {
 }
 
 #[test]
-fn a_save_that_changes_nothing_writes_the_bytes_that_the_file_held() {
-    // The buffer terminates its last line so that the editor can reach it. The
-    // save writes the file end that the file held, so an unchanged file keeps
-    // every byte, with and without a final line ending.
+fn a_save_that_changes_nothing_keeps_every_byte_and_ends_the_last_line() {
+    // Each line keeps its own ending, and a missing last one is added. An empty
+    // file stays empty.
     let directory = TempDir::new("save-round-trip");
     let root = root(&directory);
     let contents = [
-        "one\ntwo\n",
-        "one\ntwo",
-        "one\n",
-        "one",
-        "\n",
-        "",
-        "one\r\ntwo\r\n",
-        "one\r\ntwo",
+        ("one\ntwo\n", "one\ntwo\n"),
+        ("one\ntwo", "one\ntwo\n"),
+        ("\n", "\n"),
+        ("", ""),
+        ("one\r\ntwo", "one\r\ntwo\r\n"),
+        ("a\r\nb\nc\r\n", "a\r\nb\nc\r\n"),
+        ("a\u{c}b\rc\u{2028}d\n", "a\u{c}b\rc\u{2028}d\n"),
     ];
-    for (index, content) in contents.iter().enumerate() {
+    for (index, (content, written)) in contents.iter().enumerate() {
         let path = directory.write(&format!("file{index}.txt"), content);
         let opened = FileRequest::Open(OpenRequest {
             root: Arc::clone(&root),
@@ -697,6 +695,13 @@ fn a_save_that_changes_nothing_writes_the_bytes_that_the_file_held() {
         };
         let file = outcome.expect("the file is a small UTF-8 file");
         assert!(!file.text.is_modified(), "{content:?}");
+        // The recovery baseline names the bytes of the file, not of a save.
+        let loaded = FileBuffer::loaded(file.text.clone(), file.target.clone(), file.identity);
+        assert_eq!(
+            loaded.recovery_baseline(),
+            &RecoveryBaseline::saved(content),
+            "{content:?}"
+        );
 
         let saved = FileRequest::Save(SaveRequest {
             buffer: super::BufferId::new(1),
@@ -715,21 +720,10 @@ fn a_save_that_changes_nothing_writes_the_bytes_that_the_file_held() {
         outcome.expect("the recorded identity still matches");
         assert_eq!(
             fs::read_to_string(&path).expect("the file exists"),
-            *content,
+            *written,
             "the save of {content:?} changed the file"
         );
     }
-}
-
-#[test]
-fn a_file_without_a_final_line_ending_keeps_that_end_through_an_edit() {
-    let mut text = buffer("one\ntwo");
-    edit(&mut text, 0, 0, "zero\n");
-    assert_eq!(file::render_content(&text), "zero\none\ntwo");
-
-    let mut terminated = buffer("one\ntwo\n");
-    edit(&mut terminated, 0, 0, "zero\n");
-    assert_eq!(file::render_content(&terminated), "zero\none\ntwo\n");
 }
 
 #[test]
@@ -1155,4 +1149,23 @@ fn only_a_missing_directory_synchronization_counts_as_done() {
         let error = directory_synced(Err(kind.into())).expect_err("the error stays");
         assert_eq!(error.kind(), kind);
     }
+}
+
+#[test]
+fn an_undo_record_of_a_buffer_without_a_line_restores_it() {
+    let mut text = buffer("one\n");
+    let start = text.char_position(0).expect("the position exists");
+    let end = text.char_position(3).expect("the position exists");
+    let range = CharRange::new(start, end).expect("the range ascends");
+    text.apply(EditTransaction::removing_every_line(start, range))
+        .expect("the range keeps the terminator");
+    let content = text.file_content();
+    assert_eq!(content, "");
+
+    let mut restored = UndoRecord::capture(&text)
+        .restore(&content, &buffer(&content))
+        .expect("the replay reaches the file content");
+    assert_eq!(restored.file_content(), "");
+    restored.undo();
+    assert_eq!(restored.file_content(), "one\n");
 }

@@ -79,6 +79,11 @@ fn measure(value: char, cell: usize, tab_width: usize) -> (usize, Option<char>) 
     if value == '\t' {
         return (tab_width - cell % tab_width, None);
     }
+    // A line or paragraph separator is text of its line, and writing it could
+    // break the terminal row.
+    if matches!(value, '\u{2028}' | '\u{2029}') {
+        return (1, None);
+    }
     match value.width() {
         None => (1, None),
         Some(0) => (0, None),
@@ -91,6 +96,9 @@ fn measure(value: char, cell: usize, tab_width: usize) -> (usize, Option<char>) 
 /// The rule matches [`measure`] for every character except the tab, because a
 /// tab reaches a tab stop that only a rendered buffer line defines.
 fn char_cells(value: char) -> usize {
+    if matches!(value, '\u{2028}' | '\u{2029}') {
+        return 1;
+    }
     value.width().unwrap_or(1)
 }
 

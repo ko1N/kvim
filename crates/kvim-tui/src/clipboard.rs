@@ -29,7 +29,6 @@ use kvim_clipboard::{
     Clipboard, ClipboardFailure, ClipboardNotice, ClipboardRead, ClipboardShape, ClipboardValue,
     NoClipboard, OwnedClipboardValue, ProcessExecutor, SystemClipboard,
 };
-use kvim_core::LineEnding;
 use kvim_editor::{RegisterShape, RegisterValue};
 use kvim_runtime::{ProcessOutput, ProcessRequest, RuntimeError, SubmitError};
 
@@ -320,15 +319,15 @@ const fn clipboard_shape(shape: RegisterShape) -> ClipboardShape {
 
 /// Returns the register value of one clipboard value.
 ///
-/// A linewise value must end with the line ending of the buffer that receives
-/// it, so the conversion appends a missing one.
-pub(super) fn register_value(value: OwnedClipboardValue, ending: LineEnding) -> RegisterValue {
+/// A register ends each line with a line feed alone, so a paste gives the text
+/// the line ending of its buffer. A linewise value gains a missing last one.
+pub(super) fn register_value(value: OwnedClipboardValue) -> RegisterValue {
     match value.shape {
         ClipboardShape::Characterwise => {
             RegisterValue::characterwise(value.text).expect("the value is bounded")
         }
         ClipboardShape::Linewise => {
-            RegisterValue::linewise(value.text, ending).expect("the value is bounded")
+            RegisterValue::linewise(value.text).expect("the value is bounded")
         }
         ClipboardShape::Blockwise => RegisterValue::new(value.text, RegisterShape::Blockwise)
             .expect("the clipboard value is bounded"),

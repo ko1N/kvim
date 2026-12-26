@@ -4276,14 +4276,8 @@ fn restore_is_one_undo_step_for_every_file_state() {
         assert_eq!(session.buffer().to_string(), "recovered\n");
         assert!(session.buffer().is_modified());
         assert!(session.pending_recovery().is_none());
-        // The restored record is the record of this session now. The buffer
-        // of a gone file has no final line ending of its own.
-        let record = if disk.is_some() {
-            "recovered\n"
-        } else {
-            "recovered"
-        };
-        holds_texts(&directory, &[record]);
+        // The restored record is the record of this session now.
+        holds_texts(&directory, &["recovered\n"]);
         press(&mut session, 'u');
         assert_eq!(session.buffer().to_string(), opened);
         run_recovery_work(&mut session);

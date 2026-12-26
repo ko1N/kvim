@@ -18,7 +18,7 @@ use std::time::SystemTime;
 
 use thiserror::Error;
 
-use kvim_core::{FinalLineEnding, LineEnding, TextBuffer};
+use kvim_core::TextBuffer;
 use kvim_path::{
     ResolvedTargetState, ResolvedWorktreePath, WorktreeConfinementError, WorktreeRelativePath,
     WorktreeRoot,
@@ -680,37 +680,10 @@ fn replaced_or_open_error(error: io::Error, resolved: &ResolvedWorktreePath) -> 
 
 /// Returns the file content of one buffer.
 ///
-/// A buffer that loaded carriage return and line feed keeps that terminator for
-/// every line that the editor wrote with a line feed alone. A file that ended
-/// without a line ending receives none, because the buffer terminates its last
-/// line for editing alone. A file that ended with one keeps exactly one. See
+/// `kvim-core` owns the rule. Each line keeps its own ending, text that is not
+/// empty ends with one, and a buffer that holds no line writes no byte. See
 /// `docs/text-model.md`.
 #[must_use]
 pub fn render_content(buffer: &TextBuffer) -> String {
-    let mut content = with_line_endings(buffer);
-    let ending = buffer.line_ending().as_str();
-    if buffer.final_line_ending() == FinalLineEnding::Absent && content.ends_with(ending) {
-        content.truncate(content.len() - ending.len());
-    }
-    content
-}
-
-/// Returns the complete buffer text with the line ending of the buffer.
-fn with_line_endings(buffer: &TextBuffer) -> String {
-    let text = buffer.to_string();
-    match buffer.line_ending() {
-        LineEnding::Lf => text,
-        LineEnding::Crlf => {
-            let mut output = String::with_capacity(text.len());
-            let mut previous = '\0';
-            for value in text.chars() {
-                if value == '\n' && previous != '\r' {
-                    output.push('\r');
-                }
-                output.push(value);
-                previous = value;
-            }
-            output
-        }
-    }
+    buffer.file_content()
 }

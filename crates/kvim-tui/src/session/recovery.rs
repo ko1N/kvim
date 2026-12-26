@@ -1322,8 +1322,17 @@ impl Session {
                 .expect("settings are realized before recovery"),
         )
         .expect("the worker listed only text inside this buffer's bound");
-        let transaction =
-            EditTransaction::single(start, TextChange::replace(range, recovered.to_string()));
+        // A recovered empty text holds no line, so its save writes no byte.
+        let transaction = if recovered.file_content().is_empty() {
+            let last = file
+                .text()
+                .char_position(file.text().len_chars() - 1)
+                .expect("a buffer text ends with a line feed");
+            let range = CharRange::new(start, last).expect("the range ascends");
+            EditTransaction::removing_every_line(start, range)
+        } else {
+            EditTransaction::single(start, TextChange::replace(range, recovered.to_string()))
+        };
         file.text_mut()
             .apply(transaction)
             .expect("the worker listed only text inside this buffer's bound");

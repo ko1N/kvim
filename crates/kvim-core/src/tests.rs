@@ -1,9 +1,8 @@
 //! Behavior tests for the buffer, its coordinates, and its bounded history.
 
 use super::{
-    BufferBytesMax, CharRange, CoordinateError, EditError, EditTransaction, FinalLineEnding,
-    LineEnding, LineSplice, LoadError, TextBuffer, TextChange, UNDO_HISTORY_BYTES_MAX,
-    UNDO_HISTORY_ENTRIES_MAX,
+    BufferBytesMax, CharRange, CoordinateError, EditError, EditTransaction, LineEnding, LineSplice,
+    LoadError, TextBuffer, TextChange, UNDO_HISTORY_BYTES_MAX, UNDO_HISTORY_ENTRIES_MAX,
 };
 
 fn buffer(text: &str) -> TextBuffer {
@@ -221,16 +220,82 @@ fn a_final_line_ending_terminates_the_last_line_instead_of_opening_one() {
 }
 
 #[test]
-fn a_text_without_a_final_line_ending_keeps_its_last_line_and_its_file_end() {
-    // The buffer terminates the last line, so a new line opens behind it like
-    // behind every other line. The recorded file end keeps the two texts apart.
-    let with = buffer("one\ntwo\n");
-    let without = buffer("one\ntwo");
-    assert_eq!(with.to_string(), without.to_string());
-    assert_eq!(with.line_count(), without.line_count());
-    assert_eq!(with.final_line_ending(), FinalLineEnding::Present);
-    assert_eq!(without.final_line_ending(), FinalLineEnding::Absent);
-    assert_eq!(buffer("").final_line_ending(), FinalLineEnding::Absent);
+fn only_a_line_feed_ends_a_line() {
+    // Every other break of Unicode is text inside its line.
+    for inner in ["\r", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}"] {
+        let text = format!("a{inner}b\r\nc{inner}d\n");
+        let buffer = buffer(&text);
+        assert_eq!(buffer.line_count(), 2, "{inner:?}");
+        let line = |index| buffer.line_index(index).expect("the line exists");
+        assert_eq!(buffer.line_text(line(0)), format!("a{inner}b"));
+        assert_eq!(buffer.line_text(line(1)), format!("c{inner}d"));
+        assert_eq!(buffer.file_content(), text);
+    }
+}
+
+#[test]
+fn a_save_keeps_each_line_ending_and_ends_the_last_line() {
+    let cases = [
+        ("", ""),
+        ("\n", "\n"),
+        ("a", "a\n"),
+        ("a\n", "a\n"),
+        ("a\r\nb", "a\r\nb\r\n"),
+        ("a\r\nb\nc\r\n", "a\r\nb\nc\r\n"),
+        // The first line decides the ending that the load adds.
+        ("a\nb\r\nc", "a\nb\r\nc\n"),
+    ];
+    for (loaded, saved) in cases {
+        let buffer = buffer(loaded);
+        assert_eq!(buffer.file_content(), saved, "{loaded:?}");
+        assert!(!buffer.is_modified(), "{loaded:?}");
+    }
+}
+
+#[test]
+fn a_buffer_without_a_line_differs_from_one_empty_line_through_undo_and_redo() {
+    let mut buffer = buffer("one\n");
+    let start = buffer.char_position(0).expect("the position exists");
+    let content = range(&buffer, 0, 3);
+    buffer
+        .apply(EditTransaction::removing_every_line(start, content))
+        .expect("the range keeps the terminator");
+    assert_eq!(buffer.line_count(), 1);
+    assert_eq!(buffer.file_content(), "");
+
+    replace(&mut buffer, 0, 0, "x");
+    replace(&mut buffer, 0, 1, "");
+    // The line that held a character stays a line.
+    assert_eq!(buffer.file_content(), "\n");
+
+    buffer.undo();
+    buffer.undo();
+    assert_eq!(buffer.file_content(), "");
+    buffer.undo();
+    assert_eq!(buffer.file_content(), "one\n");
+    buffer.redo();
+    assert_eq!(buffer.file_content(), "");
+}
+
+#[test]
+fn a_carriage_return_is_lone_only_without_a_line_feed() {
+    let mut buffer = buffer("\u{e9}\r\r\nb\r");
+    let found = |buffer: &TextBuffer| {
+        buffer
+            .lone_carriage_returns()
+            .iter()
+            .map(|position| position.get())
+            .collect::<Vec<_>>()
+    };
+    // The last one precedes the terminator that the load added.
+    assert_eq!(found(&buffer), [1, 5]);
+    replace(&mut buffer, 0, 1, "\r");
+    assert_eq!(found(&buffer), [0, 1, 5]);
+
+    // The text is longer than one chunk of the rope.
+    let lines = 2_000;
+    let long = self::buffer(&format!("{}a\rb\r\n", "x\r\n".repeat(lines)));
+    assert_eq!(found(&long), [3 * lines + 1]);
 }
 
 #[test]
@@ -324,28 +389,6 @@ fn edits_enforce_the_persistent_byte_limit_atomically() {
     assert!(buffer.redo().is_some());
     assert_eq!(buffer.to_string(), "abcé\n");
     assert!(buffer.logical_len_bytes() <= buffer.bytes_max().get() as usize);
-}
-
-#[test]
-fn edits_of_a_file_without_a_terminator_use_logical_bytes() {
-    let limit = BufferBytesMax::new(8).expect("the test limit is valid");
-    let mut buffer = TextBuffer::from_text("1234567", limit).expect("the text fits");
-    let end = buffer.char_position(7).expect("the content end exists");
-
-    buffer
-        .apply(EditTransaction::single(end, TextChange::insert(end, "8")))
-        .expect("exactly eight logical bytes fit");
-    assert_eq!(buffer.logical_len_bytes(), 8);
-    assert_eq!(buffer.len_bytes(), 9);
-
-    assert_eq!(
-        buffer.apply(EditTransaction::single(end, TextChange::insert(end, "9"),)),
-        Err(EditError::TooLarge {
-            bytes: 9,
-            max_bytes: 8,
-        })
-    );
-    assert_eq!(buffer.to_string(), "12345678\n");
 }
 
 #[test]
@@ -478,14 +521,12 @@ fn the_history_keeps_at_most_the_retained_byte_bound() {
 #[test]
 fn an_oversized_text_never_becomes_a_buffer() {
     let limit = BufferBytesMax::new(8).expect("the test limit is valid");
-    let exact = TextBuffer::from_text("12345678", limit)
-        .expect("exactly eight logical file bytes fit despite the synthetic terminator");
+    // The bound counts the line ending that a save adds.
+    let exact = TextBuffer::from_text("1234567", limit).expect("eight bytes fit");
     assert_eq!(exact.logical_len_bytes(), 8);
-    assert_eq!(exact.len_bytes(), 9);
-    assert_eq!(exact.final_line_ending(), FinalLineEnding::Absent);
 
     assert_eq!(
-        TextBuffer::from_text("123456789", limit).unwrap_err(),
+        TextBuffer::from_text("12345678", limit).unwrap_err(),
         LoadError::TooLarge {
             bytes: 9,
             max_bytes: 8,

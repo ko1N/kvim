@@ -278,7 +278,8 @@ pub fn enforce(actual: usize, limit: usize, measure: LspBound) -> Result<(), Lsp
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct DocumentPosition {
-    /// The zero-based line index.
+    /// The zero-based line index, as the protocol counts lines. LF, CRLF, and
+    /// a lone carriage return each end one line.
     pub line: u32,
     /// The zero-based UTF-8 byte offset inside the line.
     pub byte_column: u32,
