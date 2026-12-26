@@ -238,6 +238,19 @@ impl EditTransaction {
         self.removes_every_line
     }
 
+    /// Returns the transaction of a result that holds no line.
+    pub(super) fn without_lines(mut self) -> Self {
+        self.removes_every_line = true;
+        self
+    }
+
+    /// Returns the transaction with another cursor position for undo.
+    #[must_use]
+    pub fn with_cursor_before(mut self, cursor_before: CharPosition) -> Self {
+        self.cursor_before = cursor_before;
+        self
+    }
+
     /// Creates a transaction from several changes.
     ///
     /// # Errors

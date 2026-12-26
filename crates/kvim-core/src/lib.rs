@@ -47,7 +47,7 @@ pub use buffer::{
 pub use coordinates::{
     ByteOffset, CharPosition, CoordinateError, LineIndex, SourceColumn, TerminalColumn,
 };
-pub use history::{UNDO_HISTORY_BYTES_MAX, UNDO_HISTORY_ENTRIES_MAX};
+pub use history::{UNDO_HISTORY_BYTES_MAX, UNDO_HISTORY_ENTRIES_MAX, UndoStepId};
 pub use indent::{INDENT_COLUMNS_MAX, IndentPolicy, LineIndent, ShiftDirection};
 pub use transaction::{
     CharRange, EditTransaction, TRANSACTION_CHANGES_MAX, TextChange, TransactionError,

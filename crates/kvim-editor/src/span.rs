@@ -80,5 +80,5 @@ pub(super) fn covered_columns(
 ) -> Range<usize> {
     let left = left.min(buffer.line_len_chars(line));
     grapheme::snapped_column(buffer, line, left)
-        ..grapheme::boundary_at_or_after(buffer, line, right + 1)
+        ..grapheme::boundary_at_or_after(buffer, line, right.saturating_add(1))
 }

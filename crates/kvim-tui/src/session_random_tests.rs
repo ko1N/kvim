@@ -119,11 +119,76 @@ fn assert_positions_inside(session: &Session, reached: &mut BTreeSet<Reached>) {
 /// Runs one seed and records its inputs in `trace`.
 fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
     const KEYS: &[&str] = &[
-        "i", "a", "o", "O", "v", "V", "d", "dd", "5dd", "y", "yy", "p", "P", "u", "x", "G", "gg",
-        "j", "k", "h", "l", "w", "b", "n", "ggdG", "dG", "dw", "ci(", "cc", "J", ">", "<", "A;",
-        "~", "/a", ":q", ":w", ":wq", ":e b.txt", ":e a.nix", ":e c.txt", ":3", ":e!", " gg", " e",
-        " q", " x", " ff", "q", "r", "s", ".", " /", "3j", "\"ayy", "\"ap", "*", "zz", "zt", "gd",
-        "{", "}", "iw",
+        "i",
+        "a",
+        "o",
+        "O",
+        "v",
+        "V",
+        "d",
+        "dd",
+        "5dd",
+        "y",
+        "yy",
+        "p",
+        "P",
+        "u",
+        "x",
+        "G",
+        "gg",
+        "j",
+        "k",
+        "h",
+        "l",
+        "w",
+        "b",
+        "n",
+        "ggdG",
+        "dG",
+        "dw",
+        "ci(",
+        "cc",
+        "J",
+        ">",
+        "<",
+        "A;",
+        "~",
+        "/a",
+        ":q",
+        ":w",
+        ":wq",
+        ":e b.txt",
+        ":e a.nix",
+        ":e c.txt",
+        ":3",
+        ":e!",
+        " gg",
+        " e",
+        " q",
+        " x",
+        " ff",
+        "q",
+        "r",
+        "s",
+        ".",
+        " /",
+        "3j",
+        "\"ayy",
+        "\"ap",
+        "*",
+        "zz",
+        "zt",
+        "gd",
+        "{",
+        "}",
+        "iw",
+        "I",
+        "3iab",
+        "2A;",
+        "3.",
+        "\u{16}jjIx",
+        "\u{16}jj$Ay",
+        "\u{16}jcz",
     ];
     const CODES: &[KeyCode] = &[
         KeyCode::Esc,
@@ -180,7 +245,12 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
                 let keys = random.pick(KEYS);
                 trace.push(format!("keys {keys:?}"));
                 for value in keys.chars() {
-                    key(&mut session, Key::plain(KeyCode::Char(value)), now);
+                    // `Ctrl-V` starts the Visual Block mode of a block insert.
+                    let typed = match value {
+                        '\u{16}' => Key::ctrl(KeyCode::Char('v')),
+                        value => Key::plain(KeyCode::Char(value)),
+                    };
+                    key(&mut session, typed, now);
                 }
             }
             9 | 10 => {
@@ -348,8 +418,8 @@ fn the_first_random_sessions_keep_every_position_inside_its_text() {
 }
 
 #[test]
-#[ignore = "takes about 7 minutes in a debug build, and seeds 188, 311, 354, 408, 515, \
-            and 561 fail an assertion of the prompt line geometry"]
+#[ignore = "takes about 7 minutes in a debug build, and seeds 332 and 376 fail an \
+            assertion of the prompt line geometry"]
 fn all_random_sessions_keep_every_position_inside_its_text() {
     run_seeds(SEQUENCES);
 }

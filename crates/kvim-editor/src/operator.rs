@@ -12,6 +12,7 @@ use kvim_input::{Command, Operator};
 use super::cursor::Cursor;
 use super::edit::{
     CursorTarget, EditPlan, NextMode, line_content_range, lines_text, linewise_delete_range,
+    selection_lines,
 };
 use super::register::RegisterValue;
 use super::selection::Selection;
@@ -96,6 +97,19 @@ pub(super) enum OperatorRange {
 }
 
 impl OperatorRange {
+    /// Returns the first and the last line that the range touches.
+    pub(super) fn lines(self, buffer: &TextBuffer) -> (LineIndex, LineIndex) {
+        match self {
+            Self::Characterwise(range) => selection_lines(buffer, Selection::Characterwise(range)),
+            Self::Linewise { first, last } => (first, last),
+            Self::Block {
+                first_line,
+                last_line,
+                ..
+            } => (first_line, last_line),
+        }
+    }
+
     /// Builds the range that one Visual selection names.
     pub(super) fn from_selection(buffer: &TextBuffer, selection: Selection) -> Self {
         match selection {
@@ -236,7 +250,9 @@ fn plan_characterwise(
     let transaction = match operator {
         Operator::Yank => None,
         Operator::Delete | Operator::Change if range.len_chars() == 0 => None,
-        Operator::Delete | Operator::Change => Some(EditTransaction::single(
+        // Undo of a change returns to the place where the typing started.
+        Operator::Change => Some(EditTransaction::single(start, TextChange::delete(range))),
+        Operator::Delete => Some(EditTransaction::single(
             cursor.position(buffer),
             TextChange::delete(range),
         )),
@@ -299,13 +315,19 @@ fn plan_linewise(
             let rendered = indent.render(indent.measure(&buffer.line_text(first)).columns);
             let column = rendered.chars().count();
             let range = line_content_range(buffer, first, last);
+            // Undo returns to the end of the indent that the change keeps.
+            let typed_at = buffer
+                .char_position(
+                    buffer.line_start(first).get() + column.min(buffer.line_len_chars(first)),
+                )
+                .expect("the column stays inside the line");
             EditPlan {
                 transaction: Some(EditTransaction::single(
-                    cursor.position(buffer),
+                    typed_at,
                     TextChange::replace(range, rendered),
                 )),
                 value: removed,
-                cursor: CursorTarget::At {
+                cursor: CursorTarget::AfterIndent {
                     line: first.get(),
                     column,
                 },
@@ -355,8 +377,13 @@ fn plan_block(
         Operator::Yank => None,
         // A block larger than the transaction bound applies no change, so the
         // buffer never holds half of a rectangle.
-        Operator::Delete | Operator::Change => {
-            EditTransaction::new(cursor.position(buffer), changes).ok()
+        Operator::Delete => EditTransaction::new(cursor.position(buffer), changes).ok(),
+        Operator::Change => {
+            let columns = span::covered_columns(buffer, first_line, left, right);
+            let typed_at = buffer
+                .char_position(buffer.line_start(first_line).get() + columns.start)
+                .expect("the block edge stays inside the first line");
+            EditTransaction::new(typed_at, changes).ok()
         }
     };
     EditPlan {

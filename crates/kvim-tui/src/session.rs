@@ -3464,6 +3464,7 @@ impl Session {
                 let Some(buffer) = self.windows.buffer(window) else {
                     return Redraw::Skipped;
                 };
+                let limit = self.scroll_limit(window);
                 let Some(file) = self.buffers.get(buffer) else {
                     return Redraw::Skipped;
                 };
@@ -3471,23 +3472,28 @@ impl Session {
                     return Redraw::Skipped;
                 };
                 *state = if down {
-                    state.scrolled_down(
-                        file.text(),
-                        rows as usize,
-                        ColumnLimit::LastCharacter,
-                        &self.settings.display,
-                    )
+                    state.scrolled_down(file.text(), rows as usize, limit, &self.settings.display)
                 } else {
-                    state.scrolled_up(
-                        file.text(),
-                        rows as usize,
-                        ColumnLimit::LastCharacter,
-                        &self.settings.display,
-                    )
+                    state.scrolled_up(file.text(), rows as usize, limit, &self.settings.display)
                 };
                 self.pointer_scrolled = Some(PointerScrollTarget::Window(window));
+                if window == self.windows.focused_window() {
+                    self.settle_pointer_move();
+                }
                 Redraw::Needed
             }
+        }
+    }
+
+    /// Returns the column limit of a scroll in one window.
+    ///
+    /// Only the focused window is in the active mode, so a scroll in Insert mode
+    /// keeps the cursor behind the last character there.
+    fn scroll_limit(&self, window: WindowId) -> ColumnLimit {
+        if window == self.windows.focused_window() {
+            self.editing.column_limit()
+        } else {
+            ColumnLimit::LastCharacter
         }
     }
 
@@ -3758,6 +3764,7 @@ impl Session {
                         anchor,
                     };
                 }
+                self.settle_pointer_move();
                 if focus_changed {
                     self.resolver.reset();
                 }
@@ -3829,6 +3836,7 @@ impl Session {
         let scroll_down = pointer.position().row() >= text_bottom;
         let scroll_up = pointer.position().row() < text_top;
         if scroll_up || scroll_down {
+            let limit = self.scroll_limit(window);
             let Some(file) = self.buffers.get(buffer) else {
                 self.pointer_drag = PointerDragState::Idle;
                 return Redraw::Skipped;
@@ -3839,21 +3847,14 @@ impl Session {
             };
             let rows = usize::from(self.settings.mouse.scroll_rows);
             *state = if scroll_down {
-                state.scrolled_down(
-                    file.text(),
-                    rows,
-                    ColumnLimit::LastCharacter,
-                    &self.settings.display,
-                )
+                state.scrolled_down(file.text(), rows, limit, &self.settings.display)
             } else {
-                state.scrolled_up(
-                    file.text(),
-                    rows,
-                    ColumnLimit::LastCharacter,
-                    &self.settings.display,
-                )
+                state.scrolled_up(file.text(), rows, limit, &self.settings.display)
             };
             self.pointer_scrolled = Some(PointerScrollTarget::Window(window));
+            if window == self.windows.focused_window() {
+                self.settle_pointer_move();
+            }
         }
         let Some(file) = self.buffers.get(buffer) else {
             self.pointer_drag = PointerDragState::Idle;
@@ -4219,6 +4220,7 @@ impl Session {
         }
         // A waiting operator belongs to the buffer that its key named.
         self.resolver.abort_operator();
+        self.leave_edited_buffer();
         self.active = buffer;
         self.recent.touch(buffer);
         self.debug_assert_recent_loaded();
@@ -4230,14 +4232,43 @@ impl Session {
             .and_then(FileBuffer::target)
             .map(|target| target.relative_path().clone());
         self.events.note_active_file(path);
-        // The mode, the pending operator, and the repeat description describe
-        // the buffer that the keys changed.
-        self.editing = EditingState::new();
+
         // The recorded matches belong to the previous buffer.
         self.search = None;
         // The key context follows the reset mode in the same step, so the shown
         // mode and the key resolution always agree.
         self.sync_context();
+    }
+
+    /// Ends the Insert session before the active buffer changes.
+    ///
+    /// The mode and the session describe the buffer that the keys changed, so
+    /// the session removes an unused automatic indent there. The last change
+    /// stays available to `.`.
+    fn leave_edited_buffer(&mut self) {
+        let buffer = self.active;
+        let mut state = self.view_of(buffer);
+        let mut editing = mem::take(&mut self.editing);
+        if self.buffers.get(buffer).is_some() {
+            let outcome = self.edit_buffer(
+                buffer,
+                None,
+                &mut editing,
+                &mut state,
+                |editing, context, window| editing.leave_buffer(context, window),
+            );
+            self.report(outcome);
+        }
+        self.editing = editing;
+    }
+
+    /// Settles the automatic indent after the pointer moved the cursor of the
+    /// focused window.
+    fn settle_pointer_move(&mut self) {
+        if self.editing.mode() == Mode::Insert {
+            let outcome = self.edit(EditingState::leave_indent);
+            self.report(outcome);
+        }
     }
 
     /// Returns the selection that the focused window shows.
@@ -4285,6 +4316,11 @@ impl Session {
     /// answers. The editor never waits for a parse result. See
     /// `docs/language-services.md`.
     fn auto_indent(&self, command: Command) -> AutoIndent {
+        // `.` opens its line with the indent of the command that it repeats.
+        let command = match command {
+            Command::RepeatChange => self.editing.repeated_command().unwrap_or(command),
+            _ => command,
+        };
         let buffer = self.buffer();
         let cursor_line = self.cursor().line();
         // The moved block lands behind one line, so it takes the indent of a new
@@ -4304,8 +4340,7 @@ impl Session {
             Command::OpenLineBelow => return self.indent_level_after(cursor_line),
             // The new line opens before the text of the cursor line.
             Command::OpenLineAbove => buffer.char_to_byte(buffer.line_start(cursor_line)).get(),
-            // Every other command ignores the value, and a repeat re-reads it
-            // through the command that it replays.
+            // Every other command ignores the value.
             _ => return AutoIndent::PreviousLine,
         };
         self.indent_level(byte)
@@ -9243,6 +9278,8 @@ impl Session {
             Mode::Normal
         };
         self.editing.enter_mode(file.text(), state, mode);
+        // The next window can show the same buffer with another cursor.
+        self.settle_pointer_move();
         self.sync_context();
         self.reconcile_viewports(None);
     }

@@ -908,15 +908,26 @@ fn a_line_that_ends_inside_the_block_gives_its_remaining_characters() {
 
 #[test]
 fn a_block_insert_writes_every_reached_line_as_one_transaction() {
-    for (command, expected) in [
-        (Command::BlockInsertBefore, "ab>>cdef\na\nab>>cdef\n"),
-        (Command::BlockInsertAfter, "abcde>>f\na\nabcde>>f\n"),
+    for (command, typing, expected) in [
+        (
+            Command::BlockInsertBefore,
+            "ab>>cdef\na\nabcdef\n",
+            "ab>>cdef\na\nab>>cdef\n",
+        ),
+        // `A` pads a row that ends in front of the block.
+        (
+            Command::BlockInsertAfter,
+            "abcde>>f\na\nabcdef\n",
+            "abcde>>f\na    >>\nabcde>>f\n",
+        ),
     ] {
         let mut session = Session::new("abcdef\na\nabcdef\n");
         select_block(&mut session);
         assert_eq!(session.apply(command, None), CommandOutcome::Applied);
         assert_eq!(session.state.mode(), Mode::Insert, "{command}");
         assert_eq!(session.insert_text(">>"), CommandOutcome::Changed);
+        assert_eq!(session.text(), typing, "only the first row shows the text");
+        session.apply(Command::ReturnToNormal, None);
         assert_eq!(session.text(), expected, "{command}");
 
         // One undo reverses the whole block.
@@ -2371,6 +2382,7 @@ fn no_range_splits_a_grapheme_cluster() {
     let mut session = Session::new("ae\u{301}c\nxyz\n");
     type_keys(&mut session, "l\x16jA");
     session.insert_text("Q");
+    session.apply(Command::ReturnToNormal, None);
     assert_eq!(session.text(), "ae\u{301}Qc\nxyQz\n");
 }
 

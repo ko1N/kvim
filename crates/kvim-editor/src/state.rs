@@ -1,30 +1,41 @@
 //! The editing state and the one command dispatcher of the editor.
 //!
-//! [`EditingState`] owns the mode, the operator-pending state, the pending
-//! block insert, and the last repeatable change. [`WindowState`] owns the
-//! cursor, the selection anchor, and the viewport, because one window owns its
-//! view into a buffer. Every command therefore receives the window that the keys
+//! [`EditingState`] owns the mode, the Insert session, and the last repeatable
+//! change. The session is part of the Insert mode, so no code leaves that mode
+//! and keeps the session. [`WindowState`] owns the cursor, the selection anchor,
+//! and the viewport, because one window owns its view into a buffer. Every command therefore receives the window that the keys
 //! act on, and a move in one window never moves another window. The mode stays
 //! global, as it is in Vim. See `docs/windows.md`.
 //!
 //! [`EditingState`] executes every motion, selection, search, viewport,
 //! operator, register, paste, and repeat command that `input` names.
 //!
-//! Every text change leaves this module as one [`EditTransaction`], staged as an
-//! [`EditPlan`] and committed in one step. The module reads no clock, no
-//! filesystem, and no process. The system clipboard stays outside: the caller
+//! Every command changes text through at most one [`EditTransaction`]. One
+//! Insert session is one undo step, which `docs/input-actions.md` defines.
+//!
+//! The module reads no clock, no filesystem, and no process. The system clipboard stays outside: the caller
 //! passes the register value in and out. See `docs/clipboard.md`.
 
 use std::num::{NonZeroU8, NonZeroU32};
 
-use kvim_core::{CharRange, EditError, EditTransaction, IndentPolicy, ShiftDirection, TextBuffer};
+use kvim_core::{
+    CharRange, EditError, EditTransaction, IndentPolicy, ShiftDirection, TextBuffer, TextChange,
+    UndoStepId,
+};
+
+mod insert;
+
+pub(crate) use insert::BlockRows;
+use insert::{
+    BlockEntry, Change, InsertAction, InsertSession, Modal, Repeat, SelectionShape, Typed,
+};
 use kvim_input::{Command, Mode, Operator, PendingOperator};
 use kvim_settings::{COUNT_MAX, EditorSettings};
 
-use super::cursor::{ColumnLimit, Cursor};
+use super::cursor::{ColumnLimit, Cursor, PreferredColumn};
 use super::edit::{
     self, AutoIndent, BlockEdge, CursorTarget, EditPlan, MoveDirection, NextMode, OpenDirection,
-    PastePlacement, PendingBlockInsert,
+    PastePlacement,
 };
 use super::motion;
 use super::operator::{MotionKind, OperatorRange, motion_kind, plan_operator};
@@ -42,11 +53,12 @@ use super::window::WindowState;
 /// repeat more often than the resolver accepts.
 pub const MOTION_COUNT_MAX: usize = COUNT_MAX as usize;
 
-/// The largest text that one Insert session hands to the editor, in bytes.
+/// The largest text that one call of [`EditingState::insert_text`] inserts, in
+/// bytes.
 ///
-/// The bound keeps one insert transaction and its history entry bounded, and it
-/// keeps a block insert from multiplying an unbounded text over every selected
-/// line.
+/// The bound keeps one typed or pasted insert transaction bounded. A count, a
+/// block insert, and `.` run the same text again, and the buffer byte limit
+/// bounds them.
 pub const INSERT_TEXT_BYTES_MAX: usize = 64 * 1024;
 
 /// Everything that one read-only command reads beside the editing state.
@@ -168,35 +180,6 @@ pub enum CommandOutcome {
     Unhandled,
 }
 
-/// The description of the last change that `.` replays.
-///
-/// The editor replays the description, never the recorded result, which
-/// `docs/text-model.md` requires.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RepeatableChange {
-    /// One command that changed text on its own.
-    Command {
-        command: Command,
-        count: Option<NonZeroU32>,
-    },
-    /// A case toggle over the shape of one Visual selection.
-    ToggleCaseSelection(CaseToggleSelection),
-    /// One operator that a motion completed.
-    OperatorMotion {
-        operator: PendingOperator,
-        motion: Command,
-        motion_count: Option<NonZeroU32>,
-    },
-}
-
-/// The Visual selection shape that `.` applies from its current cursor.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum CaseToggleSelection {
-    Characterwise { chars: usize },
-    Linewise { lines: usize },
-    Block { lines: usize, columns: usize },
-}
-
 /// The result of one motion lookup.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MotionResult {
@@ -208,7 +191,18 @@ enum MotionResult {
     NotAMotion,
 }
 
-/// The mode and the repeat description.
+/// The undo step that a commit joins.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Commits {
+    /// The step of the open Insert session, or a new step.
+    #[default]
+    Live,
+    /// A compound command runs on a copy of the text, where every change joins
+    /// one step, so the history holds the complete change.
+    Staged(Option<UndoStepId>),
+}
+
+/// The mode, the Insert session, and the repeat description.
 ///
 /// No operator waits here. The input owner holds a pending operator and passes it
 /// to [`EditingState::apply_operator`] together with its target.
@@ -270,9 +264,9 @@ enum MotionResult {
 /// ```
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct EditingState {
-    mode: Mode,
-    block_insert: Option<PendingBlockInsert>,
-    repeat: Option<RepeatableChange>,
+    modal: Modal,
+    commits: Commits,
+    repeat: Option<Repeat>,
     applied: Option<EditTransaction>,
     /// The register that qualifies the operation that runs.
     register: Option<char>,
@@ -287,19 +281,19 @@ impl EditingState {
     /// Returns the active mode.
     #[must_use]
     pub const fn mode(&self) -> Mode {
-        self.mode
+        self.modal.mode()
     }
 
     /// Returns the active mode together with the anchor of one window.
     #[must_use]
     pub fn mode_state(&self, buffer: &TextBuffer, window: &WindowState) -> ModeState {
-        ModeState::of(self.mode, buffer, window.anchor_point(buffer))
+        ModeState::of(self.mode(), buffer, window.anchor_point(buffer))
     }
 
     /// Returns the last column that the cursor may hold in the active mode.
     #[must_use]
     pub const fn column_limit(&self) -> ColumnLimit {
-        ColumnLimit::of(self.mode)
+        ColumnLimit::of(self.mode())
     }
 
     /// Returns the selection that one window shows in the active Visual mode.
@@ -329,6 +323,11 @@ impl EditingState {
     /// the selection does not restart. Normal mode and Insert mode drop the
     /// anchor, because neither mode holds a selection. The cursor clamps again,
     /// because Insert mode allows one more column than the other modes.
+    ///
+    /// A change into Insert mode starts one Insert session at the cursor. A
+    /// change out of Insert mode ends the session and keeps the cursor column.
+    /// It runs no count and no block insert. [`Command::ReturnToNormal`] ends a
+    /// session as `Esc` does.
     pub fn enter_mode(&mut self, buffer: &TextBuffer, window: &mut WindowState, mode: Mode) {
         // The mode and the anchor change together, so a Visual mode always
         // holds an anchor and no other mode ever does.
@@ -338,8 +337,104 @@ impl EditingState {
                 Some(window.anchor_point(buffer))
             }
         };
-        self.mode = mode;
+        let starts = mode == Mode::Insert && self.mode() != Mode::Insert;
+        let modal = match mode {
+            Mode::Normal => Modal::Normal,
+            Mode::Visual => Modal::Visual,
+            Mode::VisualLine => Modal::VisualLine,
+            Mode::VisualBlock => Modal::VisualBlock,
+            Mode::Insert if starts => {
+                Modal::Insert(Box::new(InsertSession::new(Change::PLAIN_INSERT, None)))
+            }
+            Mode::Insert => return,
+        };
+        self.set_modal(modal);
         window.cursor = window.cursor.re_clamped(buffer, self.column_limit());
+        self.settle(buffer, window);
+    }
+
+    /// Returns to Normal mode for a view of another buffer.
+    ///
+    /// The context and the window name the buffer that the editor leaves. An
+    /// open Insert session first removes an automatic indent that the user did
+    /// not use. The last change stays available to `.`, as in Neovim.
+    pub fn leave_buffer(
+        &mut self,
+        context: &mut EditContext<'_>,
+        window: &mut WindowState,
+    ) -> CommandResult {
+        self.applied = None;
+        let removed = self.finish_indent(context, window);
+        self.set_modal(Modal::Normal);
+        self.register = None;
+        CommandResult::new(Self::after_indent(removed), self.applied.take())
+    }
+
+    /// Settles the automatic indent after a host moved the cursor, for example
+    /// with [`EditingState::move_to`] or with a scroll.
+    ///
+    /// Neovim removes an unused automatic indent when the cursor leaves its
+    /// line, and keeps it after a move inside the line.
+    pub fn leave_indent(
+        &mut self,
+        context: &mut EditContext<'_>,
+        window: &mut WindowState,
+    ) -> CommandResult {
+        self.applied = None;
+        let removed = self.settle_indent(context, window);
+        CommandResult::new(Self::after_indent(removed), self.applied.take())
+    }
+
+    const fn after_indent(removed: bool) -> CommandOutcome {
+        if removed {
+            CommandOutcome::Changed
+        } else {
+            CommandOutcome::Applied
+        }
+    }
+
+    /// Returns the command that `.` runs, when one command describes the last
+    /// change.
+    ///
+    /// A caller that holds a parse result uses it to choose the automatic indent
+    /// of a repeated `o` or `O`.
+    #[must_use]
+    pub fn repeated_command(&self) -> Option<Command> {
+        match self.repeat.as_ref()?.change {
+            Change::Command { command, .. } => Some(command),
+            Change::Operator { .. } | Change::Selection { .. } => None,
+        }
+    }
+
+    /// Starts an Insert session for an entry command and places its cursor.
+    fn start_insert(
+        &mut self,
+        context: &mut EditContext<'_>,
+        window: &mut WindowState,
+        command: Command,
+        count: Option<NonZeroU32>,
+    ) {
+        let change = Change::Command { command, count };
+        self.set_modal(Modal::Insert(Box::new(InsertSession::new(change, None))));
+        window.anchor = None;
+        let limit = self.column_limit();
+        window.cursor = match command {
+            Command::InsertAtFirstNonBlank => {
+                motion::move_first_non_blank(context.buffer, window.cursor, limit)
+            }
+            Command::InsertAfterCursor => {
+                motion::move_right(context.buffer, window.cursor, limit, 1)
+            }
+            Command::InsertAtLineEnd => Cursor::clamped(
+                context.buffer,
+                window.cursor.line().get(),
+                usize::MAX,
+                limit,
+            ),
+            _ => window.cursor.re_clamped(context.buffer, limit),
+        };
+        self.reconcile(context, window);
+        self.settle(context.buffer, window);
     }
 
     /// Executes one semantic command with the previous-line automatic indent.
@@ -500,9 +595,10 @@ impl EditingState {
         let motion = self.motion_target(&context.read(), window, command, count);
         match motion {
             MotionResult::Moved(cursor) => {
+                self.note_motion(command, window.cursor, cursor);
                 window.cursor = cursor;
                 self.reconcile(context, window);
-                return CommandOutcome::Applied;
+                return Self::after_indent(self.settle_indent(context, window));
             }
             MotionResult::Missed => return CommandOutcome::SearchMissed,
             MotionResult::NotAMotion => {}
@@ -517,7 +613,9 @@ impl EditingState {
         match command {
             // Modes.
             Command::ReturnToNormal => {
-                self.block_insert = None;
+                if self.mode() == Mode::Insert {
+                    return self.end_insert(context, window);
+                }
                 self.enter_mode(context.buffer, window, Mode::Normal);
             }
             Command::EnterVisual => self.enter_mode(context.buffer, window, Mode::Visual),
@@ -526,28 +624,12 @@ impl EditingState {
 
             // Insert entry. Each command also places the cursor for the change
             // that follows it.
-            Command::InsertBeforeCursor => self.enter_mode(context.buffer, window, Mode::Insert),
-            Command::InsertAtFirstNonBlank => {
-                self.enter_mode(context.buffer, window, Mode::Insert);
-                window.cursor = motion::move_first_non_blank(
-                    context.buffer,
-                    window.cursor,
-                    self.column_limit(),
-                );
-            }
-            Command::InsertAfterCursor => {
-                self.enter_mode(context.buffer, window, Mode::Insert);
-                window.cursor =
-                    motion::move_right(context.buffer, window.cursor, self.column_limit(), 1);
-            }
-            Command::InsertAtLineEnd => {
-                self.enter_mode(context.buffer, window, Mode::Insert);
-                window.cursor = Cursor::clamped(
-                    context.buffer,
-                    window.cursor.line().get(),
-                    usize::MAX,
-                    self.column_limit(),
-                );
+            Command::InsertBeforeCursor
+            | Command::InsertAtFirstNonBlank
+            | Command::InsertAfterCursor
+            | Command::InsertAtLineEnd => {
+                self.start_insert(context, window, command, count);
+                return CommandOutcome::Applied;
             }
             Command::OpenLineBelow => {
                 return self.open_line(context, window, command, count, OpenDirection::Below, auto);
@@ -577,14 +659,26 @@ impl EditingState {
             }
 
             // Operators.
-            Command::DeleteOverMotion | Command::DeleteSelection => {
-                return self.selection_operator(context, window, Operator::Delete);
-            }
-            Command::ChangeOverMotion | Command::ChangeSelection => {
-                return self.selection_operator(context, window, Operator::Change);
-            }
-            Command::YankOverMotion | Command::YankSelection => {
-                return self.selection_operator(context, window, Operator::Yank);
+            Command::DeleteOverMotion
+            | Command::DeleteSelection
+            | Command::ChangeOverMotion
+            | Command::ChangeSelection
+            | Command::YankOverMotion
+            | Command::YankSelection
+            | Command::BlockInsertBefore
+            | Command::BlockInsertAfter
+            | Command::ShiftSelectionLeft
+            | Command::ShiftSelectionRight => {
+                let Some(range) = self.selected_range(context.buffer, window) else {
+                    return match command {
+                        Command::BlockInsertBefore
+                        | Command::BlockInsertAfter
+                        | Command::ShiftSelectionLeft
+                        | Command::ShiftSelectionRight => CommandOutcome::Unhandled,
+                        _ => CommandOutcome::OperatorAborted,
+                    };
+                };
+                return self.apply_to_range(context, window, range, command, count);
             }
             Command::DeleteLine => {
                 return self.line_operator(context, window, Operator::Delete, repeat);
@@ -600,12 +694,6 @@ impl EditingState {
             }
             Command::ChangeToLineEnd => {
                 return self.line_end_operator(context, window, Operator::Change, command, count);
-            }
-            Command::BlockInsertBefore => {
-                return self.begin_block_insert(context, window, BlockEdge::Left);
-            }
-            Command::BlockInsertAfter => {
-                return self.begin_block_insert(context, window, BlockEdge::Right);
             }
 
             // Registers and paste.
@@ -623,17 +711,10 @@ impl EditingState {
             Command::MoveSelectionUp => {
                 return self.move_selection(context, window, MoveDirection::Up, auto);
             }
-            Command::ShiftSelectionLeft => {
-                return self.shift_selection(context, window, ShiftDirection::Left);
-            }
-            Command::ShiftSelectionRight => {
-                return self.shift_selection(context, window, ShiftDirection::Right);
-            }
-
             // History and repeat.
             Command::Undo => return self.step_history(context, window, HistoryStep::Undo),
             Command::Redo => return self.step_history(context, window, HistoryStep::Redo),
-            Command::RepeatChange => return self.repeat_change(context, window, auto),
+            Command::RepeatChange => return self.repeat_change(context, window, count, auto),
             Command::ToggleCase => return self.toggle_case(context, window, count),
 
             _ => return CommandOutcome::Unhandled,
@@ -643,17 +724,17 @@ impl EditingState {
         CommandOutcome::Applied
     }
 
-    /// Applies the complete text of one Insert session.
+    /// Inserts typed or pasted text at the cursor.
     ///
-    /// A pending block insert writes the text into every selected line as one
-    /// transaction, so one undo reverses the whole block. A line that is shorter
-    /// than the block left edge receives no change.
+    /// In Insert mode the text is part of the Insert session. The first row of
+    /// a block insert shows it at once, and the end of the session writes it
+    /// into the other rows.
     ///
-    /// The text that a plan actually inserts stays at or below
+    /// The text that the plan inserts stays at or below
     /// [`INSERT_TEXT_BYTES_MAX`]. A larger text returns
     /// [`CommandOutcome::Rejected`] and changes nothing. A CRLF buffer rewrites
     /// each `\n` of the supplied text to `\r\n`, so the bound applies after
-    /// that rewrite; a block insert bounds the supplied text.
+    /// that rewrite.
     pub fn insert_text(
         &mut self,
         context: &mut EditContext<'_>,
@@ -661,38 +742,24 @@ impl EditingState {
         text: &str,
     ) -> CommandResult {
         self.applied = None;
-        let outcome = self.insert_text_inner(context, window, text);
-        CommandResult::new(outcome, self.applied.take())
-    }
-
-    fn insert_text_inner(
-        &mut self,
-        context: &mut EditContext<'_>,
-        window: &mut WindowState,
-        text: &str,
-    ) -> CommandOutcome {
-        if text.is_empty() {
-            return CommandOutcome::Applied;
-        }
-        // A block insert repeats the supplied text on each selected line, so
-        // its bound applies to that text. The check runs before the take, so a
-        // rejection leaves the pending block in place.
-        if self.block_insert.is_some() && text.len() > INSERT_TEXT_BYTES_MAX {
-            return CommandOutcome::Rejected;
-        }
-        let plan = match self.block_insert.take() {
-            Some(block) => edit::plan_block_insert(context.buffer, window.cursor, block, text),
-            // A CRLF buffer rewrites each `\n` of the supplied text, so the
-            // bound applies to the text that the plan inserts.
-            None => {
-                let plan = edit::plan_insert_text(context.buffer, window.cursor, text);
-                if plan_replacement_bytes(&plan) > INSERT_TEXT_BYTES_MAX {
-                    return CommandOutcome::Rejected;
-                }
-                plan
-            }
+        let outcome = if text.is_empty() {
+            CommandOutcome::Applied
+        } else if plan_replacement_bytes(&edit::plan_insert_text(
+            context.buffer,
+            window.cursor,
+            text,
+        )) > INSERT_TEXT_BYTES_MAX
+        {
+            CommandOutcome::Rejected
+        } else {
+            self.type_action(
+                context,
+                window,
+                InsertAction::Text(text.to_owned()),
+                AutoIndent::PreviousLine,
+            )
         };
-        self.commit(context, window, plan)
+        CommandResult::new(outcome, self.applied.take())
     }
 
     /// Inserts one line break with the previous-line automatic indent.
@@ -705,10 +772,7 @@ impl EditingState {
         context: &mut EditContext<'_>,
         window: &mut WindowState,
     ) -> CommandResult {
-        self.applied = None;
-        let outcome =
-            self.insert_line_break_indented_inner(context, window, AutoIndent::PreviousLine);
-        CommandResult::new(outcome, self.applied.take())
+        self.insert_line_break_indented(context, window, AutoIndent::PreviousLine)
     }
 
     /// Inserts one line break with an explicit automatic indent.
@@ -723,21 +787,8 @@ impl EditingState {
         auto: AutoIndent,
     ) -> CommandResult {
         self.applied = None;
-        let outcome = self.insert_line_break_indented_inner(context, window, auto);
+        let outcome = self.type_action(context, window, InsertAction::LineBreak, auto);
         CommandResult::new(outcome, self.applied.take())
-    }
-
-    fn insert_line_break_indented_inner(
-        &mut self,
-        context: &mut EditContext<'_>,
-        window: &mut WindowState,
-        auto: AutoIndent,
-    ) -> CommandOutcome {
-        // A line break moves the text after the cursor to a new line, so a
-        // pending block rectangle no longer describes the buffer.
-        self.block_insert = None;
-        let plan = edit::plan_line_break(context.buffer, context.indent(), window.cursor, auto);
-        self.commit(context, window, plan)
     }
 
     /// Toggles the line comment of the cursor line or of the selection.
@@ -784,7 +835,7 @@ impl EditingState {
             last,
             comment,
         );
-        self.commit(context, window, plan)
+        self.commit_untyped(context, window, plan)
     }
 
     /// Deletes the character before the cursor.
@@ -799,20 +850,13 @@ impl EditingState {
         window: &mut WindowState,
     ) -> CommandResult {
         self.applied = None;
-        let outcome = self.delete_backward_inner(context, window);
+        let outcome = self.type_action(
+            context,
+            window,
+            InsertAction::DeleteBackward,
+            AutoIndent::PreviousLine,
+        );
         CommandResult::new(outcome, self.applied.take())
-    }
-
-    fn delete_backward_inner(
-        &mut self,
-        context: &mut EditContext<'_>,
-        window: &mut WindowState,
-    ) -> CommandOutcome {
-        // The delete moves the text after the cursor, so a pending block
-        // rectangle no longer describes the buffer.
-        self.block_insert = None;
-        let plan = edit::plan_delete_backward(context.buffer, window.cursor);
-        self.commit(context, window, plan)
     }
 
     /// Deletes the word before the cursor.
@@ -829,21 +873,13 @@ impl EditingState {
         window: &mut WindowState,
     ) -> CommandResult {
         self.applied = None;
-        let outcome = self.delete_word_backward_inner(context, window);
+        let outcome = self.type_action(
+            context,
+            window,
+            InsertAction::DeleteWordBackward,
+            AutoIndent::PreviousLine,
+        );
         CommandResult::new(outcome, self.applied.take())
-    }
-
-    fn delete_word_backward_inner(
-        &mut self,
-        context: &mut EditContext<'_>,
-        window: &mut WindowState,
-    ) -> CommandOutcome {
-        // The delete moves the text after the cursor, so a pending block
-        // rectangle no longer describes the buffer.
-        self.block_insert = None;
-        let plan =
-            edit::plan_delete_word_backward(context.buffer, self.column_limit(), window.cursor);
-        self.commit(context, window, plan)
     }
 
     /// Applies one transaction that another module built.
@@ -866,7 +902,7 @@ impl EditingState {
             transaction: Some(transaction),
             ..EditPlan::unchanged()
         };
-        let outcome = self.commit(context, window, plan);
+        let outcome = self.commit_untyped(context, window, plan);
         CommandResult::new(outcome, self.applied.take())
     }
 
@@ -979,15 +1015,7 @@ impl EditingState {
             let lines = repeat_count(pending.count)
                 .saturating_mul(repeat_count(count))
                 .min(MOTION_COUNT_MAX);
-            let outcome = self.line_operator(context, window, pending.operator, lines);
-            self.record(
-                outcome,
-                RepeatableChange::Command {
-                    command: pending.operator.line_command(),
-                    count: NonZeroU32::new(lines as u32),
-                },
-            );
-            return outcome;
+            return self.line_operator(context, window, pending.operator, lines);
         }
 
         if let Some(object) = TextObject::of_command(command) {
@@ -1059,16 +1087,16 @@ impl EditingState {
             pending.operator,
             range,
         );
-        let outcome = self.commit(context, window, plan);
-        self.record(
-            outcome,
-            RepeatableChange::OperatorMotion {
+        self.commit_change(
+            context,
+            window,
+            plan,
+            Change::Operator {
                 operator: pending,
                 motion: command,
                 motion_count: count,
             },
-        );
-        outcome
+        )
     }
 
     /// Applies one operator over the range that a text object names.
@@ -1098,16 +1126,16 @@ impl EditingState {
             pending.operator,
             OperatorRange::characterwise(context.buffer, pending.operator, range),
         );
-        let outcome = self.commit(context, window, plan);
-        self.record(
-            outcome,
-            RepeatableChange::OperatorMotion {
+        self.commit_change(
+            context,
+            window,
+            plan,
+            Change::Operator {
                 operator: pending,
                 motion: command,
                 motion_count: count,
             },
-        );
-        outcome
+        )
     }
 
     /// Moves the selection of one window onto the range of one text object.
@@ -1165,26 +1193,91 @@ impl EditingState {
         CommandOutcome::Applied
     }
 
-    /// Applies one operator to the Visual selection.
+    /// Returns the range that the Visual selection of one window names.
     ///
-    /// Without a selection the command names no target, so it changes nothing.
-    fn selection_operator(
+    /// A block whose cursor follows the line ends, as after `$`, reaches the
+    /// end of every row.
+    fn selected_range(&self, buffer: &TextBuffer, window: &WindowState) -> Option<OperatorRange> {
+        let selection = self.selection(buffer, window)?;
+        let mut range = OperatorRange::from_selection(buffer, selection);
+        if let OperatorRange::Block { right, .. } = &mut range
+            && window.cursor.preferred_column() == PreferredColumn::LineEnd
+        {
+            *right = usize::MAX;
+        }
+        Some(range)
+    }
+
+    /// Applies one Visual command to a range.
+    ///
+    /// A key reaches this with the selection, and `.` with a range of the same
+    /// size.
+    fn apply_to_range(
         &mut self,
         context: &mut EditContext<'_>,
         window: &mut WindowState,
-        operator: Operator,
+        range: OperatorRange,
+        command: Command,
+        count: Option<NonZeroU32>,
     ) -> CommandOutcome {
-        if let Some(selection) = self.selection(context.buffer, window) {
-            let plan = plan_operator(
+        let change = Change::Selection {
+            shape: SelectionShape::of(context.buffer, range),
+            command,
+            count,
+        };
+        let operator = match command {
+            Command::DeleteOverMotion | Command::DeleteSelection => Operator::Delete,
+            Command::ChangeOverMotion | Command::ChangeSelection => Operator::Change,
+            Command::BlockInsertBefore => {
+                return self.begin_block_insert(context, window, range, BlockEdge::Left, change);
+            }
+            Command::BlockInsertAfter => {
+                return self.begin_block_insert(context, window, range, BlockEdge::Right, change);
+            }
+            Command::ShiftSelectionLeft => {
+                return self.shift_selection(context, window, range, ShiftDirection::Left, change);
+            }
+            Command::ShiftSelectionRight => {
+                return self.shift_selection(context, window, range, ShiftDirection::Right, change);
+            }
+            Command::ToggleCase => {
+                let plan = edit::plan_toggle_case(context.buffer, window.cursor, Some(range), 1);
+                return self.commit_change(context, window, plan, change);
+            }
+            _ => Operator::Yank,
+        };
+        let plan = plan_operator(
+            context.buffer,
+            context.indent(),
+            window.cursor,
+            operator,
+            range,
+        );
+        let outcome = self.commit_change(context, window, plan, change);
+        // A block change types into the first row and writes the other rows at
+        // the end of the session.
+        if operator == Operator::Change
+            && let OperatorRange::Block {
+                first_line,
+                last_line,
+                left,
+                right,
+            } = range
+            && self.mode() == Mode::Insert
+        {
+            self.watch_block(
                 context.buffer,
-                context.indent(),
-                window.cursor,
-                operator,
-                OperatorRange::from_selection(context.buffer, selection),
+                BlockRows {
+                    first_line: first_line.get(),
+                    last_line: last_line.get(),
+                    left,
+                    right,
+                    edge: BlockEdge::Left,
+                },
+                BlockEntry::Change,
             );
-            return self.commit(context, window, plan);
         }
-        CommandOutcome::OperatorAborted
+        outcome
     }
 
     fn line_operator(
@@ -1210,7 +1303,11 @@ impl EditingState {
             operator,
             OperatorRange::Linewise { first, last },
         );
-        self.commit(context, window, plan)
+        let change = Change::Command {
+            command: operator.line_command(),
+            count: NonZeroU32::new(lines as u32),
+        };
+        self.commit_change(context, window, plan, change)
     }
 
     fn line_end_operator(
@@ -1240,9 +1337,7 @@ impl EditingState {
             operator,
             range,
         );
-        let outcome = self.commit(context, window, plan);
-        self.record(outcome, RepeatableChange::Command { command, count });
-        outcome
+        self.commit_change(context, window, plan, Change::Command { command, count })
     }
 
     fn open_line(
@@ -1261,41 +1356,67 @@ impl EditingState {
             direction,
             auto,
         );
-        let outcome = self.commit(context, window, plan);
-        self.record(outcome, RepeatableChange::Command { command, count });
-        outcome
+        self.commit_change(context, window, plan, Change::Command { command, count })
     }
 
+    /// Starts a block insert with the cursor on the first row.
+    ///
+    /// `A` first pads a short first row with blanks, as Neovim does.
     fn begin_block_insert(
         &mut self,
         context: &mut EditContext<'_>,
         window: &mut WindowState,
+        range: OperatorRange,
         edge: BlockEdge,
+        change: Change,
     ) -> CommandOutcome {
-        let Some(Selection::Block {
+        let OperatorRange::Block {
             first_line,
             last_line,
             left,
             right,
-        }) = self.selection(context.buffer, window)
+        } = range
         else {
             return CommandOutcome::Unhandled;
         };
-        self.block_insert = Some(PendingBlockInsert {
+        let rows = BlockRows {
             first_line: first_line.get(),
             last_line: last_line.get(),
-            left: left.get(),
-            right: right.get(),
+            left,
+            right,
             edge,
-        });
-        // The mode and the anchor change together: Insert mode holds none.
-        self.mode = Mode::Insert;
-        window.anchor = None;
-        let columns = span::covered_columns(context.buffer, first_line, left.get(), right.get());
-        let column = match edge {
-            BlockEdge::Left => columns.start,
-            BlockEdge::Right => columns.end,
         };
+        let len = context.buffer.line_len_chars(first_line);
+        let columns = span::covered_columns(context.buffer, first_line, rows.left, right);
+        let (column, padding) = match edge {
+            BlockEdge::Left => (columns.start, 0),
+            BlockEdge::Right if right == usize::MAX => (len, 0),
+            BlockEdge::Right => (columns.end.max(right + 1), (right + 1).saturating_sub(len)),
+        };
+        // The mode and the anchor change together: Insert mode holds none.
+        self.set_modal(Modal::Insert(Box::new(InsertSession::new(
+            change,
+            self.register,
+        ))));
+        window.anchor = None;
+        if padding > 0 {
+            let start = context.buffer.line_start(first_line).get();
+            let at = context
+                .buffer
+                .char_position(start + len)
+                .expect("the line end stays inside the buffer");
+            let plan = EditPlan {
+                transaction: Some(EditTransaction::single(
+                    at,
+                    TextChange::insert(at, " ".repeat(padding)),
+                )),
+                ..EditPlan::unchanged()
+            };
+            if self.commit(context, window, plan) == CommandOutcome::Rejected {
+                self.modal = Modal::Normal;
+                return CommandOutcome::Rejected;
+            }
+        }
         self.place(
             context.buffer,
             window,
@@ -1305,7 +1426,14 @@ impl EditingState {
             },
         );
         self.reconcile(context, window);
-        CommandOutcome::Applied
+        let padded_at = (padding > 0).then_some(len);
+        self.watch_block(context.buffer, rows, BlockEntry::Insert { padded_at });
+        self.settle(context.buffer, window);
+        if padding > 0 {
+            CommandOutcome::Changed
+        } else {
+            CommandOutcome::Applied
+        }
     }
 
     fn paste(
@@ -1328,18 +1456,11 @@ impl EditingState {
         }
 
         let plan = edit::plan_paste(context.buffer, window.cursor, &value, placement);
-        let outcome = self.commit(context, window, plan);
-        self.record(
-            outcome,
-            RepeatableChange::Command {
-                command: match placement {
-                    PastePlacement::After => Command::PasteAfter,
-                    PastePlacement::Before => Command::PasteBefore,
-                },
-                count,
-            },
-        );
-        outcome
+        let command = match placement {
+            PastePlacement::After => Command::PasteAfter,
+            PastePlacement::Before => Command::PasteBefore,
+        };
+        self.commit_change(context, window, plan, Change::Command { command, count })
     }
 
     fn move_selection(
@@ -1382,12 +1503,11 @@ impl EditingState {
         &mut self,
         context: &mut EditContext<'_>,
         window: &mut WindowState,
+        range: OperatorRange,
         direction: ShiftDirection,
+        change: Change,
     ) -> CommandOutcome {
-        let Some(selection) = self.selection(context.buffer, window) else {
-            return CommandOutcome::Unhandled;
-        };
-        let (first, last) = edit::selection_lines(context.buffer, selection);
+        let (first, last) = range.lines(context.buffer);
         let anchor = window.anchor;
         let plan = edit::plan_shift_lines(
             context.buffer,
@@ -1397,7 +1517,7 @@ impl EditingState {
             last,
             direction,
         );
-        let outcome = self.commit(context, window, plan);
+        let outcome = self.commit_change(context, window, plan, change);
         if let Some(anchor) = anchor {
             self.restore_anchor(
                 context.buffer,
@@ -1415,87 +1535,24 @@ impl EditingState {
         window: &mut WindowState,
         count: Option<NonZeroU32>,
     ) -> CommandOutcome {
-        let selection = self.selection(context.buffer, window);
-        let repeated_selection = selection.map(|selection| match selection {
-            Selection::Characterwise(range) => CaseToggleSelection::Characterwise {
-                chars: range.end().get() - range.start().get(),
-            },
-            Selection::Linewise { first, last } => CaseToggleSelection::Linewise {
-                lines: last.get() - first.get() + 1,
-            },
-            Selection::Block {
-                first_line,
-                last_line,
-                left,
-                right,
-            } => CaseToggleSelection::Block {
-                lines: last_line.get() - first_line.get() + 1,
-                columns: right.get() - left.get() + 1,
-            },
-        });
-        let plan = edit::plan_toggle_case(
-            context.buffer,
-            window.cursor,
-            selection,
-            repeat_count(count),
-        );
-        let outcome = self.commit(context, window, plan);
-        let change = repeated_selection.map_or(
-            RepeatableChange::Command {
-                command: Command::ToggleCase,
-                count,
-            },
-            RepeatableChange::ToggleCaseSelection,
-        );
-        if matches!(outcome, CommandOutcome::Changed | CommandOutcome::Applied) {
-            self.repeat = Some(change);
+        if let Some(range) = self.selected_range(context.buffer, window) {
+            return self.apply_to_range(context, window, range, Command::ToggleCase, None);
+        }
+        let plan = edit::plan_toggle_case(context.buffer, window.cursor, None, repeat_count(count));
+        let change = Change::Command {
+            command: Command::ToggleCase,
+            count,
+        };
+        let outcome = self.commit_change(context, window, plan, change);
+        // `.` repeats a toggle that changed no letter as well.
+        if outcome == CommandOutcome::Applied {
+            self.repeat = Some(Repeat {
+                change,
+                register: self.register,
+                typed: None,
+            });
         }
         outcome
-    }
-
-    fn repeated_case_selection(
-        &self,
-        buffer: &TextBuffer,
-        cursor: Cursor,
-        repeated: CaseToggleSelection,
-    ) -> Selection {
-        match repeated {
-            CaseToggleSelection::Characterwise { chars } => {
-                let start = cursor.position(buffer);
-                let end = buffer
-                    .char_position((start.get() + chars).min(buffer.len_chars()))
-                    .expect("the clamp keeps the position inside the buffer");
-                Selection::Characterwise(
-                    CharRange::new(start, end)
-                        .expect("the repeated selection end never precedes its start"),
-                )
-            }
-            CaseToggleSelection::Linewise { lines } => {
-                let first = cursor.line();
-                let last = buffer
-                    .line_index((first.get() + lines - 1).min(buffer.line_count() - 1))
-                    .expect("the clamp keeps the line inside the buffer");
-                Selection::Linewise { first, last }
-            }
-            CaseToggleSelection::Block { lines, columns } => {
-                let first_line = cursor.line();
-                let last_line = buffer
-                    .line_index((first_line.get() + lines - 1).min(buffer.line_count() - 1))
-                    .expect("the clamp keeps the line inside the buffer");
-                let left = cursor.column();
-                let right_column =
-                    (left.get() + columns - 1).min(buffer.line_len_chars(first_line));
-                let right = buffer
-                    .source_column(first_line, right_column)
-                    .expect("the clamp keeps the column inside the line");
-                Selection::Block {
-                    first_line,
-                    last_line,
-                    left,
-                    right,
-                }
-            }
-        }
     }
 
     fn step_history(
@@ -1512,9 +1569,8 @@ impl EditingState {
             return CommandOutcome::HistoryExhausted;
         };
         // An undo and a redo return to Normal mode, which holds no anchor.
-        self.mode = Mode::Normal;
+        self.set_modal(Modal::Normal);
         window.anchor = None;
-        self.block_insert = None;
         self.place(
             context.buffer,
             window,
@@ -1524,34 +1580,156 @@ impl EditingState {
         CommandOutcome::Changed
     }
 
+    /// Runs the last change again, as `.` does.
+    ///
+    /// The change runs on a copy of the text, so it applies completely, as one
+    /// undo step, or not at all. A change that entered Insert mode types its
+    /// input again and ends the session.
     fn repeat_change(
         &mut self,
         context: &mut EditContext<'_>,
         window: &mut WindowState,
+        count: Option<NonZeroU32>,
         auto: AutoIndent,
     ) -> CommandOutcome {
-        let Some(change) = self.repeat else {
+        let Some(repeat) = self.repeat.clone() else {
             return CommandOutcome::Unhandled;
         };
+        if repeat.typed == Some(Typed::TooLarge) {
+            return CommandOutcome::Rejected;
+        }
+        let change = count.map_or(repeat.change, |count| repeat.change.with_count(count));
+        self.staged(context, window, None, |state, draft, view| {
+            state.register = repeat.register;
+            let outcome = state.run_change(draft, view, change, auto);
+            let Some(Typed::Actions { actions, .. }) = repeat.typed else {
+                return outcome;
+            };
+            if state.mode() != Mode::Insert {
+                return outcome;
+            }
+            for action in actions {
+                let typed = state.type_action(draft, view, action, AutoIndent::PreviousLine);
+                if typed == CommandOutcome::Rejected {
+                    return typed;
+                }
+            }
+            state.end_insert(draft, view)
+        })
+    }
+
+    fn run_change(
+        &mut self,
+        context: &mut EditContext<'_>,
+        window: &mut WindowState,
+        change: Change,
+        auto: AutoIndent,
+    ) -> CommandOutcome {
         match change {
-            RepeatableChange::Command { command, count } => {
-                let result = self.apply_indented(context, window, command, count, auto);
-                self.applied = result.transaction;
-                result.outcome
+            Change::Command { command, count } => {
+                self.dispatch(context, window, command, count, auto)
             }
-            RepeatableChange::ToggleCaseSelection(repeated) => {
-                let selection =
-                    self.repeated_case_selection(context.buffer, window.cursor, repeated);
-                let plan =
-                    edit::plan_toggle_case(context.buffer, window.cursor, Some(selection), 1);
-                self.commit(context, window, plan)
-            }
-            RepeatableChange::OperatorMotion {
+            Change::Operator {
                 operator,
                 motion,
                 motion_count,
             } => self.complete_operator(context, window, operator, motion, motion_count),
+            Change::Selection {
+                shape,
+                command,
+                count,
+            } => {
+                let range = shape.at(context.buffer, window.cursor);
+                self.apply_to_range(context, window, range, command, count)
+            }
         }
+    }
+
+    /// Commits the plan of a change that `.` can run again.
+    ///
+    /// A plan that enters Insert mode starts the session of the change. Another
+    /// plan records the change when it changed text.
+    fn commit_change(
+        &mut self,
+        context: &mut EditContext<'_>,
+        window: &mut WindowState,
+        plan: EditPlan,
+        change: Change,
+    ) -> CommandOutcome {
+        if plan.next_mode != NextMode::Insert {
+            let outcome = self.commit(context, window, plan);
+            if outcome == CommandOutcome::Changed {
+                self.repeat = Some(Repeat {
+                    change,
+                    register: self.register,
+                    typed: None,
+                });
+            }
+            return outcome;
+        }
+        let previous = self.modal.clone();
+        self.set_modal(Modal::Insert(Box::new(InsertSession::new(
+            change,
+            self.register,
+        ))));
+        let outcome = self.commit(context, window, plan);
+        if outcome == CommandOutcome::Rejected {
+            self.modal = previous;
+        } else {
+            self.settle(context.buffer, window);
+        }
+        outcome
+    }
+
+    /// Commits a change that the Insert session did not type, such as the
+    /// answer of a formatter.
+    ///
+    /// The change joins the undo step of an open session. The rows of a pending
+    /// block insert no longer describe the text, so the session drops them.
+    fn commit_untyped(
+        &mut self,
+        context: &mut EditContext<'_>,
+        window: &mut WindowState,
+        plan: EditPlan,
+    ) -> CommandOutcome {
+        let in_session = self.mode() == Mode::Insert && plan.transaction.is_some();
+        if in_session {
+            self.take_indent();
+        }
+        let outcome = self.commit(context, window, plan);
+        if in_session {
+            self.drop_block();
+            self.settle(context.buffer, window);
+        }
+        outcome
+    }
+
+    /// Applies one transaction and records it in the undo step that it belongs
+    /// to.
+    ///
+    /// Every change of an open Insert session joins the step of that session,
+    /// and every change of a compound command joins one step.
+    fn apply_to_history(
+        &mut self,
+        buffer: &mut TextBuffer,
+        transaction: EditTransaction,
+    ) -> Result<(), EditError> {
+        match self.commits {
+            Commits::Staged(open) => {
+                let step = buffer.apply_step(transaction, open)?;
+                self.commits = Commits::Staged(Some(step));
+            }
+            Commits::Live => match self.session() {
+                Some(session) => {
+                    let step = buffer.apply_step(transaction, session.step())?;
+                    session.set_step(step);
+                }
+                None => {
+                    buffer.apply(transaction)?;
+                }
+            },
+        }
+        Ok(())
     }
 
     fn commit(
@@ -1566,8 +1744,8 @@ impl EditingState {
         let mut changed = false;
         if let Some(transaction) = plan.transaction {
             let recorded = transaction.clone();
-            match context.buffer.apply(transaction) {
-                Ok(_) => {
+            match self.apply_to_history(context.buffer, transaction) {
+                Ok(()) => {
                     changed = true;
                     self.applied = Some(recorded);
                 }
@@ -1583,17 +1761,22 @@ impl EditingState {
         match plan.next_mode {
             NextMode::Keep => {}
             NextMode::Normal => {
-                self.block_insert = None;
-                self.mode = Mode::Normal;
+                self.set_modal(Modal::Normal);
                 window.anchor = None;
             }
             NextMode::Insert => {
-                self.mode = Mode::Insert;
+                debug_assert!(
+                    self.mode() == Mode::Insert,
+                    "the change that enters Insert mode starts its session first"
+                );
                 window.anchor = None;
             }
         }
         self.place(context.buffer, window, plan.cursor);
         self.reconcile(context, window);
+        if let CursorTarget::AfterIndent { line, column } = plan.cursor {
+            self.hold_indent(line, column);
+        }
         if changed {
             CommandOutcome::Changed
         } else {
@@ -1601,16 +1784,12 @@ impl EditingState {
         }
     }
 
-    fn record(&mut self, outcome: CommandOutcome, change: RepeatableChange) {
-        if outcome == CommandOutcome::Changed {
-            self.repeat = Some(change);
-        }
-    }
-
     fn place(&self, buffer: &TextBuffer, window: &mut WindowState, target: CursorTarget) {
         let limit = self.column_limit();
         window.cursor = match target {
-            CursorTarget::At { line, column } => Cursor::clamped(buffer, line, column, limit),
+            CursorTarget::At { line, column } | CursorTarget::AfterIndent { line, column } => {
+                Cursor::clamped(buffer, line, column, limit)
+            }
             CursorTarget::FirstNonBlank { line } => motion::move_to_line(buffer, limit, line),
             CursorTarget::Position(position) => {
                 let position = buffer

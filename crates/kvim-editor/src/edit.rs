@@ -18,9 +18,11 @@ use kvim_input::Command;
 use super::cursor::{ColumnLimit, Cursor};
 use super::grapheme;
 use super::motion;
+use super::operator::OperatorRange;
 use super::register::{RegisterShape, RegisterValue};
 use super::selection::Selection;
 use super::span;
+use super::state::BlockRows;
 
 const CASE_MAPPER: CaseMapperBorrowed<'static> = CaseMapper::new();
 
@@ -57,6 +59,14 @@ pub(super) enum CursorTarget {
     Position(usize),
     /// Keep the current line and column, and clamp both again.
     Unchanged,
+    /// Place the cursor behind the automatic indent of one new line. The Insert
+    /// session removes that indent again when the user does not use it.
+    AfterIndent {
+        /// The line that holds the indent.
+        line: usize,
+        /// The width of the indent in characters.
+        column: usize,
+    },
 }
 
 /// One complete, validated change candidate.
@@ -173,19 +183,6 @@ pub(super) enum BlockEdge {
     Left,
     /// Insert after the right edge of the rectangle.
     Right,
-}
-
-/// The rectangle that a pending block insert writes into.
-///
-/// The value survives the mode change into Insert mode, so the complete typed
-/// text reaches every selected line as one transaction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct PendingBlockInsert {
-    pub(super) first_line: usize,
-    pub(super) last_line: usize,
-    pub(super) left: usize,
-    pub(super) right: usize,
-    pub(super) edge: BlockEdge,
 }
 
 /// Returns the text of complete lines, with the ending of each line.
@@ -364,20 +361,20 @@ fn auto_indent_columns(
 pub(super) fn plan_toggle_case(
     buffer: &TextBuffer,
     cursor: Cursor,
-    selection: Option<Selection>,
+    selection: Option<OperatorRange>,
     count: usize,
 ) -> EditPlan {
     debug_assert!(count > 0, "the resolver rejects a zero count");
     let cursor_before = cursor.position(buffer);
     match selection {
-        Some(Selection::Characterwise(range)) => plan_toggle_range(
+        Some(OperatorRange::Characterwise(range)) => plan_toggle_range(
             buffer,
             cursor_before,
             range,
             range.start().get(),
             NextMode::Normal,
         ),
-        Some(Selection::Linewise { first, last }) => {
+        Some(OperatorRange::Linewise { first, last }) => {
             let range = line_content_range(buffer, first, last);
             plan_toggle_range(
                 buffer,
@@ -387,7 +384,7 @@ pub(super) fn plan_toggle_case(
                 NextMode::Normal,
             )
         }
-        Some(Selection::Block {
+        Some(OperatorRange::Block {
             first_line,
             last_line,
             left,
@@ -400,7 +397,7 @@ pub(super) fn plan_toggle_case(
             let pieces = original.split_inclusive('\n');
             for (index, piece) in (first_line.get()..=last_line.get()).zip(pieces) {
                 let line = line_at(buffer, index);
-                let columns = span::covered_columns(buffer, line, left.get(), right.get());
+                let columns = span::covered_columns(buffer, line, left, right);
                 for (column, character) in piece.chars().enumerate() {
                     if columns.contains(&column) {
                         push_toggled_case(&mut replacement, character);
@@ -417,7 +414,7 @@ pub(super) fn plan_toggle_case(
                 value: None,
                 cursor: CursorTarget::At {
                     line: first_line.get(),
-                    column: left.get(),
+                    column: left,
                 },
                 next_mode: NextMode::Normal,
             }
@@ -512,7 +509,7 @@ pub(super) fn plan_open_line(
             TextChange::insert(at, text),
         )),
         value: None,
-        cursor: CursorTarget::At {
+        cursor: CursorTarget::AfterIndent {
             line: new_line,
             column,
         },
@@ -536,11 +533,13 @@ pub(super) fn plan_line_break(
     let at = cursor.position(buffer);
     let rendered = indent.render(auto_indent_columns(buffer, indent, cursor.line(), auto));
     let text = format!("{}{rendered}", buffer.line_ending().as_str());
-    let end = at.get() + text.chars().count();
     EditPlan {
         transaction: Some(EditTransaction::single(at, TextChange::insert(at, text))),
         value: None,
-        cursor: CursorTarget::Position(end),
+        cursor: CursorTarget::AfterIndent {
+            line: cursor.line().get() + 1,
+            column: rendered.chars().count(),
+        },
         next_mode: NextMode::Keep,
     }
 }
@@ -579,6 +578,24 @@ pub(super) fn plan_delete_backward(buffer: &TextBuffer, cursor: Cursor) -> EditP
         value: None,
         cursor: CursorTarget::Position(range.start().get()),
         next_mode: NextMode::Keep,
+    }
+}
+
+/// Plans one delete of the characters between two positions, which keeps the
+/// cursor on its line and column.
+pub(super) fn plan_delete_range(
+    buffer: &TextBuffer,
+    cursor: Cursor,
+    start: usize,
+    end: usize,
+) -> EditPlan {
+    let range = char_range(buffer, start, end);
+    EditPlan {
+        transaction: Some(EditTransaction::single(
+            cursor.position(buffer),
+            TextChange::delete(range),
+        )),
+        ..EditPlan::unchanged()
     }
 }
 
@@ -636,49 +653,53 @@ pub(super) fn plan_insert_text(buffer: &TextBuffer, cursor: Cursor, text: &str) 
     }
 }
 
-/// Plans one block insert over every selected line.
+/// Plans the text of a block insert for every row below the first one.
 ///
-/// A line that is shorter than the block left edge receives no change. The
-/// complete block is one transaction, so one undo reverses the whole block.
-pub(super) fn plan_block_insert(
+/// `offset` is the distance of the insert column from the block edge of the
+/// first row. `I` skips a row that ends before the block, and `A` pads it with
+/// blanks. The result is `None` when the rows pass the buffer byte limit or the
+/// transaction bound, so the caller never writes a part of the block.
+pub(super) fn plan_block_rows(
     buffer: &TextBuffer,
     cursor: Cursor,
-    block: PendingBlockInsert,
+    block: BlockRows,
+    offset: usize,
     text: &str,
-) -> EditPlan {
+) -> Option<EditPlan> {
     let text = buffer.line_ending().ending_lines(text);
     let mut changes = Vec::new();
-    let mut cursor_column = block.left;
-    for index in block.first_line..=block.last_line.min(buffer.line_count() - 1) {
+    // The bound stops the plan before it allocates text that no buffer holds.
+    let mut bytes = buffer.logical_len_bytes() as u64;
+    for index in block.first_line + 1..=block.last_line.min(buffer.line_count() - 1) {
         let line = line_at(buffer, index);
         let len_chars = buffer.line_len_chars(line);
-        if len_chars < block.left {
-            continue;
-        }
         let columns = span::covered_columns(buffer, line, block.left, block.right);
-        let column = match block.edge {
-            BlockEdge::Left => columns.start,
-            BlockEdge::Right => columns.end,
+        let (column, padding) = match block.edge {
+            BlockEdge::Left if len_chars < block.left => continue,
+            BlockEdge::Left => ((columns.start + offset).min(len_chars), 0),
+            BlockEdge::Right if block.right == usize::MAX => (len_chars, 0),
+            BlockEdge::Right => {
+                let wanted = columns.end.max(block.right + 1) + offset;
+                (wanted.min(len_chars), wanted.saturating_sub(len_chars))
+            }
         };
-        if index == block.first_line {
-            cursor_column = column;
+        bytes = bytes.saturating_add((padding + text.len()) as u64);
+        if bytes > buffer.bytes_max().get() {
+            return None;
         }
         let at = position(buffer, buffer.line_start(line).get() + column);
-        changes.push(TextChange::insert(at, text.as_ref()));
+        let mut inserted = " ".repeat(padding);
+        inserted.push_str(&text);
+        changes.push(TextChange::insert(at, inserted));
     }
-
-    let Ok(transaction) = EditTransaction::new(cursor.position(buffer), changes) else {
-        return EditPlan::unchanged();
-    };
-    EditPlan {
+    if changes.is_empty() {
+        return Some(EditPlan::unchanged());
+    }
+    let transaction = EditTransaction::new(cursor.position(buffer), changes).ok()?;
+    Some(EditPlan {
         transaction: Some(transaction),
-        value: None,
-        cursor: CursorTarget::At {
-            line: block.first_line,
-            column: cursor_column + text.chars().count(),
-        },
-        next_mode: NextMode::Keep,
-    }
+        ..EditPlan::unchanged()
+    })
 }
 
 /// Plans one line-comment toggle over complete lines.

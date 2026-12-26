@@ -19,8 +19,8 @@ use ropey::{Rope, RopeSlice};
 use thiserror::Error;
 
 use super::coordinates::{ByteOffset, CharPosition, CoordinateError, LineIndex, SourceColumn};
-use super::history::{AppliedChange, AppliedTransaction, UndoHistory};
-use super::transaction::{CharRange, EditTransaction};
+use super::history::{AppliedChange, AppliedTransaction, UndoHistory, UndoStepId};
+use super::transaction::{CharRange, EditTransaction, TextChange, TransactionError};
 
 /// The default and largest supported text-buffer size, in bytes.
 pub const BUFFER_BYTES_MAX: u64 = 4 * 1024 * 1024;
@@ -829,6 +829,101 @@ impl TextBuffer {
     /// when the result exceeds the persistent byte limit. The buffer stays
     /// unchanged in each case.
     pub fn apply(&mut self, transaction: EditTransaction) -> Result<BufferVersion, EditError> {
+        let entry = self.apply_text(transaction)?;
+        self.history.push(entry);
+        Ok(self.version)
+    }
+
+    /// Applies one transaction to an undo step that can take further changes.
+    ///
+    /// The change joins the step that `open` names while that step is still the
+    /// newest one. Otherwise it starts a new step. One undo and one redo cover
+    /// the complete step, and both put the cursor at the position of its first
+    /// transaction. The buffer changes at once, exactly as with
+    /// [`TextBuffer::apply`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`TextBuffer::apply`], and then changes nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kvim_core::{BufferBytesMax, EditTransaction, TextBuffer, TextChange};
+    ///
+    /// let mut buffer = TextBuffer::from_text("\n", BufferBytesMax::default())
+    ///     .expect("the text is small");
+    /// let mut step = None;
+    /// for (at, text) in [(0, "a"), (1, "b")] {
+    ///     let at = buffer.char_position(at).expect("the position exists");
+    ///     let typed = EditTransaction::single(at, TextChange::insert(at, text));
+    ///     step = Some(buffer.apply_step(typed, step).expect("the text fits"));
+    /// }
+    ///
+    /// buffer.undo();
+    /// assert_eq!(buffer.to_string(), "\n");
+    /// ```
+    pub fn apply_step(
+        &mut self,
+        transaction: EditTransaction,
+        open: Option<UndoStepId>,
+    ) -> Result<UndoStepId, EditError> {
+        let generation = self.generation;
+        let open = open.filter(|id| id.generation == generation && self.history.is_open(id.serial));
+        let mut entry = self.apply_text(transaction)?;
+        let serial = match open {
+            Some(id) => {
+                self.history.join(entry);
+                id.serial
+            }
+            None => {
+                let serial = self.history.next_serial();
+                entry.serial = Some(serial);
+                entry.cursor_after = entry.cursor_before;
+                self.history.push(entry);
+                serial
+            }
+        };
+        Ok(UndoStepId { generation, serial })
+    }
+
+    /// Returns every change of the applied history as one transaction.
+    ///
+    /// Returns `None` while the history holds no applied step. The transaction
+    /// applies to the text below the oldest applied step. A caller runs a
+    /// compound command on a [`TextBuffer::snapshot`], which starts with an
+    /// empty history, and then applies the result to the live buffer as one
+    /// state change.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransactionError::TooManyChanges`] when the combined change
+    /// holds more than
+    /// [`TRANSACTION_CHANGES_MAX`](crate::TRANSACTION_CHANGES_MAX) parts.
+    pub fn applied_transaction(&self) -> Result<Option<EditTransaction>, TransactionError> {
+        let Some(entry) = self.history.combined() else {
+            return Ok(None);
+        };
+        let mut changes = Vec::with_capacity(entry.changes.len());
+        for change in entry.changes {
+            let range = CharRange::new(
+                CharPosition::from_validated(change.start),
+                CharPosition::from_validated(change.start + change.removed_chars),
+            )?;
+            changes.push(TextChange::replace(range, change.inserted));
+        }
+        let transaction = EditTransaction::new(entry.cursor_before, changes)?;
+        Ok(Some(match entry.lines_after {
+            BufferLines::NoLine => transaction.without_lines(),
+            BufferLines::Held => transaction,
+        }))
+    }
+
+    /// Stages and publishes the text of one transaction, without its history.
+    fn apply_text(
+        &mut self,
+        transaction: EditTransaction,
+    ) -> Result<AppliedTransaction, EditError> {
         let len_chars = self.rope.len_chars();
         let cursor_before = transaction.cursor_before();
         if cursor_before.get() > len_chars {
@@ -887,6 +982,7 @@ impl TextBuffer {
             cursor_after,
             lines_before: self.lines,
             lines_after,
+            serial: None,
         };
         let mut staged_rope = self.rope.clone();
         replay(&mut staged_rope, &entry);
@@ -918,9 +1014,8 @@ impl TextBuffer {
         self.rope = staged_rope;
         self.lines = lines_after;
         self.lone_carriage_returns = OnceLock::new();
-        self.history.push(entry);
         self.version = self.version.next();
-        Ok(self.version)
+        Ok(entry)
     }
 
     /// Reverses the last applied transaction.

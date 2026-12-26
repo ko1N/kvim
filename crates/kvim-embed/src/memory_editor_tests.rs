@@ -464,3 +464,16 @@ fn drag_capture_cancels_and_release_keeps_visual_mode() {
     assert_eq!(released.mode(), Mode::Visual);
     assert_eq!(released.pointer_drag, PointerDragState::Idle);
 }
+
+#[test]
+fn a_wheel_in_insert_mode_keeps_the_cursor_behind_the_last_character() {
+    let mut editor = no_number_editor("abc\nabc\nabc\nabc\nabc\n", Rect::new(0, 0, 8, 2));
+    editor
+        .command(Command::InsertAtLineEnd, None, None)
+        .expect("no dialog is open");
+    let wheel = PointerAction::Wheel(PointerWheel::new(PointerWheelDirection::Down, 1).unwrap());
+
+    editor.pointer(pointer(0, 0, wheel));
+    assert!(editor.window.first_line() > 0, "the wheel scrolls");
+    assert_eq!(editor.window.cursor().column().get(), 3);
+}

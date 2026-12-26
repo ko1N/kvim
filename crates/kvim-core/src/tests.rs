@@ -609,3 +609,78 @@ fn line_splices_name_the_complete_lines_that_a_change_replaced() {
         assert_eq!(text.line_splices(), expected, "{name}");
     }
 }
+
+/// Returns the next value of a fixed sequence below `limit`.
+fn drawn(state: &mut u64, limit: usize) -> usize {
+    *state = state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1);
+    (*state >> 33) as usize % limit
+}
+
+/// One undo step of many transactions must reverse to the text in front of it,
+/// replay to the text behind it, and apply to a copy as one transaction.
+#[test]
+fn joined_changes_form_one_exact_undo_step() {
+    for seed in 0..500_u64 {
+        let mut state = seed;
+        let start = "alpha\nbeta\ngamma\n";
+        let mut live = buffer(start);
+        let mut draft = live.snapshot();
+        let mut step = None;
+        for _ in 0..12 {
+            let len = live.len_chars();
+            // The last character is the line terminator, which every buffer
+            // keeps.
+            let from = drawn(&mut state, len);
+            let to = from + drawn(&mut state, (len - from).min(6));
+            let text = ["", "x", "yz\n", "\u{e9}\u{e9}", "  "][drawn(&mut state, 5)];
+            let transaction = EditTransaction::new(
+                live.char_position(from).expect("the position exists"),
+                vec![TextChange::replace(range(&live, from, to), text)],
+            )
+            .expect("one change is valid");
+            step = Some(
+                live.apply_step(transaction.clone(), step)
+                    .expect("the change fits"),
+            );
+            draft.apply(transaction).expect("the change fits");
+        }
+        let end = live.to_string();
+        assert_eq!(draft.to_string(), end, "seed {seed}");
+
+        let mut composed = buffer(start);
+        composed
+            .apply(
+                draft
+                    .applied_transaction()
+                    .expect("one change for each touched part")
+                    .expect("the draft holds changes"),
+            )
+            .expect("the combined change fits");
+        assert_eq!(composed.to_string(), end, "combined, seed {seed}");
+
+        live.undo();
+        assert_eq!(live.to_string(), start, "undo, seed {seed}");
+        assert_eq!(live.undo(), None, "one step only, seed {seed}");
+        live.redo();
+        assert_eq!(live.to_string(), end, "redo, seed {seed}");
+    }
+}
+
+#[test]
+fn a_saved_state_inside_a_step_is_not_reachable_again() {
+    let mut buffer = buffer("\n");
+    let at = buffer.char_position(0).expect("the position exists");
+    let typed = EditTransaction::single(at, TextChange::insert(at, "a"));
+    let step = buffer.apply_step(typed, None).expect("the text fits");
+    buffer.mark_saved();
+
+    let taken_back = EditTransaction::single(at, TextChange::delete(range(&buffer, 0, 1)));
+    buffer
+        .apply_step(taken_back, Some(step))
+        .expect("the range exists");
+    assert!(buffer.is_modified(), "the file holds the `a`");
+    buffer.undo();
+    assert!(buffer.is_modified());
+}

@@ -1532,7 +1532,7 @@ async fn a_refused_change_opens_the_document_again_with_the_current_text() {
     editor.pump();
     let changed = editor.server.expect("textDocument/didChange").await;
     assert_eq!(changed["params"]["contentChanges"][0]["text"], "y");
-    assert_eq!(editor.session.buffer().to_string(), "xyfn main() {}\n");
+    assert_eq!(editor.session.buffer().to_string(), "yxfn main() {}\n");
 }
 
 #[tokio::test]

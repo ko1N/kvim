@@ -6837,7 +6837,7 @@ fn a_refusal_opens_no_document_again_without_a_lost_copy() {
     press(&mut session, 'i');
     type_keys(&mut session, "y");
     press_code(&mut session, KeyCode::Esc);
-    assert_eq!(session.buffer().to_string(), "xyfn main() {}\n");
+    assert_eq!(session.buffer().to_string(), "yxfn main() {}\n");
 }
 
 #[test]
@@ -9841,4 +9841,92 @@ fn a_format_that_ends_during_another_write_still_saves() {
 
     assert_eq!(read(&directory, "a.json"), "x{ }\n");
     assert_eq!(read(&directory, "b.txt"), "xbeta\n");
+}
+
+#[test]
+fn a_save_inside_an_insert_session_keeps_one_undo_step() {
+    let (directory, mut session, a, _) = two_files("insert-save");
+    type_keys(&mut session, "iA");
+    press_ctrl(&mut session, 's');
+    refuse_language_requests(&mut session);
+    run_file_request(&mut session);
+    assert_eq!(session.mode(), Mode::Insert);
+    assert_eq!(read(&directory, "a.txt"), "Aalpha\n");
+
+    type_keys(&mut session, "B");
+    press_code(&mut session, KeyCode::Esc);
+    assert_eq!(text_of(&session, a), "ABalpha\n");
+    press(&mut session, 'u');
+    assert_eq!(text_of(&session, a), "alpha\n");
+    assert!(
+        session.active_buffer().is_modified(),
+        "the file holds the saved text"
+    );
+}
+
+#[test]
+fn a_wheel_in_insert_mode_keeps_the_cursor_behind_the_last_character() {
+    let lines = vec!["abc"; 40];
+    let mut session = with_text(&lines);
+    let window = session.windows.focused_window();
+    let area = session
+        .windows
+        .layout()
+        .area(window)
+        .expect("the window is visible");
+    let gutter = gutter_cells(session.buffer(), &session.settings.display, area.width);
+    let x = area.x.saturating_add(gutter);
+    let y = area.y.saturating_add(WINBAR_ROWS);
+
+    // The cursor line stays visible, so the wheel moves no cursor.
+    type_keys(&mut session, "9jA");
+    let _ = session.handle_event(wheel(x, y, PointerWheelDirection::Down), NOW);
+    assert_eq!(
+        (
+            session.cursor().line().get(),
+            session.cursor().column().get()
+        ),
+        (9, 3)
+    );
+    press_code(&mut session, KeyCode::Esc);
+}
+
+#[test]
+fn dot_keeps_the_last_change_across_a_buffer_switch() {
+    let (_directory, mut session, a, b) = two_files("repeat-switch");
+    mark(&mut session, "X");
+    let _ = session.switch_to(b);
+    press(&mut session, '.');
+    assert_eq!(text_of(&session, a), "Xalpha\n");
+    assert_eq!(text_of(&session, b), "Xbeta\n");
+}
+
+#[test]
+fn a_buffer_switch_or_a_click_removes_the_unused_indent() {
+    let (_directory, mut session, a, b) = two_files("indent-switch");
+    type_keys(&mut session, "i    x");
+    press_code(&mut session, KeyCode::Esc);
+    press(&mut session, 'o');
+    let _ = session.switch_to(b);
+    assert_eq!(text_of(&session, a), "    xalpha\n\n");
+
+    let _ = session.switch_to(a);
+    type_keys(&mut session, "ggo");
+    assert_eq!(text_of(&session, a), "    xalpha\n    \n\n");
+    let window = session.windows.focused_window();
+    let area = session
+        .windows
+        .layout()
+        .area(window)
+        .expect("the window is visible");
+    let gutter = gutter_cells(session.buffer(), &session.settings.display, area.width);
+    let _ = session.handle_event(
+        click(
+            area.x.saturating_add(gutter),
+            area.y.saturating_add(WINBAR_ROWS),
+        ),
+        NOW,
+    );
+    assert_eq!(session.mode(), Mode::Insert);
+    assert_eq!(text_of(&session, a), "    xalpha\n\n\n");
 }

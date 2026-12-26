@@ -91,18 +91,24 @@ editor uses them to move the positions of other windows. See
 
 ## Undo And Redo
 
-Undo and redo operate on transactions, not on individual keystrokes. One undo
-step reverses one transaction. One redo step reapplies one reversed transaction.
+Undo and redo operate on undo steps, not on individual keystrokes. A step holds
+one transaction, or every transaction of one Insert session part, which
+[`input-actions.md`](input-actions.md#the-insert-session) defines. One undo
+reverses one step. One redo reapplies one reversed step.
 
-A transaction records the cursor position before the change and after the
-change. Undo restores the recorded position, so the cursor returns to the place
-where the change started.
+The history composes the transactions of one step into one change. The removed
+text is therefore at most the text in front of the step, and the inserted text
+is at most the text behind it, so the buffer byte limit bounds an open step
+without a further limit.
 
-A new transaction after an undo discards the redo entries above the current
-position.
+A step records the cursor position where it started. Undo restores that
+position. A step of one transaction also records the position behind it, which
+redo restores. Redo of an Insert step restores the start position.
+
+A new step after an undo discards the redo entries above the current position.
 
 Undo history is bounded twice. One buffer keeps at most 1000 applied
-transactions, which matches the reference Neovim `undolevels` value. One buffer
+steps, which matches the reference Neovim `undolevels` value. One buffer
 also keeps at most 16 MiB of replaced and inserted text, which is four times the
 maximum file size. The buffer drops the oldest entries until both bounds hold.
 The bounds belong to `core`, not to `EditorSettings`, because they protect the
@@ -113,8 +119,7 @@ last save. Undo back to that position makes the buffer clean again. A buffer
 whose saved position falls out of the bounded history stays dirty until the next
 save.
 
-Dot-repeat replays the last repeatable transaction description, not the recorded
-transaction result. The `editor` module owns that description.
+Dot-repeat replays the description of the last change, not the recorded result. The `editor` module owns that description.
 
 [`files.md`](files.md) owns persistent undo files.
 

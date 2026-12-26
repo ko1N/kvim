@@ -104,9 +104,7 @@ use std::num::{NonZeroU16, NonZeroU32};
 use std::time::Duration;
 
 use kvim_core::{BufferBytesMax, LoadError, TextBuffer};
-use kvim_editor::{
-    ColumnLimit, CommandOutcome, EditContext, EditingState, Registers, Viewport, WindowState,
-};
+use kvim_editor::{CommandOutcome, EditContext, EditingState, Registers, Viewport, WindowState};
 use kvim_input::{Command, Mode, is_register_name};
 pub use kvim_keymap::{
     CellPosition, POINTER_EVENTS_COALESCE_MAX, PointerAction, PointerButton, PointerEvent,
@@ -578,19 +576,20 @@ impl MemoryEditor {
                     PointerWheelDirection::Up => self.window.scrolled_up(
                         &self.buffer,
                         rows,
-                        ColumnLimit::LastCharacter,
+                        self.editing.column_limit(),
                         &self.settings.display,
                     ),
                     PointerWheelDirection::Down => self.window.scrolled_down(
                         &self.buffer,
                         rows,
-                        ColumnLimit::LastCharacter,
+                        self.editing.column_limit(),
                         &self.settings.display,
                     ),
                     PointerWheelDirection::Left | PointerWheelDirection::Right => {
                         return PointerOutcome::Ignored;
                     }
                 };
+                self.settle_indent();
                 PointerOutcome::Changed
             }
             PointerAction::Press(PointerButton::Left) if inside => {
@@ -612,6 +611,7 @@ impl MemoryEditor {
                 }
                 self.editing
                     .move_to(&self.buffer, &mut self.window, source.line, source.column);
+                self.settle_indent();
                 self.pointer_drag = if geometry.is_text_column(position.column()) {
                     PointerDragState::Dragging { anchor: source }
                 } else {
@@ -628,17 +628,18 @@ impl MemoryEditor {
                     self.window = self.window.scrolled_up(
                         &self.buffer,
                         rows,
-                        ColumnLimit::LastCharacter,
+                        self.editing.column_limit(),
                         &self.settings.display,
                     );
                 } else if position.row() >= self.area.bottom() {
                     self.window = self.window.scrolled_down(
                         &self.buffer,
                         rows,
-                        ColumnLimit::LastCharacter,
+                        self.editing.column_limit(),
                         &self.settings.display,
                     );
                 }
+                self.settle_indent();
                 let geometry = text_surface_geometry(self.area, &self.buffer, &self.settings);
                 let text_left = geometry
                     .text_x()
@@ -754,6 +755,19 @@ impl MemoryEditor {
         .map_or(self.buffer.line_len_chars(line_index), |cell| cell.column)
         .min(self.buffer.line_len_chars(line_index));
         SourcePosition { line, column }
+    }
+
+    /// Removes an unused automatic indent after the pointer moved the cursor
+    /// out of its line.
+    fn settle_indent(&mut self) {
+        let mut context = EditContext {
+            buffer: &mut self.buffer,
+            settings: &self.settings,
+            search: None,
+            language_indent_width: None,
+            registers: &mut self.registers,
+        };
+        let _ = self.editing.leave_indent(&mut context, &mut self.window);
     }
 
     fn reconcile_window(&mut self) {

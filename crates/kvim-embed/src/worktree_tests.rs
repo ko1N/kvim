@@ -2002,7 +2002,7 @@ async fn worktree_lifecycle_opens_edits_renders_saves_and_shuts_down() {
     })
     .await;
     assert!(!editor.status().is_modified());
-    assert_eq!(editor.status().cursor().column(), 7);
+    assert_eq!(editor.status().cursor().column(), 6);
     assert!(
         !editor.git_request_queued(),
         "disabled Git status must not queue a process after a save"

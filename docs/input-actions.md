@@ -98,6 +98,52 @@ existing anchor and cursor cover.
 The command line is an input context, not a mode. The file-tree sidebar and the
 confirmation are input contexts too. See the sections below.
 
+### The Insert Session
+
+One Insert session runs from the entry into Insert mode to its end. The session
+is part of the Insert mode value, so no code leaves that mode and keeps a count,
+a pending block insert, or an open undo step. The behavior follows the reference
+Neovim.
+
+- The session is one undo step. A change that the session did not type, such as
+  the answer of a formatter or of a language server, joins that step.
+- A cursor move inside the session starts a new step with the next input. An
+  arrow that moves, `Home`, `End`, a click, and a wheel that moves the cursor do
+  so. `Ctrl-W` that removes text also starts a new step. `Enter`, `Backspace`,
+  a paste, and a save do not.
+- After a cursor move, the session is a plain insert. Its count and its earlier
+  input do not repeat.
+- `Esc` and `Ctrl-C` run the input again for the count of `i`, `a`, `I`, `A`,
+  `o`, and `O`. Each further `o` or `O` opens one more line. Then the cursor
+  moves one character to the left, except at the first column.
+- A session that ends without `Esc`, such as at a buffer switch, runs no count
+  and no block insert. `.` can still repeat its change.
+- The session records its input as actions, not as the resulting text. A count
+  and `.` therefore run `Enter`, `Backspace`, and `Ctrl-W` again at the new
+  place. A replayed line break takes the indent of the previous line.
+- A count, a block insert, and `.` apply completely as one transaction, or they
+  change nothing. The buffer byte limit bounds them. The record of the input has
+  the same bound, and `.` refuses a change whose input passed it.
+
+A reload replaces the buffer, so the next input starts a new undo step and a
+pending block insert writes no other row.
+
+An automatic indent that the user does not use goes away, as in the reference
+Neovim (D-007). `o`, `O`, `Enter`, and a linewise change write such an indent.
+The session holds it as one value until the next input, a cursor move, or its
+end uses it.
+
+- Typed or pasted text keeps the indent. `Backspace` shortens it, and the rest
+  stays unused.
+- `Enter` removes the blanks from the line that it leaves.
+- `Esc`, `Ctrl-C`, a buffer switch, and a cursor move to another line remove the
+  indent of a line that holds nothing else.
+- A cursor move inside the line keeps the blanks. `Home` and `End` do so also
+  without a move.
+- The removal joins the undo step, so a count, `.`, and a block insert see it.
+
+The session removes no other blanks.
+
 ## Binding Scopes
 
 `BindingScope::Confirmation` publishes the current input owner. The dialog
@@ -1265,9 +1311,9 @@ through its own binding model. See [`embedding.md`](embedding.md).
 | `Y` | Yank the current line | Normal |
 | `p` | Paste after the cursor | Normal, Visual, Visual Line |
 | `P` | Paste before the cursor | Normal, Visual, Visual Line |
-| `u` | Undo one transaction | Normal |
-| `Ctrl-R` | Redo one transaction | Normal |
-| `.` | Repeat the last repeatable change | Normal |
+| `u` | Undo one step | Normal |
+| `Ctrl-R` | Redo one step | Normal |
+| `.` | Repeat the last change | Normal |
 
 A waiting operator takes one target: a motion, a text object, or an operator
 command. The repeated operator key means linewise, and another operator key
@@ -1283,6 +1329,13 @@ modes they extend the selection. A host command reaches a waiting
 operator exactly as a key does.
 
 Visual paste replaces the selection and preserves the source register.
+
+`.` runs the last change again: the command or the operator with its motion or
+text object, the count, the register, and the input of its Insert session. A
+count on `.` replaces the earlier count. After a Visual operator, `.` uses a
+range of the same size from the cursor, and a count does not change that size.
+`.` does not repeat a Visual paste, a yank, or a move of the selection. The
+change stays available after a buffer switch.
 
 `"` names the register of the next operation, and the character after it is the
 name. `"ayy` yanks the line into the register `a`, and `"ap` pastes it. `"` names
@@ -1432,8 +1485,15 @@ well.
 | `>` | Shift the selection right one shift width and keep it | Visual, Visual Line, Visual Block |
 
 A block operator applies to each selected line inside the block columns. A line
-that is shorter than the block left edge receives no change. Block insert applies
-one edit transaction, so one undo reverses the whole block.
+that is shorter than the block left edge receives no change. After `$`, the
+block reaches the end of every line.
+
+`I`, `A`, and `c` on a block type into the first line only. `Esc` writes the
+text that the first line gained into every other line, and one undo reverses the
+whole block. `I` and `c` skip a line that ends before the block. `A` pads that
+line with blanks. No other line changes when the input leaves the first line or
+adds a line break. A cursor move before the first input moves the insert column,
+as in the reference Neovim.
 
 ### Files And Buffers
 

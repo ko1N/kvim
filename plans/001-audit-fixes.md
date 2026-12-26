@@ -109,7 +109,7 @@ Target workflow: agent-orchestration
   Depends on: 8
   Parallel: no - core contract
 
-- [ ] Slice 10: Model one Insert session
+- [x] Slice 10: Model one Insert session
   Goal: Block insert, undo, `.`, a count, and the cursor after `Esc` act as Neovim does.
   Acceptance: Every finding is fixed: TXT-2, TXT-18, FLOW-13, FLOW-16, FLOW-20, EMB-7.
   Verification: Editor tests with expected values from a real `nvim` run.
@@ -359,6 +359,20 @@ Target workflow: agent-orchestration
 
 ## Open Items / Follow-ups
 
+- kvim can inherit an ignored `SIGCHLD` from the program that starts it. Each child process
+  then ends with "No child processes" (ECHILD), so formatters, Git, and servers fail. kvim
+  and its dependencies never set this state. Reproduced with
+  `the_process_service_captures_bounded_output`. The slice "Make language processes robust"
+  repairs it at the start of the standalone program, for example with the safe `tokio`
+  handler for this signal. An embedded kvim does not change the signals of its host, so it
+  documents the condition. The library of Maschine needs the same condition.
+- An edit of a formatter or a language server that arrives after `Ctrl-V` `I`, before the
+  first typed character, drops the other rows of the block insert. Hold such an edit until
+  the Insert session ends. Do it with the slice "Correct language requests".
+- A count that repeats typed text runs on the event loop, one input at a time. The slice
+  that raises `COUNT_MAX` to 999,999,999 must first calculate the size of the result, so
+  that `999999999ix` refuses at once.
+- `.` does not repeat a Visual paste. Neovim does.
 - Plan "Remove the remaining limits", after this plan (D-022): the design changes DC-3 to
   DC-13 in `limit-decisions.md` that no slice of this plan makes. They include files up to
   2 GiB, lists that load more rows while the user scrolls, and recovery and undo files that
@@ -389,7 +403,7 @@ Target workflow: agent-orchestration
 - The random session test does not paste a line break into a prompt. The slice "Protect
   prompts and questions" removes that exclusion.
 - Neovim moves the entries of the jump list with the text. kvim only clamps them.
-- Seeds 188, 311, 354, 408, 515 and 561 of the random session test fail an assertion of the prompt
+- Seeds 332 and 376 of the random session test fail an assertion of the prompt
   geometry (`chrome.rs`). The slice for prompts and questions fixes this.
 - An `Esc` byte that arrives in one read with the next key is an `Alt` chord for kvim, and
   kvim drops it. Neovim runs `Esc` and then the key. Fast typing over a slow connection can
@@ -458,6 +472,10 @@ Target workflow: agent-orchestration
   `crates/kvim-syntax/queries/hcl/`.
 - Neovim parity plan: the missing keys and features in `docs/neovim-parity.md`. Add these
   differences, which the comparison of operator ranges found:
+  - Inside an automatic indent, `Ctrl-W` stops at the line start in Neovim, and `Backspace`
+    removes one shift width. kvim deletes to the word on the line before, and one blank.
+  - `Enter` in front of blanks removes them in Neovim.
+  - `u` after `o` puts the cursor on the first non-blank character in Neovim.
   - Visual `$` selects the line break in Neovim, so `v$d` joins two lines.
   - `daw` on an empty line, `d2i"`, and `vi(` over several lines differ.
   - A block selection uses character columns. Neovim uses display columns, so rows with wide

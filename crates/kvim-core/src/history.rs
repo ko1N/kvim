@@ -1,15 +1,17 @@
 //! The bounded undo and redo history of one buffer.
 //!
-//! The history keeps applied transactions in the order that the buffer applied
-//! them. The position marks the state between the undo entries below it and the
-//! redo entries above it. A new transaction discards the redo entries.
+//! The history keeps undo steps in the order that the buffer applied them. One
+//! step holds one transaction, or the combined change of several transactions
+//! that joined it. The position marks the state between the undo entries below
+//! it and the redo entries above it. A new transaction discards the redo
+//! entries.
 
 use std::collections::VecDeque;
 
-use super::buffer::BufferLines;
+use super::buffer::{BufferGeneration, BufferLines};
 use super::coordinates::CharPosition;
 
-/// The largest number of applied transactions that one buffer keeps.
+/// The largest number of undo steps that one buffer keeps.
 ///
 /// The value matches the reference Neovim `undolevels` value.
 pub const UNDO_HISTORY_ENTRIES_MAX: usize = 1_000;
@@ -35,7 +37,23 @@ pub(super) struct AppliedChange {
     pub(super) inserted_chars: usize,
 }
 
-/// One applied transaction with the cursor position on both sides of the change.
+/// The identity of one undo step that can still take further changes.
+///
+/// [`TextBuffer::apply_step`](crate::TextBuffer::apply_step) returns it. A
+/// later call with the same value joins its change to that step, while the step
+/// is still the newest one. Every other case starts a new step, so a stale value
+/// is safe.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UndoStepId {
+    pub(super) generation: BufferGeneration,
+    pub(super) serial: u64,
+}
+
+/// One undo step: the net change and the cursor position on both sides of it.
+///
+/// A step of one transaction holds its changes. A step that several
+/// transactions joined holds their combined changes, so it never retains more
+/// text than the buffer held before the step plus the buffer holds after it.
 #[derive(Clone, Debug)]
 pub(super) struct AppliedTransaction {
     pub(super) changes: Vec<AppliedChange>,
@@ -43,6 +61,8 @@ pub(super) struct AppliedTransaction {
     pub(super) cursor_after: CharPosition,
     pub(super) lines_before: BufferLines,
     pub(super) lines_after: BufferLines,
+    /// The serial of a step that can take further changes.
+    pub(super) serial: Option<u64>,
 }
 
 impl AppliedTransaction {
@@ -61,6 +81,8 @@ pub(super) struct UndoHistory {
     retained_bytes: usize,
     /// The position of the last save, while that position stays in the history.
     saved_position: Option<usize>,
+    /// The serial of the newest step that can take further changes.
+    serial: u64,
 }
 
 impl UndoHistory {
@@ -70,6 +92,7 @@ impl UndoHistory {
             position: 0,
             retained_bytes: 0,
             saved_position: Some(0),
+            serial: 0,
         }
     }
 
@@ -95,6 +118,52 @@ impl UndoHistory {
         self.entries.push_back(entry);
         self.position = self.entries.len();
         self.enforce_bounds();
+    }
+
+    /// Returns the serial for a new step that can take further changes.
+    pub(super) fn next_serial(&mut self) -> u64 {
+        self.serial += 1;
+        self.serial
+    }
+
+    /// Reports whether the newest applied step carries `serial`.
+    pub(super) fn is_open(&self, serial: u64) -> bool {
+        self.position == self.entries.len()
+            && self
+                .entries
+                .back()
+                .is_some_and(|entry| entry.serial == Some(serial))
+    }
+
+    /// Joins one applied transaction to the newest step.
+    ///
+    /// The caller checks [`UndoHistory::is_open`] first. The saved state is no
+    /// longer reachable when the newest step ends there, because the step then
+    /// leads past it.
+    pub(super) fn join(&mut self, next: AppliedTransaction) {
+        if self.saved_position == Some(self.position) {
+            self.saved_position = None;
+        }
+        let entry = self
+            .entries
+            .back_mut()
+            .expect("an open step is the newest entry");
+        self.retained_bytes -= entry.retained_bytes();
+        compose(&mut entry.changes, next.changes);
+        entry.lines_after = next.lines_after;
+        self.retained_bytes += entry.retained_bytes();
+        self.enforce_bounds();
+    }
+
+    /// Returns every applied step as one combined change, in order.
+    pub(super) fn combined(&self) -> Option<AppliedTransaction> {
+        let mut applied = self.entries.iter().take(self.position);
+        let mut combined = applied.next()?.clone();
+        for entry in applied {
+            compose(&mut combined.changes, entry.changes.clone());
+            combined.lines_after = entry.lines_after;
+        }
+        Some(combined)
     }
 
     /// Moves one step back and returns the transaction to reverse.
@@ -142,5 +211,144 @@ impl UndoHistory {
             self.position <= self.entries.len(),
             "the position counts the entries below it, so it never exceeds the entry count"
         );
+    }
+}
+
+/// Returns the byte offset of the character `chars` of a text of `len` characters.
+///
+/// The walk starts at the nearer end, so typing at the end of a long inserted
+/// text costs no scan of that text.
+fn byte_of(text: &str, chars: usize, len: usize) -> usize {
+    debug_assert!(chars <= len, "the offset stays inside the text");
+    if chars == len {
+        return text.len();
+    }
+    let found = if chars > len / 2 {
+        text.char_indices().rev().nth(len - chars - 1)
+    } else {
+        text.char_indices().nth(chars)
+    };
+    found.expect("the offset names a character of the text").0
+}
+
+/// Returns the characters `from..to` of a text of `len` characters.
+fn chars_of(text: &str, from: usize, to: usize, len: usize) -> &str {
+    &text[byte_of(text, from, len)..byte_of(text, to, len)]
+}
+
+/// Combines the changes of a step with the changes that followed it.
+///
+/// `step` leads from a first text to a second one, and `next` leads from that
+/// second text to a third one. Both lists ascend without overlap. The result
+/// replaces `step` and leads from the first text to the third one.
+fn compose(step: &mut Vec<AppliedChange>, next: Vec<AppliedChange>) {
+    // The changes run from the last to the first, so each position still names
+    // the second text when its change runs.
+    for change in next.into_iter().rev() {
+        compose_one(step, change);
+    }
+}
+
+fn compose_one(step: &mut Vec<AppliedChange>, change: AppliedChange) {
+    let at = change.start;
+    let end = at + change.removed_chars;
+    let grown = change.inserted_chars;
+    let shrunk = change.removed_chars;
+    let new_end = |existing: &AppliedChange| existing.new_start + existing.inserted_chars;
+    // The changes of the step that the new change touches.
+    let first = step.partition_point(|existing| new_end(existing) < at);
+    let last = step.partition_point(|existing| existing.new_start <= end);
+    // Every position of the first text in front of the touched part.
+    let old_position = |new_position: usize| {
+        step[..first].last().map_or(new_position, |previous| {
+            new_position - new_end(previous) + previous.start + previous.removed_chars
+        })
+    };
+
+    if first == last {
+        let start = old_position(at);
+        step.insert(
+            first,
+            AppliedChange {
+                start,
+                new_start: at,
+                ..change
+            },
+        );
+    } else {
+        let lo = at.min(step[first].new_start);
+        let start = if at < step[first].new_start {
+            old_position(at)
+        } else {
+            step[first].start
+        };
+        let tail_new_start = step[last - 1].new_start;
+        let tail_new_end = new_end(&step[last - 1]);
+        let removed_of = |from: usize, to: usize| {
+            chars_of(&change.removed, from - at, to - at, change.removed_chars)
+        };
+
+        // The first text holds the removed text of each touched change and the
+        // text between them, which the new change removes.
+        let mut covered = at;
+        let mut removed = String::new();
+        let mut removed_chars = 0;
+        for existing in &step[first..last] {
+            if existing.new_start > covered {
+                removed.push_str(removed_of(covered, existing.new_start));
+                removed_chars += existing.new_start - covered;
+            }
+            removed.push_str(&existing.removed);
+            removed_chars += existing.removed_chars;
+            covered = covered.max(new_end(existing));
+        }
+        if end > covered {
+            removed.push_str(removed_of(covered, end));
+            removed_chars += end - covered;
+        }
+
+        // The third text keeps the inserted text in front of and behind the
+        // new change.
+        let kept_front = at.saturating_sub(step[first].new_start);
+        let kept_back = tail_new_end.saturating_sub(end);
+        let back_from = end.saturating_sub(tail_new_start);
+        let inserted = if last - first == 1 {
+            let mut inserted = std::mem::take(&mut step[first].inserted);
+            let len = step[first].inserted_chars;
+            let replaced =
+                byte_of(&inserted, kept_front, len)..byte_of(&inserted, len - kept_back, len);
+            inserted.replace_range(replaced, &change.inserted);
+            inserted
+        } else {
+            let head = &step[first];
+            let tail = &step[last - 1];
+            let mut inserted =
+                chars_of(&head.inserted, 0, kept_front, head.inserted_chars).to_owned();
+            inserted.push_str(&change.inserted);
+            if kept_back > 0 {
+                inserted.push_str(chars_of(
+                    &tail.inserted,
+                    back_from,
+                    tail.inserted_chars,
+                    tail.inserted_chars,
+                ));
+            }
+            inserted
+        };
+        step.splice(
+            first..last,
+            [AppliedChange {
+                start,
+                new_start: lo,
+                removed,
+                removed_chars,
+                inserted,
+                inserted_chars: kept_front + grown + kept_back,
+            }],
+        );
+    }
+
+    for behind in &mut step[first + 1..] {
+        behind.new_start = behind.new_start + grown - shrunk;
     }
 }
