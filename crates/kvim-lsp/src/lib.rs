@@ -32,9 +32,9 @@
 //!
 //! [`DiagnosticsHub`] serves the changed-file diagnostics of one project. The
 //! caller supplies one validated path, the exact text of one revision, and one
-//! wait policy. [`WaitPolicy::Until`] keeps that exact request alive through
-//! server startup and diagnostic completion, so the caller needs no watcher, no
-//! polling, and no resubmission. See
+//! wait policy. A request stays alive through server startup and diagnostic
+//! completion, so the caller needs no watcher, no polling, and no resubmission.
+//! It has no deadline unless the caller names one with [`WaitPolicy::Until`]. See
 //! `crates/kvim-lsp/examples/lsp_diagnostics.rs`.
 //!
 //! [`WorkspaceRoot`] contains every served document. It names each contained
@@ -56,7 +56,7 @@
 //!     "file:///work/project/src/main.rs"
 //! );
 //! assert!(root.uri(Path::new("/etc/passwd")).is_err());
-//! assert!(enforce(9, 8, LspBound::Diagnostics).is_err());
+//! assert!(enforce(9, 8, LspBound::Sessions).is_err());
 //! # Ok::<(), LspError>(())
 //! ```
 
@@ -74,9 +74,8 @@ mod protocol;
 pub use diagnostics::{
     ChangedFile, ChangedFileReport, CompletionPolicy, DiagnosticsConversation, DiagnosticsHub,
     DiagnosticsLimits, DiagnosticsOutcome, DiagnosticsServer, DocumentRevision,
-    LSP_DIAGNOSTIC_DEADLINE, LSP_DIAGNOSTIC_MESSAGE_BYTES_MAX, LSP_DIAGNOSTIC_REFRESH_PULLS_MAX,
-    LSP_DIAGNOSTICS_MAX, LSP_DOCUMENT_BYTES_MAX, LSP_LANGUAGE_BYTES_MAX,
-    LSP_MERGED_DIAGNOSTICS_MAX, LSP_RELATED_INFORMATION_MAX, LSP_REQUEST_BYTES_MAX,
+    LSP_DIAGNOSTIC_MESSAGE_BYTES_MAX, LSP_DIAGNOSTIC_REFRESH_PULLS_MAX, LSP_DOCUMENT_BYTES_MAX,
+    LSP_LANGUAGE_BYTES_MAX, LSP_RELATED_INFORMATION_MAX, LSP_REQUEST_BYTES_MAX,
     LSP_SERVER_LANGUAGES_MAX, LSP_SERVER_SOURCE_BYTES_MAX, LanguageId, RelatedInformation,
     ReportedDiagnostic, RevisionPolicy, ServerDiagnostics, ServerOutcome, Truncation, WaitPolicy,
 };

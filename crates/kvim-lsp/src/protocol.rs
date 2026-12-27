@@ -66,14 +66,8 @@ pub enum LspBound {
     Messages,
     /// The documents that one session holds open.
     OpenDocuments,
-    /// The requests that wait for one answer at the same time.
-    PendingRequests,
     /// The content changes of one document synchronization.
     ContentChanges,
-    /// The diagnostics of one document.
-    Diagnostics,
-    /// The merged diagnostics of one changed-file request.
-    MergedDiagnostics,
     /// The related information entries of one diagnostic.
     RelatedInformation,
     /// The size of one declared diagnostic source name, in bytes.
@@ -86,12 +80,8 @@ pub enum LspBound {
     RequestBytes,
     /// The languages that one server declares.
     Languages,
-    /// The locations of one definition answer.
-    Locations,
     /// The edits of one formatting answer.
     FormatEdits,
-    /// The size of one hover text, in bytes.
-    HoverBytes,
     /// The size of one pulled result identifier, in bytes.
     ResultIdBytes,
     /// The size of a declared server executable, in bytes.
@@ -166,6 +156,13 @@ pub enum LspError {
     /// The bounded request queue of the session is full.
     #[error("the language server request queue is saturated")]
     Saturated,
+    /// The client withdrew the request, and the server received
+    /// `$/cancelRequest` when the request had reached it.
+    ///
+    /// A newer request of the same kind and the owner of the request both
+    /// withdraw it. A later answer of the server is dropped.
+    #[error("the language server request was cancelled")]
+    Cancelled,
     /// The operation passed its deadline.
     #[error("the language server operation exceeded its deadline")]
     Timeout,

@@ -237,12 +237,13 @@ pub(super) struct WindowView<'a> {
     /// analysis is unavailable, cancelled, or rejected. The window then renders
     /// plain text.
     pub(super) highlights: &'a [HighlightSpan],
-    /// The published diagnostics of the buffer, in ascending position order.
+    /// The published diagnostics of the visible lines, in ascending position
+    /// order.
     ///
     /// Diagnostics are decoration: they change no buffer text, no line mapping,
     /// and no cursor position. The list is empty while no language server
     /// published one. See `docs/language-services.md`.
-    pub(super) diagnostics: &'a [Diagnostic],
+    pub(super) diagnostics: &'a [&'a Diagnostic],
     /// All settled-change ranges, inclusive and zero-based.
     pub(super) source_change_emphasis: &'a [SourceChangeRange],
     /// One selected generic source line range, inclusive and zero-based.
@@ -958,7 +959,7 @@ const fn severity_role(severity: DiagnosticSeverity) -> ThemeRole {
 }
 
 /// Returns the strictest severity that marks one line, if any.
-fn line_severity(diagnostics: &[Diagnostic], line: usize) -> Option<DiagnosticSeverity> {
+fn line_severity(diagnostics: &[&Diagnostic], line: usize) -> Option<DiagnosticSeverity> {
     let line = u32::try_from(line).ok()?;
     diagnostics
         .iter()
@@ -973,7 +974,7 @@ fn line_severity(diagnostics: &[Diagnostic], line: usize) -> Option<DiagnosticSe
 /// columns, so the conversion happens here, at the boundary that owns cells. A
 /// diagnostic that spans several lines marks the complete text of every line
 /// between its ends.
-fn line_severities(diagnostics: &[Diagnostic], line: usize, content: &str) -> Vec<ColumnSeverity> {
+fn line_severities(diagnostics: &[&Diagnostic], line: usize, content: &str) -> Vec<ColumnSeverity> {
     let Ok(line) = u32::try_from(line) else {
         debug_assert!(false, "a buffer holds fewer lines than u32 counts");
         return Vec::new();

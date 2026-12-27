@@ -178,6 +178,15 @@ impl Session {
         if self.confirmation.is_some() {
             return None;
         }
+        self.stop_format_or_file_work().or_else(|| {
+            let holds = self.holds_the_user();
+            self.stop_question(!holds && self.stops_background_work(holds))
+        })
+    }
+
+    /// Stops the format, the paste, the file work, or the held input that the
+    /// editor waits for.
+    fn stop_format_or_file_work(&mut self) -> Option<Redraw> {
         let holds = self.holds_the_user();
         if self.save_behind_format().is_some() {
             if !self.stops_background_work(holds) {
@@ -296,7 +305,9 @@ impl Session {
         let Some((buffer, save)) = self.save_behind_format() else {
             return Redraw::Skipped;
         };
-        self.language.pending = None;
+        if let Some(pending) = self.language.pending.take() {
+            self.withdraw_question(&pending);
+        }
         self.finish_format(buffer, save, None, FormatBeforeSave::Stopped)
     }
 
@@ -744,6 +755,12 @@ impl Session {
         if self.paste_reads_the_clipboard() {
             return Some("reading the clipboard; Ctrl-C stops waiting".to_owned());
         }
+        self.file_notice(holds, stops)
+            .or_else(|| self.question_notice(stops && !holds))
+    }
+
+    /// Returns the notice of the file work that the user waits for.
+    fn file_notice(&self, holds: bool, stops: bool) -> Option<String> {
         let what = match self.file_pending.as_ref()? {
             PendingFile::TreeChange { kind, name, .. } => {
                 let what = format!("{} {name}", kind.progressive());
@@ -807,6 +824,12 @@ impl Session {
     /// The session reads no clock, so the wait counts from the elapsed time of
     /// the host.
     pub(crate) fn refresh_wait(&mut self) -> Redraw {
+        self.drop_obsolete_question();
+        let findings = self.refresh_older_findings();
+        self.refresh_wait_notice().or(findings)
+    }
+
+    fn refresh_wait_notice(&mut self) -> Redraw {
         let Some(text) = self.waiting_notice() else {
             self.wait = None;
             if self.message.as_ref().is_some_and(Message::is_wait_notice) {

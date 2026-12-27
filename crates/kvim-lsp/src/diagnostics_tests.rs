@@ -5,6 +5,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt, DuplexStream, duplex};
 use tokio::process::Command;
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time;
 use tokio_util::sync::CancellationToken;
@@ -20,8 +21,8 @@ use crate::protocol::{LSP_OUTPUT_BYTES_MAX, LspBound, LspError, WorkspaceRoot, r
 
 use super::{
     ChangedFile, CompletionPolicy, DiagnosticsHub, DiagnosticsLimits, DiagnosticsOutcome,
-    DiagnosticsServer, DocumentRevision, LSP_DIAGNOSTICS_MAX, LSP_SERVER_LANGUAGES_MAX, LanguageId,
-    RevisionPolicy, ServerDiagnostics, ServerOutcome, Truncation, WaitPolicy,
+    DiagnosticsServer, DocumentRevision, LSP_SERVER_LANGUAGES_MAX, LanguageId, RevisionPolicy,
+    ServerDiagnostics, ServerOutcome, Truncation, WaitPolicy,
 };
 
 /// The capacity of one test pipe, in bytes.
@@ -908,25 +909,210 @@ async fn the_text_bound_refuses_a_longer_document() {
     ));
 }
 
-#[tokio::test]
-async fn a_limit_above_the_bound_of_this_crate_refuses_the_request() {
-    let hub = DiagnosticsHub::new();
-    let request =
-        request(1).limits(DiagnosticsLimits::default().per_server(LSP_DIAGNOSTICS_MAX + 1));
+/// Builds one request that names no wait of its own.
+fn unbounded(revision: i32) -> ChangedFile {
+    ChangedFile::new(
+        WorktreeRelativePath::new(DOCUMENT).expect("the path is relative"),
+        TEXT.to_owned(),
+        DocumentRevision::new(revision),
+        language(),
+    )
+}
 
-    let error = hub
-        .changed_file(request)
-        .await
-        .expect_err("the limit passes the bound of this crate");
+/// Answers the handshake, never answers a pull, and returns the identity of the
+/// pull and the identity that the client cancels.
+fn cancelling_server(mut mock: MockServer) -> (JoinHandle<(Value, Value)>, oneshot::Receiver<()>) {
+    let (asked, waits) = oneshot::channel();
+    let server = tokio::spawn(async move {
+        mock.handshake(pull_capabilities()).await;
+        let pull = mock.expect("textDocument/diagnostic").await;
+        let _ = asked.send(());
+        let cancel = mock.expect("$/cancelRequest").await;
+        (pull["id"].clone(), cancel["params"]["id"].clone())
+    });
+    (server, waits)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_without_a_wait_of_its_own_runs_until_it_is_cancelled() {
+    let (transport, mock) = pipe();
+    let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
+    let (server, asked) = cancelling_server(mock);
+    let cancellation = CancellationToken::new();
+    let hub = &session.hub;
+
+    let (outcome, ()) = tokio::join!(
+        hub.changed_file(unbounded(1).cancellation(cancellation.clone())),
+        async {
+            asked.await.expect("the server received the pull");
+            // Longer than the deadline that the hub once set for its caller,
+            // and shorter than the guard of the mock server.
+            time::sleep(Duration::from_secs(20)).await;
+            cancellation.cancel();
+        }
+    );
 
     assert!(matches!(
-        error,
-        LspError::Bounds {
-            measure: LspBound::Diagnostics,
-            limit: LSP_DIAGNOSTICS_MAX,
-            ..
-        }
+        outcome.expect("the request holds every bound"),
+        DiagnosticsOutcome::Cancelled
     ));
+    let (pulled, cancelled) = server.await.expect("the server saw the cancellation");
+    assert_eq!(cancelled, pulled);
+    session.close().await;
+}
+
+#[tokio::test]
+async fn a_dropped_request_cancels_its_pull_and_frees_the_hub() {
+    let (transport, mock) = pipe();
+    let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
+    let (server, asked) = cancelling_server(mock);
+    let hub = &session.hub;
+
+    tokio::select! {
+        _ = hub.changed_file(unbounded(1)) => panic!("no server answers"),
+        sent = asked => sent.expect("the server received the pull"),
+    }
+
+    let (pulled, cancelled) = server.await.expect("the server saw the cancellation");
+    assert_eq!(cancelled, pulled);
+    session.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_queued_request_ends_with_its_own_cancellation() {
+    let (transport, mock) = pipe();
+    let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
+    let server = silent_server(mock, pull_capabilities());
+    let hub = &session.hub;
+    let cancellation = CancellationToken::new();
+    let running = hub.changed_file(unbounded(1));
+    let queued = hub.changed_file(unbounded(2).cancellation(cancellation.clone()));
+
+    tokio::select! {
+        biased;
+        _ = running => panic!("the running revision waits for its server"),
+        (outcome, ()) = async {
+            tokio::join!(queued, async {
+                time::sleep(Duration::from_secs(1)).await;
+                cancellation.cancel();
+            })
+        } => assert!(matches!(
+            outcome.expect("the request holds every bound"),
+            DiagnosticsOutcome::Cancelled
+        )),
+    }
+    session.close().await;
+    server.abort();
+}
+
+/// Never answers the first pull, and answers the pull that follows its
+/// cancellation.
+fn hung_first_pull_server(mut mock: MockServer) -> (JoinHandle<()>, oneshot::Receiver<()>) {
+    let (asked, waits) = oneshot::channel();
+    let server = tokio::spawn(async move {
+        mock.handshake(pull_capabilities()).await;
+        let first = mock.expect("textDocument/diagnostic").await;
+        let _ = asked.send(());
+        let cancel = mock.expect("$/cancelRequest").await;
+        assert_eq!(cancel["params"]["id"], first["id"]);
+        let second = mock.expect("textDocument/diagnostic").await;
+        mock.send(&json!({
+            "jsonrpc": "2.0",
+            "id": second["id"],
+            "result": { "kind": "full", "items": [] },
+        }))
+        .await;
+        while mock.read_message().await.is_some() {}
+    });
+    (server, waits)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_newer_text_replaces_a_job_that_no_caller_waits_for() {
+    let (transport, mock) = pipe();
+    let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
+    let (server, asked) = hung_first_pull_server(mock);
+    let first = session.ask(unbounded(1).wait(WaitPolicy::Immediate)).await;
+    assert!(matches!(first, DiagnosticsOutcome::Starting));
+    asked.await.expect("the server receives the first pull");
+
+    let report = time::timeout(TEST_DEADLINE, session.ask(unbounded(2)))
+        .await
+        .expect("the newer text takes the place of the unwaited job");
+    let report = ready(report);
+
+    assert_eq!(report.revision(), DocumentRevision::new(2));
+    session.close().await;
+    server.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_immediate_request_of_a_newer_text_replaces_an_unwaited_job() {
+    let (transport, mock) = pipe();
+    let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
+    let (server, asked) = hung_first_pull_server(mock);
+    session.ask(unbounded(1).wait(WaitPolicy::Immediate)).await;
+    asked.await.expect("the server receives the first pull");
+
+    session.ask(unbounded(2).wait(WaitPolicy::Immediate)).await;
+    time::sleep(Duration::from_secs(1)).await;
+    let report = ready(session.ask(unbounded(2).wait(WaitPolicy::Immediate)).await);
+
+    assert_eq!(report.revision(), DocumentRevision::new(2));
+    session.close().await;
+    server.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_job_keeps_its_place_until_its_last_caller_leaves() {
+    let (transport, mock) = pipe();
+    let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
+    let (server, asked) = hung_first_pull_server(mock);
+    session.ask(unbounded(1).wait(WaitPolicy::Immediate)).await;
+    asked.await.expect("the server receives the first pull");
+    let cancellation = CancellationToken::new();
+    let hub = &session.hub;
+    let joined = hub.changed_file(unbounded(1).cancellation(cancellation.clone()));
+    let newer = hub.changed_file(unbounded(2));
+
+    let calls = async {
+        tokio::join!(joined, newer, async {
+            time::sleep(Duration::from_secs(1)).await;
+            cancellation.cancel();
+        })
+    };
+    let (joined, report, ()) = time::timeout(TEST_DEADLINE, calls)
+        .await
+        .expect("the newer text follows the last caller");
+
+    // A newer text that ended the job earlier would supersede the joined call.
+    assert!(matches!(
+        joined.expect("the request holds every bound"),
+        DiagnosticsOutcome::Cancelled
+    ));
+    assert_eq!(
+        ready(report.expect("the request holds every bound")).revision(),
+        DocumentRevision::new(2)
+    );
+    session.close().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_report_above_the_former_count_is_complete() {
+    let (transport, mock) = pipe();
+    let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
+    let items: Vec<Value> = (0..1_025)
+        .map(|index| item(0, 0, 2, 1, &format!("error {index}")))
+        .collect();
+    let server = pull_server(mock, Value::Array(items));
+
+    let report = ready(session.ask(request(1)).await);
+
+    assert_eq!(report.diagnostics().len(), 1_025);
+    assert_eq!(report.truncation(), Truncation::Complete);
+    session.close().await;
+    server.abort();
 }
 
 #[tokio::test]

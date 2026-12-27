@@ -17,6 +17,7 @@ use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 use serde_json::{Value, json};
 
+use kvim_input::Mode;
 use kvim_language::mock::{
     self, Harness, MockServer, OTHER_SERVER, named_session_at, pipe, session_at,
 };
@@ -430,6 +431,14 @@ fn span(line: u32, start: u32, end: u32) -> Value {
     })
 }
 
+/// Returns the range from the start of one line to one byte of another.
+fn span_lines(first: u32, last: u32) -> Value {
+    json!({
+        "start": { "line": first, "character": 0 },
+        "end": { "line": last, "character": 1 },
+    })
+}
+
 /// Returns one diagnostics notification for one document.
 fn diagnostics_notification(uri: &str, entries: Value) -> Value {
     json!({
@@ -437,6 +446,233 @@ fn diagnostics_notification(uri: &str, entries: Value) -> Value {
         "method": "textDocument/publishDiagnostics",
         "params": { "uri": uri, "diagnostics": entries },
     })
+}
+
+/// The position question that the tests of a waiting question ask.
+async fn waiting_hover(label: &str) -> (Editor, Value) {
+    let mut editor = Editor::start(label, &[("main.rs", "fn main() {}\nfn other() {}\n")]).await;
+    editor.press(" k");
+    editor.pump();
+    let request = editor.expect_request("textDocument/hover").await;
+    (editor, request)
+}
+
+/// Reads the cancellation that the server must receive for one request.
+async fn expect_cancelled(editor: &mut Editor, request: &Value) {
+    let cancel = editor.expect_request("$/cancelRequest").await;
+    assert_eq!(cancel["params"]["id"], request["id"]);
+}
+
+#[tokio::test]
+async fn a_cursor_move_an_edit_or_a_newer_question_cancels_the_waiting_one() {
+    for keys in ["l", "j", "~", " k", "gd"] {
+        let (mut editor, request) = waiting_hover("language-cancel").await;
+
+        editor.press(keys);
+        editor.pump();
+
+        expect_cancelled(&mut editor, &request).await;
+        // The withdrawn question reports nothing.
+        editor.publish().await;
+        assert_eq!(editor.message(), "", "{keys}");
+        assert!(editor.float_rows().is_empty(), "{keys}");
+    }
+}
+
+#[tokio::test]
+async fn the_notice_of_a_waiting_question_appears_after_one_second_and_holds_no_key() {
+    let (mut editor, request) = waiting_hover("language-notice").await;
+    let notice = format!(
+        "waiting for {}; Ctrl-C stops waiting",
+        mock::SERVER.server()
+    );
+
+    let _ = editor.session.tick(Duration::from_millis(999));
+    assert_eq!(editor.message(), "");
+    assert_eq!(editor.session.next_deadline(), Some(Duration::from_secs(1)));
+    let _ = editor.session.tick(Duration::from_secs(1));
+    assert_eq!(editor.message(), notice);
+
+    editor.press_ctrl('c');
+    editor.pump();
+    expect_cancelled(&mut editor, &request).await;
+    assert_eq!(
+        editor.message(),
+        format!("stopped waiting for {}", mock::SERVER.server())
+    );
+    // A key that follows runs at once.
+    editor.press("j");
+    assert_eq!(editor.cursor(), (1, 0));
+}
+
+#[tokio::test]
+async fn ctrl_c_keeps_its_binding_while_no_question_waits() {
+    let mut editor = Editor::start("language-idle-ctrl-c", &[("main.rs", "fn main() {}\n")]).await;
+    editor.press("i");
+    editor.press_ctrl('c');
+    assert_eq!(editor.session.mode(), Mode::Normal);
+    assert_eq!(editor.message(), "");
+}
+
+#[tokio::test]
+async fn a_save_formats_past_a_waiting_question() {
+    let (mut editor, request) = waiting_hover("language-save-past").await;
+
+    editor.save();
+    editor.pump();
+
+    expect_cancelled(&mut editor, &request).await;
+    editor.expect_request("textDocument/formatting").await;
+}
+
+/// Returns the statusline row of one frame.
+fn statusline(editor: &Editor) -> String {
+    let (rows, _) = editor.frame();
+    rows[rows.len() - 2].clone()
+}
+
+/// Presses `~`, which changes the text, at one elapsed time of the host.
+fn toggle_at(editor: &mut Editor, at: Duration) {
+    let key = TerminalEvent::Key(Key::plain(KeyCode::Char('~')));
+    let _ = editor.session.handle_event(key, at);
+}
+
+/// Answers the pull that follows the queued changes.
+async fn answer_pull(editor: &mut Editor, items: Value) {
+    editor.pump();
+    let pull = editor.expect_request("textDocument/diagnostic").await;
+    editor
+        .server
+        .respond(&pull["id"], json!({ "kind": "full", "items": items }))
+        .await;
+    editor.publish().await;
+}
+
+#[tokio::test]
+async fn findings_of_an_older_text_read_as_not_current_after_one_second() {
+    let mut editor = Editor::start_with_capabilities(
+        "language-stale",
+        &[("main.rs", "abcdefgh\n")],
+        json!({
+            "positionEncoding": "utf-8",
+            "textDocumentSync": 2,
+            "diagnosticProvider": {},
+        }),
+    )
+    .await;
+    let finding = json!([{ "range": span(0, 0, 2), "severity": 1, "message": "broken" }]);
+    let at = Duration::from_millis;
+    // A report without a finding is a report of its text too.
+    answer_pull(&mut editor, json!([])).await;
+    let _ = editor.session.tick(at(5_000));
+    assert!(!statusline(&editor).contains("diag:old"));
+
+    // Each further edit restarts the second, so typing shows no state.
+    toggle_at(&mut editor, at(5_000));
+    toggle_at(&mut editor, at(5_900));
+    toggle_at(&mut editor, at(6_500));
+    let _ = editor.session.tick(at(7_499));
+    assert!(!statusline(&editor).contains("diag:old"));
+    assert_eq!(editor.session.next_deadline(), Some(at(7_500)));
+    let _ = editor.session.tick(at(7_500));
+    assert!(statusline(&editor).contains("diag:old"));
+
+    // A shown state stays while the user types on.
+    toggle_at(&mut editor, at(7_600));
+    assert!(statusline(&editor).contains("diag:old"));
+
+    answer_pull(&mut editor, finding).await;
+    assert!(!statusline(&editor).contains("diag:old"));
+
+    // No finding goes away while the next report is missing, and a failed
+    // pull leaves the report owed.
+    toggle_at(&mut editor, at(8_000));
+    let _ = editor.session.tick(at(9_000));
+    assert!(statusline(&editor).contains("diag:old"));
+    assert_eq!(editor.diagnostics(), vec!["broken".to_owned()]);
+    answer_pull(&mut editor, json!([])).await;
+    assert!(!statusline(&editor).contains("diag:old"));
+
+    // The server asks for another pull of the same text, and that pull fails.
+    editor
+        .server
+        .send(&json!({ "jsonrpc": "2.0", "id": 90, "method": "workspace/diagnostic/refresh" }))
+        .await;
+    assert_eq!(editor.server.read_message().await["id"], 90);
+    let pull = editor.expect_request("textDocument/diagnostic").await;
+    editor
+        .server
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "id": pull["id"],
+            "error": { "code": -32603, "message": "broken" },
+        }))
+        .await;
+    editor.publish().await;
+    let _ = editor.session.tick(at(10_000));
+    let _ = editor.session.tick(at(11_000));
+    assert!(statusline(&editor).contains("diag:old"));
+}
+
+#[tokio::test]
+async fn findings_of_a_push_server_never_read_as_not_current() {
+    let mut editor = Editor::start("language-push", &[("main.rs", "abcdefgh\n")]).await;
+    let uri = editor.uri("main.rs");
+    let finding = json!([{ "range": span(0, 0, 2), "severity": 1, "message": "broken" }]);
+    editor
+        .server
+        .send(&diagnostics_notification(&uri, finding))
+        .await;
+    editor.publish().await;
+
+    toggle_at(&mut editor, Duration::from_secs(1));
+    let _ = editor.session.tick(Duration::from_secs(60));
+
+    // A server that publishes by itself may send nothing for the new text.
+    assert!(!statusline(&editor).contains("diag:old"));
+    assert_eq!(editor.diagnostics(), vec!["broken".to_owned()]);
+}
+
+#[tokio::test]
+async fn a_scrolled_frame_marks_the_findings_of_its_own_lines() {
+    // The lone carriage return makes the server count one line more.
+    let text: String = std::iter::once("a\rb\n".to_owned())
+        .chain((1..130).map(|line| format!("row {line:03}\n")))
+        .collect();
+    let mut editor = Editor::start("language-scrolled", &[("main.rs", &text)]).await;
+    let uri = editor.uri("main.rs");
+    // One finding reaches down from the first line, one marks one line near the
+    // end, and one stays far above the frame.
+    let findings = json!([
+        { "range": span_lines(0, 116), "severity": 2, "message": "reaches down" },
+        { "range": span(3, 0, 1), "severity": 1, "message": "far above" },
+        { "range": span(121, 0, 1), "severity": 1, "message": "near the end" },
+    ]);
+    editor
+        .server
+        .send(&diagnostics_notification(&uri, findings))
+        .await;
+    editor.publish().await;
+
+    editor.press("G");
+    let (rows, _) = editor.frame();
+
+    let marked: Vec<(u32, bool)> = rows
+        .iter()
+        .filter_map(|row| {
+            let at = row.find("row ")?;
+            let line = row[at + 4..at + 7].parse().ok()?;
+            Some((line, !row.starts_with(' ')))
+        })
+        .collect();
+    assert!(
+        marked
+            .first()
+            .is_some_and(|(line, _)| (4..116).contains(line))
+    );
+    for (line, sign) in marked {
+        assert_eq!(sign, line <= 115 || line == 120, "line {line}");
+    }
 }
 
 #[tokio::test]

@@ -47,16 +47,16 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Parser, Tag, TagEnd};
 
 use kvim_syntax::{HighlightLimits, NeverCancelled, SyntaxHighlighter, Truncation};
 
-use super::session::LSP_HOVER_BYTES_MAX;
 use crate::{HighlightSpan, LanguageRegistry};
 
 /// The source bytes that one parse reads.
 ///
-/// One hover answer is the largest markup that the editor reads today, and
-/// [`LSP_HOVER_BYTES_MAX`] already bounds it. One constant holds both, so the
-/// two cannot drift. A longer text stops at the last character boundary below
-/// the bound, and the document reports that it is clipped.
-pub const MARKUP_SOURCE_BYTES_MAX: usize = LSP_HOVER_BYTES_MAX;
+/// A hover answer has no size bound of its own, so this bound keeps the parse
+/// and the float small. A longer text stops at the last character boundary
+/// below the bound, and the document reports that it is clipped. The value is
+/// the former hover bound. It goes away together with the float that shows a
+/// part of an answer only.
+pub const MARKUP_SOURCE_BYTES_MAX: usize = 16 * 1024;
 
 /// The blocks that one document holds.
 ///

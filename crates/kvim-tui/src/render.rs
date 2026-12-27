@@ -4,19 +4,18 @@
 //! input, no output, and no state change, so a frame is a pure function of the
 //! session. See `docs/responsiveness.md`.
 
-use std::borrow::Cow;
-
-use kvim_language::buffer_span;
+use kvim_language::{Diagnostic, buffer_span, document_position};
 use ratatui::Frame;
 use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::{Position, Rect};
 
+use kvim_core::TextBuffer;
 use kvim_editor::Cursor;
 use kvim_input::{Mode, PromptKind};
 use kvim_ui::{DialogStyles, RegionKind};
 
 use super::buffer_view::{BracketHighlight, RegionFocus, WindowView, cursor_cell, render_window};
-use super::chrome::{StatuslineParts, render_message, render_statusline, shell_areas};
+use super::chrome::{Findings, StatuslineParts, render_message, render_statusline, shell_areas};
 use super::completion::draw_completion_menu_viewport;
 use super::overlay::{render_float, render_notifications, render_which_key};
 use super::picker::render_picker;
@@ -101,6 +100,7 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
             view.editing.mode(),
             Cursor::ORIGIN,
             view.focused_format_on_save(),
+            Findings::Current,
             StatuslineParts::Shown,
         );
         return render_message(target, bands.message, theme, view.prompt, view.message);
@@ -170,13 +170,30 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
                     region.area,
                     focus == RegionFocus::Focused && presentation.is_some(),
                 );
+                // The frame reads the findings of its own lines alone.
+                let first = state.first_line();
+                let found = view.findings(id).overlapping(
+                    server_line(text, first),
+                    server_line(text, first.saturating_add(usize::from(region.area.height))),
+                );
                 // The renderer marks buffer lines, and a server counts its own.
-                let mut diagnostics = Cow::Borrowed(view.diagnostics(id));
-                if !diagnostics.is_empty() && !text.lone_carriage_returns().is_empty() {
-                    for diagnostic in diagnostics.to_mut() {
-                        diagnostic.span = buffer_span(diagnostic.span, text);
-                    }
-                }
+                let moved: Vec<Diagnostic> = if text.lone_carriage_returns().is_empty() {
+                    Vec::new()
+                } else {
+                    found
+                        .iter()
+                        .map(|&diagnostic| {
+                            let mut moved = diagnostic.clone();
+                            moved.span = buffer_span(moved.span, text);
+                            moved
+                        })
+                        .collect()
+                };
+                let diagnostics = if moved.is_empty() {
+                    found
+                } else {
+                    moved.iter().collect()
+                };
                 let window = WindowView {
                     buffer: text,
                     name: file.name(),
@@ -285,6 +302,11 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
         status.mode,
         status.cursor,
         status.format_on_save(),
+        if status.older_findings {
+            Findings::Older
+        } else {
+            Findings::Current
+        },
         statusline_parts,
     );
     let internal_prompt = view.prompt.filter(|prompt| {
@@ -388,3 +410,13 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
 #[cfg(test)]
 #[path = "render_tests.rs"]
 mod tests;
+
+/// Returns the line that a server counts for the start of one buffer line.
+///
+/// The two differ only behind a lone carriage return. A line behind the buffer
+/// stands for every further line.
+fn server_line(text: &TextBuffer, line: usize) -> u32 {
+    text.line_index(line).map_or(u32::MAX, |index| {
+        document_position(text, text.line_start(index)).line
+    })
+}

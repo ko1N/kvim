@@ -441,6 +441,7 @@ fn syntax_color(role: SyntaxRole) -> Option<Color> {
 
 /// Renders one buffer with diagnostics into a window of a chosen width.
 fn draw_marked(text: &str, diagnostics: &[Diagnostic], width: u16) -> CellBuffer {
+    let diagnostics: Vec<&Diagnostic> = diagnostics.iter().collect();
     let buffer = TextBuffer::from_text(text, kvim_core::BufferBytesMax::default())
         .expect("the test text is small");
     let settings = EditorSettings::default();
@@ -458,7 +459,7 @@ fn draw_marked(text: &str, diagnostics: &[Diagnostic], width: u16) -> CellBuffer
         matches: &[],
         match_chars: 0,
         highlights: &[],
-        diagnostics,
+        diagnostics: &diagnostics,
         source_change_emphasis: &[],
         source_presentation: None,
         focus: RegionFocus::Unfocused,

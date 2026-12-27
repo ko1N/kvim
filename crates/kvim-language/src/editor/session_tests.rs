@@ -19,13 +19,12 @@ use kvim_lsp::{
 };
 use kvim_settings::EditorSettings;
 
-use crate::editor::document::{MarkupKind, content_changes};
+use crate::editor::document::{DiagnosticSet, MarkupKind, ReportState, content_changes};
 use crate::editor::markup::MarkupDocument;
 use crate::editor::progress::{ProgressPercentage, ProgressReport, ProgressStage};
 use crate::editor::session::{
-    LSP_DIAGNOSTIC_PULL_DELAY, LSP_FORMAT_EDITS_MAX, LSP_HOVER_BYTES_MAX, LSP_LOCATIONS_MAX,
-    LSP_PENDING_REQUESTS_MAX, LSP_REQUEST_QUEUE_CAPACITY, LanguageOutcome, LanguageRequestId,
-    MarkupText, hover_contents,
+    LSP_DIAGNOSTIC_PULL_DELAY, LSP_FORMAT_EDITS_MAX, LSP_REQUEST_QUEUE_CAPACITY, LanguageOutcome,
+    LanguageRequestId, MarkupText, hover_contents,
 };
 use crate::mock::{
     self, DOCUMENT, DOCUMENT_URI, FULL_SYNC, Harness, INCREMENTAL_SYNC, MockServer, ROOT,
@@ -33,10 +32,10 @@ use crate::mock::{
 };
 use crate::{
     CommentStyle, CompletionPolicy, DiagnosticSeverity, Grammar, IndentRule, IndentScope,
-    LSP_CONTENT_CHANGES_MAX, LSP_DIAGNOSTICS_MAX, LSP_OPEN_DOCUMENTS_MAX, LanguageAdapter,
-    LanguageCatalogEntry, LanguageRegistry, LanguageServerDeclaration, LanguageServerId,
-    LanguageServiceProfile, LanguageServices, RustAdapter, ServerFormatting, ServerLoad,
-    SessionGeneration, SyntaxHighlighter,
+    LSP_CONTENT_CHANGES_MAX, LSP_OPEN_DOCUMENTS_MAX, LanguageAdapter, LanguageCatalogEntry,
+    LanguageRegistry, LanguageServerDeclaration, LanguageServerId, LanguageServiceProfile,
+    LanguageServices, RustAdapter, ServerFormatting, ServerLoad, SessionGeneration,
+    SyntaxHighlighter,
 };
 
 /// The node kind that a test adapter indents.
@@ -1028,34 +1027,157 @@ async fn reports_a_protocol_error_code() {
     ));
 }
 
-/// The test waits for the real request deadline, because the workspace does
-/// not enable the tokio clock-control feature.
-#[tokio::test]
-async fn reports_a_timeout_and_withdraws_the_request() {
+/// Returns the protocol identity of the next cancellation that the server
+/// receives.
+async fn cancelled_id(server: &mut MockServer) -> Value {
+    server.expect("$/cancelRequest").await["params"]["id"].clone()
+}
+
+/// Asserts that the next outcome ends one request as cancelled.
+async fn expect_cancelled(harness: &mut Harness, expected: LanguageRequestId) {
+    let outcome = harness.next().await;
+    assert!(
+        matches!(
+            outcome,
+            LanguageOutcome::Failed {
+                request: Some(failed),
+                error: LspError::Cancelled,
+            } if failed == expected
+        ),
+        "{outcome:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hover_and_a_definition_have_no_deadline() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
     let text = opened(&harness, &mut server, "fn main() {}\n").await;
+    let position = DocumentPosition::new(0, 0);
 
-    let request = harness
+    harness
         .handle()
-        .hover(
-            Path::new(DOCUMENT),
-            text.version(),
-            DocumentPosition::new(0, 0),
-        )
+        .hover(Path::new(DOCUMENT), text.version(), position)
         .expect("the queue is empty");
-    let sent = server.expect("textDocument/hover").await;
+    let hover = server.expect("textDocument/hover").await;
+    harness
+        .handle()
+        .definition(Path::new(DOCUMENT), text.version(), position)
+        .expect("the queue is empty");
+    let definition = server.expect("textDocument/definition").await;
+    time::sleep(Duration::from_secs(3_600)).await;
 
-    // The server never answers, so the request deadline expires.
-    let cancel = server.expect("$/cancelRequest").await;
-    assert_eq!(cancel["params"]["id"], sent["id"]);
+    server.respond(&hover["id"], Value::Null).await;
     assert!(matches!(
         harness.next().await,
-        LanguageOutcome::Failed {
-            request: Some(failed),
-            error: LspError::Timeout,
-        } if failed == request
+        LanguageOutcome::Hover { .. }
     ));
+    server.respond(&definition["id"], Value::Null).await;
+    assert!(matches!(
+        harness.next().await,
+        LanguageOutcome::Definition { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_newer_request_of_one_kind_cancels_the_older_one() {
+    let (mut harness, mut server) = connected();
+    server.handshake().await;
+    let text = opened(&harness, &mut server, "fn main() {}\n").await;
+    let position = DocumentPosition::new(0, 0);
+    let ask = |harness: &Harness| {
+        harness
+            .handle()
+            .hover(Path::new(DOCUMENT), text.version(), position)
+            .expect("the queue is empty")
+    };
+
+    let older = ask(&harness);
+    let first = server.expect("textDocument/hover").await;
+    let newer = ask(&harness);
+    assert_eq!(cancelled_id(&mut server).await, first["id"]);
+    let second = server.expect("textDocument/hover").await;
+    expect_cancelled(&mut harness, older).await;
+
+    // The late answer of the cancelled request reaches no caller.
+    server.respond(&first["id"], Value::Null).await;
+    server.respond(&second["id"], Value::Null).await;
+    assert!(matches!(
+        harness.next().await,
+        LanguageOutcome::Hover { request, .. } if request == newer
+    ));
+}
+
+#[tokio::test]
+async fn a_withdrawal_ends_a_sent_request_and_an_unsent_one() {
+    let (mut harness, mut server) = connected();
+    server.handshake().await;
+    let text = opened(&harness, &mut server, "fn main() {}\n").await;
+    let position = DocumentPosition::new(0, 0);
+
+    let sent = harness
+        .handle()
+        .hover(Path::new(DOCUMENT), text.version(), position)
+        .expect("the queue is empty");
+    let hover = server.expect("textDocument/hover").await;
+    harness.handle().withdraw(sent);
+    assert_eq!(cancelled_id(&mut server).await, hover["id"]);
+    expect_cancelled(&mut harness, sent).await;
+
+    // The session has not read this request when the editor withdraws it.
+    let unsent = harness
+        .handle()
+        .definition(Path::new(DOCUMENT), text.version(), position)
+        .expect("the queue is empty");
+    harness.handle().withdraw(unsent);
+    expect_cancelled(&mut harness, unsent).await;
+    harness
+        .handle()
+        .close(Path::new(DOCUMENT))
+        .expect("the queue is empty");
+    server.expect("textDocument/didClose").await;
+}
+
+#[tokio::test]
+async fn a_newer_text_cancels_the_pull_that_still_runs() {
+    let (mut harness, mut server) = connected();
+    server.handshake_pulling("mock-lint").await;
+    let (mut text, first) = pull_opened(&harness, &mut server, "fn main() {}\n").await;
+
+    // The server never answers, so only the newer text can end each pull.
+    edited(&harness, &mut server, &mut text).await;
+    assert_eq!(cancelled_id(&mut server).await, first["id"]);
+    let second = server.expect("textDocument/diagnostic").await;
+    edited(&harness, &mut server, &mut text).await;
+    assert_eq!(cancelled_id(&mut server).await, second["id"]);
+    let third = server.expect("textDocument/diagnostic").await;
+
+    server
+        .respond(
+            &third["id"],
+            json!({ "kind": "full", "items": [pulled_item("current")] }),
+        )
+        .await;
+    let LanguageOutcome::Diagnostics(set) = harness.next().await else {
+        panic!("the session publishes the newest report");
+    };
+    assert!(set.is_current(text.version()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_pulls_after_the_settle_delay_of_neovim() {
+    let (harness, mut server) = connected();
+    server.handshake_pulling("mock-lint").await;
+    let (mut text, _first) = pull_opened(&harness, &mut server, "fn main() {}\n").await;
+
+    edited(&harness, &mut server, &mut text).await;
+    let changed = time::Instant::now();
+    server.expect("$/cancelRequest").await;
+    server.expect("textDocument/diagnostic").await;
+
+    // `debounce_text_changes` of Neovim is 150 ms.
+    assert_eq!(changed.elapsed().as_millis(), 150);
+    drop(harness);
 }
 
 #[tokio::test]
@@ -1212,39 +1334,6 @@ async fn rejects_more_open_documents_than_the_bound_allows() {
 }
 
 #[tokio::test]
-async fn rejects_more_pending_requests_than_the_bound_allows() {
-    let (mut harness, mut server) = connected();
-    server.handshake().await;
-    let text = opened(&harness, &mut server, "fn main() {}\n").await;
-
-    for index in 0..=LSP_PENDING_REQUESTS_MAX {
-        harness
-            .handle()
-            .hover(
-                Path::new(DOCUMENT),
-                text.version(),
-                DocumentPosition::new(0, 0),
-            )
-            .expect("the queue holds one request");
-        if index < LSP_PENDING_REQUESTS_MAX {
-            server.expect("textDocument/hover").await;
-        }
-    }
-
-    assert!(matches!(
-        harness.next().await,
-        LanguageOutcome::Failed {
-            error: LspError::Bounds {
-                measure: LspBound::PendingRequests,
-                limit: LSP_PENDING_REQUESTS_MAX,
-                ..
-            },
-            ..
-        }
-    ));
-}
-
-#[tokio::test]
 async fn rejects_a_full_request_queue_without_waiting() {
     let (transport, mut server) = pipe();
     let harness = session(vec![transport], true);
@@ -1266,39 +1355,31 @@ async fn rejects_a_full_request_queue_without_waiting() {
 }
 
 #[tokio::test]
-async fn rejects_more_diagnostics_than_the_bound_allows() {
+async fn a_publication_above_the_former_count_is_complete() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
     opened(&harness, &mut server, "fn main() {}\n").await;
 
-    let diagnostic = json!({
-        "range": { "start": { "line": 0, "character": 0 },
-                   "end": { "line": 0, "character": 1 } },
-        "message": "too many"
-    });
-    let diagnostics = vec![diagnostic; LSP_DIAGNOSTICS_MAX + 1];
     server
         .send(&json!({
             "jsonrpc": "2.0",
             "method": "textDocument/publishDiagnostics",
-            "params": { "uri": DOCUMENT_URI, "version": 1, "diagnostics": diagnostics }
+            "params": {
+                "uri": DOCUMENT_URI,
+                "version": 1,
+                "diagnostics": vec![pulled_item("many"); 1_025],
+            }
         }))
         .await;
 
-    assert!(matches!(
-        harness.next().await,
-        LanguageOutcome::Refused {
-            error: LspError::Bounds {
-                measure: LspBound::Diagnostics,
-                ..
-            },
-            ..
-        }
-    ));
+    let LanguageOutcome::Diagnostics(set) = harness.next().await else {
+        panic!("the session publishes every diagnostic");
+    };
+    assert_eq!(set.diagnostics().len(), 1_025);
 }
 
 #[tokio::test]
-async fn rejects_more_definition_locations_than_the_bound_allows() {
+async fn a_definition_above_the_former_count_keeps_every_location() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
     let text = opened(&harness, &mut server, "fn main() {}\n").await;
@@ -1318,19 +1399,45 @@ async fn rejects_more_definition_locations_than_the_bound_allows() {
                    "end": { "line": 0, "character": 1 } }
     });
     server
-        .respond(&sent["id"], json!(vec![location; LSP_LOCATIONS_MAX + 1]))
+        .respond(&sent["id"], json!(vec![location; 129]))
         .await;
 
-    assert!(matches!(
-        harness.next().await,
-        LanguageOutcome::Failed {
-            error: LspError::Bounds {
-                measure: LspBound::Locations,
-                ..
-            },
-            ..
-        }
-    ));
+    let LanguageOutcome::Definition { locations, .. } = harness.next().await else {
+        panic!("the session publishes the locations");
+    };
+    assert_eq!(locations.len(), 129);
+}
+
+#[tokio::test]
+async fn a_hover_text_above_the_former_count_is_complete() {
+    let (mut harness, mut server) = connected();
+    server.handshake().await;
+    let text = opened(&harness, &mut server, "fn main() {}\n").await;
+
+    harness
+        .handle()
+        .hover(
+            Path::new(DOCUMENT),
+            text.version(),
+            DocumentPosition::new(0, 0),
+        )
+        .expect("the queue is empty");
+    let sent = server.expect("textDocument/hover").await;
+    let long = "h".repeat(16 * 1024 + 1);
+    server
+        .respond(&sent["id"], json!({ "contents": long }))
+        .await;
+
+    let LanguageOutcome::Hover {
+        markup: Some(markup),
+        ..
+    } = harness.next().await
+    else {
+        panic!("the session publishes the hover text");
+    };
+    assert_eq!(markup.text.len(), long.len());
+    // One float reads a part of it, and it says so.
+    assert!(markup.document.is_clipped());
 }
 
 #[tokio::test]
@@ -1358,40 +1465,6 @@ async fn rejects_more_format_edits_than_the_bound_allows() {
         LanguageOutcome::Failed {
             error: LspError::Bounds {
                 measure: LspBound::FormatEdits,
-                ..
-            },
-            ..
-        }
-    ));
-}
-
-#[tokio::test]
-async fn rejects_a_hover_text_above_its_bound() {
-    let (mut harness, mut server) = connected();
-    server.handshake().await;
-    let text = opened(&harness, &mut server, "fn main() {}\n").await;
-
-    harness
-        .handle()
-        .hover(
-            Path::new(DOCUMENT),
-            text.version(),
-            DocumentPosition::new(0, 0),
-        )
-        .expect("the queue is empty");
-    let sent = server.expect("textDocument/hover").await;
-    server
-        .respond(
-            &sent["id"],
-            json!({ "contents": "h".repeat(LSP_HOVER_BYTES_MAX + 1) }),
-        )
-        .await;
-
-    assert!(matches!(
-        harness.next().await,
-        LanguageOutcome::Failed {
-            error: LspError::Bounds {
-                measure: LspBound::HoverBytes,
                 ..
             },
             ..
@@ -2161,6 +2234,72 @@ async fn pulls_the_diagnostics_of_a_server_that_publishes_none() {
     assert_eq!(set.diagnostics()[0].source, mock::SERVER.server());
 }
 
+/// Publishes one finding of the test document and returns the set.
+async fn pushed_set(harness: &mut Harness, server: &mut MockServer) -> DiagnosticSet {
+    server
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": { "uri": DOCUMENT_URI, "diagnostics": [pulled_item("pushed")] },
+        }))
+        .await;
+    let LanguageOutcome::Diagnostics(set) = harness.next().await else {
+        panic!("the session publishes the pushed finding");
+    };
+    set
+}
+
+#[tokio::test]
+async fn a_pull_server_states_which_text_its_findings_cover() {
+    let (mut harness, mut server) = connected();
+    server.handshake_pulling("mock-lint").await;
+    let (mut text, pull) = pull_opened(&harness, &mut server, "fn main() {}\n").await;
+    let opened = text.revision();
+
+    let set = pushed_set(&mut harness, &mut server).await;
+    assert_eq!(set.report(), ReportState::Owed, "no pull answered yet");
+    server
+        .respond(&pull["id"], json!({ "kind": "full", "items": [] }))
+        .await;
+    let LanguageOutcome::Diagnostics(set) = harness.next().await else {
+        panic!("the session publishes the pulled report");
+    };
+    assert_eq!(set.report(), ReportState::Covered(opened));
+
+    edited(&harness, &mut server, &mut text).await;
+    let set = pushed_set(&mut harness, &mut server).await;
+    assert!(set.is_current(text.revision()));
+    assert_eq!(set.report(), ReportState::Covered(opened));
+    assert!(set.report().is_owed(text.revision()));
+
+    let pull = server.expect("textDocument/diagnostic").await;
+    server
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "id": pull["id"],
+            "error": { "code": -32603, "message": "broken" },
+        }))
+        .await;
+    let LanguageOutcome::PullFailed { path, .. } = harness.next().await else {
+        panic!("the session reports the failed pull");
+    };
+    assert_eq!(path, Path::new(DOCUMENT));
+    let set = pushed_set(&mut harness, &mut server).await;
+    assert_eq!(set.report(), ReportState::Owed);
+}
+
+#[tokio::test]
+async fn a_push_server_owes_no_report() {
+    let (mut harness, mut server) = connected();
+    server.handshake().await;
+    let text = opened(&harness, &mut server, "fn main() {}\n").await;
+
+    let set = pushed_set(&mut harness, &mut server).await;
+
+    assert_eq!(set.report(), ReportState::Unrequested);
+    assert!(!set.report().is_owed(text.revision()));
+}
+
 #[tokio::test]
 async fn an_unchanged_report_keeps_the_previous_diagnostics() {
     let (mut harness, mut server) = connected();
@@ -2188,6 +2327,12 @@ async fn an_unchanged_report_keeps_the_previous_diagnostics() {
             json!({ "kind": "unchanged", "resultId": "second" }),
         )
         .await;
+    // The same findings now describe the newer text.
+    let LanguageOutcome::Diagnostics(set) = harness.next().await else {
+        panic!("the session publishes the unchanged set again");
+    };
+    assert!(set.is_current(text.version()));
+    assert_eq!(set.diagnostics()[0].message, "kept");
 
     edited(&harness, &mut server, &mut text).await;
     let third = server.expect("textDocument/diagnostic").await;
@@ -2201,8 +2346,6 @@ async fn an_unchanged_report_keeps_the_previous_diagnostics() {
         )
         .await;
 
-    // The unchanged report published nothing, so the next set that reaches the
-    // editor is the later full report.
     let LanguageOutcome::Diagnostics(set) = harness.next().await else {
         panic!("the session publishes the later report");
     };
@@ -2594,6 +2737,7 @@ async fn a_reopen_and_a_close_end_every_pending_request_once() {
             Arc::from("fn main() {}\n"),
         )
         .expect("the queue is empty");
+    server.expect("$/cancelRequest").await;
     server.expect("textDocument/didClose").await;
     server.expect("textDocument/didOpen").await;
     let LanguageOutcome::Failed { request, error } = harness.next().await else {
@@ -2773,21 +2917,8 @@ async fn a_failed_pull_is_reported_and_no_empty_set() {
     assert!(matches!(
         harness.next().await,
         LanguageOutcome::PullFailed {
-            error: LspError::Response { code: -32603 }
-        }
-    ));
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_unanswered_pull_is_a_failed_pull() {
-    let (mut harness, mut server) = connected();
-    server.handshake_pulling("mock-lint").await;
-    let (_, _pull) = pull_opened(&harness, &mut server, "fn main() {}\n").await;
-
-    assert!(matches!(
-        harness.next().await,
-        LanguageOutcome::PullFailed {
-            error: LspError::Timeout
+            error: LspError::Response { code: -32603 },
+            ..
         }
     ));
 }

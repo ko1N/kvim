@@ -28,6 +28,8 @@ use kvim_ui::WindowId;
 use kvim_workspace::FilePath;
 use kvim_workspace::{BufferId, SaveIntent};
 
+use super::findings::FindingIndex;
+
 /// The requests that the session holds for the event loop.
 ///
 /// The event loop drains the queue after every step, so the queue holds one
@@ -93,6 +95,13 @@ pub enum LanguageRequest {
         /// The changes of that transaction, in descending order.
         changes: Vec<ContentChange>,
     },
+    /// Stop the work of a question that the editor no longer waits for.
+    Withdraw {
+        /// The path of the document that the question named.
+        path: PathBuf,
+        /// The identity of each server that still owes an answer.
+        queries: Vec<AcceptedQuery>,
+    },
     /// Close one document.
     Close {
         /// The path of the document.
@@ -125,6 +134,7 @@ impl LanguageRequest {
         match self {
             Self::Open { path, .. }
             | Self::Change { path, .. }
+            | Self::Withdraw { path, .. }
             | Self::Close { path }
             | Self::Saved { path, .. }
             | Self::Query { path, .. } => path,
@@ -135,9 +145,11 @@ impl LanguageRequest {
     #[must_use]
     pub const fn kind(&self) -> LanguageRequestKind {
         match self {
-            Self::Open { .. } | Self::Change { .. } | Self::Close { .. } | Self::Saved { .. } => {
-                LanguageRequestKind::Synchronization
-            }
+            Self::Open { .. }
+            | Self::Change { .. }
+            | Self::Withdraw { .. }
+            | Self::Close { .. }
+            | Self::Saved { .. } => LanguageRequestKind::Synchronization,
             Self::Query { .. } => LanguageRequestKind::Query,
         }
     }
@@ -155,7 +167,7 @@ impl LanguageRequest {
             | Self::Query { buffer, .. } => Some(*buffer),
             // A lost save notification leaves no server copy behind the
             // buffer, so no fresh open repairs anything.
-            Self::Close { .. } | Self::Saved { .. } => None,
+            Self::Withdraw { .. } | Self::Close { .. } | Self::Saved { .. } => None,
         }
     }
 
@@ -216,6 +228,15 @@ pub(super) fn send_request(
     handles: &[&LanguageServerHandle],
     request: &LanguageRequest,
 ) -> Result<Vec<AcceptedQuery>, LspError> {
+    // A server that no longer runs holds no work that a withdrawal could stop.
+    if let LanguageRequest::Withdraw { queries, .. } = request {
+        for handle in handles {
+            for query in queries.iter().filter(|query| query.server == handle.id()) {
+                handle.withdraw(query.request);
+            }
+        }
+        return Ok(Vec::new());
+    }
     let mut accepted = Vec::with_capacity(handles.len());
     let mut served = 0_usize;
     let mut refused = None;
@@ -264,6 +285,7 @@ fn serves(handle: &LanguageServerHandle, request: &LanguageRequest) -> bool {
         } => handle.formatting() == ServerFormatting::Enabled,
         LanguageRequest::Open { .. }
         | LanguageRequest::Change { .. }
+        | LanguageRequest::Withdraw { .. }
         | LanguageRequest::Close { .. }
         | LanguageRequest::Saved { .. }
         | LanguageRequest::Query { .. } => true,
@@ -276,6 +298,10 @@ fn send_one(
     request: &LanguageRequest,
 ) -> Result<Option<LanguageRequestId>, LspError> {
     match request {
+        LanguageRequest::Withdraw { .. } => {
+            debug_assert!(false, "a withdrawal returns before the send of one request");
+            Ok(None)
+        }
         LanguageRequest::Open {
             path,
             revision,
@@ -366,10 +392,10 @@ pub(super) struct Origin {
 /// Why the editor asked one question.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum QueryPurpose {
-    /// Move the cursor to the definition of the symbol under it.
-    Definition,
-    /// Show the hover text of the symbol under the cursor.
-    Hover,
+    /// Move the cursor to the definition of the symbol at the asked position.
+    Definition(DocumentPosition),
+    /// Show the hover text of the symbol at the asked position.
+    Hover(DocumentPosition),
     /// Format the buffer, then save it and run the step after the save.
     FormatBeforeSave(OwnSave),
 }
@@ -433,18 +459,48 @@ pub(super) struct PendingQuery {
     pub(super) origin: Origin,
     /// Why the editor asked.
     pub(super) purpose: QueryPurpose,
+    /// The document path that the question named.
+    pub(super) path: PathBuf,
     /// The servers that the question reached.
     dispatch: QueryDispatch,
 }
 
 impl PendingQuery {
     /// Creates one question that waits for its dispatch.
-    pub(super) const fn new(origin: Origin, purpose: QueryPurpose) -> Self {
+    pub(super) const fn new(origin: Origin, purpose: QueryPurpose, path: PathBuf) -> Self {
         Self {
             origin,
             purpose,
+            path,
             dispatch: QueryDispatch::Queued,
         }
+    }
+
+    /// Returns the position that a position question asked about. A format has
+    /// none.
+    pub(super) const fn asked_at(&self) -> Option<DocumentPosition> {
+        match self.purpose {
+            QueryPurpose::Definition(position) | QueryPurpose::Hover(position) => Some(position),
+            QueryPurpose::FormatBeforeSave(_) => None,
+        }
+    }
+
+    /// Reports whether no server received the question yet.
+    pub(super) const fn is_queued(&self) -> bool {
+        matches!(self.dispatch, QueryDispatch::Queued)
+    }
+
+    /// Returns each server that still owes an answer.
+    pub(super) fn unanswered(&self) -> Vec<AcceptedQuery> {
+        self.slots()
+            .into_iter()
+            .flatten()
+            .filter(|slot| slot.answer.is_none())
+            .map(|slot| AcceptedQuery {
+                server: slot.server,
+                request: slot.request,
+            })
+            .collect()
     }
 
     /// Records the servers that accepted the question.
@@ -773,30 +829,6 @@ pub enum DiagnosticJump {
     Previous,
 }
 
-/// Returns the position that one diagnostic jump reaches.
-///
-/// The diagnostics ascend by position, so the search is deterministic. The jump
-/// wraps at both ends, and an empty set reaches no position.
-#[must_use]
-pub(super) fn jump_target(
-    diagnostics: &[Diagnostic],
-    cursor: DocumentPosition,
-    jump: DiagnosticJump,
-) -> Option<DocumentPosition> {
-    let found = match jump {
-        DiagnosticJump::Next => diagnostics
-            .iter()
-            .find(|diagnostic| diagnostic.span.start > cursor)
-            .or_else(|| diagnostics.first()),
-        DiagnosticJump::Previous => diagnostics
-            .iter()
-            .rev()
-            .find(|diagnostic| diagnostic.span.start < cursor)
-            .or_else(|| diagnostics.last()),
-    };
-    found.map(|diagnostic| diagnostic.span.start)
-}
-
 /// One row of a floating overlay.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct FloatRow {
@@ -1002,8 +1034,11 @@ pub(super) enum DiagnosticSource {
 struct BufferDiagnostics {
     /// The newest accepted set of each server, in declaration order.
     servers: BTreeMap<LanguageServerId, DiagnosticSet>,
-    /// The merged list, in ascending position order.
-    merged: Vec<Diagnostic>,
+    /// The merged findings, indexed by their lines.
+    merged: FindingIndex,
+    /// The servers whose last pull failed, so each one owes a report although
+    /// its set describes the present text.
+    failed: BTreeSet<LanguageServerId>,
 }
 
 impl BufferDiagnostics {
@@ -1014,34 +1049,8 @@ impl BufferDiagnostics {
             self.servers.len() <= LANGUAGE_SERVERS_MAX,
             "only the servers of one adapter describe one buffer"
         );
-        self.merged = merge(&self.servers);
-    }
-
-    /// Reports whether the float names the producer of each diagnostic.
-    ///
-    /// The count reads the producer names of the merged list, not the servers
-    /// that reported them. One server reports under more than one name when it
-    /// separates its own tools, and the reader then needs each name.
-    ///
-    /// A name that is empty names nothing, so it never turns the other names
-    /// on. The protocol parser substitutes the declaration identifier for an
-    /// absent or empty `source` field, so only a diagnostic that another
-    /// producer builds can carry one.
-    fn naming(&self) -> DiagnosticSource {
-        let mut first: Option<&str> = None;
-        for name in self
-            .merged
-            .iter()
-            .map(|diagnostic| diagnostic.source.as_str())
-            .filter(|name| !name.is_empty())
-        {
-            match first {
-                None => first = Some(name),
-                Some(seen) if seen == name => {}
-                Some(_) => return DiagnosticSource::Shown,
-            }
-        }
-        DiagnosticSource::Hidden
+        self.merged = FindingIndex::new(merge(&self.servers));
+        self.failed.remove(&server);
     }
 }
 
@@ -1141,9 +1150,17 @@ impl LanguageState {
         self.resync.contains(&buffer)
     }
 
-    /// Drops every queued request and opens the named buffers again.
+    /// Removes a question that the event loop did not send.
+    pub(super) fn drop_queued_question(&mut self) {
+        self.outbox
+            .retain(|request| request.kind() != LanguageRequestKind::Query);
+    }
+
+    /// Drops every queued request and opens the named buffers again. A
+    /// withdrawal stays, because its server can still work.
     pub(super) fn resync_all(&mut self, buffers: impl IntoIterator<Item = BufferId>) {
-        self.outbox.clear();
+        self.outbox
+            .retain(|request| matches!(request, LanguageRequest::Withdraw { .. }));
         self.resync.extend(buffers);
     }
 
@@ -1247,22 +1264,35 @@ impl LanguageState {
     /// Returns the merged diagnostics of one buffer, in ascending position
     /// order.
     #[must_use]
+    #[cfg(test)]
     pub(super) fn diagnostics(&self, buffer: BufferId) -> &[Diagnostic] {
-        self.diagnostics
-            .get(&buffer)
-            .map_or(&[][..], |published| &published.merged)
+        self.findings(buffer).all()
     }
 
-    /// Reports whether the float names the producer of each diagnostic of one
-    /// buffer.
-    ///
-    /// The answer reads the complete buffer, not the cursor position, so one
-    /// diagnostic keeps its name while the cursor moves over the buffer.
-    #[must_use]
-    pub(super) fn diagnostic_naming(&self, buffer: BufferId) -> DiagnosticSource {
+    /// Returns the indexed findings of one buffer.
+    pub(super) fn findings(&self, buffer: BufferId) -> &FindingIndex {
         self.diagnostics
             .get(&buffer)
-            .map_or(DiagnosticSource::Hidden, BufferDiagnostics::naming)
+            .map_or(FindingIndex::EMPTY, |published| &published.merged)
+    }
+
+    /// Reports whether a server of one buffer owes a report for `revision`.
+    ///
+    /// The findings of the buffer can then describe an older text. A server
+    /// that publishes by itself owes no report.
+    pub(super) fn report_owed(&self, buffer: BufferId, revision: BufferRevision) -> bool {
+        self.diagnostics.get(&buffer).is_some_and(|published| {
+            published.servers.iter().any(|(server, set)| {
+                published.failed.contains(server) || set.report().is_owed(revision)
+            })
+        })
+    }
+
+    /// Records that the last pull of one server failed.
+    pub(super) fn report_failed(&mut self, buffer: BufferId, server: LanguageServerId) {
+        if let Some(published) = self.diagnostics.get_mut(&buffer) {
+            published.failed.insert(server);
+        }
     }
 
     /// Returns the format-on-save state of one buffer.

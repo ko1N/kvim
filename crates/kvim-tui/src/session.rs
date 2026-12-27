@@ -107,12 +107,12 @@ use super::file_sidebar::{
     FileSidebarClipboardRefusal, FileSidebarInput, FileSidebarOperation,
     FileSidebarOperationOutcome, FileSidebarOutcome,
 };
+use super::findings::FindingIndex;
 use super::jumps::{JumpDirection, JumpEntry, JumpStep};
 use super::language::{
     AcceptedQuery, AfterSave, Answer, DiagnosticJump, Float, FormatOnSave, LanguageNotice,
     LanguageQuery, LanguageRequest, LanguageRequestKind, LanguageState, NamedPath, Origin, OwnSave,
     PendingPosition, PendingQuery, QueryPurpose, QueryState, Refusal as LanguageRefusal, formatter,
-    jump_target,
 };
 use super::log::{EditorLog, LOG_BUFFER_NAME, LogSource};
 use super::notify::NotificationBoard;
@@ -1483,6 +1483,8 @@ pub struct EditorStatus<'a> {
     pub cursor: Cursor,
     pub access: EditorAccess,
     pub diagnostics: EditorDiagnosticSummary,
+    /// Whether the statusline names findings that describe an older text.
+    pub older_findings: bool,
     pub formatter: EditorFormatterStatus,
 }
 
@@ -1496,7 +1498,7 @@ impl EditorStatus<'_> {
     }
 }
 
-fn diagnostic_summary(diagnostics: &[Diagnostic]) -> EditorDiagnosticSummary {
+pub(super) fn diagnostic_summary(diagnostics: &[Diagnostic]) -> EditorDiagnosticSummary {
     let mut summary = EditorDiagnosticSummary::default();
     for diagnostic in diagnostics {
         let count = match diagnostic.severity {
@@ -1538,6 +1540,8 @@ pub(super) struct Visible<'a> {
     pub(super) languages: LanguageRegistry,
     /// The published diagnostics and the language-service state.
     pub(super) language: &'a LanguageState,
+    /// The findings of an older text that the active buffer shows.
+    older_findings: Option<OlderFindings>,
     pub(super) source_change_emphasis: Option<&'a SourceChangeEmphasis>,
     pub(super) source_presentation: Option<&'a SourcePresentation>,
     pub(super) editing: &'a EditingState,
@@ -1566,11 +1570,17 @@ impl Visible<'_> {
     }
 
     /// Returns the diagnostics of one buffer, in ascending position order.
-    ///
-    /// An empty list renders no decoration and no sign, which every buffer
-    /// without a language server also does.
+    #[cfg(test)]
     pub(super) fn diagnostics(&self, buffer: BufferId) -> &[Diagnostic] {
         self.language.diagnostics(buffer)
+    }
+
+    /// Returns the indexed findings of one buffer.
+    ///
+    /// No finding renders no decoration and no sign, which every buffer without
+    /// a language server also does.
+    pub(super) fn findings(&self, buffer: BufferId) -> &FindingIndex {
+        self.language.findings(buffer)
     }
 
     /// Returns the format-on-save state that the focused window shows.
@@ -1593,6 +1603,7 @@ impl Visible<'_> {
             settings: self.settings,
             languages: self.languages,
             language: self.language,
+            older_findings: self.older_findings,
             instance: self.instance,
             access: self.access,
         })
@@ -1607,6 +1618,7 @@ struct EditorStatusContext<'a> {
     settings: &'a EditorSettings,
     languages: LanguageRegistry,
     language: &'a LanguageState,
+    older_findings: Option<OlderFindings>,
     instance: EditorInstanceId,
     access: EditorAccess,
 }
@@ -1620,6 +1632,7 @@ fn editor_status(context: EditorStatusContext<'_>) -> EditorStatus<'_> {
         settings,
         languages,
         language,
+        older_findings,
         instance,
         access,
     } = context;
@@ -1629,7 +1642,7 @@ fn editor_status(context: EditorStatusContext<'_>) -> EditorStatus<'_> {
     let cursor = windows
         .state(windows.focused_window())
         .map_or(Cursor::ORIGIN, WindowState::cursor);
-    let diagnostics = diagnostic_summary(language.diagnostics(active));
+    let diagnostics = language.findings(active).summary();
     // A formatting server holds no document of a file outside the root.
     let outside = buffer
         .target()
@@ -1660,6 +1673,10 @@ fn editor_status(context: EditorStatusContext<'_>) -> EditorStatus<'_> {
         cursor,
         access,
         diagnostics,
+        // The report can arrive before the next transition.
+        older_findings: older_findings.is_some_and(|older| {
+            older.names(active) && language.report_owed(active, buffer.text().revision())
+        }),
         formatter,
     }
 }
@@ -1835,6 +1852,8 @@ pub(super) static PLATFORM_WATCHER: tokio::sync::Mutex<()> = tokio::sync::Mutex:
 pub struct Session {
     /// The wait that the notice counts, while one runs.
     wait: Option<Wait>,
+    /// The findings of an older text that the active buffer shows.
+    older_findings: Option<OlderFindings>,
     /// The file that the running open or reload names.
     file_subject: String,
     /// The jobs that `Ctrl-C` gave up and the driver has not cancelled yet.
@@ -2126,6 +2145,7 @@ impl Session {
             reload_due: false,
             discards: BTreeMap::new(),
             wait: None,
+            older_findings: None,
             file_subject: String::new(),
             stopped_work: Vec::new(),
             unconfirmed: Vec::new(),
@@ -2979,6 +2999,7 @@ impl Session {
             settings: &self.settings,
             languages: self.languages,
             language: &self.language,
+            older_findings: self.older_findings,
             instance: self.instance,
             access: self.access,
         })
@@ -3438,10 +3459,15 @@ impl Session {
         let notifications = self
             .notifications
             .next_deadline(self.settings.notifications);
-        [overlay, notifications, self.wait_deadline()]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            overlay,
+            notifications,
+            self.wait_deadline(),
+            self.older_findings_deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Records the elapsed time that the event loop reported.
@@ -3614,6 +3640,7 @@ impl Session {
             analysis: &self.analysis,
             languages: self.languages,
             language: &self.language,
+            older_findings: self.older_findings,
             source_change_emphasis: self.source_change_emphasis.as_ref(),
             source_presentation: self.source_presentation.as_ref(),
             editing: &self.editing,
@@ -4428,9 +4455,9 @@ impl Session {
             // The language commands build one bounded request or read the
             // published diagnostics. None of them waits for a server.
             Command::GoToDefinition => {
-                return self.ask_at_cursor(QueryPurpose::Definition).or(cleared);
+                return self.ask_at_cursor(PositionQuestion::Definition).or(cleared);
             }
-            Command::ShowHover => return self.ask_at_cursor(QueryPurpose::Hover).or(cleared),
+            Command::ShowHover => return self.ask_at_cursor(PositionQuestion::Hover).or(cleared),
             Command::ShowDiagnosticFloat => return self.show_diagnostic_float().or(cleared),
             Command::NextDiagnostic => {
                 return self.jump_diagnostic(DiagnosticJump::Next).or(cleared);
@@ -6416,8 +6443,11 @@ impl Session {
             }
             // Neovim shows nothing for a failed pull, so the log holds it
             // (D-007).
-            LanguageOutcome::PullFailed { error } => {
+            LanguageOutcome::PullFailed { path, error } => {
                 self.record_server(server, MessageLevel::Warning, &format!("failed: {error}"));
+                if let Some(buffer) = self.buffers.find_path(&path) {
+                    self.language.report_failed(buffer, server);
+                }
                 Redraw::Skipped
             }
             LanguageOutcome::Load(load) => self.apply_server_load(server, load),
@@ -6606,11 +6636,12 @@ impl Session {
     /// already left, or a server that reported its own state once. The save
     /// therefore reports its own result alone.
     fn release_query(&mut self, pending: &PendingQuery) -> Redraw {
+        self.withdraw_question(pending);
         match pending.purpose {
             QueryPurpose::FormatBeforeSave(save) => {
                 self.finish_format(pending.origin.buffer, save, None, FormatBeforeSave::Silent)
             }
-            QueryPurpose::Definition | QueryPurpose::Hover => Redraw::Skipped,
+            QueryPurpose::Definition(_) | QueryPurpose::Hover(_) => Redraw::Skipped,
         }
     }
 
@@ -6669,13 +6700,15 @@ impl Session {
     /// Applies the merged answer of one completed question.
     fn complete_query(&mut self, pending: &PendingQuery) -> Redraw {
         match pending.purpose {
-            // The answer acts on the place that asked, so a focus, buffer, or
-            // text change drops it.
-            QueryPurpose::Definition | QueryPurpose::Hover if !self.still_asks(pending.origin) => {
+            // The answer acts on the place that asked, so a focus, buffer,
+            // text, or cursor change drops it.
+            QueryPurpose::Definition(position) | QueryPurpose::Hover(position)
+                if !self.still_asks_at(pending.origin, position) =>
+            {
                 Redraw::Skipped
             }
-            QueryPurpose::Definition => self.follow_definition(pending),
-            QueryPurpose::Hover => self.show_hover(pending),
+            QueryPurpose::Definition(_) => self.follow_definition(pending),
+            QueryPurpose::Hover(_) => self.show_hover(pending),
             QueryPurpose::FormatBeforeSave(save) => {
                 let (redraw, format) = match pending.formatting() {
                     Some(edits) => (
@@ -6702,49 +6735,6 @@ impl Session {
             && self.windows.focused_window() == origin.window
             && self.windows.buffer(origin.window) == Some(origin.buffer)
             && self.answers_current_buffer(origin, origin.revision)
-    }
-
-    /// Asks one question about the symbol under the cursor.
-    fn ask_at_cursor(&mut self, purpose: QueryPurpose) -> Redraw {
-        if self.language.pending.is_some() {
-            self.set_message(
-                "one language question is already running",
-                MessageLevel::Warning,
-            );
-            return Redraw::Needed;
-        }
-        let buffer = self.active;
-        let Some(file) = self.buffers.get(buffer) else {
-            debug_assert!(false, "the session always keeps the active buffer loaded");
-            return Redraw::Skipped;
-        };
-        let Some(path) = self.document_path(buffer) else {
-            return self.report_language_notice(LanguageNotice::NoServer);
-        };
-        let text = file.text();
-        let revision = text.revision();
-        let position = document_position(text, self.cursor().position(text));
-        let origin = Origin {
-            buffer,
-            window: self.windows.focused_window(),
-            revision,
-        };
-        let query = match purpose {
-            QueryPurpose::Definition => LanguageQuery::Definition(position),
-            QueryPurpose::Hover => LanguageQuery::Hover(position),
-            QueryPurpose::FormatBeforeSave(_) => {
-                debug_assert!(false, "a format is not a question about one position");
-                return Redraw::Skipped;
-            }
-        };
-        self.language.pending = Some(PendingQuery::new(origin, purpose));
-        self.queue_language(LanguageRequest::Query {
-            buffer,
-            path,
-            revision,
-            query,
-        });
-        Redraw::Skipped
     }
 
     /// Publishes one diagnostic set behind the buffer-version gate.
@@ -7064,7 +7054,7 @@ impl Session {
         let Some(cursor) = self.cursor_position() else {
             return Redraw::Skipped;
         };
-        let target = jump_target(self.language.diagnostics(self.active), cursor, jump);
+        let target = self.language.findings(self.active).jump(cursor, jump);
         let Some(target) = target else {
             self.set_message(NO_DIAGNOSTIC_NOTE, MessageLevel::Info);
             return Redraw::Needed;
@@ -7077,12 +7067,7 @@ impl Session {
         let Some(cursor) = self.cursor_position() else {
             return Redraw::Skipped;
         };
-        let found: Vec<&Diagnostic> = self
-            .language
-            .diagnostics(self.active)
-            .iter()
-            .filter(|diagnostic| diagnostic.span.contains(cursor))
-            .collect();
+        let found = self.language.findings(self.active).at(cursor);
         if found.is_empty() {
             self.set_message(NO_DIAGNOSTIC_AT_CURSOR_NOTE, MessageLevel::Info);
             return Redraw::Needed;
@@ -7091,7 +7076,7 @@ impl Session {
         // buffer carries more than one producer name. The state reads the
         // complete buffer, so a name never appears or disappears as the cursor
         // moves between two positions.
-        let naming = self.language.diagnostic_naming(self.active);
+        let naming = self.language.findings(self.active).naming();
         self.float = Some(Float::diagnostics(DIAGNOSTIC_TITLE, &found, naming));
         Redraw::Needed
     }
@@ -9087,7 +9072,7 @@ impl Session {
     /// answer. The per-buffer state stays unchanged in every case. See
     /// `docs/language-services.md`.
     fn formats_before_save(&self, buffer: BufferId) -> bool {
-        if self.language.pending.is_some() || self.language.formats() {
+        if self.formats_through_server() || self.language.formats() {
             return false;
         }
         if self.buffer_formatter(buffer).is_none() {
@@ -9132,9 +9117,12 @@ impl Session {
             window: self.windows.focused_window(),
             revision,
         };
+        // A save must not wait behind a question about one position.
+        let replaced = self.drop_position_question();
         self.language.pending = Some(PendingQuery::new(
             origin,
             QueryPurpose::FormatBeforeSave(save),
+            path.clone(),
         ));
         self.queue_language(LanguageRequest::Query {
             buffer,
@@ -9142,7 +9130,7 @@ impl Session {
             revision,
             query: LanguageQuery::Format,
         });
-        Redraw::Needed
+        replaced.or(Redraw::Needed)
     }
 
     /// Writes the buffer that one save asked for, after its format step.
@@ -9291,7 +9279,7 @@ impl Session {
                     && match file.path() {
                         Some(_) => self.formats_before_save(buffer),
                         None => {
-                            self.language.pending.is_none()
+                            !self.formats_through_server()
                                 && !self.language.formats()
                                 && self.format_on_save(buffer) == FormatOnSave::Enabled
                         }
@@ -10989,11 +10977,14 @@ mod files;
 pub use files::FileReach;
 mod held_input;
 mod language_state;
+mod language_wait;
 mod question;
 mod recovery;
 mod recovery_question;
 mod tree_change;
 mod waiting;
+
+use language_wait::{OlderFindings, PositionQuestion};
 
 pub(crate) use held_input::HELD_INPUTS_MAX;
 #[cfg(test)]

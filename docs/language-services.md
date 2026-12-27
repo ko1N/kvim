@@ -313,6 +313,27 @@ guessing from a quiet period.
 Kvim is before version 1.0. Revision-pinned Git consumers receive source breaks
 without a version increase. Pin a tested revision and apply these migrations.
 
+### Limits and deadlines of language requests
+
+- `LSP_REQUEST_DEADLINE` and `LSP_DIAGNOSTIC_DEADLINE` are removed. A
+  `ChangedFile` now has the wait policy `WaitPolicy::Unbounded` by default. A
+  caller that needs a bound names it with `WaitPolicy::Until`, or cancels the
+  token of the request.
+- `WaitPolicy` has the new variant `Unbounded`. Add it to each exhaustive match.
+- A caller that drops the future of `changed_file` cancels a request that it
+  started.
+- `DiagnosticSet::report` is new, and it returns a `ReportState`.
+- `LanguageOutcome::PullFailed` has the new field `path`.
+- `LanguageServerHandle::withdraw` is new. A definition, a hover, and a pull
+  have no deadline, so the owner of a question withdraws it.
+- `LspError` has the new variant `Cancelled`.
+- `LSP_PENDING_REQUESTS_MAX`, `LSP_LOCATIONS_MAX`, `LSP_HOVER_BYTES_MAX`,
+  `LSP_DIAGNOSTICS_MAX`, and `LSP_MERGED_DIAGNOSTICS_MAX` are removed. So are
+  `LspBound::PendingRequests`, `LspBound::Locations`, `LspBound::HoverBytes`,
+  `LspBound::Diagnostics`, and `LspBound::MergedDiagnostics`.
+- `DiagnosticsLimits::per_server` and `DiagnosticsLimits::merged` are now
+  `Option<usize>`, and `None` is the default. The setters are unchanged.
+
 ### Process launch
 
 Replace the removed field construction `TransportFactory::Process { program, args, root }`
@@ -719,14 +740,15 @@ that sends `experimental/serverStatus` states itself when it can answer: it is
 quiescent, and its health is not `error`. Until then an empty report is not
 clean, and kvim waits for the next status. An empty report of a pull that was
 sent before the server became ready is not clean either, and kvim pulls again.
-A server that never becomes ready ends the request at its deadline.
+A request of a server that never becomes ready ends through its cancellation
+owner, through a newer revision, or at a deadline that the caller named.
 
 A server can cancel a pull before it asks for the refresh. kvim then waits for
 the next refresh or ready status and pulls again. One changed-file operation
 permits at most eight repeated pulls. This bound limits cancellation and refresh
 turnover. Repeated refresh requests are acknowledged but cannot create an
 endless pull loop. A cancellation past the bound is a typed failure. The
-repeated pull keeps the deadline, cancellation, supersession, exact text and
+repeated pull keeps the wait policy, cancellation, supersession, exact text and
 revision checks, traffic budget, and result slot of the job. Kvim does not poll
 and does not infer readiness from a quiet period.
 
@@ -1081,7 +1103,7 @@ terminal event loop may run it.
 
 | Bound | Constant | Value | Rationale |
 |---|---|---|---|
-| Markup source | `MARKUP_SOURCE_BYTES_MAX` | 16 KiB | The value of `LSP_HOVER_BYTES_MAX`, which bounds the largest markup that the editor reads today. One constant holds both, so the two cannot drift. A longer text stops at the last character boundary below the bound. |
+| Markup source | `MARKUP_SOURCE_BYTES_MAX` | 16 KiB | A hover answer has no size bound of its own, and this bound keeps the parse and the float small. A longer text stops at the last character boundary below the bound, and the float reports that it is clipped. |
 | Blocks of one document | `MARKUP_BLOCKS_MAX` | 256 blocks | One block needs at least one character of its own, so a source of the bound above holds far more blocks than a float shows. The float shows at most `FLOAT_ROWS_MAX` rows, so 256 blocks exceed one float many times. |
 | Pieces of one document | `MARKUP_PIECES_MAX` | 2,048 pieces | One piece is one stretch of text that the parse appends in one role, and one line of a code block counts as one piece. The parse tests the count before each event, so the bound stops it between two events. The lines of one code block join the count when that block closes, so they stop the parse after it and never inside it. `MARKUP_SOURCE_BYTES_MAX` bounds the lines of one such block. |
 | Containers of one block | `MARKUP_NESTING_DEPTH_MAX` | 8 containers | A quote inside a quote inside a list indents the text of a block, and a server can nest without a limit. A container below this depth adds no further prefix, so the text still reaches the screen and the prefix cannot consume the whole width. |
@@ -1160,9 +1182,33 @@ document, because each change carries that text again.
 
 Every request of a session ends with exactly one outcome. A close and a new
 open of its document end it as a stale request. A failed attempt and a stopped
-session end it as stopped, also when it still waits in the request queue. The
-editor drops a definition or a hover question of a changed document without a
-message. A save that waits for its format writes the buffer.
+session end it as stopped, also when it still waits in the request queue. A
+withdrawal and a newer request of the same kind end it as cancelled. A save
+that waits for its format writes the buffer.
+
+A definition, a hover, and a pull have no deadline. A format keeps
+`LSP_FORMAT_DEADLINE`. The session sends `$/cancelRequest` for each request
+that ends before its answer, and it drops a later answer. The session therefore
+waits for at most one request of each kind and one pull for each open document,
+also when a server answers no cancelled request.
+
+The editor withdraws a waiting definition or hover question at each of these
+moments, and it reports nothing:
+
+- the cursor leaves the position of the question,
+- the text of the buffer changes,
+- the focus leaves the window or the buffer of the question,
+- the user asks a newer definition or hover question,
+- a save needs the format of a server.
+
+`Ctrl-C` withdraws the question too, and the message line says
+`stopped waiting for <server>`. [`responsiveness.md`](responsiveness.md#waiting-for-slow-work)
+owns the notice of the wait.
+
+Neovim differs here. It sends no `$/cancelRequest` for a hover or a definition,
+and `Ctrl-C` does not end either one. It ignores a late hover answer after a
+cursor move, and it still follows a late definition answer. kvim follows Neovim
+for a pull: a newer pull cancels the running one.
 
 Two servers of one language number their requests on their own. The editor
 therefore matches an answer by the server and the request number together.
@@ -1305,15 +1351,14 @@ A pull session asks for one document at three moments:
   `LSP_DIAGNOSTIC_PULL_DELAY` after the last accepted `didChange`, and
 - after the server asks for a refresh.
 
-One document holds at most one pull at a time. A later trigger waits for the
-answer of the running pull, so a fast typist starts no request storm. A pull
-also waits while the session already holds `LSP_PENDING_REQUESTS_MAX` requests,
-so a workspace that opens many documents delays a pull instead of failing one.
+One document holds at most one pull at a time. A newer pull cancels the running
+one with `$/cancelRequest`, as Neovim does. A server that never answers
+therefore does not block a later pull.
 
-Every rule of a request applies to a pull. The request carries the buffer
-version of the document, `LSP_DIAGNOSTIC_DEADLINE` bounds it, and the session
-rejects an answer whose buffer version moved. `LSP_DIAGNOSTICS_MAX` bounds the
-returned items exactly as it bounds a published set.
+The request carries the buffer version of the document, and the session rejects
+an answer whose buffer version moved. A pull has no deadline.
+`LSP_MESSAGE_BYTES_MAX` bounds the returned items exactly as it bounds a
+published set, because one answer is one message.
 
 The session asks with the document, with the provider identifier of the
 capability, and with the result identifier of the previous report of that
@@ -1322,10 +1367,10 @@ document. The answer is one of two reports.
 | Report | Content | Result |
 |---|---|---|
 | `full` | A result identifier and the complete items | The session publishes the items and records the identifier. |
-| `unchanged` | A result identifier alone | The session publishes nothing and keeps the recorded identifier. |
+| `unchanged` | A result identifier alone | The session publishes the held sets for the new buffer version and keeps the recorded identifier. |
 
 An `unchanged` report means that the previous set still describes the document,
-so the editor keeps the set that it already holds for that server. The result
+and the held set is current again. The result
 identifier therefore saves one transfer of an unchanged document.
 `LSP_RESULT_ID_BYTES_MAX` bounds one identifier, because the session holds one
 identifier for each open document. The same bound measures the provider
@@ -1336,11 +1381,36 @@ documents. The session ignores that member and never parses it. kvim pulls each
 open document on its own, so a related report would repeat a set that the
 session already asks for, and an ignored member allocates nothing.
 
-A pull that fails or times out keeps the previous set. The session publishes
+A pull that fails keeps the previous set. The session publishes
 `LanguageOutcome::PullFailed`, and the editor writes it into its log only, as
 Neovim shows nothing for it (D-007). A pull of an obsolete buffer version
 reports nothing, because a later pull follows. A transport failure still ends
 the session attempt, as every other fatal failure does.
+
+### Findings of an Older Text
+
+The editor keeps each finding until the server sends a newer set, as Neovim
+does. The statusline shows `diag:old` while kvim waits for a report of a server
+of the active buffer, for `WAIT_NOTICE_DELAY` without a newer edit. The state
+then stays until that report arrives, so typing does not make it flicker.
+Neovim shows nothing here.
+
+kvim waits for a report only from a server that it asks, which is a pull
+server. Such a server owes a report while its newest report covers an older
+text, before its first report, and after a failed pull. Each pull ends with a
+report, `unchanged` included, or with a failure, or a newer pull replaces it.
+Thus the state also shows for an empty older set. The session states this fact
+in each `DiagnosticSet` as a `ReportState`.
+
+A server that only publishes owes no report, and its sets never show the state.
+The protocol does not require it to publish again when the findings of a new
+text are equal.
+
+The editor indexes the merged findings of one buffer by their lines when a set
+arrives. A frame reads the findings of its visible lines, and a jump searches by
+position, so neither one reads the complete list.
+
+### Retried Pulls
 
 A server can give up a pull with `ServerCancelled` or `ContentModified`. The
 session then asks again after `LSP_DIAGNOSTIC_PULL_DELAY`, so a server that
@@ -1381,31 +1451,38 @@ accepted only for the requested path, exact text, and document revision.
 `WaitPolicy::Immediate` can return `Starting` and then ends that request. It
 does not publish a later result.
 
-`WaitPolicy::Until(Deadline)` owns the overall deadline. It keeps the exact
-request alive through process startup and diagnostic completion. Use this policy
-for the first request of a cold project, because process startup and workspace
-loading are part of the same bounded wait. It returns diagnostics, a terminal
-availability outcome, `Superseded`, or timeout for that revision without
-polling or resubmission.
+`WaitPolicy::Unbounded` is the default. It keeps the exact request alive through
+process startup and diagnostic completion, so it serves the first request of a
+cold project. It returns diagnostics, a terminal availability outcome,
+`Superseded`, or `Cancelled` for that revision without polling or resubmission.
+The request ends early through its cancellation token, through a superseding
+revision, or when the caller drops the future. The hub then sends
+`$/cancelRequest` for the running pull.
+
+`WaitPolicy::Until(Duration)` behaves the same way and also returns a timeout at
+the deadline that the caller names. The library names no deadline of its own.
 
 A newer request for the same document cannot receive an older result. The
 configured policy either waits behind the active revision or explicitly
-supersedes it. Kvim never guesses that versionless push diagnostics completed
+supersedes it. A newer text also supersedes a running job that no caller waits
+for, such as the job of an `Immediate` request. A job keeps its place while a
+caller waits for it. Kvim never guesses that versionless push diagnostics completed
 after a quiet period. A server without a safe completion policy returns an
 ordinary unsupported outcome.
 
 Kvim applies each server's bounds before aggregate bounds. The result reports
 both forms of truncation and every per-server outcome. It merges exact duplicate
 diagnostics once. It sorts the remaining diagnostics by severity, path, range,
-source, message, and server declaration order. Diagnostics above the aggregate
-bound retain stricter severities first.
+source, message, and server declaration order. A caller can name a count per
+server and for the merge. Diagnostics above that count retain stricter
+severities first. Without a count the report holds every diagnostic.
 
 Bounds cover projects, processes, servers, open documents, exact text,
 diagnostics, related information, ranges, message bytes, queues, protocol
-traffic, and output. Every wait has one cancellation owner and an explicit
-deadline. Typed errors keep protocol, process, invalid-response, timeout,
-cancellation, and availability causes distinct. No classification inspects
-error text.
+traffic, and output. Every wait has one cancellation owner. A diagnostics
+request has a deadline only when its caller names one. Typed errors keep
+protocol, process, invalid-response, timeout, cancellation, and availability
+causes distinct. No classification inspects error text.
 
 One diagnostics hub owns the request side of one project. It creates one
 conversation for each declared server, and the caller hands those conversations
@@ -1715,33 +1792,26 @@ row below must always agree.
 | Session requests | `LSP_REQUESTS_MAX` | 1,000,000 requests | One keystroke starts at most one request, so this budget covers a long session and still bounds a request loop. |
 | Session messages | `LSP_MESSAGES_MAX` | 4,000,000 messages | A server sends progress and diagnostics without a request, so the message budget is larger than the request budget. |
 | Open documents | `LSP_OPEN_DOCUMENTS_MAX` | 64 documents | The editor opens one document for each visible or recently used buffer. Sixty-four exceeds normal practice and still bounds the server memory. |
-| Pending requests | `LSP_PENDING_REQUESTS_MAX` | 32 requests | A user produces few simultaneous questions. The bound stops a request storm from an automated caller. |
 | Request queue | `LSP_REQUEST_QUEUE_CAPACITY` | 64 requests | The queue absorbs one burst of editor requests. A full queue returns a saturated result instead of waiting on the event loop. |
 | Result queue | `LSP_EVENT_QUEUE_CAPACITY` | 256 results | The queue matches the runtime result queue of [`responsiveness.md`](responsiveness.md), so one slow frame does not stall a session. |
 | Content changes | `LSP_CONTENT_CHANGES_MAX` | 4,096 changes | The transaction bound of [`text-model.md`](text-model.md). Every transaction that the buffer accepts can therefore synchronize. |
-| Diagnostics | `LSP_DIAGNOSTICS_MAX` | 1,024 diagnostics | The bound counts the diagnostics that one server publishes for one document, and the items that one pulled report carries. One file with more than a thousand diagnostics is already unreadable. The renderer shows the diagnostics of the visible lines only. |
-| Merged diagnostics | `LSP_MERGED_DIAGNOSTICS_MAX` | 4,096 diagnostics | The diagnostics of one merged changed-file report. The value is `LANGUAGE_SERVERS_MAX` times `LSP_DIAGNOSTICS_MAX`, so four servers may each contribute a full result and the merge still holds one bounded list. |
 | Related information | `LSP_RELATED_INFORMATION_MAX` | 64 entries | The entries that one diagnostic keeps. One diagnostic names few other places of the same document, so a longer list means a wrong or hostile answer. |
 | Diagnostic message | `LSP_DIAGNOSTIC_MESSAGE_BYTES_MAX` | 8 KiB | The bytes of one diagnostic message and of one related information message. One message names one problem, and the bound applies to every entry of the merge. |
 | Changed document text | `LSP_DOCUMENT_BYTES_MAX` | 4 MiB | The exact text that one changed-file request supplies. The value matches the file bound of [`text-model.md`](text-model.md), so every buffer that the editor holds also reaches a language server. |
-| Request traffic | `LSP_REQUEST_BYTES_MAX` | 16 MiB | The protocol bytes that one server spends on one changed-file request. The bound counts the parameters and the results of every message of that server, so a server that never completes cannot allocate without limit before its deadline passes. |
+| Request traffic | `LSP_REQUEST_BYTES_MAX` | 16 MiB | The protocol bytes that one server spends on one changed-file request. The bound counts the parameters and the results of every message of that server, so a server that never completes cannot allocate without limit. |
 | Languages of one server | `LSP_SERVER_LANGUAGES_MAX` | 16 languages | The languages that one server declares, which select it for a changed-file request. One server serves one language family, and sixteen covers a server that reads several dialects. |
 | Language identifier | `LSP_LANGUAGE_BYTES_MAX` | 64 B | The bytes of one language identifier of the protocol, such as `rust` or `typescriptreact`. |
 | Diagnostic source name | `LSP_SERVER_SOURCE_BYTES_MAX` | 64 B | The declared name that every diagnostic of one server carries when the server sends no `source` field. A short name keeps the merged report readable. |
 | Result identifier | `LSP_RESULT_ID_BYTES_MAX` | 256 B | The bound measures the result identifier of each open document of a pull session, and the provider identifier of that session. A server writes a counter or a hash there, so 256 bytes covers that practice and bounds what the session keeps. |
 | Configuration items | `LSP_CONFIGURATION_ITEMS_MAX` | 64 items | One `workspace/configuration` request asks for the sections of few documents. The value matches `LSP_OPEN_DOCUMENTS_MAX`, so a server may ask for every open document at once and no more. |
-| Definition locations | `LSP_LOCATIONS_MAX` | 128 locations | One definition query answers with one target, or with few candidates. A larger list means a wrong or hostile answer. |
 | Formatting edits | `LSP_FORMAT_EDITS_MAX` | 4,096 edits | The transaction bound of [`text-model.md`](text-model.md), so every accepted formatter answer becomes exactly one undoable transaction. |
 | Progress string | `LSP_PROGRESS_CHARS_MAX` | 128 characters | One progress token, title, or message names one operation. A longer string cannot fit on the overlay row, so the session clips it and drops a token above it. |
-| Hover text | `LSP_HOVER_BYTES_MAX` | 16 KiB | One hover float shows a signature and a short description. A larger text cannot fit on a terminal screen. |
 | Recorded standard error | `LSP_STDERR_BYTES_MAX` | 64 KiB | The bytes of the standard error of one server attempt that the editor records. A server that fails names its cause in its first lines, so this value holds that cause and bounds a server that writes without limit. The task drains every further byte and records none. |
 | Standard error line | `LSP_STDERR_LINE_BYTES_MAX` | 1 KiB | One line of a server log names one state. The editor log clips an entry further, so this value bounds a stream that carries no line break. |
 | Restarts | `LSP_RESTARTS_MAX` | 3 restarts | A server that fails four times in one session is broken. Further restarts would loop instead of reporting the state. |
 | Handshake deadline | `LSP_INITIALIZE_DEADLINE` | 30 s | A cold server indexes a workspace before it answers `initialize`. Thirty seconds reports a stuck server without failing a normal cold start. |
-| Request deadline | `LSP_REQUEST_DEADLINE` | 5 s | A definition or a hover answer is interactive. Five seconds reports a stuck request while the buffer stays editable. |
 | Formatting deadline | `LSP_FORMAT_DEADLINE` | 10 s | A formatter runs a complete pass over the document, so it needs more time than a position query. The value matches the process deadline of [`responsiveness.md`](responsiveness.md). |
-| Diagnostic pull deadline | `LSP_DIAGNOSTIC_DEADLINE` | 10 s | A pull analyses the complete document, and a cold linter loads its configuration first, so it needs the time of a formatter and not the time of a position query. |
-| Diagnostic pull delay | `LSP_DIAGNOSTIC_PULL_DELAY` | 300 ms | The delay after which a change settles and the session pulls again. A typist produces keystrokes far below this interval, so one burst of edits starts one pull. A reader still sees a new report shortly after the last keystroke. |
+| Diagnostic pull delay | `LSP_DIAGNOSTIC_PULL_DELAY` | 150 ms | The delay after which a change settles and the session pulls again. The value is `debounce_text_changes` of Neovim 0.12, so one burst of edits starts one pull. |
 | Project close deadline | `LSP_PROJECT_CLOSE_DEADLINE` | 2 s | Every server of one project ends inside its own shutdown deadline, and the servers of one project end together, so two seconds covers the scheduling of a full project. A driver that never ends cannot hold the caller past this value. |
 | Shutdown deadline | `LSP_SHUTDOWN_DEADLINE` | 250 ms | Editor exit must stay immediate. A server that does not answer `shutdown` in 250 ms is killed instead. |
 
@@ -1750,14 +1820,18 @@ no partial result. Nested lists of one answer share one element budget, so a
 server cannot allocate without limit by splitting many elements over many short
 lists.
 
+A diagnostic set, a list of definition locations, and a hover text have no
+count of their own. Each one arrives in one message, so
+`LSP_MESSAGE_BYTES_MAX` bounds what the session reads and holds. The requests
+that wait are bounded by their structure: one of each query kind of the editor,
+and one pull for each of the `LSP_OPEN_DOCUMENTS_MAX` documents.
+
 Session bounds apply to one session. Manager and project configuration also
 bound projects, aggregate processes, aggregate documents, and aggregate queue
-capacity. The merged diagnostics of one buffer
-therefore hold at most `LANGUAGE_SERVERS_MAX` times `LSP_DIAGNOSTICS_MAX`
-entries, because only the servers of one adapter describe one buffer. The merge
-removes the duplicates, so the visible list is normally far shorter.
-A pull server holds a published set and a pulled set of one document, each
-under that bound, so it can contribute twice as many entries.
+capacity. Only the servers of one adapter describe
+one buffer, so the merged diagnostics of one buffer come from at most
+`LANGUAGE_SERVERS_MAX` servers. A pull server holds a published set and a pulled
+set of one document, each of one message. The merge removes the duplicates.
 
 A language-server session uses `TransportFactory::process(request)` with the
 Tokio launcher by default. A host injects an owned process launcher with

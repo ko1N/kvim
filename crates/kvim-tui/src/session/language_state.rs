@@ -40,6 +40,9 @@ impl Session {
                     (true, false) => self.abandon_query(),
                 }
             }
+            // The editor withdrew the request, or a newer one replaced it.
+            LspError::Cancelled if owned => self.abandon_query(),
+            LspError::Cancelled => Redraw::Skipped,
             // The session reports its own end.
             LspError::Stopped => self.answer_query(server, request, None, Answer::Empty),
             // A loading server refuses a question, which the answer names.
@@ -88,7 +91,7 @@ impl Session {
                 None,
                 FormatBeforeSave::NotInstalled,
             ),
-            QueryPurpose::Definition | QueryPurpose::Hover => {
+            QueryPurpose::Definition(_) | QueryPurpose::Hover(_) => {
                 debug_assert!(server.is_none(), "only a save reaches this with a server");
                 Redraw::Skipped
             }

@@ -27,6 +27,18 @@ const MODE_RANK: BandRank = BandRank::new(2);
 /// How long the cursor position survives a narrow statusline.
 const POSITION_RANK: BandRank = BandRank::new(1);
 
+/// The state of findings that describe an older text than the buffer.
+const OLDER_FINDINGS_LABEL: &str = " diag:old ";
+
+/// Whether the statusline names findings of an older text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Findings {
+    /// The findings describe the text, or the answer is not late yet.
+    Current,
+    /// The findings describe an older text.
+    Older,
+}
+
 /// How long the format-on-save state survives a narrow statusline.
 ///
 /// The state sheds first, because the position moves with every key.
@@ -182,6 +194,7 @@ pub(super) fn render_statusline(
     mode: Mode,
     cursor: Cursor,
     format: Option<FormatOnSave>,
+    findings: Findings,
     parts: StatuslineParts,
 ) {
     if area.is_empty() {
@@ -203,6 +216,12 @@ pub(super) fn render_statusline(
     // answers a question the reader asks once, so it stays quiet beside the
     // mode. See `docs/windows.md`.
     let mut parts = vec![(ThemeRole::Title, BandSegment::left(&mode_text, MODE_RANK))];
+    if findings == Findings::Older {
+        parts.push((
+            ThemeRole::StatuslineMuted,
+            BandSegment::right(OLDER_FINDINGS_LABEL, STATE_RANK),
+        ));
+    }
     if let Some(state) = &state {
         parts.push((
             ThemeRole::StatuslineMuted,

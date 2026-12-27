@@ -128,18 +128,18 @@ fn nested_arrays_share_one_element_budget() {
         serde_json::from_str("[1, 2, 3]").expect("the test value parses");
     let mut budget = ArrayBudget::new(4, 4);
 
-    let first: Vec<u8> = deserialize_bounded_array(&outer, 8, LspBound::Locations, &mut budget)
+    let first: Vec<u8> = deserialize_bounded_array(&outer, 8, LspBound::FormatEdits, &mut budget)
         .expect("three elements fit the budget");
     assert_eq!(first, [1, 2, 3]);
 
     // A hostile server cannot split many elements over many short arrays,
     // because one budget counts them all.
-    let error = deserialize_bounded_array::<u8>(&outer, 8, LspBound::Locations, &mut budget)
+    let error = deserialize_bounded_array::<u8>(&outer, 8, LspBound::FormatEdits, &mut budget)
         .expect_err("the shared budget holds only one further element");
     assert!(matches!(
         error,
         LspError::Bounds {
-            measure: LspBound::Locations,
+            measure: LspBound::FormatEdits,
             ..
         }
     ));

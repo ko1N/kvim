@@ -305,6 +305,22 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
 - Amendment (2026-12-26, user): The file tree shows the mark `?` in the muted color. The
   review shows the row `name … not checked` with the same mark.
 
+**D-030 - The diff view leaves kvim completely**
+- Status: Accepted
+- Decision: kvim deletes the full-screen diff view of `Space g g` and the public review
+  code of `kvim-embed`, `kvim-tui`, and `kvim-workspace`. The Git colors of the file tree
+  stay.
+- Alternatives considered: Delete it after the follow mode exists. Move it to its own
+  package or its own program. Redesign it.
+- Rationale: The view is a separate mode inside the editor that takes every key. On
+  2026-12-27 the user said: "I don't really use it and if so I'd prefer it to be a
+  seperate tool", and that the one host that uses it "is dead". The user chose "Delete
+  completely".
+- Consequences/constraints: kvim has no diff until the follow mode exists. That mode can
+  show each change since the last commit in the normal windows. The old code stays in the
+  Git history.
+- Owning architecture section: [Git](git.md)
+
 **D-025 - kvim reads each submodule with the same protection**
 - Status: Accepted
 - Decision: kvim reads each submodule with its own guarded Git read, so an uncommitted
@@ -332,6 +348,20 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   at present mainly `rust-analyzer`.
 - Owning architecture section:
   [The Load State Of One Server](language-services.md#the-load-state-of-one-server)
+
+**D-029 - kvim shows the wait for a language server and names old findings**
+- Status: Accepted
+- Decision: A hover or a definition that waits for 1 second shows
+  `waiting for <server>; Ctrl-C stops waiting`. After `Ctrl-C` the message is
+  `stopped waiting for <server>`. The statusline shows `diag:old` while the findings
+  describe an older text and the server owes a report for 1 second.
+- Alternatives considered: Show nothing, as Neovim does.
+- Rationale: These requests have no deadline (D-023), so a silent wait has no visible
+  end. On 2026-12-27 the user chose "Use these" and "Yes, diag:old". This differs from
+  D-007.
+- Consequences/constraints: A server that only publishes by itself owes no report, so it
+  never causes `diag:old`.
+- Owning architecture section: [Language Services](language-services.md)
 
 ## Process
 

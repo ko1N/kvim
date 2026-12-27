@@ -19,9 +19,17 @@
 //!
 //! Every request and published result carries the complete buffer revision that
 //! produced its input. A result for an obsolete revision is rejected before
-//! publication and never applied. See `docs/language-services.md`.
+//! publication and never applied.
+//!
+//! A definition, a hover, and a diagnostic pull have no deadline. The editor
+//! withdraws a request, and a newer request of the same kind replaces it. A
+//! newer pull replaces the pull of its document. Each request that ends this way
+//! receives `$/cancelRequest`, and its later answer is dropped. The session
+//! therefore waits for at most one request of each kind and one pull for each
+//! open document. See `docs/language-services.md`.
 
 use std::collections::{HashMap, HashSet};
+use std::mem;
 use std::num::NonZeroU8;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,32 +39,29 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::{self, Instant};
 use tokio_util::sync::CancellationToken;
 
 use kvim_core::BufferRevision;
 use kvim_lsp::{
     ArrayBudget, Attempt, AttemptEnd, ContentChange, Diagnostic, DiagnosticsModel, DocumentMapping,
-    DocumentPosition, Envelopes, Handshake, LSP_CONTENT_MODIFIED, LSP_DIAGNOSTICS_MAX,
-    LSP_OPEN_DOCUMENTS_MAX, LSP_RESULT_ID_BYTES_MAX, LSP_SERVER_CANCELLED, LspBound, LspError,
-    PositionEncoding, ProjectEvent, ProjectEvents, ProjectId, ProtocolSpan, ProtocolWriter,
-    RawDiagnostic, RawTextEdit, RpcEnvelope, RpcId, SERVER_STATUS_METHOD, SaveNotification,
-    ServerConversation, ServerEvent, ServerId, ServerInput, ServerReport, ServerSupervisor,
-    SessionGeneration, SourceLocation, SynchronizationMode, TextEdit, TransportFactory,
-    WorkspaceRoot, deserialize_bounded_array, enforce, file_uri_path, server_is_ready,
+    DocumentPosition, Envelopes, Handshake, LSP_CONTENT_MODIFIED, LSP_OPEN_DOCUMENTS_MAX,
+    LSP_RESULT_ID_BYTES_MAX, LSP_SERVER_CANCELLED, LspBound, LspError, PositionEncoding,
+    ProjectEvent, ProjectEvents, ProjectId, ProtocolSpan, ProtocolWriter, RawDiagnostic,
+    RawTextEdit, RpcEnvelope, RpcId, SERVER_STATUS_METHOD, SaveNotification, ServerConversation,
+    ServerEvent, ServerId, ServerInput, ServerReport, ServerSupervisor, SessionGeneration,
+    SourceLocation, SynchronizationMode, TextEdit, TransportFactory, WorkspaceRoot,
+    deserialize_bounded_array, enforce, file_uri_path, server_is_ready,
 };
 use kvim_settings::IndentSettings;
 use kvim_syntax::SyntaxHighlighter;
 
 use super::LanguageRegistry;
-use super::document::{DiagnosticSet, FormatEdits, MarkupKind, MarkupText};
+use super::document::{DiagnosticSet, FormatEdits, MarkupKind, MarkupText, ReportState};
 use super::markup::MarkupDocument;
 use super::progress::{ProgressReport, parse as parse_progress};
 use crate::server::{LanguageServerId, ServerFormatting};
-
-/// The requests of one session that wait for an answer at the same time.
-pub const LSP_PENDING_REQUESTS_MAX: usize = 32;
 
 /// The editor requests that one session queue holds.
 pub const LSP_REQUEST_QUEUE_CAPACITY: usize = 64;
@@ -64,14 +69,8 @@ pub const LSP_REQUEST_QUEUE_CAPACITY: usize = 64;
 /// The content changes of one document synchronization.
 pub const LSP_CONTENT_CHANGES_MAX: usize = 4_096;
 
-/// The locations of one definition answer.
-pub const LSP_LOCATIONS_MAX: usize = 128;
-
 /// The edits of one formatting answer.
 pub const LSP_FORMAT_EDITS_MAX: usize = 4_096;
-
-/// The largest hover text that one answer may carry, in bytes.
-pub const LSP_HOVER_BYTES_MAX: usize = 16 * 1024;
 
 /// The sections that one workspace configuration request may ask for.
 ///
@@ -79,23 +78,14 @@ pub const LSP_HOVER_BYTES_MAX: usize = 16 * 1024;
 /// open document at once and no more.
 pub const LSP_CONFIGURATION_ITEMS_MAX: usize = LSP_OPEN_DOCUMENTS_MAX;
 
-/// The deadline of one definition or hover request.
-pub const LSP_REQUEST_DEADLINE: Duration = Duration::from_secs(5);
-
 /// The deadline of one document formatting request.
 pub const LSP_FORMAT_DEADLINE: Duration = Duration::from_secs(10);
 
-/// The deadline of one pulled diagnostics request.
-///
-/// A pull analyses the complete document, and a cold linter loads its
-/// configuration first, so it takes the time of a formatter.
-pub const LSP_DIAGNOSTIC_DEADLINE: Duration = Duration::from_secs(10);
-
 /// The delay after which a change settles and the session pulls again.
 ///
-/// A typist produces keystrokes far below this interval, so one burst of edits
+/// The value is `debounce_text_changes` of Neovim 0.12, so one burst of edits
 /// starts one pull. See `docs/language-services.md`.
-pub const LSP_DIAGNOSTIC_PULL_DELAY: Duration = Duration::from_millis(300);
+pub const LSP_DIAGNOSTIC_PULL_DELAY: Duration = Duration::from_millis(150);
 
 /// The notification that publishes the diagnostics of one document.
 const DIAGNOSTICS_METHOD: &str = "textDocument/publishDiagnostics";
@@ -207,6 +197,8 @@ pub enum LanguageOutcome {
     /// No user action asked for it, and the previous set stays. A caller
     /// records it and shows nothing.
     PullFailed {
+        /// The document of the pull, whose server now owes its report.
+        path: PathBuf,
         /// The typed reason.
         error: LspError,
     },
@@ -271,15 +263,14 @@ impl Query {
         }
     }
 
-    /// Returns the deadline of this query.
+    /// Returns the deadline of this query, when it has one.
     ///
-    /// A formatter and a diagnostic pull each run a complete pass over the
-    /// document, so both need more time than a position query.
-    const fn deadline(self) -> Duration {
+    /// Only a format has a deadline. Every other query runs until the server
+    /// answers it or the session withdraws it.
+    const fn deadline(self) -> Option<Duration> {
         match self {
-            Self::Definition(_) | Self::Hover(_) => LSP_REQUEST_DEADLINE,
-            Self::Format => LSP_FORMAT_DEADLINE,
-            Self::Diagnostics => LSP_DIAGNOSTIC_DEADLINE,
+            Self::Format => Some(LSP_FORMAT_DEADLINE),
+            Self::Definition(_) | Self::Hover(_) | Self::Diagnostics => None,
         }
     }
 }
@@ -322,6 +313,9 @@ pub struct LanguageServerHandle {
     id: LanguageServerId,
     formatting: ServerFormatting,
     requests: mpsc::Sender<SessionRequest>,
+    /// The newest request that the editor withdrew. A value of this kind holds
+    /// no queue, so a full request queue loses no withdrawal.
+    withdrawn: watch::Sender<u64>,
     next_id: AtomicU64,
     cancellation: CancellationToken,
 }
@@ -456,6 +450,16 @@ impl LanguageServerHandle {
         self.query(path, revision.into(), Query::Format)
     }
 
+    /// Withdraws one request and every earlier request of this handle.
+    ///
+    /// Each one that still waits ends with [`LspError::Cancelled`], and the
+    /// server receives `$/cancelRequest` for it. A later answer is dropped. A
+    /// request that already ended does not change.
+    pub fn withdraw(&self, request: LanguageRequestId) {
+        self.withdrawn
+            .send_modify(|through| *through = (*through).max(request.get()));
+    }
+
     /// Cancels the session and every request that it holds.
     pub fn cancel(&self) {
         self.cancellation.cancel();
@@ -588,20 +592,22 @@ struct OpenDocument {
     /// The last pulled set of a pull session, which a publication never
     /// replaces.
     pulled: Vec<Diagnostic>,
-    /// Whether one pull of this document waits for its answer.
-    ///
-    /// One document holds at most one pull at a time, so a burst of edits
-    /// starts no request storm.
-    pull_running: bool,
+    /// The buffer revision of the newest pulled report, or `None` before the
+    /// first one and after a failed pull.
+    reported: Option<BufferRevision>,
 }
 
 impl OpenDocument {
     /// Reports whether one pull of this document is due at one moment.
-    ///
-    /// A document that already holds a running pull waits for its answer, so it
-    /// is never due.
     fn is_pull_due(&self, now: Instant) -> bool {
-        !self.pull_running && self.pull_due.is_some_and(|due| due <= now)
+        self.pull_due.is_some_and(|due| due <= now)
+    }
+
+    /// Returns what a session that asks for reports states about this
+    /// document.
+    fn report_state(&self) -> ReportState {
+        self.reported
+            .map_or(ReportState::Owed, ReportState::Covered)
     }
 
     /// Returns the published and the pulled findings of a pull session.
@@ -623,14 +629,14 @@ struct PendingRequest {
     buffer_revision: BufferRevision,
     /// The question that the request asked.
     query: Query,
-    /// The moment after which the request is a timeout.
-    deadline: Instant,
+    /// The moment after which the request is a timeout, when it has one.
+    deadline: Option<Instant>,
 }
 
 /// Starts one session and returns its editor handle.
 ///
 /// The session runs as one background task. The task owns the child process,
-/// the framing, and every deadline, so the terminal event loop stays free.
+/// the framing, and every timer, so the terminal event loop stays free.
 pub(super) fn start(
     factory: TransportFactory,
     config: SessionConfig,
@@ -638,14 +644,23 @@ pub(super) fn start(
     cancellation: CancellationToken,
 ) -> (LanguageServerHandle, tokio::task::JoinHandle<()>) {
     let (sender, receiver) = mpsc::channel(LSP_REQUEST_QUEUE_CAPACITY);
+    let (withdraw, withdrawn) = watch::channel(0);
     let handle = LanguageServerHandle {
         id: config.id,
         formatting: config.formatting,
         requests: sender,
+        withdrawn: withdraw,
         next_id: AtomicU64::new(0),
         cancellation: cancellation.clone(),
     };
-    let task = tokio::spawn(supervise(factory, config, receiver, events, cancellation));
+    let task = tokio::spawn(supervise(
+        factory,
+        config,
+        receiver,
+        withdrawn,
+        events,
+        cancellation,
+    ));
     (handle, task)
 }
 
@@ -658,6 +673,7 @@ async fn supervise(
     factory: TransportFactory,
     config: SessionConfig,
     mut requests: mpsc::Receiver<SessionRequest>,
+    withdrawn: watch::Receiver<u64>,
     events: mpsc::Sender<LanguageEvent>,
     cancellation: CancellationToken,
 ) {
@@ -675,6 +691,7 @@ async fn supervise(
             config: &config,
             events: &events,
             requests: &mut requests,
+            withdrawn,
         },
         events: LanguageEvents {
             server,
@@ -778,6 +795,7 @@ struct LanguageConversation<'a> {
     config: &'a SessionConfig,
     events: &'a mpsc::Sender<LanguageEvent>,
     requests: &'a mut mpsc::Receiver<SessionRequest>,
+    withdrawn: watch::Receiver<u64>,
 }
 
 impl ServerConversation for LanguageConversation<'_> {
@@ -796,6 +814,7 @@ impl ServerConversation for LanguageConversation<'_> {
             writer: attempt.writer,
             documents: HashMap::new(),
             pending: HashMap::new(),
+            withdrawn: self.withdrawn.clone(),
             highlighter: SyntaxHighlighter::new(),
             save: attempt.capabilities.save(),
             refused: HashSet::new(),
@@ -842,7 +861,11 @@ struct Session<'a> {
     /// The writer of the attempt, which the supervisor keeps for the shutdown.
     writer: &'a mut ProtocolWriter<ServerInput>,
     documents: HashMap<PathBuf, OpenDocument>,
+    /// The requests that wait for an answer: at most one of each query kind of
+    /// the editor, and one pull for each open document.
     pending: HashMap<u64, PendingRequest>,
+    /// The newest request that the editor withdrew.
+    withdrawn: watch::Receiver<u64>,
     /// The highlighter that names the roles of the fences of a hover answer.
     ///
     /// The session owns it, so the compiled query of a language serves every
@@ -876,6 +899,9 @@ impl Session<'_> {
                     Some(Err(error)) => return AttemptEnd::Failed(error),
                     None => return AttemptEnd::Failed(LspError::Stopped),
                 },
+                // Before the next request, so the server learns of a
+                // withdrawal before the request that replaces the old one.
+                Ok(()) = self.withdrawn.changed() => self.end_withdrawn().await,
                 request = requests.recv() => match request {
                     Some(request) => self.handle(request).await,
                     None => return AttemptEnd::Stopped,
@@ -1026,6 +1052,7 @@ impl Session<'_> {
             return Ok(None);
         };
         let pulls = self.pulls();
+        let asks = self.asks_for_reports();
         let Some(document) = self.documents.get_mut(&path) else {
             // The server may describe a file that the editor never opened.
             return Ok(None);
@@ -1038,13 +1065,9 @@ impl Session<'_> {
         {
             return Ok(None);
         }
-        let mut budget = ArrayBudget::new(LSP_DIAGNOSTICS_MAX, LSP_DIAGNOSTICS_MAX);
-        let raw: Vec<RawDiagnostic> = deserialize_bounded_array(
-            &published.diagnostics,
-            LSP_DIAGNOSTICS_MAX,
-            LspBound::Diagnostics,
-            &mut budget,
-        )?;
+        // One publication is one bounded message, which bounds the items.
+        let raw: Vec<RawDiagnostic> = serde_json::from_str(published.diagnostics.get())
+            .map_err(|_| LspError::MalformedResponse)?;
         // Every diagnostic records its producer, so a buffer that several
         // servers describe can name the server that found each problem. Every
         // range converts against the text that the server holds.
@@ -1060,7 +1083,12 @@ impl Session<'_> {
         } else {
             diagnostics
         };
-        let set = DiagnosticSet::new(path, document.buffer_revision, diagnostics);
+        let report = if asks {
+            document.report_state()
+        } else {
+            ReportState::Unrequested
+        };
+        let set = DiagnosticSet::new(path, document.buffer_revision, diagnostics, report);
         Ok(Some(LanguageOutcome::Diagnostics(set)))
     }
 
@@ -1194,8 +1222,8 @@ impl Session<'_> {
                 result_id: None,
                 pushed: Vec::new(),
                 pulled: Vec::new(),
+                reported: None,
                 pull_due,
-                pull_running: false,
             },
         );
         Ok(())
@@ -1282,21 +1310,11 @@ impl Session<'_> {
             .ok_or(LspError::DocumentNotOpen)?;
         // A pending answer for a closed document can never publish, so every
         // request of it ends now.
-        let mut ended = Vec::new();
-        self.pending.retain(|_, pending| {
-            if pending.path.as_path() != path {
-                return true;
-            }
-            ended.extend(pending.id);
-            false
-        });
-        for request in ended {
-            self.publish(LanguageOutcome::Failed {
-                request: Some(request),
-                error: LspError::StaleVersion,
-            })
-            .await?;
-        }
+        self.end_requests(
+            || LspError::StaleVersion,
+            |pending| pending.path.as_path() == path,
+        )
+        .await?;
         self.writer
             .notify(
                 "textDocument/didClose",
@@ -1312,16 +1330,25 @@ impl Session<'_> {
         revision: BufferRevision,
         query: Query,
     ) -> Result<(), LspError> {
+        // The editor withdrew the request while it waited in the queue.
+        if id.get() <= *self.withdrawn.borrow() {
+            return Err(LspError::Cancelled);
+        }
         let document = self.documents.get(&path).ok_or(LspError::DocumentNotOpen)?;
         // The request must describe the content that the server holds.
         if document.buffer_revision != revision {
             return Err(LspError::StaleVersion);
         }
-        enforce(
-            self.pending.len().saturating_add(1),
-            LSP_PENDING_REQUESTS_MAX,
-            LspBound::PendingRequests,
-        )?;
+        // A newer request replaces the older request of its kind.
+        self.end_requests(
+            || LspError::Cancelled,
+            |pending| {
+                pending.id.is_some()
+                    && mem::discriminant(&pending.query) == mem::discriminant(&query)
+            },
+        )
+        .await?;
+        let document = self.documents.get(&path).ok_or(LspError::DocumentNotOpen)?;
         let params = self.query_params(document, query)?;
         let protocol_id = self.writer.request(query.method(), params).await?;
         self.pending.insert(
@@ -1331,9 +1358,54 @@ impl Session<'_> {
                 path,
                 buffer_revision: revision,
                 query,
-                deadline: Instant::now() + query.deadline(),
+                deadline: query.deadline().map(|deadline| Instant::now() + deadline),
             },
         );
+        Ok(())
+    }
+
+    /// Ends every request that the editor withdrew.
+    async fn end_withdrawn(&mut self) -> Result<(), LspError> {
+        let through = *self.withdrawn.borrow_and_update();
+        self.end_requests(
+            || LspError::Cancelled,
+            |pending| pending.id.is_some_and(|id| id.get() <= through),
+        )
+        .await
+    }
+
+    /// Ends every waiting request that `ends` names.
+    ///
+    /// The server keeps working unless the client withdraws a request, so each
+    /// one receives `$/cancelRequest`, and a later answer finds no request. A
+    /// request of the editor ends with `error`. A pull has no caller to tell.
+    async fn end_requests(
+        &mut self,
+        error: fn() -> LspError,
+        ends: impl Fn(&PendingRequest) -> bool,
+    ) -> Result<(), LspError> {
+        let ended: Vec<u64> = self
+            .pending
+            .iter()
+            .filter(|(_, pending)| ends(pending))
+            .map(|(protocol_id, _)| *protocol_id)
+            .collect();
+        for protocol_id in ended {
+            let Some(pending) = self.pending.remove(&protocol_id) else {
+                continue;
+            };
+            self.writer
+                .notify("$/cancelRequest", json!({ "id": protocol_id }))
+                .await?;
+            let Some(request) = pending.id else {
+                continue;
+            };
+            self.publish(LanguageOutcome::Failed {
+                request: Some(request),
+                error: error(),
+            })
+            .await?;
+        }
         Ok(())
     }
 
@@ -1425,8 +1497,9 @@ impl Session<'_> {
     fn definition_locations(&self, result: &RawValue) -> Result<Vec<SourceLocation>, LspError> {
         let text = result.get().trim_start();
         let raw = if text.starts_with('[') {
-            let mut budget = ArrayBudget::new(LSP_LOCATIONS_MAX, LSP_LOCATIONS_MAX);
-            deserialize_bounded_array(result, LSP_LOCATIONS_MAX, LspBound::Locations, &mut budget)?
+            // One answer is one bounded message, which bounds the locations.
+            serde_json::from_str::<Vec<RawLocation>>(result.get())
+                .map_err(|_| LspError::MalformedResponse)?
         } else if text == "null" {
             Vec::new()
         } else {
@@ -1492,6 +1565,7 @@ impl Session<'_> {
             )?;
         }
         let loading = self.load == Some(ServerLoad::Loading);
+        let asks = self.asks_for_reports();
         let outcome = {
             let server = self.config.id.server();
             let document = self
@@ -1504,16 +1578,17 @@ impl Session<'_> {
                 return Err(LspError::StaleVersion);
             }
             if report.kind == UNCHANGED_REPORT {
-                None
+                // A loading server says nothing about the text.
+                if loading {
+                    None
+                } else {
+                    // The previous set describes the newer text too.
+                    Some(())
+                }
             } else {
                 let items = report.items.as_deref().ok_or(LspError::MalformedResponse)?;
-                let mut budget = ArrayBudget::new(LSP_DIAGNOSTICS_MAX, LSP_DIAGNOSTICS_MAX);
-                let raw: Vec<RawDiagnostic> = deserialize_bounded_array(
-                    items,
-                    LSP_DIAGNOSTICS_MAX,
-                    LspBound::Diagnostics,
-                    &mut budget,
-                )?;
+                let raw: Vec<RawDiagnostic> =
+                    serde_json::from_str(items.get()).map_err(|_| LspError::MalformedResponse)?;
                 // Every diagnostic records its producer, exactly as a published
                 // set does, so a merge names the server that found each problem.
                 let diagnostics = raw
@@ -1527,12 +1602,22 @@ impl Session<'_> {
                     return Ok(None);
                 }
                 document.pulled = diagnostics;
-                Some(LanguageOutcome::Diagnostics(DiagnosticSet::new(
+                Some(())
+            }
+            .map(|()| {
+                document.reported = Some(document.buffer_revision);
+                let state = if asks {
+                    document.report_state()
+                } else {
+                    ReportState::Unrequested
+                };
+                LanguageOutcome::Diagnostics(DiagnosticSet::new(
                     pending.path.clone(),
                     document.buffer_revision,
                     document.both_sets(),
-                )))
-            }
+                    state,
+                ))
+            })
         };
         self.record_result_id(&pending.path, report.result_id);
         Ok(outcome)
@@ -1556,13 +1641,19 @@ impl Session<'_> {
         path: &Path,
         result: Result<Option<LanguageOutcome>, LspError>,
     ) -> Result<(), LspError> {
-        self.finish_pull(path);
         match result {
             Ok(None) => Ok(()),
             Ok(Some(outcome)) => self.publish(outcome).await,
             Err(error) if error.is_fatal() => Err(error),
             Err(LspError::StaleVersion | LspError::DocumentNotOpen) => Ok(()),
-            Err(error) => self.publish(LanguageOutcome::PullFailed { error }).await,
+            Err(error) => {
+                if let Some(document) = self.documents.get_mut(path) {
+                    document.reported = None;
+                }
+                let path = path.to_path_buf();
+                self.publish(LanguageOutcome::PullFailed { path, error })
+                    .await
+            }
         }
     }
 
@@ -1572,7 +1663,6 @@ impl Session<'_> {
     /// cancelling meets one request for each delay. A pull that is already due
     /// wins. A loading server is asked when it reports that it is ready.
     fn cancelled_pull(&mut self, path: &Path, wanted: bool) {
-        self.finish_pull(path);
         if !wanted || self.load == Some(ServerLoad::Loading) {
             return;
         }
@@ -1588,11 +1678,10 @@ impl Session<'_> {
         matches!(self.diagnostics, DiagnosticsModel::Pull { .. })
     }
 
-    /// Records that one pull of one document no longer waits for an answer.
-    fn finish_pull(&mut self, path: &Path) {
-        if let Some(document) = self.documents.get_mut(path) {
-            document.pull_running = false;
-        }
+    /// Reports whether this session asks for a report of each new text. A
+    /// server that accepts no change notification holds no new text.
+    fn asks_for_reports(&self) -> bool {
+        self.pulls() && self.synchronization != SynchronizationMode::None
     }
 
     /// Makes one pull of every open document due.
@@ -1609,11 +1698,6 @@ impl Session<'_> {
     }
 
     /// Sends every pull that is due.
-    ///
-    /// A document that already holds a running pull waits for its answer, so one
-    /// document never holds two pulls. A session that already holds
-    /// [`LSP_PENDING_REQUESTS_MAX`] requests delays the pull by one settle delay
-    /// instead of failing it. See `docs/language-services.md`.
     async fn fire_pulls(&mut self) -> Result<(), LspError> {
         let DiagnosticsModel::Pull { identifier } = &self.diagnostics else {
             return Ok(());
@@ -1627,12 +1711,6 @@ impl Session<'_> {
             .map(|(path, _)| path.clone())
             .collect();
         for path in due {
-            if self.pending.len() >= LSP_PENDING_REQUESTS_MAX {
-                if let Some(document) = self.documents.get_mut(&path) {
-                    document.pull_due = Some(now + LSP_DIAGNOSTIC_PULL_DELAY);
-                }
-                continue;
-            }
             self.pull(&path, identifier.as_deref()).await?;
         }
         Ok(())
@@ -1642,8 +1720,14 @@ impl Session<'_> {
     ///
     /// The request carries the provider identifier of the capability and the
     /// result identifier of the previous report, so the server may answer that
-    /// the previous set is unchanged.
+    /// the previous set is unchanged. It replaces the pull of this document
+    /// that still runs, as Neovim does.
     async fn pull(&mut self, path: &Path, identifier: Option<&str>) -> Result<(), LspError> {
+        self.end_requests(
+            || LspError::Cancelled,
+            |pending| pending.id.is_none() && pending.path.as_path() == path,
+        )
+        .await?;
         let Some(document) = self.documents.get(path) else {
             return Ok(());
         };
@@ -1666,23 +1750,24 @@ impl Session<'_> {
                 path: path.to_path_buf(),
                 buffer_revision,
                 query: Query::Diagnostics,
-                deadline: Instant::now() + Query::Diagnostics.deadline(),
+                deadline: None,
             },
         );
         if let Some(document) = self.documents.get_mut(path) {
             document.pull_due = None;
-            document.pull_running = true;
         }
         Ok(())
     }
 
     /// Fails every request that passed its deadline.
+    ///
+    /// Only a format of the editor has a deadline.
     async fn expire(&mut self) -> Result<(), LspError> {
         let now = Instant::now();
         let expired: Vec<u64> = self
             .pending
             .iter()
-            .filter(|(_, pending)| pending.deadline <= now)
+            .filter(|(_, pending)| pending.deadline.is_some_and(|deadline| deadline <= now))
             .map(|(protocol_id, _)| *protocol_id)
             .collect();
         for protocol_id in expired {
@@ -1693,23 +1778,12 @@ impl Session<'_> {
             self.writer
                 .notify("$/cancelRequest", json!({ "id": protocol_id }))
                 .await?;
-            match pending.id {
-                Some(request) => {
-                    self.publish(LanguageOutcome::Failed {
-                        request: Some(request),
-                        error: LspError::Timeout,
-                    })
-                    .await?;
-                }
-                // No editor request waits for a pull, so its missing answer is
-                // reported and leaves the previous set.
-                None => {
-                    self.finish_pull(&pending.path);
-                    self.publish(LanguageOutcome::PullFailed {
-                        error: LspError::Timeout,
-                    })
-                    .await?;
-                }
+            if let Some(request) = pending.id {
+                self.publish(LanguageOutcome::Failed {
+                    request: Some(request),
+                    error: LspError::Timeout,
+                })
+                .await?;
             }
         }
         Ok(())
@@ -1717,11 +1791,10 @@ impl Session<'_> {
 
     /// Returns the earliest deadline of the waiting requests and the due pulls.
     fn next_deadline(&self) -> Option<Instant> {
-        let requests = self.pending.values().map(|pending| pending.deadline);
+        let requests = self.pending.values().filter_map(|pending| pending.deadline);
         let pulls = self
             .documents
             .values()
-            .filter(|document| !document.pull_running)
             .filter_map(|document| document.pull_due);
         requests.chain(pulls).min()
     }
@@ -1883,7 +1956,7 @@ impl RawLocation {
     }
 }
 
-/// Returns the bounded text of one hover answer and the markup that covers it.
+/// Returns the text of one hover answer and the markup that covers it.
 fn hover_markup(
     result: &RawValue,
     registry: LanguageRegistry,
@@ -1897,7 +1970,7 @@ fn hover_markup(
     hover_contents(contents, registry, highlighter)
 }
 
-/// Returns the bounded answer of one hover `contents` value.
+/// Returns the answer of one hover `contents` value.
 ///
 /// The protocol allows a string, a marked block, a markup block, or an array of
 /// those. One reader serves every shape and answers the one kind that covers
@@ -1908,8 +1981,8 @@ fn hover_contents(
     highlighter: &mut SyntaxHighlighter,
 ) -> Result<Option<MarkupText>, LspError> {
     let mut answer = HoverAnswer::default();
+    // One answer is one bounded message, which bounds the text.
     answer.append(contents);
-    enforce(answer.text.len(), LSP_HOVER_BYTES_MAX, LspBound::HoverBytes)?;
     Ok(answer.finish(registry, highlighter))
 }
 

@@ -21,6 +21,47 @@ use kvim_lsp::{
 
 use super::markup::MarkupDocument;
 
+/// Whether the server of one diagnostic set still owes a report for a text.
+///
+/// The session states this, because only the session knows whether its server
+/// sends findings by itself or waits to be asked.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReportState {
+    /// kvim asks the server for no report, so none is ever owed. A server that
+    /// publishes by itself may send nothing for a text whose findings did not
+    /// change.
+    Unrequested,
+    /// kvim asks the server, and no report arrived yet, or the last request
+    /// failed.
+    Owed,
+    /// The newest report covers this buffer revision.
+    Covered(BufferRevision),
+}
+
+impl ReportState {
+    /// Reports whether the server still owes a report for `current`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kvim_core::BufferRevision;
+    /// use kvim_language::ReportState;
+    ///
+    /// let text = BufferRevision::default();
+    /// assert!(ReportState::Owed.is_owed(text));
+    /// assert!(!ReportState::Unrequested.is_owed(text));
+    /// assert!(!ReportState::Covered(text).is_owed(text));
+    /// ```
+    #[must_use]
+    pub fn is_owed(self, current: impl Into<BufferRevision>) -> bool {
+        match self {
+            Self::Unrequested => false,
+            Self::Owed => true,
+            Self::Covered(revision) => revision != current.into(),
+        }
+    }
+}
+
 /// The complete diagnostics of one document revision.
 ///
 /// The set is decoration. It never changes source text, a line mapping, or the
@@ -30,6 +71,7 @@ pub struct DiagnosticSet {
     path: PathBuf,
     revision: BufferRevision,
     diagnostics: Vec<Diagnostic>,
+    report: ReportState,
 }
 
 impl DiagnosticSet {
@@ -39,6 +81,7 @@ impl DiagnosticSet {
         path: PathBuf,
         revision: BufferRevision,
         mut diagnostics: Vec<Diagnostic>,
+        report: ReportState,
     ) -> Self {
         diagnostics.sort_by(|left, right| {
             (left.span.start, left.span.end, left.severity)
@@ -49,7 +92,14 @@ impl DiagnosticSet {
             path,
             revision,
             diagnostics,
+            report,
         }
+    }
+
+    /// Returns whether the server of this set still owes a report.
+    #[must_use]
+    pub const fn report(&self) -> ReportState {
+        self.report
     }
 
     /// Returns the document that the diagnostics describe.

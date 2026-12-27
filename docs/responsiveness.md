@@ -336,11 +336,13 @@ result. The previous visible state stays usable.
 ## Waiting For Slow Work
 
 A file open, a reload, a check of the loaded files, a save, a tree change that
-started, and an external formatter have no deadline. They run until they end,
-until the user presses `Ctrl-C`, or until a newer request replaces them (D-023). The other deadlines
-stay: the workspace mutation, recovery checkpoint, picker, completion, analysis,
-and host probe jobs, each other external program, and the language server
-requests. A clipboard read keeps its 10 seconds.
+started, an external formatter, a definition, a hover, and a diagnostic pull
+have no deadline. They run until they end, until the user presses `Ctrl-C`, or
+until a newer request replaces them (D-023). A pull has no notice and no
+`Ctrl-C`; a newer text replaces it. The other deadlines stay: the workspace
+mutation, recovery checkpoint, picker, completion, analysis, and host probe
+jobs, each other external program, and the handshake, format, and shutdown of a
+language server. A clipboard read keeps its 10 seconds.
 
 After `WAIT_NOTICE_DELAY` the message line names what kvim waits for. The notice
 ends with the wait. It does not replace an error that no key followed. The
@@ -359,9 +361,12 @@ The notice names `Ctrl-C` only while the key ends that work.
 | Save that nothing waits for, such as `:w` | `still saving <name>` | None. The key keeps its meaning. |
 | Save that a close waits for | `saving <name>; Ctrl-C stops waiting` | The close is dropped, and the write goes on. A later save waits behind it. |
 | Save after which the editor would end | `saving <name>; Ctrl-C quits without waiting` | The editor ends at once (D-024). |
+| Definition or hover | `waiting for <server>; Ctrl-C stops waiting` | The question is withdrawn, and the message line says `stopped waiting for <server>`. |
 
 `Ctrl-C` never waits behind [held input](input-actions.md#held-input), and it
-drops the held input. A visible question keeps its own `Ctrl-C`.
+drops the held input. A visible question keeps its own `Ctrl-C`. A definition
+or hover question holds no key, so every key runs at once while it waits. The
+notice names it only while no other wait is shown.
 [`input-actions.md`](input-actions.md#ctrl-c-while-kvim-waits) owns the key in
 each mode. A host that resolves its own keys calls `stop_waiting`.
 

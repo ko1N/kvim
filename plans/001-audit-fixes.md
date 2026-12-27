@@ -181,12 +181,19 @@ Target workflow: agent-orchestration
   Depends on: 4, 9
   Parallel: yes - kvim-language and kvim-lsp, after a check of session.rs edits
 
-- [ ] Slice 16b: Replace the limits of language requests
+- [x] Slice 16b: Replace the limits of language requests
   Goal: A language request has no deadline. A cursor move, a newer request, or `Ctrl-C` cancels it at the server, and a notice shows the wait. Diagnostics of an older text show a "not current" state. The bounds without an anchor go away.
   Acceptance: `LSP_REQUEST_DEADLINE`, `LSP_DIAGNOSTIC_DEADLINE`, `LSP_PENDING_REQUESTS_MAX`, `LSP_LOCATIONS_MAX`, `LSP_HOVER_BYTES_MAX`, `LSP_DIAGNOSTICS_MAX`, and `LSP_DIAGNOSTIC_PULL_DELAY` follow the anchored decisions (D-022, D-023).
   Verification: Language and session tests with the mock server.
   Depends on: 16
   Parallel: no - session.rs and the language session
+
+- [ ] Slice 16c: Let findings follow the edits
+  Goal: A finding keeps its text while the user edits other lines, as in Neovim, until its server reports again.
+  Acceptance: A line that the user adds or removes above a finding moves its mark, its float, and its jump target. Undo moves it back.
+  Verification: Session tests, and a comparison with Neovim.
+  Depends on: 16b
+  Parallel: no - session.rs and the finding index
 
 - [ ] Slice 17: Make language processes robust
   Goal: A server that stops reading never blocks kvim. An idle session answers its server. Formatters run in the workspace root. A file outside the workspace that a jump opened joins the session of the server that named it, as in Neovim, so `gd` and hover work there too.
@@ -209,12 +216,12 @@ Target workflow: agent-orchestration
   Depends on: 12
   Parallel: yes - watch.rs, walk.rs, request.rs
 
-- [ ] Slice 20: Correct the review
-  Goal: The diff follows the cursor. A merge conflict hides only itself. A capture failure never ends a save.
-  Acceptance: Every finding is fixed: WS-3, EMB-5, FLOW-9, TUI-13, TUI-19, TUI-21.
-  Verification: Review and workspace tests with a conflicted repository.
-  Depends on: 12
-  Parallel: no - session.rs and review.rs
+- [ ] Slice 20: Remove the diff view
+  Goal: The diff view, its keys, its Git capture, and its public interfaces are gone (D-030). It runs before slice 16c, because each later slice then changes less code.
+  Acceptance: No code, test, fixture, example, feature, dependency, or document serves the view. The Git colors of the file tree stay. The findings WS-3, EMB-5, FLOW-9, TUI-13, TUI-19, and TUI-21 end with the view, or are fixed where their code stays.
+  Verification: Tests of each changed crate, the feature matrix, and the external consumers.
+  Depends on: 12, 16b
+  Parallel: no - session.rs and the public interfaces
 
 - [ ] Slice 21: Correct the pickers
   Goal: A large result shows its first part and says so. The selection follows its entry.
@@ -505,6 +512,9 @@ Target workflow: agent-orchestration
   an unknown name in Rust. `rust-analyzer` finds it with `cargo check` on the saved files.
   Let the caller state that its text is on disk, then send `didSave` and wait for that
   check. This is a new interface, so it needs its own design.
+- The headless diagnostics hub runs one job at a time for all files. A job that nobody
+  waits for, on a server that never answers, blocks the check of each other file. Keep one
+  job for each open document. The bound of the open documents then bounds the jobs.
 - `gap-lsp.md` in the audit directory compares the language-server code with Maschine. It
   defines the findings KG-1 to KG-8 and names designs of Maschine for the slices "Correct
   language requests" and "Make language processes robust". Nobody ran a reproduction yet.
@@ -585,4 +595,6 @@ Target workflow: agent-orchestration
   exact edit and its agent. It builds on the merge of outside changes and on slice 19.
   Proposals that the user did not confirm yet: a key pauses the mode, the view never moves
   while the user types, and the highlight stays until the user saw it.
+  The mode can also show each change since the last commit, with the same highlights and
+  keys, in place of the removed diff view (D-030). The user agreed to this direction.
 - Review `smallvec` 1.16 (D-011).

@@ -11,11 +11,15 @@
 //! hands that value to `ProjectDeclaration::server`. The hub therefore reuses
 //! one warm project session for every later request.
 //!
-//! [`WaitPolicy::Until`] keeps one request alive through process startup and
-//! diagnostic completion. The request needs no watcher, no polling, and no
-//! resubmission, because a conversation reads the active request as soon as its
-//! server answers the handshake. [`WaitPolicy::Immediate`] returns
-//! [`DiagnosticsOutcome::Starting`] instead of waiting.
+//! A request stays alive through process startup and diagnostic completion. It
+//! needs no watcher, no polling, and no resubmission, because a conversation
+//! reads the active request as soon as its server answers the handshake. It has
+//! no deadline: [`WaitPolicy::Until`] names one for a caller that wants one, and
+//! otherwise the request runs until its servers answer, until its cancellation
+//! owner cancels it, or until a newer request supersedes it. A request that ends
+//! early sends `$/cancelRequest` for its pull.
+//! [`WaitPolicy::Immediate`] returns [`DiagnosticsOutcome::Starting`] instead of
+//! waiting.
 //!
 //! Each server owns one result slot and reaches exactly one terminal outcome.
 //! A missing program, an unsupported completion policy, a failure, and a
@@ -57,19 +61,6 @@ use crate::protocol::{
 /// that the editor holds also reaches a language server.
 pub const LSP_DOCUMENT_BYTES_MAX: usize = 4 * 1024 * 1024;
 
-/// The diagnostics that one server contributes for one document.
-///
-/// One file with more than a thousand diagnostics is already unreadable, and a
-/// reader sees the diagnostics of the visible lines only. See
-/// `docs/language-services.md`.
-pub const LSP_DIAGNOSTICS_MAX: usize = 1_024;
-
-/// The diagnostics that one merged changed-file report holds.
-///
-/// One adapter declares at most four servers for one language, so the merge of
-/// one document holds at most four full server results.
-pub const LSP_MERGED_DIAGNOSTICS_MAX: usize = 4 * LSP_DIAGNOSTICS_MAX;
-
 /// The related information entries that one diagnostic keeps.
 ///
 /// One diagnostic names few other places of the same document. A longer list
@@ -88,13 +79,6 @@ pub const LSP_DIAGNOSTIC_MESSAGE_BYTES_MAX: usize = 8 * 1024;
 /// server sends while it answers one request. A server that never completes
 /// therefore cannot allocate without limit before its deadline passes.
 pub const LSP_REQUEST_BYTES_MAX: usize = 16 * 1024 * 1024;
-
-/// The deadline of one changed-file request that names no other deadline.
-///
-/// A server analyses the complete document, and a cold linter loads its
-/// configuration first, so it needs the time of a formatter. See
-/// `docs/language-services.md`.
-pub const LSP_DIAGNOSTIC_DEADLINE: Duration = Duration::from_secs(10);
 
 /// The languages that one server declares.
 ///
@@ -265,17 +249,21 @@ pub enum CompletionPolicy {
 /// let wait = WaitPolicy::Until(Duration::from_secs(5));
 /// assert_ne!(wait, WaitPolicy::Immediate);
 /// ```
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum WaitPolicy {
     /// Return the state of the requested revision without waiting.
     ///
     /// The call can return [`DiagnosticsOutcome::Starting`]. It publishes no
     /// later result for that request.
     Immediate,
-    /// Keep this request alive until its deadline passes.
+    /// Keep this request alive until it completes or its owner ends it.
     ///
     /// The wait covers process startup and diagnostic completion, so the
-    /// request needs no watcher, no polling, and no resubmission.
+    /// request needs no watcher, no polling, and no resubmission. This is the
+    /// default, because this crate names no deadline.
+    #[default]
+    Unbounded,
+    /// Keep this request alive until the deadline that the caller names.
     Until(Duration),
 }
 
@@ -322,25 +310,34 @@ pub enum Truncation {
 
 /// The result limits of one changed-file request.
 ///
-/// [`DiagnosticsLimits::default`] names the constants of this module. A caller
-/// that renders few rows lowers them. Every field is validated against its
-/// constant, so no request can raise a bound of this crate.
+/// [`DiagnosticsLimits::default`] keeps every diagnostic, and names the
+/// constants of this module for the other fields. One answer is one protocol
+/// message, so [`LSP_MESSAGE_BYTES_MAX`](crate::LSP_MESSAGE_BYTES_MAX) bounds
+/// the diagnostics of one server. A caller that renders few rows names a lower
+/// count. Every other field is validated against its constant, so no request can
+/// raise a bound of this crate.
 ///
 /// # Examples
 ///
 /// ```
-/// use kvim_lsp::{LSP_DIAGNOSTICS_MAX, DiagnosticsLimits};
+/// use kvim_lsp::{LSP_RELATED_INFORMATION_MAX, DiagnosticsLimits};
 ///
 /// let limits = DiagnosticsLimits::default().per_server(16);
-/// assert_eq!(limits.per_server, 16);
-/// assert!(DiagnosticsLimits::default().per_server(LSP_DIAGNOSTICS_MAX + 1).validate().is_err());
+/// assert_eq!(limits.per_server, Some(16));
+/// assert!(
+///     DiagnosticsLimits::default()
+///         .related_information(LSP_RELATED_INFORMATION_MAX + 1)
+///         .validate()
+///         .is_err()
+/// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DiagnosticsLimits {
-    /// The diagnostics that one server contributes to the merge.
-    pub per_server: usize,
-    /// The diagnostics that the merged report holds.
-    pub merged: usize,
+    /// The diagnostics that one server contributes to the merge, or `None` for
+    /// every diagnostic of its answer.
+    pub per_server: Option<usize>,
+    /// The diagnostics that the merged report holds, or `None` for every one.
+    pub merged: Option<usize>,
     /// The related information entries that one diagnostic keeps.
     pub related_information: usize,
     /// The bytes that one diagnostic message keeps.
@@ -354,8 +351,8 @@ pub struct DiagnosticsLimits {
 impl Default for DiagnosticsLimits {
     fn default() -> Self {
         Self {
-            per_server: LSP_DIAGNOSTICS_MAX,
-            merged: LSP_MERGED_DIAGNOSTICS_MAX,
+            per_server: None,
+            merged: None,
             related_information: LSP_RELATED_INFORMATION_MAX,
             message_bytes: LSP_DIAGNOSTIC_MESSAGE_BYTES_MAX,
             text_bytes: LSP_DOCUMENT_BYTES_MAX,
@@ -368,14 +365,14 @@ impl DiagnosticsLimits {
     /// Bounds the diagnostics that one server contributes.
     #[must_use]
     pub const fn per_server(mut self, limit: usize) -> Self {
-        self.per_server = limit;
+        self.per_server = Some(limit);
         self
     }
 
     /// Bounds the diagnostics of the merged report.
     #[must_use]
     pub const fn merged(mut self, limit: usize) -> Self {
-        self.merged = limit;
+        self.merged = Some(limit);
         self
     }
 
@@ -413,12 +410,6 @@ impl DiagnosticsLimits {
     ///
     /// Returns [`LspError::Bounds`] for the first field above its constant.
     pub fn validate(&self) -> Result<(), LspError> {
-        enforce(self.per_server, LSP_DIAGNOSTICS_MAX, LspBound::Diagnostics)?;
-        enforce(
-            self.merged,
-            LSP_MERGED_DIAGNOSTICS_MAX,
-            LspBound::MergedDiagnostics,
-        )?;
         enforce(
             self.related_information,
             LSP_RELATED_INFORMATION_MAX,
@@ -605,8 +596,7 @@ pub enum DiagnosticsOutcome {
 /// One changed-file diagnostics request.
 ///
 /// Build the value with [`ChangedFile::new`] and the setters. The defaults name
-/// the complete result limits, one queued revision policy, and the deadline of
-/// this module.
+/// the complete result limits, one queued revision policy, and no deadline.
 ///
 /// # Examples
 ///
@@ -652,7 +642,7 @@ impl ChangedFile {
             revision,
             language,
             limits: DiagnosticsLimits::default(),
-            wait: WaitPolicy::Until(LSP_DIAGNOSTIC_DEADLINE),
+            wait: WaitPolicy::default(),
             revisions: RevisionPolicy::Queue,
             cancellation: None,
         }
@@ -689,7 +679,8 @@ impl ChangedFile {
     ///
     /// A cancelled token ends the wait and returns
     /// [`DiagnosticsOutcome::Cancelled`]. It also ends the work of every server
-    /// that still serves the request.
+    /// that still serves the request, also after a [`WaitPolicy::Immediate`]
+    /// call returned.
     #[must_use]
     pub fn cancellation(mut self, cancellation: CancellationToken) -> Self {
         self.cancellation = Some(cancellation);
@@ -771,10 +762,15 @@ struct Job {
     revision: DocumentRevision,
     language: LanguageId,
     limits: DiagnosticsLimits,
-    /// The instant after which no server of this job may still answer.
-    deadline: Instant,
-    /// The owner that ends every wait of this job.
+    /// The instant after which no server of this job may still answer, when
+    /// the caller named one.
+    deadline: Option<Instant>,
+    /// The owner that ends every wait of this job. It is a child of the token of
+    /// the caller, so that owner ends the job too.
     ended: CancellationToken,
+    /// The number of callers that wait for the outcome. A job without one
+    /// holds no place against a newer text of its file.
+    waiters: watch::Sender<usize>,
     state: Mutex<JobState>,
 }
 
@@ -783,7 +779,7 @@ impl Job {
     ///
     /// A server that already reached a terminal availability state fills its
     /// slot here, so a job whose servers all refused completes at once.
-    fn new(request: &ChangedFile, deadline: Instant, slots: Vec<JobSlot>) -> Arc<Self> {
+    fn new(request: &ChangedFile, deadline: Option<Instant>, slots: Vec<JobSlot>) -> Arc<Self> {
         let job = Arc::new(Self {
             path: request.path.clone(),
             text: request.text.clone(),
@@ -791,7 +787,16 @@ impl Job {
             language: request.language.clone(),
             limits: request.limits,
             deadline,
-            ended: CancellationToken::new(),
+            ended: request
+                .cancellation
+                .as_ref()
+                .map_or_else(CancellationToken::new, CancellationToken::child_token),
+            // The caller that creates the job waits from the start, so no
+            // newer text can end the job before that caller registers.
+            waiters: watch::Sender::new(usize::from(!matches!(
+                request.wait,
+                WaitPolicy::Immediate
+            ))),
             state: Mutex::new(JobState {
                 slots,
                 completion: None,
@@ -811,7 +816,30 @@ impl Job {
     /// A job that passed its deadline also ended, so an abandoned job never
     /// holds the request slot of the hub.
     fn has_ended(&self) -> bool {
-        self.ended.is_cancelled() || Instant::now() >= self.deadline
+        self.ended.is_cancelled()
+            || self
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    /// Reports whether `newer` asks about a later text of this file.
+    fn is_older_than(&self, newer: &Self) -> bool {
+        self.path == newer.path && self.revision < newer.revision
+    }
+
+    /// Reports whether a caller waits for the outcome.
+    fn is_waited(&self) -> bool {
+        *self.waiters.borrow() > 0
+    }
+
+    /// Waits until no caller waits for the outcome.
+    async fn unwaited(&self) {
+        // The job owns the sender, so the channel stays open for this wait.
+        let _ = self
+            .waiters
+            .subscribe()
+            .wait_for(|waiters| *waiters == 0)
+            .await;
     }
 
     /// Reports whether two jobs describe the same work.
@@ -857,7 +885,8 @@ impl Job {
     /// superseded revision never publishes.
     fn fill(&self, index: usize, outcome: SlotOutcome) {
         let mut state = self.state();
-        if state.completion.is_some() {
+        // A completed job cancels `ended` only after it holds its report.
+        if state.completion.is_some() || self.ended.is_cancelled() {
             return;
         }
         // A liveness record fills the slot of a server without reading the
@@ -909,7 +938,15 @@ impl Job {
 
     /// Returns the outcome of this job, or `None` while it still runs.
     fn outcome(&self) -> Option<DiagnosticsOutcome> {
-        match self.state().completion.as_ref()? {
+        let state = self.state();
+        let Some(completion) = state.completion.as_ref() else {
+            // Only the token of the caller ends a job without a completion.
+            return self
+                .ended
+                .is_cancelled()
+                .then_some(DiagnosticsOutcome::Cancelled);
+        };
+        match completion {
             JobCompletion::Ready(report) => Some(DiagnosticsOutcome::Ready(Arc::clone(report))),
             JobCompletion::Superseded => Some(DiagnosticsOutcome::Superseded),
             JobCompletion::TimedOut => Some(DiagnosticsOutcome::TimedOut),
@@ -982,10 +1019,10 @@ fn severity_order(left: &ReportedDiagnostic, right: &ReportedDiagnostic) -> Orde
 }
 
 /// Drops the tail of one sorted list above its bound.
-fn truncate(diagnostics: &mut Vec<ReportedDiagnostic>, limit: usize) -> Truncation {
-    if diagnostics.len() <= limit {
+fn truncate(diagnostics: &mut Vec<ReportedDiagnostic>, limit: Option<usize>) -> Truncation {
+    let Some(limit) = limit.filter(|limit| diagnostics.len() > *limit) else {
         return Truncation::Complete;
-    }
+    };
     let dropped = diagnostics.len() - limit;
     diagnostics.truncate(limit);
     Truncation::Truncated { dropped }
@@ -1295,8 +1332,9 @@ impl DiagnosticsHub {
     /// Returns the diagnostics of one changed document revision.
     ///
     /// The call keeps one request alive through server startup and diagnostic
-    /// completion when [`WaitPolicy::Until`] names its deadline. It starts no
-    /// watcher, polls nothing, and never resubmits.
+    /// completion, until the deadline that [`WaitPolicy::Until`] names when it
+    /// names one. It starts no watcher, polls nothing, and never resubmits. A
+    /// caller that drops the future cancels a request that it started.
     ///
     /// # Errors
     ///
@@ -1341,11 +1379,10 @@ impl DiagnosticsHub {
             return Ok(DiagnosticsOutcome::Unsupported);
         }
         let immediate = matches!(request.wait, WaitPolicy::Immediate);
-        let deadline = Instant::now()
-            + match request.wait {
-                WaitPolicy::Immediate => LSP_DIAGNOSTIC_DEADLINE,
-                WaitPolicy::Until(wait) => wait,
-            };
+        let deadline = match request.wait {
+            WaitPolicy::Immediate | WaitPolicy::Unbounded => None,
+            WaitPolicy::Until(wait) => Some(Instant::now() + wait),
+        };
         let candidate = Job::new(&request, deadline, slots);
         let job = loop {
             match self.shared.install(&candidate) {
@@ -1355,15 +1392,25 @@ impl DiagnosticsHub {
                     // `Superseded` to its own caller. No obsolete result
                     // publishes after that.
                     RevisionPolicy::Supersede => current.end(JobCompletion::Superseded),
+                    // A newer text replaces a job that nobody waits for,
+                    // which may otherwise hold the place for ever.
+                    RevisionPolicy::Queue
+                        if current.is_older_than(&candidate) && !current.is_waited() =>
+                    {
+                        current.end(JobCompletion::Superseded);
+                    }
                     RevisionPolicy::Queue => {
                         if immediate {
                             return Ok(DiagnosticsOutcome::Starting);
                         }
-                        if time::timeout_at(deadline, current.ended.cancelled())
-                            .await
-                            .is_err()
-                        {
-                            return Ok(DiagnosticsOutcome::TimedOut);
+                        tokio::select! {
+                            biased;
+                            () = cancelled(request.cancellation.as_ref()) => {
+                                return Ok(DiagnosticsOutcome::Cancelled);
+                            }
+                            () = current.ended.cancelled() => {}
+                            () = current.unwaited(), if current.is_older_than(&candidate) => {}
+                            () = elapsed(deadline) => return Ok(DiagnosticsOutcome::TimedOut),
                         }
                     }
                 },
@@ -1377,6 +1424,12 @@ impl DiagnosticsHub {
         // A caller that joined the job of another caller owns no deadline of
         // that job, so it ends its own wait and leaves the job running.
         let owned = Arc::ptr_eq(&job, &candidate);
+        // A dropped future must not leave a job that holds the hub for ever.
+        let _abandoned = owned.then(|| CancelAbandoned(&job));
+        if !owned {
+            job.waiters.send_modify(|waiters| *waiters += 1);
+        }
+        let _waiting = Waiting(&job);
         tokio::select! {
             biased;
             () = job.ended.cancelled() => {}
@@ -1386,7 +1439,7 @@ impl DiagnosticsHub {
                 }
                 return Ok(DiagnosticsOutcome::Cancelled);
             }
-            () = time::sleep_until(deadline) => {
+            () = elapsed(deadline) => {
                 if owned {
                     job.end(JobCompletion::TimedOut);
                 }
@@ -1394,6 +1447,33 @@ impl DiagnosticsHub {
             }
         }
         Ok(job.outcome().unwrap_or(DiagnosticsOutcome::TimedOut))
+    }
+}
+
+/// Cancels one job whose owner stopped waiting. A job that already ended keeps
+/// its completion.
+struct CancelAbandoned<'a>(&'a Job);
+
+impl Drop for CancelAbandoned<'_> {
+    fn drop(&mut self) {
+        self.0.end(JobCompletion::Cancelled);
+    }
+}
+
+/// Counts one caller out of the waiters of one job when it stops waiting.
+struct Waiting<'a>(&'a Job);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.waiters.send_modify(|waiters| *waiters -= 1);
+    }
+}
+
+/// Waits until one deadline, or forever when the caller named none.
+async fn elapsed(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => time::sleep_until(deadline).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -1585,9 +1665,10 @@ impl DiagnosticsConversation {
 
     /// Reads messages until the target of this policy arrives.
     ///
-    /// Every wait carries the deadline of the job, the end of the job, and the
-    /// cancellation owner of the project, so no server can hold this request
-    /// open.
+    /// Every wait carries the end of the job, the deadline of the job when it
+    /// has one, and the cancellation owner of the project, so no server can
+    /// hold this request open against its caller. A job that ends before this
+    /// server answered sends `$/cancelRequest` for the pull that runs.
     async fn collect(
         &mut self,
         attempt: &mut Attempt<'_>,
@@ -1610,12 +1691,24 @@ impl DiagnosticsConversation {
             let envelope = tokio::select! {
                 biased;
                 () = attempt.cancellation.cancelled() => return Ok(None),
-                () = job.ended.cancelled() => return Ok(None),
-                () = time::sleep_until(job.deadline) => {
+                () = job.ended.cancelled() => None,
+                () = elapsed(job.deadline) => {
                     job.end(JobCompletion::TimedOut);
-                    return Ok(None);
+                    None
                 }
-                envelope = attempt.envelopes.recv() => envelope,
+                envelope = attempt.envelopes.recv() => Some(envelope),
+            };
+            // The job ended, so the server must stop the work for it.
+            let Some(envelope) = envelope else {
+                if let Target::InitialPull { number } | Target::RefreshPull { number } = target
+                    && !awaiting
+                {
+                    attempt
+                        .writer
+                        .notify("$/cancelRequest", json!({ "id": number }))
+                        .await?;
+                }
+                return Ok(None);
             };
             let envelope = envelope.ok_or(LspError::Stopped)??;
             traffic = traffic.saturating_add(payload_bytes(&envelope));
@@ -1795,13 +1888,9 @@ impl DiagnosticsConversation {
         uri: &str,
         items: &RawValue,
     ) -> Result<SlotOutcome, LspError> {
-        let mut budget = ArrayBudget::new(LSP_DIAGNOSTICS_MAX, LSP_DIAGNOSTICS_MAX);
-        let raw: Vec<RawDiagnostic> = deserialize_bounded_array(
-            items,
-            LSP_DIAGNOSTICS_MAX,
-            LspBound::Diagnostics,
-            &mut budget,
-        )?;
+        // One answer is one bounded message, which bounds the items.
+        let raw: Vec<RawDiagnostic> =
+            serde_json::from_str(items.get()).map_err(|_| LspError::MalformedResponse)?;
         let source = self.shared.source(self.index);
         let mut converted = Vec::with_capacity(raw.len());
         for diagnostic in raw {
