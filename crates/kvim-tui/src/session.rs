@@ -26,7 +26,6 @@
 //! The session reads no clock. The event loop measures the elapsed time and
 //! passes it in, which keeps every transition deterministic and testable.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::mem;
@@ -40,6 +39,7 @@ use std::time::Duration;
 use ratatui::Frame;
 use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use tokio_util::sync::CancellationToken;
 
 use kvim_clipboard::{ClipboardFailure, ClipboardNotice, ClipboardRead};
@@ -70,11 +70,10 @@ use kvim_terminal::{
     PointerWheelDirection, TerminalEvent,
 };
 use kvim_ui::{
-    BorderId, Cell, CloseOutcome, Dialog, DialogChoice, DialogError, DialogKey, DialogKeyOutcome,
-    DialogOutcome, DialogPlacement, DialogPointerAction, DialogPointerButton, DialogPointerEvent,
-    DialogPointerOutcome, DialogStyles, Direction, HitTarget, LayoutChange, ListItem, ListViewport,
-    Orientation, OverlayInput, PointerOverlay, RegionKind, SidebarSide, WindowId, contains_cell,
-    hit_test,
+    BorderId, Cell, CloseOutcome, Dialog, DialogChoice, DialogKey, DialogPointerAction,
+    DialogPointerButton, DialogPointerEvent, DialogStyles, Direction, HitTarget, LayoutChange,
+    ListItem, ListViewport, Orientation, OverlayInput, PointerOverlay, RegionKind, SidebarSide,
+    WindowId, contains_cell, hit_test,
 };
 use kvim_workspace::{
     Acceptance, BUFFERS_MAX, BufferId, BufferPathUpdate, Buffers, Candidate, DiffComparison,
@@ -1196,6 +1195,15 @@ impl PromptLine {
         change
     }
 
+    /// Writes pasted or literal text into the line, up to its first line break.
+    fn paste(&mut self, text: &str) -> LineChange {
+        let change = self.line.insert_pasted(text);
+        if change == LineChange::TextChanged {
+            self.completion = None;
+        }
+        change
+    }
+
     /// Writes one completion candidate into the line.
     ///
     /// The first call over one typed text asks `candidates` for the list of the
@@ -1301,41 +1309,31 @@ enum YesNo {
 /// The private action stays beside it so an answer can never name editor work.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Confirmation {
-    dialog: Dialog<YesNo>,
+    face: QuestionFace<YesNo>,
     action: ConfirmedAction,
-    /// The exact placement returned by the last successful dialog render.
-    placement: RefCell<Option<DialogPlacement<YesNo>>>,
 }
 
+const YES_NO: Answers<YesNo> = Answers {
+    keys: &[('y', YesNo::Yes), ('n', YesNo::No)],
+    safe: YesNo::No,
+};
+
 impl Confirmation {
-    pub(super) fn render(
-        &self,
-        target: &mut CellBuffer,
-        body: Rect,
-        styles: DialogStyles,
-    ) -> Result<(), DialogError> {
-        let rendered = self.dialog.render(target, body, styles);
-        self.placement.replace(rendered.as_ref().ok().cloned());
-        rendered.map(|_| ())
-    }
-
-    fn invalidate_placement(&self) {
-        self.placement.replace(None);
-    }
-
-    #[cfg(test)]
-    fn placement(&self) -> Option<DialogPlacement<YesNo>> {
-        self.placement.borrow().clone()
-    }
-
     #[cfg(test)]
     pub(super) fn question(&self) -> &str {
-        self.dialog.question()
+        self.face
+            .dialog()
+            .expect("a confirmation always holds a dialog")
+            .question()
     }
 
     #[cfg(test)]
     fn focused_answer(&self) -> YesNo {
-        *self.dialog.focused_identity()
+        *self
+            .face
+            .dialog()
+            .expect("a confirmation always holds a dialog")
+            .focused_identity()
     }
 }
 
@@ -1349,10 +1347,39 @@ pub(super) enum OpenQuestion {
 }
 
 impl OpenQuestion {
-    fn invalidate_placement(&self) {
+    pub(super) fn render(
+        &self,
+        target: &mut CellBuffer,
+        editor: Rect,
+        body: Rect,
+        styles: DialogStyles,
+        rows_style: Style,
+    ) {
         match self {
-            Self::Confirm(confirmation) => confirmation.invalidate_placement(),
-            Self::Recovery(question) => question.invalidate(),
+            Self::Confirm(confirmation) => {
+                confirmation
+                    .face
+                    .render(target, editor, body, styles, rows_style);
+            }
+            Self::Recovery(question) => {
+                question
+                    .face
+                    .render(target, editor, body, styles, rows_style);
+            }
+        }
+    }
+
+    fn invalidate(&self) {
+        match self {
+            Self::Confirm(confirmation) => confirmation.face.invalidate(),
+            Self::Recovery(question) => question.face.invalidate(),
+        }
+    }
+
+    fn awaits_frame(&self) -> bool {
+        match self {
+            Self::Confirm(confirmation) => confirmation.face.awaits_frame(),
+            Self::Recovery(question) => question.face.awaits_frame(),
         }
     }
 
@@ -1365,8 +1392,8 @@ impl OpenQuestion {
     }
 
     #[cfg(test)]
-    fn placement(&self) -> Option<DialogPlacement<YesNo>> {
-        self.confirmation().placement()
+    fn placement(&self) -> Option<kvim_ui::DialogPlacement<YesNo>> {
+        self.confirmation().face.placement()
     }
 
     #[cfg(test)]
@@ -3627,7 +3654,7 @@ impl Session {
         self.area = area;
         // No key answers a question before a frame of the new size shows it.
         if let Some(question) = &self.confirmation {
-            question.invalidate_placement();
+            question.invalidate();
         }
         self.windows
             .set_terminal(shell_areas(area, self.presentation).body);
@@ -4885,10 +4912,9 @@ impl Session {
         if self.confirmation.is_some() {
             return Redraw::Skipped;
         }
-        if self.prompt.is_some() {
-            return text.chars().fold(Redraw::Skipped, |redraw, value| {
-                redraw.or(self.apply_prompt(PromptEdit::Insert(value)))
-            });
+        if let Some(prompt) = self.prompt.as_mut() {
+            let change = prompt.paste(text);
+            return self.line_changed(change);
         }
         if self.access == EditorAccess::ViewOnly {
             return self.refuse(Refusal::ViewOnly);
@@ -5011,8 +5037,14 @@ impl Session {
         if self.confirmation.is_some() {
             return ConfirmationRequest::Refused;
         }
+        let question = clip_message_line(question);
+        // The question of a changed file names its answers itself.
+        let text = match action {
+            ConfirmedAction::OverwriteChanged { .. } => question.clone(),
+            _ => format!("{question} (y/n)"),
+        };
         let dialog = Dialog::new(
-            clip_message_line(question),
+            question,
             std::iter::empty::<String>(),
             [
                 DialogChoice::new(YesNo::Yes, "Yes").with_direct_key('y'),
@@ -5025,12 +5057,20 @@ impl Session {
         .with_icon('⚠')
         .expect("the warning sign occupies one terminal cell");
         self.confirmation = Some(OpenQuestion::Confirm(Confirmation {
-            dialog,
+            face: QuestionFace::new(Some(dialog), text, YES_NO),
             action,
-            placement: RefCell::new(None),
         }));
         self.sync_context();
         ConfirmationRequest::Opened
+    }
+
+    /// Reports whether the open question waits for the frame that shows it.
+    ///
+    /// Input that the shell reads before that frame cannot answer it.
+    pub(crate) fn question_awaits_frame(&self) -> bool {
+        self.confirmation
+            .as_ref()
+            .is_some_and(OpenQuestion::awaits_frame)
     }
 
     /// Drives one portable key through the generic dialog.
@@ -5042,22 +5082,22 @@ impl Session {
             )
         {
             // The answer writes over work of another program, so it follows
-            // Neovim: only `y` writes, and no focus and no `Enter` answers. A
-            // key that was read before the first frame of the question never
-            // writes.
-            let drawn = confirmation.placement.borrow().is_some();
+            // Neovim: only `y` writes, and no focus and no `Enter` answers.
+            if !confirmation.face.is_visible() {
+                return Redraw::Skipped;
+            }
             return match key {
-                DialogKey::Char('y' | 'Y') if drawn => self.answer_confirmation(YesNo::Yes),
+                DialogKey::Char('y' | 'Y') => self.answer_confirmation(YesNo::Yes),
                 DialogKey::Char('n' | 'N') | DialogKey::Esc | DialogKey::CtrlC => {
                     self.answer_confirmation(YesNo::No)
                 }
                 _ => Redraw::Skipped,
             };
         }
-        let outcome = match self.confirmation.as_mut() {
-            Some(OpenQuestion::Confirm(confirmation)) => confirmation.dialog.drive_key(key),
+        let input = match self.confirmation.as_mut() {
+            Some(OpenQuestion::Confirm(confirmation)) => confirmation.face.key(key),
             Some(OpenQuestion::Recovery(question)) => {
-                let input = question.key(key);
+                let input = question.face.key(key);
                 return self.answer_recovery(input);
             }
             None => {
@@ -5065,26 +5105,23 @@ impl Session {
                 return Redraw::Skipped;
             }
         };
-        match outcome {
-            DialogKeyOutcome::Interaction(DialogOutcome::Focused(_)) => Redraw::Needed,
-            DialogKeyOutcome::Interaction(DialogOutcome::Answered(answer)) => {
-                self.answer_confirmation(answer)
-            }
-            DialogKeyOutcome::Consumed => Redraw::Skipped,
+        self.apply_confirmation_input(input)
+    }
+
+    fn apply_confirmation_input(&mut self, input: QuestionInput<YesNo>) -> Redraw {
+        match input {
+            QuestionInput::Answered(answer) => self.answer_confirmation(answer),
+            QuestionInput::Moved => Redraw::Needed,
+            QuestionInput::Ignored => Redraw::Skipped,
         }
     }
 
     /// Drives one portable pointer event through the last rendered placement.
     fn drive_confirmation_pointer(&mut self, event: DialogPointerEvent) -> Redraw {
-        let outcome = match self.confirmation.as_mut() {
-            Some(OpenQuestion::Confirm(confirmation)) => {
-                let Some(placement) = confirmation.placement.get_mut().as_ref() else {
-                    return Redraw::Skipped;
-                };
-                confirmation.dialog.drive_pointer(event, placement)
-            }
+        let input = match self.confirmation.as_mut() {
+            Some(OpenQuestion::Confirm(confirmation)) => confirmation.face.pointer(event),
             Some(OpenQuestion::Recovery(question)) => {
-                let input = question.pointer(event);
+                let input = question.face.pointer(event);
                 return self.answer_recovery(input);
             }
             None => {
@@ -5092,15 +5129,7 @@ impl Session {
                 return Redraw::Skipped;
             }
         };
-        match outcome {
-            DialogPointerOutcome::Interaction(DialogOutcome::Focused(_)) => Redraw::Needed,
-            DialogPointerOutcome::Interaction(DialogOutcome::Answered(answer)) => {
-                self.answer_confirmation(answer)
-            }
-            DialogPointerOutcome::Consumed
-            | DialogPointerOutcome::OutsidePopup
-            | DialogPointerOutcome::PlacementMismatch => Redraw::Skipped,
-        }
+        self.apply_confirmation_input(input)
     }
 
     /// Closes the open confirmation and runs only its affirmative action.
@@ -5594,17 +5623,6 @@ impl Session {
             return Redraw::Needed;
         }
         match prompt.apply(edit) {
-            // A changed line changes what the picker searches for and what the
-            // completion walk collects.
-            LineChange::TextChanged => {
-                self.sync_picker_query();
-                self.sync_completion_walk();
-                Redraw::Needed
-            }
-            // A motion changes no text, so neither the picker query nor the
-            // completion walk needs a second look.
-            LineChange::CursorMoved => Redraw::Needed,
-            LineChange::Unchanged => Redraw::Skipped,
             LineChange::Deferred => match edit {
                 PromptEdit::CompleteNext => self.complete_prompt(CompletionCycle::Next),
                 PromptEdit::CompletePrevious => self.complete_prompt(CompletionCycle::Previous),
@@ -5615,6 +5633,24 @@ impl Session {
                     Redraw::Skipped
                 }
             },
+            change => self.line_changed(change),
+        }
+    }
+
+    /// Follows one change of the open prompt line.
+    fn line_changed(&mut self, change: LineChange) -> Redraw {
+        match change {
+            // A changed line changes what the picker searches for and what the
+            // completion walk collects.
+            LineChange::TextChanged => {
+                self.sync_picker_query();
+                self.sync_completion_walk();
+                Redraw::Needed
+            }
+            // A motion changes no text, so neither the picker query nor the
+            // completion walk needs a second look.
+            LineChange::CursorMoved => Redraw::Needed,
+            LineChange::Unchanged | LineChange::Deferred => Redraw::Skipped,
         }
     }
 
@@ -10931,6 +10967,7 @@ const DIAGNOSTIC_TITLE: &str = " Diagnostics ";
 mod files;
 pub use files::FileReach;
 mod held_input;
+mod question;
 mod recovery;
 mod recovery_question;
 mod waiting;
@@ -10939,13 +10976,13 @@ pub(crate) use held_input::HELD_INPUTS_MAX;
 #[cfg(test)]
 pub(crate) use held_input::{HELD_FILE_FULL_NOTE, HELD_INPUT_FULL_NOTE};
 use held_input::{HeldInput, InputHold};
+use question::{Answers, QuestionFace, QuestionInput};
 use recovery::Recovery;
 pub use recovery::{
     RecoveryCheckpointResult, RecoveryDecision, RecoveryDecisionError, RecoveryIdentity,
     RecoveryOutcome, RecoveryRefused, RecoveryStatus,
 };
 pub(crate) use recovery::{RecoveryLane, RecoverySubmissionFailure};
-use recovery_question::QuestionInput;
 pub(crate) use recovery_question::RecoveryQuestion;
 
 #[cfg(test)]

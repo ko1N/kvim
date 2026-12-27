@@ -857,7 +857,7 @@ fn render_prompt(
     let shown_cells = text_cells(prefix).saturating_add(if query.is_empty() {
         text_cells(QUERY_PLACEHOLDER)
     } else {
-        text_cells(query)
+        LineInput::cells(query)
     });
     if query.is_empty() {
         // A bare prefix reads as an empty row, so the placeholder names the

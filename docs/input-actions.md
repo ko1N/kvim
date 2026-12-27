@@ -510,11 +510,10 @@ The dialog validates named bounds for the question, optional body lines, choice
 count, choice labels, direct-key set, and popup rectangle. Invalid or oversized
 public input returns a typed refusal; it is never silently truncated. A narrow
 body that cannot hold the popup returns the same typed refusal, and the generic
-dialog draws no row confirmation. The recovery question is the one exception:
-kvim then asks in one line on the message row (D-005,
-[`files.md`](files.md#recovery-question)). The popup stays inside the body area
-supplied by the owner, so host chrome remains uncovered unless the host includes
-it in that area. See [`windows.md`](windows.md) and
+dialog draws no other form. kvim then asks in rows at the bottom of the editor
+([`files.md`](files.md#questions-in-a-small-window)). The popup stays inside the
+body area supplied by the owner, so host chrome remains uncovered unless the host
+includes it in that area. See [`windows.md`](windows.md) and
 [`embedding.md`](embedding.md).
 
 At most one confirmation is open. A second request while one waits is refused,
@@ -1032,9 +1031,14 @@ block never holds a carriage return. The editor applies that block as one edit
 transaction and one undo unit, and it never runs a binding, an auto-indent
 rule, or an abbreviation over pasted text. `PasteText` carries the bound, so no
 paste exceeds `PASTE_BYTES_MAX` after normalization. An open question and an
-open command line take the block first, exactly as they take a typed
-character. Normal mode owns no text fallback, so a paste there changes no
-buffer.
+open prompt take the block first. An open question ignores it. Normal mode owns
+no text fallback, so a paste there changes no buffer.
+
+A prompt takes the first line of the block alone, as Neovim does (D-007). This
+rule holds for the command line, the search prompt, the picker query, and each
+file-tree prompt. A paste never accepts a prompt, so it never runs a command. A
+tab and each other control character stay in the text, and the prompt draws them
+in caret notation ([`windows.md`](windows.md#one-line-input-fields)).
 
 A terminal that ignores the bracketed-paste request sends the key run instead,
 which the editor still accepts.

@@ -4235,8 +4235,8 @@ impl WorktreeEditor {
     /// A host that holds waiting input can pass it to [`Self::input`] while this
     /// returns `true`, and render after that.
     #[must_use]
-    pub fn recovery_question_awaits_frame(&self) -> bool {
-        self.inner().recovery_question_awaits_frame()
+    pub fn question_awaits_frame(&self) -> bool {
+        self.inner().question_awaits_frame()
     }
 
     /// Takes one facade-owned event.

@@ -21,7 +21,7 @@ use super::completion::draw_completion_menu_viewport;
 use super::overlay::{render_float, render_notifications, render_which_key};
 use super::picker::render_picker;
 use super::review::draw_review;
-use super::session::{OpenQuestion, Visible};
+use super::session::Visible;
 use super::source_presentation::{SourcePresentationView, render_panel, source_area};
 use super::theme::ThemeRole;
 use super::tree::{TreeChrome, render_tree};
@@ -42,6 +42,39 @@ pub(super) fn frame(frame: &mut Frame<'_>, view: &Visible<'_>) {
 /// so this function writes no cell outside that rectangle. It returns the one
 /// cursor cell of the frame instead of moving a terminal cursor.
 pub(super) fn draw(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> {
+    let cursor = draw_editor(target, view);
+    let Some(question) = view.confirmation else {
+        return cursor;
+    };
+    // The question renders last, so no other layer hides what a key answers.
+    // It owns the keys, so the frame reports no cursor.
+    let theme = view.theme;
+    let styles = DialogStyles {
+        dim: theme.style(ThemeRole::DialogDim),
+        surface: theme.style(ThemeRole::Surface),
+        rail: theme.style(ThemeRole::DialogRail),
+        icon: theme.style(ThemeRole::DialogIcon),
+        body: theme.style(ThemeRole::DialogBody),
+        question: theme.style(ThemeRole::DialogQuestion),
+        footer: theme.style(ThemeRole::DialogFooter),
+        choice: theme.style(ThemeRole::DialogChoice),
+        default_choice: theme.style(ThemeRole::DialogDefaultChoice),
+        focused_choice: theme.style(ThemeRole::DialogFocusedChoice),
+    };
+    question.render(
+        target,
+        view.area,
+        shell_areas(view.area, view.presentation).body,
+        styles,
+        theme
+            .style(ThemeRole::Text)
+            .patch(theme.style(ThemeRole::Warning)),
+    );
+    None
+}
+
+/// Renders every layer below an open question.
+fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> {
     let bands = shell_areas(view.area, view.presentation);
     let theme = view.theme;
     target.set_style(view.area, theme.style(ThemeRole::Text));
@@ -274,7 +307,7 @@ pub(super) fn draw(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Positi
     } else {
         view.prompt
     };
-    let mut message_cursor = render_message(
+    let message_cursor = render_message(
         target,
         internal_message_area,
         theme,
@@ -322,37 +355,6 @@ pub(super) fn draw(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Positi
             which_key,
             view.settings.windows.file_tree_icons,
         );
-    }
-    if let Some(confirmation) = view.confirmation {
-        let styles = DialogStyles {
-            dim: theme.style(ThemeRole::DialogDim),
-            surface: theme.style(ThemeRole::Surface),
-            rail: theme.style(ThemeRole::DialogRail),
-            icon: theme.style(ThemeRole::DialogIcon),
-            body: theme.style(ThemeRole::DialogBody),
-            question: theme.style(ThemeRole::DialogQuestion),
-            footer: theme.style(ThemeRole::DialogFooter),
-            choice: theme.style(ThemeRole::DialogChoice),
-            default_choice: theme.style(ThemeRole::DialogDefaultChoice),
-            focused_choice: theme.style(ThemeRole::DialogFocusedChoice),
-        };
-        match confirmation {
-            OpenQuestion::Confirm(confirmation) => {
-                let _ = confirmation.render(target, bands.body, styles);
-            }
-            OpenQuestion::Recovery(question) => question.render(
-                target,
-                bands.body,
-                bands.message,
-                styles,
-                theme
-                    .style(ThemeRole::Text)
-                    .patch(theme.style(ThemeRole::Warning)),
-            ),
-        }
-        cursor_at = None;
-        sidebar_cursor = None;
-        message_cursor = None;
     }
     // The picker covers the complete terminal, so it renders last and owns the
     // one cursor cell that the frame reports. See `docs/files.md`.

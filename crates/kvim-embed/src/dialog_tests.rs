@@ -81,6 +81,7 @@ fn every_input_is_owned_and_cancel_returns_cancel_identity() {
     let area = Rect::new(0, 0, 40, 10);
     let mut host = DialogHost::new();
     host.open(request(area)).unwrap();
+    host.render(&mut Buffer::empty(area)).unwrap();
     assert_eq!(host.input(DialogInput::Paste), DialogInputOutcome::Consumed);
     assert_eq!(
         host.input(DialogInput::Unsupported),
@@ -95,6 +96,41 @@ fn every_input_is_owned_and_cancel_returns_cancel_identity() {
         DialogInputOutcome::Answered
     );
     assert_eq!(host.take_answer().unwrap().choice, DialogChoiceId::new(1));
+}
+
+#[test]
+fn no_key_answers_a_dialog_that_no_frame_showed() {
+    let area = Rect::new(0, 0, 40, 10);
+    let mut host = DialogHost::new();
+    host.open(request(area)).unwrap();
+    let answer_keys = [KeyCode::Char('y'), KeyCode::Enter, KeyCode::Esc];
+    let refuses = |host: &mut DialogHost, step: &str| {
+        for code in answer_keys {
+            assert_eq!(
+                host.input(DialogInput::Key(Key::plain(code))),
+                DialogInputOutcome::Consumed,
+                "{step}: {code:?}"
+            );
+        }
+        assert!(host.is_open(), "{step}");
+    };
+
+    refuses(&mut host, "opened");
+    // A frame that cannot hold the dialog shows nothing.
+    assert!(
+        host.render(&mut Buffer::empty(Rect::new(0, 0, 4, 2)))
+            .is_err()
+    );
+    refuses(&mut host, "not drawn");
+    host.render(&mut Buffer::empty(area)).unwrap();
+    host.invalidate();
+    refuses(&mut host, "resized");
+
+    host.render(&mut Buffer::empty(area)).unwrap();
+    assert_eq!(
+        host.input(DialogInput::Key(Key::plain(KeyCode::Char('y')))),
+        DialogInputOutcome::Answered
+    );
 }
 
 #[test]
@@ -127,6 +163,7 @@ fn explicit_close_emits_no_answer_and_pending_answer_blocks_reopen() {
     assert!(!host.close());
 
     host.open(request(area)).unwrap();
+    host.render(&mut Buffer::empty(area)).unwrap();
     assert_eq!(
         host.input(DialogInput::Key(Key::plain(KeyCode::Char('y')))),
         DialogInputOutcome::Answered

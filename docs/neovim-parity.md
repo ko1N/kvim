@@ -95,7 +95,7 @@ D-005, D-018, and D-019 own the dialog, the number of records, and the lock.
 | Several records | The dialog asks for the newest first. Discard asks for the next one. Restore and Later stop. | Chosen |
 | Which buffer asks | Only the buffer of the focused window, one dialog at a time. Another buffer asks when it gets the focus. | Run, focus chosen |
 | Early keys | A key that kvim read before it drew the dialog does not answer it. | Chosen |
-| Small window | kvim asks in one line on the message row. If that does not fit, the record stays undecided. | Chosen |
+| Small window | The rule for each question in a small window holds, below. The record stays undecided. | Chosen |
 
 ## Search, Scrolling, And Prompts
 
@@ -108,8 +108,8 @@ D-005, D-018, and D-019 own the dialog, the number of records, and the lock.
 | Wheel | Three rows. A wheel down never moves the view up. The last line can reach the top row. | Run |
 | Motions in lists | Every motion brings the selection into view, also when it does not move. | Chosen |
 | Paste into a prompt | The prompt takes the first line only and never accepts by itself. | Run, pickers and tree chosen |
-| Tab in a prompt | The prompt draws it as `^I` in two cells. | Chosen |
-| Question in a small window | kvim asks in one line on the message row. If that does not fit, it refuses. No key answers a question that is not visible. | Chosen |
+| Control characters in a prompt | The prompt draws a tab as `^I` in two cells, and the others in the same notation. | Run |
+| Question in a small window | kvim asks in rows at the bottom. If they do not fit, it shows `window too small`, and the question stays open until the window is larger. No key answers a question that is not visible. | Chosen, user approved on 2026-12-27 |
 
 ## Message Texts
 
@@ -127,7 +127,7 @@ D-005, D-018, and D-019 own the dialog, the number of records, and the lock.
 | Recovery dialog, several records | `Record 1 of 2, newest first` |
 | Recovery dialog, file changed | `a.txt changed on disk after these changes were made.` and `Restore replaces the buffer text; u brings the disk text back.` |
 | Recovery dialog, file gone | `a.txt no longer exists on disk.` and `Restore keeps the text in the buffer; :w creates the file again.` |
-| Recovery question in one line | `Unsaved changes from an earlier session were found for a.txt: (r)estore, (d)iscard, (l)ater?` |
+| Recovery question in rows | `Unsaved changes from an earlier session were found for a.txt: (r)estore, (d)iscard, (l)ater?` |
 | The same, file changed | `Unsaved changes from an earlier session were found for a.txt, which changed on disk since: (r)estore, (d)iscard, (l)ater?` |
 | The same, file gone | `Unsaved changes from an earlier session were found for a.txt, which no longer exists: (r)estore, (d)iscard, (l)ater?` |
 | After Restore | `the unsaved changes of a.txt were restored; u brings the disk text back` |
@@ -141,8 +141,8 @@ D-005, D-018, and D-019 own the dialog, the number of records, and the lock.
 | Failed Restore or Discard | `cannot change the recovery record of a.txt; see :logs` |
 | Description of `:recover` for a host | `Ask about the recovery records of the active file` |
 | All records in use | `a.txt holds 8 recovery records; new edits have no crash protection until you restore or discard one with :recover` |
-| Recovery question does not fit | `the window is too small to ask; enlarge it and use :recover` |
-| Window too small for a question | `the window is too small to ask; enlarge it and repeat` |
+| Window too small for a question | `window too small` |
+| Confirmation in rows | `Delete a.txt (y/n)` |
 
 ## Missing Keys
 

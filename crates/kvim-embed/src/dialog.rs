@@ -1,6 +1,6 @@
 //! Supported action-agnostic dialog lifecycle for editor facades.
 
-use std::cell::RefCell;
+use std::cell::{Cell as SharedCell, RefCell};
 
 use kvim_keymap::{
     Chord, ContextGeneration, Key, KeyCode, PointerAction, PointerButton, PointerEvent,
@@ -325,6 +325,9 @@ struct OpenDialog {
     body_area: Rect,
     styles: DialogStyles,
     placement: RefCell<Option<UiPlacement<DialogChoiceId>>>,
+    /// Whether a frame showed the dialog since it opened or since the last
+    /// area change. No input answers it before that.
+    shown: SharedCell<bool>,
 }
 
 impl DialogHost {
@@ -349,6 +352,7 @@ impl DialogHost {
             body_area: request.body_area,
             styles: request.styles,
             placement: RefCell::new(None),
+            shown: SharedCell::new(false),
         });
         Ok(())
     }
@@ -373,6 +377,7 @@ impl DialogHost {
     pub(crate) fn invalidate(&mut self) {
         if let Some(open) = &mut self.open {
             *open.placement.get_mut() = None;
+            open.shown.set(false);
             self.advance();
         }
     }
@@ -396,10 +401,12 @@ impl DialogHost {
             return Ok(());
         };
         *open.placement.borrow_mut() = None;
+        open.shown.set(false);
         let placement = open
             .dialog
             .render(target, open.body_area, open.styles.into())?;
         *open.placement.borrow_mut() = Some(placement);
+        open.shown.set(true);
         Ok(())
     }
 
@@ -407,6 +414,10 @@ impl DialogHost {
         let Some(open) = &mut self.open else {
             return DialogInputOutcome::NotOpen;
         };
+        // No key answers a dialog that no frame showed.
+        if !open.shown.get() {
+            return DialogInputOutcome::Consumed;
+        }
         let outcome = match input {
             DialogInput::Key(key) => match open.dialog.drive_key(map_key(key)) {
                 UiKeyOutcome::Interaction(outcome) => Some(outcome),

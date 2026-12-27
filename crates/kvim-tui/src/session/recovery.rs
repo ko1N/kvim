@@ -19,16 +19,13 @@ use kvim_workspace::{
     UndecidedRecord, render_content,
 };
 
-use super::recovery_question::{QuestionForm, QuestionInput, RecoveryQuestion};
+use super::question::QuestionInput;
+use super::recovery_question::RecoveryQuestion;
 use super::{BufferAnalysis, MessageLevel, OpenQuestion, Redraw, RunState, Session};
-use crate::chrome::shell_areas;
 use crate::embed::{EditorAccess, EditorEvent, EditorInstanceId, EventReservation};
 
 /// The name of one failed crash-recovery checkpoint.
 pub(crate) const JOB_RECOVERY: &str = "recovery checkpoint";
-
-/// The message of a window that can show neither form of the question.
-const TOO_SMALL: &str = "the window is too small to ask; enlarge it and use :recover";
 
 /// What one step does to the record of the session.
 #[derive(Clone, Debug)]
@@ -600,14 +597,12 @@ impl Session {
     /// another owner holds the keys, while the user is inside a key sequence or
     /// a mode, and while older input waits (D-017).
     pub(crate) fn reconcile_recovery_question(&mut self) -> Redraw {
-        let areas = shell_areas(self.area, self.presentation);
         let mut redraw = Redraw::Skipped;
         match &self.confirmation {
             Some(OpenQuestion::Confirm(_)) => return redraw,
             Some(OpenQuestion::Recovery(question)) => {
                 let identity = question.identity();
-                let stands = identity.buffer == self.active && self.recovery.asks_about(identity);
-                if stands && question.form(areas.body, areas.message) != QuestionForm::TooSmall {
+                if identity.buffer == self.active && self.recovery.asks_about(identity) {
                     return redraw;
                 }
                 self.confirmation = None;
@@ -627,13 +622,8 @@ impl Session {
             && !self.holds_input()
             && !self.replays_input();
         if free && let Some(question) = self.next_recovery_question() {
-            if question.form(areas.body, areas.message) == QuestionForm::TooSmall {
-                self.stop_asking(self.active);
-                self.set_message(TOO_SMALL, MessageLevel::Warning);
-            } else {
-                self.confirmation = Some(OpenQuestion::Recovery(question));
-                self.sync_context();
-            }
+            self.confirmation = Some(OpenQuestion::Recovery(question));
+            self.sync_context();
             redraw = Redraw::Needed;
         }
         self.note_redraw(redraw);
@@ -672,18 +662,8 @@ impl Session {
         }
     }
 
-    /// Reports whether the recovery question waits for the frame that shows it.
-    ///
-    /// Input that the shell reads before that frame cannot answer it.
-    pub(crate) fn recovery_question_awaits_frame(&self) -> bool {
-        matches!(
-            &self.confirmation,
-            Some(OpenQuestion::Recovery(question)) if question.awaits_frame()
-        )
-    }
-
     /// Takes the decision of the open question.
-    pub(super) fn answer_recovery(&mut self, input: QuestionInput) -> Redraw {
+    pub(super) fn answer_recovery(&mut self, input: QuestionInput<RecoveryDecision>) -> Redraw {
         let decision = match input {
             QuestionInput::Answered(decision) => decision,
             QuestionInput::Moved => return Redraw::Needed,

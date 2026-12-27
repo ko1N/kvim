@@ -648,6 +648,10 @@ fn every_workspace_mutation_publishes_its_fact() {
     // Delete the copy, so the `docs` directory can take the source instead.
     select_copy_in_docs(&mut session);
     let _ = session.apply_command(Command::TreeDelete, None, None, NOW);
+    // A frame shows the question before a key answers it.
+    session
+        .draw(&mut CellBuffer::empty(AREA), AREA)
+        .expect("the editor rectangle fits the cells");
     let _ = session.handle_event(
         kvim_terminal::TerminalEvent::Key(kvim_terminal::Key::plain(kvim_terminal::KeyCode::Char(
             'y',

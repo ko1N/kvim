@@ -108,18 +108,28 @@ fn drain_file(session: &mut Session) {
     }
 }
 
+/// Draws the frame that a new question waits for, as the event loop does.
+fn show_question(session: &Session) {
+    if session.question_awaits_frame() {
+        let _ = draw(session);
+    }
+}
+
 /// Feeds one plain character key.
 fn press(session: &mut Session, value: char) {
+    show_question(session);
     session.handle_event(TerminalEvent::Key(Key::plain(KeyCode::Char(value))), NOW);
 }
 
 /// Feeds one plain key without a character.
 fn press_code(session: &mut Session, code: KeyCode) {
+    show_question(session);
     session.handle_event(TerminalEvent::Key(Key::plain(code)), NOW);
 }
 
 /// Feeds one key with the Control chord.
 fn press_ctrl(session: &mut Session, value: char) {
+    show_question(session);
     session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char(value))), NOW);
 }
 

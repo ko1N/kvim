@@ -674,6 +674,15 @@ patch release must not intentionally break a documented public facade.
   `WorktreeRelativePath`. A host with the default file reach receives
   `FileLocation::Contained` alone, so it takes the path with
   `FileLocation::contained` (D-012, D-027).
+- `kvim_ui::LineInputError::LineBreak` is removed. `LineInput` draws a line
+  break and each other control character in caret notation, so a host deletes
+  that match arm (D-007, D-012).
+- `EditedLine::insert` changes nothing for a line break. A host passes pasted
+  text to `EditedLine::insert_pasted`, which takes the first line (D-007, D-012).
+- `WorktreeEditor::recovery_question_awaits_frame` is now
+  `question_awaits_frame`, and it reports each open question (D-012).
+- No key and no pointer event answers a facade dialog before the host renders it,
+  and after an area change until the next render (D-012).
 
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays

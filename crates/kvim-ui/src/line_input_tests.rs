@@ -158,3 +158,39 @@ fn scrolling_never_paints_half_of_a_wide_character() {
     assert_eq!(cursor, Position::new(0, 0));
     assert_eq!(row(&target, area), "  ");
 }
+
+#[test]
+fn control_characters_draw_in_caret_notation_and_move_the_cursor_with_them() {
+    // The text, the field width, the drawn row, and the cursor column after the
+    // whole text.
+    let rows = [
+        ("a\tb", 8, ":a^Ib   ", 5),
+        ("a\nb\r", 8, ":a^Jb^M ", 7),
+        ("\0\u{1b}\u{7f}", 8, ":^@^[^? ", 7),
+        ("\u{85}x", 8, ":<85>x  ", 6),
+        // A scroll never shows the second half of a notation.
+        ("\t\tab", 6, "^Iab  ", 4),
+    ];
+    for (text, width, drawn, column) in rows {
+        let area = Rect::new(0, 0, width, 1);
+        let mut target = Buffer::empty(area);
+
+        let cursor = LineInput::render(&mut target, area, ":", text, text.len(), styles())
+            .expect("the field is valid");
+
+        assert_eq!(row(&target, area), drawn, "{text:?}");
+        assert_eq!(cursor, Position::new(column, 0), "{text:?}");
+    }
+}
+
+#[test]
+fn the_right_edge_splits_no_notation() {
+    let area = Rect::new(0, 0, 4, 1);
+    let mut target = Buffer::empty(area);
+
+    let cursor = LineInput::render(&mut target, area, "", "ab\u{85}", 0, styles())
+        .expect("the field is valid");
+
+    assert_eq!(cursor, Position::new(0, 0));
+    assert_eq!(row(&target, area), "ab  ");
+}

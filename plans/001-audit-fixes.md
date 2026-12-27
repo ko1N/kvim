@@ -158,7 +158,7 @@ Target workflow: agent-orchestration
   Depends on: 13
   Parallel: no - session.rs
 
-- [ ] Slice 14: Protect prompts and questions
+- [x] Slice 14: Protect prompts and questions
   Goal: A pasted line break never enters a prompt. No key answers a question that is not visible.
   Acceptance: Every finding is fixed: FLOW-4, FLOW-6, TUI-20, EMB-17.
   Verification: Tests at 20x6 and 30x8 cells, and paste tests for each prompt.
@@ -445,6 +445,9 @@ Target workflow: agent-orchestration
   file outside the workspace at a save, at `:e`, and at a change in the workspace.
 - The messages of an open and a save show the full path. Neovim shortens the home directory
   to `~`. Decide this in the slice for the messages.
+- The dialog and the completion list drop a control character in a file name, so
+  `Delete a<tab>b` reads `Delete ab`. Use the notation of the prompt (`^I`) there too, in the
+  slice for scrolling and lists.
 - The command catalog of `kvim-embed` has no identity for `:wq!`, `:x`, `:wa`, and `:wqa`. The
   present bound of 16 entries has no anchor. Bound the catalog by the number of commands, and
   add the four, in the slice "Correct the embedded surfaces".

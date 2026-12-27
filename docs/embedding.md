@@ -98,10 +98,11 @@ its dialog and publishes no `RecoveryCandidate`. It publishes
 candidate, as the next paragraph describes. `:recover` then publishes each
 listed candidate again.
 
-`WorktreeEditor::recovery_question_awaits_frame` reports a dialog that no frame
-showed yet. A key that the host passes to the editor in that time decides
-nothing. A host therefore renders after each update. A host that holds waiting
-input passes it first and renders after that.
+`WorktreeEditor::question_awaits_frame` reports an open question of kvim that no
+frame showed yet: a recovery question or a confirmation. A key that the host
+passes to the editor in that time decides nothing. A host therefore renders after
+each update. A host that holds waiting input passes it first and renders after
+that.
 
 Recovery uses a facade-owned `WorktreeRecoveryId` for each undecided record of a
 file-backed buffer. `WorktreeEvent::RecoveryCandidate { id, path, status }`
@@ -941,6 +942,12 @@ changes when the dialog opens, changes focus, closes, answers, or invalidates
 placement. The scope states input ownership only. It does not publish a
 free-text resolver route. The dialog owns all input, including its rail and
 padding. No event reaches a background surface or host-global binding.
+
+No key answers a dialog that no frame showed. The facade consumes each key from
+the open request until the first successful render. It does the same after an
+accepted area change until the next render. A host therefore renders after it
+opens a dialog. A host that uses `kvim_ui::Dialog` directly owns this rule
+itself.
 
 Rendering publishes the owner-supplied body area, popup `Rect`, body-text and
 question rectangles, and the exact `Rect` of every visible choice. This is the

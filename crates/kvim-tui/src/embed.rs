@@ -1651,10 +1651,12 @@ impl EmbeddedEditor {
         self.editor.draw(cells, area)
     }
 
-    /// Reports whether the recovery question waits for the frame that shows it.
+    /// Reports whether an open question waits for the frame that shows it.
+    ///
+    /// No input answers a question before that frame.
     #[must_use]
-    pub fn recovery_question_awaits_frame(&self) -> bool {
-        self.editor.recovery_question_awaits_frame()
+    pub fn question_awaits_frame(&self) -> bool {
+        self.editor.question_awaits_frame()
     }
 
     /// Takes the next fact or request of this editor.

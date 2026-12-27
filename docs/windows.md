@@ -915,8 +915,10 @@ The dialog refuses a question, body, choice list, label, direct-key set,
 severity glyph, or popup rectangle that exceeds its named bound. A body too
 small for the minimum rail, padding, wrapped question, and the footer band
 returns a typed refusal; the smallest popup that this layout can produce is 6
-rows. The narrow-screen refusal is deterministic and never falls back to the
-message line. Layout returns the exact popup `Rect`, the exact footer `Rect`,
+rows. The narrow-screen refusal is deterministic, and the generic dialog never
+falls back to another form. [`files.md`](files.md#questions-in-a-small-window)
+owns the forms of a question of kvim.
+Layout returns the exact popup `Rect`, the exact footer `Rect`,
 and the exact `Rect` of each visible choice from the same calculation that
 paints them, including the leading and trailing padding cell of each chip, so
 a pointer press on that padding still answers.
@@ -1232,15 +1234,21 @@ returns the ratatui `Position` where the host places the terminal cursor.
 The cursor argument is a byte offset because it connects directly to
 `kvim_input::EditedLine::cursor_offset()`. `LineInput` validates that the
 offset is inside the text and on a UTF-8 character boundary. It also rejects
-line breaks and content above its explicit character bounds. `kvim-ui` does
+content above its explicit character bounds. `kvim-ui` does
 not depend on `kvim-input`; the input model and generic presentation remain
 separate supported packages.
+
+The field draws each control character in caret notation, as Neovim does: a tab
+is `^I`, a line break is `^J`, `U+007F` is `^?`, and `U+0085` is `<85>`. The
+cursor position counts these cells. `LineInput::shown` and `LineInput::cells`
+give a host the same form and width.
 
 A field wider than its row scrolls horizontally. It keeps the largest suffix
 before the cursor that leaves one cell for the terminal cursor. Scrolling
 starts only on a character boundary. A wide character is either completely
 visible or completely outside the viewport. The cursor therefore always
-stays inside the supplied row, including at the start and end of the text.
+stays inside the supplied row, including at the start and end of the text. A
+caret notation is also completely visible or completely outside.
 
 The painter rejects an empty area, an area whose height is not one row, and an
 area outside the supplied buffer. It validates all content and geometry before

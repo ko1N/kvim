@@ -11,6 +11,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use tokio_util::sync::CancellationToken;
 
 use kvim_clipboard::ClipboardFailure;
@@ -1961,16 +1962,27 @@ fn integrated_session(width: u16, height: u16) -> Session {
 
 /// Feeds one plain character key and returns the redraw request.
 pub(super) fn press(session: &mut Session, value: char) -> Redraw {
+    show_question(session);
     session.handle_event(TerminalEvent::Key(Key::plain(KeyCode::Char(value))), NOW)
+}
+
+/// Draws the frame that a new question waits for, as the event loop does
+/// before it reads the next key.
+pub(super) fn show_question(session: &Session) {
+    if session.question_awaits_frame() {
+        let _ = draw(session);
+    }
 }
 
 /// Feeds one plain key without a character.
 pub(super) fn press_code(session: &mut Session, code: KeyCode) -> Redraw {
+    show_question(session);
     session.handle_event(TerminalEvent::Key(Key::plain(code)), NOW)
 }
 
 /// Feeds one character key with the control chord.
 pub(super) fn press_ctrl(session: &mut Session, value: char) -> Redraw {
+    show_question(session);
     session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char(value))), NOW)
 }
 
@@ -3673,12 +3685,14 @@ fn confirmation_pointer_uses_the_retained_non_zero_placement() {
         .as_ref()
         .expect("the confirmation is open")
         .confirmation()
+        .face
         .render(
             &mut target,
             Rect::new(7, 3, 40, 9),
+            Rect::new(7, 3, 40, 9),
             kvim_ui::DialogStyles::default(),
-        )
-        .expect("the non-zero body fits its buffer");
+            Style::default(),
+        );
     let placement = session
         .confirmation
         .as_ref()
@@ -3718,12 +3732,14 @@ fn confirmation_pointer_uses_the_retained_non_zero_placement() {
         .as_ref()
         .expect("the second confirmation is open")
         .confirmation()
+        .face
         .render(
             &mut target,
             Rect::new(7, 3, 40, 9),
+            Rect::new(7, 3, 40, 9),
             kvim_ui::DialogStyles::default(),
-        )
-        .expect("the second non-zero body fits");
+            Style::default(),
+        );
     let yes = session
         .confirmation
         .as_ref()
@@ -8953,7 +8969,7 @@ const RESTORED: &str = "the unsaved changes of a.txt were restored; u brings the
 const DISCARDED: &str = "the recovery record of a.txt was discarded";
 const KEPT: &str = "the recovery record of a.txt is kept; use :recover to decide";
 const NO_RECORD: &str = "a.txt holds no recovery record";
-const TOO_SMALL: &str = "the window is too small to ask; enlarge it and use :recover";
+const TOO_SMALL: &str = "window too small";
 
 /// Writes `a.txt` and one recovery record for each text, the newest first.
 fn crashed_file(directory: &TempDir, texts: &[&str]) -> PathBuf {
@@ -9157,9 +9173,9 @@ fn a_key_before_the_first_frame_decides_nothing() {
     let directory = TempDir::new("session-question-early");
     let path = crashed_file(&directory, &["recovered\n"]);
     let mut session = asking_session(&directory, &path);
-    assert!(session.recovery_question_awaits_frame());
+    assert!(session.question_awaits_frame());
 
-    press(&mut session, 'd');
+    key_before_the_frame(&mut session, 'd');
     run_recovery_work(&mut session);
 
     holds_texts(&directory, &["recovered\n"]);
@@ -9209,35 +9225,190 @@ fn a_small_window_asks_on_the_message_row() {
     assert_eq!(message(&session), RESTORED);
 }
 
+/// Feeds one key that the shell read before the frame of the question.
+fn key_before_the_frame(session: &mut Session, value: char) {
+    let _ = session.handle_event(TerminalEvent::Key(Key::plain(KeyCode::Char(value))), NOW);
+}
+
+fn resize(session: &mut Session, columns: u16, rows: u16) {
+    let _ = session.handle_event(TerminalEvent::Resize { columns, rows }, NOW);
+}
+
+/// Returns the frame without any blank, so wrapped rows compare as one text.
+fn frame_letters(session: &Session) -> String {
+    frame_text(session)
+        .chars()
+        .filter(|value| !value.is_whitespace())
+        .collect()
+}
+
+fn letters(text: &str) -> String {
+    text.chars()
+        .filter(|value| !value.is_whitespace())
+        .collect()
+}
+
 #[test]
-fn a_window_that_cannot_ask_keeps_the_record_undecided() {
-    for resized in [false, true] {
-        let directory = TempDir::new("session-question-small");
+fn a_small_editor_shows_each_question_completely() {
+    const RECOVERY: &str = "Unsaved changes from an earlier session were found for a.txt: \
+                            (r)estore, (d)iscard, (l)ater?";
+    for (columns, rows) in [(30, 8), (20, 6)] {
+        let size = format!("{columns}x{rows}");
+        let directory = TempDir::new("session-question-recovery-small");
         let path = crashed_file(&directory, &["recovered\n"]);
         let mut session =
             file_session(&directory.path).with_state_directory(directory.join("state"));
-        if resized {
-            session.open_path(path);
-            run_file_request(&mut session);
-            let _ = draw(&session);
-        }
-        let _ = session.handle_event(
-            TerminalEvent::Resize {
-                columns: 60,
-                rows: 6,
-            },
-            NOW,
+        resize(&mut session, columns, rows);
+        session.open_path(path);
+        run_file_request(&mut session);
+        assert!(
+            frame_letters(&session).contains(&letters(RECOVERY)),
+            "{size}"
         );
-        if !resized {
-            session.open_path(directory.join("a.txt"));
-            run_file_request(&mut session);
-        }
+        press(&mut session, 'l');
+        run_recovery_work(&mut session);
+        assert!(!frame_letters(&session).contains("(r)estore"), "{size}");
+        holds_texts(&directory, &["recovered\n"]);
 
-        assert_eq!(message(&session), TOO_SMALL, "resized: {resized}");
-        press(&mut session, 'd');
+        let (directory, mut session) = asked_session("overwrite-small", "w");
+        resize(&mut session, columns, rows);
+        // The popup holds this short question at 30x8, and the rows hold it at
+        // 20x6.
+        assert!(
+            frame_letters(&session).contains("Overwriteit?(y/n)")
+                || frame_letters(&session).contains(&letters("Overwrite it? (y/n)")),
+            "{size}"
+        );
+        press(&mut session, 'n');
+        assert_eq!(read(&directory, "a.txt"), "changed outside\n", "{size}");
+        assert_eq!(question(&session), "", "{size}");
+
+        let (_directory, mut session) = hold_session("reload-small");
+        type_an_edit(&mut session);
+        resize(&mut session, columns, rows);
+        run_command(&mut session, "e");
+        let asked = question(&session);
+        assert!(!asked.is_empty(), "{size}");
+        let frame = frame_letters(&session);
+        assert!(
+            frame.contains(&letters(&format!("{asked} (y/n)")))
+                || (frame.contains("Yes") && frame.contains("No")),
+            "{size}: {frame}"
+        );
+    }
+}
+
+#[test]
+fn an_editor_too_small_for_a_question_takes_no_key_until_it_grows() {
+    let directory = TempDir::new("session-question-small");
+    let path = crashed_file(&directory, &["recovered\n"]);
+    let mut session = asking_session(&directory, &path);
+    for (columns, rows) in [(10, 3), (1, 1), (0, 0)] {
+        resize(&mut session, columns, rows);
+        if rows > 1 {
+            assert!(frame_letters(&session).contains(&letters(TOO_SMALL)));
+        }
+        for code in [
+            KeyCode::Char('d'),
+            KeyCode::Char('r'),
+            KeyCode::Enter,
+            KeyCode::Esc,
+        ] {
+            press_code(&mut session, code);
+        }
+        let _ = press_ctrl(&mut session, 'c');
         run_recovery_work(&mut session);
         holds_texts(&directory, &["recovered\n"]);
+        assert!(session.confirmation.is_some(), "{columns}x{rows}");
     }
+
+    resize(&mut session, 80, 24);
+    answer_record(&mut session, 'r');
+    assert_eq!(session.buffer().to_string(), "recovered\n");
+}
+
+#[test]
+fn a_question_shows_over_the_picker() {
+    let mut session = session(80, 24);
+    type_keys(&mut session, " ff");
+    session.open_confirmation("Delete one entry", ConfirmedAction::Report);
+
+    assert!(frame_text(&session).contains("Delete one entry"));
+    press(&mut session, 'n');
+    assert_eq!(question(&session), "");
+}
+
+/// Opens one prompt of each kind over a workspace with two files.
+fn each_prompt(run: impl Fn(&str, &mut Session)) {
+    let tree = |key: char| {
+        move |session: &mut Session| {
+            let _ = press_ctrl(session, 'e');
+            press(session, key);
+        }
+    };
+    let typed = |keys: &'static str| move |session: &mut Session| type_keys(session, keys);
+    let add_directory = |session: &mut Session| {
+        let _ = press_ctrl(session, 'e');
+        let _ = session.open_prompt(PromptKind::Tree(TreePrompt::AddDirectory));
+    };
+    let prompts: [(&str, &dyn Fn(&mut Session)); 7] = [
+        ("command line", &typed(":")),
+        ("search", &typed("/")),
+        ("picker", &typed(" ff")),
+        ("add file", &tree('a')),
+        ("add directory", &add_directory),
+        ("rename", &tree('r')),
+        ("tree search", &tree('/')),
+    ];
+    for (name, open) in prompts {
+        let (_directory, mut session) = hold_session("prompt-paste");
+        open(&mut session);
+        assert!(session.prompt.is_some(), "{name}: the keys open the prompt");
+        run(name, &mut session);
+    }
+}
+
+#[test]
+fn a_pasted_line_break_never_enters_a_prompt_or_accepts_it() {
+    each_prompt(|name, session| {
+        let kind = session.prompt.as_ref().map(|prompt| prompt.kind);
+        let seed = prompt_text(session);
+        let cursor = session
+            .prompt
+            .as_ref()
+            .map_or(0, |prompt| prompt.line.cursor_offset());
+
+        let _ = paste(session, "\nq!\n");
+        assert_eq!(prompt_text(session), seed, "{name}: a leading break");
+        let _ = paste(session, "q!\nwq\n");
+
+        let mut expected = seed.clone();
+        expected.insert_str(cursor, "q!");
+        assert_eq!(prompt_text(session), expected, "{name}");
+        assert_eq!(
+            session.prompt.as_ref().map(|prompt| prompt.kind),
+            kind,
+            "{name}"
+        );
+        assert_eq!(session.run_state(), RunState::Running, "{name}");
+        assert!(session.take_file_request().is_none(), "{name}");
+        let _ = draw(session);
+    });
+}
+
+#[test]
+fn a_prompt_survives_every_resize() {
+    each_prompt(|name, session| {
+        let _ = paste(session, "a\tb");
+        let text = prompt_text(session);
+        for (columns, rows) in [(20, 6), (2, 2), (1, 1), (0, 0), (1, 24), (80, 24)] {
+            resize(session, columns, rows);
+            if columns > 0 && rows > 0 {
+                let _ = draw(session);
+            }
+        }
+        assert_eq!(prompt_text(session), text, "{name}");
+    });
 }
 
 #[test]
@@ -9254,7 +9425,7 @@ fn a_resize_takes_no_key_until_the_new_frame() {
         },
         NOW,
     );
-    press(&mut session, 'd');
+    key_before_the_frame(&mut session, 'd');
     run_recovery_work(&mut session);
 
     holds_texts(&directory, &["recovered\n"]);
@@ -10129,7 +10300,7 @@ fn a_y_before_the_first_frame_of_the_question_writes_nothing() {
     run_command(&mut session, "w");
     run_file_request(&mut session);
 
-    press(&mut session, 'y');
+    key_before_the_frame(&mut session, 'y');
 
     assert!(session.take_file_request().is_none());
     assert!(!question(&session).is_empty());

@@ -241,9 +241,9 @@ async fn drive<C: TerminalControl>(
             other => other,
         };
         let mut dispatched = dispatch(&mut editor);
-        // A key that waits in the terminal now was typed before the recovery
+        // A key that waits in the terminal now was typed before the open
         // question shows, so it goes to the editor before that frame.
-        while editor.recovery_question_awaits_frame() {
+        while editor.question_awaits_frame() {
             let Some(Ok(event)) = events.ready_event().await else {
                 break;
             };

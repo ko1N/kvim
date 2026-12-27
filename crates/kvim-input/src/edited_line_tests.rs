@@ -188,3 +188,31 @@ fn public_open_rejects_zero_limits_and_oversized_seeds() {
         })
     );
 }
+
+#[test]
+fn a_paste_takes_its_first_line_and_a_typed_line_break_changes_nothing() {
+    // The pasted block and the text after it, with the cursor between `a` and
+    // `b` before the paste.
+    let rows = [
+        ("x", "axb"),
+        ("x\n", "axb"),
+        ("x\ny\nz", "axb"),
+        ("x\r\ny", "axb"),
+        ("\ny", "ab"),
+        ("x\ty", "ax\tyb"),
+    ];
+    for (block, text) in rows {
+        let mut line = line("ab");
+        let _ = line.apply(PromptEdit::CursorLeft);
+
+        let _ = line.insert_pasted(block);
+
+        assert_eq!(line.text(), text, "{block:?}");
+        assert!(holds_the_cursor_rule(&line), "{block:?}");
+    }
+    for value in ['\n', '\r'] {
+        let mut line = line("ab");
+        assert_eq!(line.insert(value), LineChange::Unchanged);
+        assert_eq!(line.text(), "ab");
+    }
+}

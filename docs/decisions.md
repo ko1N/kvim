@@ -130,6 +130,9 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   told the agent to continue. The question after a Discard counts on ("Record 2 of 2,
   newest first"). A failed Restore or Discard shows a message that names `:logs`. kvim
   ignores a key that it read before it drew the question.
+- Amendment (2026-12-27, user): In a window that is too small, the question stays open and
+  kvim shows `window too small`. This replaces the message that named `:recover`. The same
+  rule holds for each question.
 - Owning architecture section: [Open And Lifecycle](files.md#open-and-lifecycle)
 
 **D-006 - `:w!` overwrites a file that changed on disk**

@@ -245,15 +245,42 @@ impl EditedLine {
     ///
     /// The bound counts the whole line and not the text before the cursor, so
     /// an insert in the middle of the line meets the same limit as one at its
-    /// end. A line at its bound changes nothing.
+    /// end. A line at its bound changes nothing. A line break changes nothing
+    /// either, because the line is one line.
     pub fn insert(&mut self, value: char) -> LineChange {
-        if self.text.chars().count() >= self.chars_max {
+        if matches!(value, '\n' | '\r') || self.text.chars().count() >= self.chars_max {
             return LineChange::Unchanged;
         }
         let offset = self.cursor_offset();
         self.text.insert(offset, value);
         self.cursor += 1;
         LineChange::TextChanged
+    }
+
+    /// Writes pasted text before the cursor, up to its first line break.
+    ///
+    /// A paste must never accept a prompt, so the line takes the first line of
+    /// the block alone, as Neovim does. Each character follows the rule of
+    /// [`Self::insert`].
+    ///
+    /// ```
+    /// use kvim_input::EditedLine;
+    ///
+    /// let mut line = EditedLine::opened(String::new(), 16)
+    ///     .expect("the seed meets the limit");
+    /// let _ = line.insert_pasted("write\nquit\n");
+    /// assert_eq!(line.text(), "write");
+    /// ```
+    pub fn insert_pasted(&mut self, text: &str) -> LineChange {
+        let first_line = text.split(['\n', '\r']).next().unwrap_or_default();
+        first_line
+            .chars()
+            .fold(LineChange::Unchanged, |change, value| {
+                match self.insert(value) {
+                    LineChange::Unchanged => change,
+                    applied => applied,
+                }
+            })
     }
 
     /// Removes the character before the cursor and steps the cursor back.

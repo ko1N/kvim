@@ -1,9 +1,13 @@
 //! The generic presentation of one edited line.
 //!
 //! A host supplies the prefix, text, byte cursor, and semantic styles. The
-//! painter clips horizontally on character boundaries and returns the real
-//! terminal cursor position. It paints no cursor glyph and knows no prompt
-//! kind or input action. See `docs/windows.md`.
+//! painter shows each control character in caret notation, clips horizontally
+//! on character boundaries, and returns the real terminal cursor position. It
+//! paints no cursor glyph and knows no prompt kind or input action. See
+//! `docs/windows.md`.
+
+use std::borrow::Cow;
+use std::fmt::Write as _;
 
 use ratatui::{
     buffer::Buffer,
@@ -46,9 +50,6 @@ pub enum LineInputError {
         /// The inclusive character bound.
         max: usize,
     },
-    /// The prefix or text contains a line break.
-    #[error("a one-line input field cannot contain a line break")]
-    LineBreak,
     /// The cursor byte offset is after the edited text.
     #[error("cursor byte offset {cursor} is after the input text of {bytes} bytes")]
     CursorOutOfBounds {
@@ -90,6 +91,10 @@ pub enum LineInputError {
 /// and returns its terminal position. It never inserts a cursor character or
 /// applies a cursor style.
 ///
+/// A control character draws in caret notation, as in Neovim: a tab is `^I`, a
+/// line break is `^J`, and `U+0085` is `<85>`. The cursor position counts these
+/// cells, and no notation is split at an edge of the field.
+///
 /// All validation finishes before the first buffer mutation. An error leaves
 /// `target` unchanged.
 ///
@@ -123,11 +128,40 @@ pub enum LineInputError {
 pub struct LineInput;
 
 impl LineInput {
+    /// Returns `text` as the field draws it, with every control character in
+    /// caret notation.
+    ///
+    /// A host that draws the same text outside the field uses this rule too.
+    ///
+    /// ```
+    /// use kvim_ui::LineInput;
+    ///
+    /// assert_eq!(LineInput::shown("a\tb\nc\u{7f}"), "a^Ib^Jc^?");
+    /// assert_eq!(LineInput::cells("a\tb"), 4);
+    /// ```
+    #[must_use]
+    pub fn shown(text: &str) -> Cow<'_, str> {
+        if !text.chars().any(char::is_control) {
+            return Cow::Borrowed(text);
+        }
+        let mut shown = String::with_capacity(text.len());
+        for value in text.chars() {
+            push_shown(&mut shown, value);
+        }
+        Cow::Owned(shown)
+    }
+
+    /// Returns the number of terminal cells that the field draws `text` in.
+    #[must_use]
+    pub fn cells(text: &str) -> usize {
+        text_width(text)
+    }
+
     /// Paints the field and returns the visible terminal cursor position.
     ///
     /// # Errors
     ///
-    /// Returns [`LineInputError`] for content above a bound, a line break, an
+    /// Returns [`LineInputError`] for content above a bound, an
     /// invalid cursor byte offset, invalid one-row geometry, or an area outside
     /// the target buffer.
     pub fn render(
@@ -169,9 +203,6 @@ fn validate_content(prefix: &str, text: &str, cursor_offset: usize) -> Result<()
         return Err(LineInputError::TextChars {
             max: LINE_INPUT_TEXT_CHARS_MAX,
         });
-    }
-    if prefix.contains(['\n', '\r']) || text.contains(['\n', '\r']) {
-        return Err(LineInputError::LineBreak);
     }
     if cursor_offset > text.len() {
         return Err(LineInputError::CursorOutOfBounds {
@@ -232,13 +263,13 @@ fn paint_visible(
     styles: LineInputStyles,
 ) {
     let (prefix_start, prefix_skip) = byte_offset_after_cells(prefix, scroll_cells);
-    let prefix_visible = &prefix[prefix_start..];
-    let prefix_width = text_width(prefix_visible).min(usize::from(area.width));
+    let prefix_visible = shown_within(&prefix[prefix_start..], usize::from(area.width));
+    let prefix_width = text_width(&prefix_visible);
     if !prefix_visible.is_empty() {
         target.set_stringn(
             area.x,
             area.y,
-            prefix_visible,
+            &prefix_visible,
             usize::from(area.width),
             styles.prefix,
         );
@@ -251,7 +282,42 @@ fn paint_visible(
         .saturating_add(u16::try_from(prefix_width).unwrap_or(area.width));
     let remaining = usize::from(area.right().saturating_sub(text_x));
     if remaining > 0 {
-        target.set_stringn(text_x, area.y, &text[text_start..], remaining, styles.text);
+        let visible = shown_within(&text[text_start..], remaining);
+        target.set_stringn(text_x, area.y, &visible, remaining, styles.text);
+    }
+}
+
+/// Returns the drawn form of the leading characters that fit `cells`.
+///
+/// A character is drawn completely or not at all, so no caret notation and no
+/// wide character is split at the right edge.
+fn shown_within(text: &str, cells: usize) -> String {
+    let mut used = 0_usize;
+    let mut shown = String::new();
+    for value in text.chars() {
+        used = used.saturating_add(char_width(value));
+        if used > cells {
+            break;
+        }
+        push_shown(&mut shown, value);
+    }
+    shown
+}
+
+/// Appends the form in which the field draws one character.
+///
+/// The notation follows Neovim: `^@` to `^_` and `^?` for the ASCII control
+/// characters, and `<80>` to `<9f>` for the others.
+fn push_shown(shown: &mut String, value: char) {
+    match value {
+        '\0'..='\u{1f}' | '\u{7f}' => {
+            shown.push('^');
+            shown.push(char::from(value as u8 ^ 0x40));
+        }
+        value if value.is_control() => {
+            let _ = write!(shown, "<{:02x}>", u32::from(value));
+        }
+        value => shown.push(value),
     }
 }
 
@@ -271,7 +337,12 @@ fn text_width(text: &str) -> usize {
 }
 
 fn char_width(value: char) -> usize {
-    value.width().unwrap_or(1)
+    match value {
+        '\0'..='\u{1f}' | '\u{7f}' => 2,
+        // Every other control character is `U+0080` to `U+009F`.
+        value if value.is_control() => 4,
+        value => value.width().unwrap_or(1),
+    }
 }
 
 #[cfg(test)]

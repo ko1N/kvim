@@ -543,7 +543,7 @@ write of every modified buffer, and a save after a format.
 - `n`, `Esc`, and `Ctrl-C` keep the file. A closing save such as `:wq` then acts
   as `:q`, and a write of every modified buffer continues with the next buffer.
 - `Enter` and the focus keys answer nothing.
-- A `y` before the first frame of the question writes nothing, and held input
+- A key before the first frame of the question answers nothing, and held input
   never answers. Held input runs after the answer.
 - A cancel of the host drops the question and keeps the file and the window.
 - While another question is open, kvim refuses the save instead of asking.
@@ -879,16 +879,6 @@ a Discard fails, or kvim does not accept the decision, a warning names `:logs`
 and the record stays.
 [`neovim-parity.md`](neovim-parity.md#message-texts) owns each text.
 
-A window that cannot hold the dialog gets the question in one line on the message
-row. That line shows no focus: only `r`, `d`, and `l` choose, and `Enter` and
-`Esc` answer Later. When the line does not fit either, the record stays
-undecided, a message names `:recover`, and no key answers.
-
-A key answers only a question that the last frame showed. A resize needs a new
-frame first. The `kvim` binary passes each key that already waits in the terminal
-to the editor before the first frame of the question, so a key that the user
-typed before the question decides nothing. The open question ignores that key.
-
 `:rec[over]` reads the records of the active file again on a worker and asks. It
 works on a modified buffer. It keeps the record name and the lock of the session.
 
@@ -896,6 +886,30 @@ works on a modified buffer. It keeps the record name and the lock of the session
 typed events, candidate list, and addressed decisions. `MemoryEditor` remains
 filesystem-free and has no recovery behavior. See
 [`responsiveness.md`](responsiveness.md).
+
+### Questions In A Small Window
+
+One rule holds for each question of kvim: a confirmation and the recovery
+question. kvim draws the first form that shows the complete text and its answers.
+
+1. The dialog, when the body of the window holds it.
+2. Rows at the bottom of the editor, as many as the text needs. Rows break between
+   words. A text that needs more rows that way fills each row completely.
+3. Otherwise the bottom rows show `window too small`. The question stays open,
+   and nothing changes until the window is larger.
+
+The rows end with the answer keys, such as `(y/n)`. They show no focus, so only a
+named key chooses, and `Enter`, `Esc`, and `Ctrl-C` answer the safe choice. The
+question about a changed file keeps its stricter keys.
+
+A key answers only a question that the last frame showed. In the third form, no
+key and no pointer event answers. A resize needs a new frame first. The `kvim`
+binary passes each key that already waits in the terminal to the editor before
+the first frame of a question, so a key that the user typed before the question
+decides nothing. The open question ignores that key. The question draws above
+each other layer, also above the picker and the review.
+
+The number of rows follows from the text and the window size, so it is no limit.
 
 ## File Tree
 

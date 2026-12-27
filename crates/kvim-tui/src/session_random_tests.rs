@@ -60,6 +60,10 @@ enum Reached {
 const FILES: [&str; 3] = ["a.nix", "b.txt", "c.txt"];
 
 fn key(session: &mut Session, key: Key, now: Duration) {
+    // The event loop draws a new question before it reads the next key.
+    if session.question_awaits_frame() && !session.area().is_empty() {
+        let _ = draw(session);
+    }
     let _ = session.handle_event(TerminalEvent::Key(key), now);
 }
 
@@ -244,6 +248,15 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
             trace.push("stop waiting".to_owned());
             key(&mut session, Key::ctrl(KeyCode::Char('c')), now);
         }
+        // The user enlarges a terminal that cannot show the open question.
+        if session.confirmation.is_some() && area.height < 24 && random.below(4) == 0 {
+            trace.push("enlarge".to_owned());
+            let grown = TerminalEvent::Resize {
+                columns: 80,
+                rows: 24,
+            };
+            let _ = session.handle_event(grown, now);
+        }
         let revision = session.buffer().revision();
         let active = session.active();
         let step = random.below(24);
@@ -295,12 +308,7 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
                 let _ = session.handle_event(TerminalEvent::Resize { columns, rows }, now);
             }
             19 => {
-                let mut text = random.pick(&["zz", "a\nb\n", "\t", "\u{e9}\u{4f60}\u{301}"]);
-                // A line break that is pasted into an open prompt fails a
-                // debug assertion of the prompt line.
-                if session.prompt.is_some() && text.contains('\n') {
-                    text = "zz";
-                }
+                let text = random.pick(&["zz", "a\nb\n", "\t", "\u{e9}\u{4f60}\u{301}"]);
                 trace.push(format!("paste {text:?}"));
                 let _ = paste(&mut session, text);
             }
@@ -441,8 +449,7 @@ fn the_first_random_sessions_keep_every_position_inside_its_text() {
 }
 
 #[test]
-#[ignore = "takes about 7 minutes in a debug build, and seeds 332 and 376 fail an \
-            assertion of the prompt line geometry"]
+#[ignore = "takes about 7 minutes in a debug build"]
 fn all_random_sessions_keep_every_position_inside_its_text() {
     run_seeds(SEQUENCES);
 }
