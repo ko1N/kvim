@@ -996,18 +996,85 @@ impl DiagnosticsModel {
     }
 }
 
+/// What one `textDocument/didSave` notification carries.
+///
+/// The handshake selects the value from the `save` member of the
+/// `textDocumentSync` capability. See `docs/language-services.md`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SaveNotification {
+    /// The notification names the document alone.
+    Path,
+    /// The notification also carries the saved text.
+    Text,
+}
+
+/// Selects the save notification from the capability of one server.
+///
+/// `None` names a server that asks for no notification. The rule follows the
+/// Neovim client: `true` and every object ask for it, and only `includeText`
+/// asks for the text.
+fn save_notification(capability: Option<&Value>) -> Option<SaveNotification> {
+    match capability?.get("save")? {
+        Value::Bool(true) => Some(SaveNotification::Path),
+        Value::Object(options) => Some(
+            if options.get("includeText").and_then(Value::as_bool) == Some(true) {
+                SaveNotification::Text
+            } else {
+                SaveNotification::Path
+            },
+        ),
+        _ => None,
+    }
+}
+
+/// The notification that reports whether a server finished loading.
+///
+/// The notification is an extension of `rust-analyzer`. kvim declares the
+/// `experimental.serverStatusNotification` capability for it.
+pub const SERVER_STATUS_METHOD: &str = "experimental/serverStatus";
+
+/// Reads whether one server status reports a server that can answer.
+///
+/// A server can answer when it is quiescent and its health is not `error`.
+/// `None` names another shape, which reports nothing.
+///
+/// # Examples
+///
+/// ```
+/// use serde_json::value::RawValue;
+///
+/// let params = RawValue::from_string(r#"{"health":"ok","quiescent":false}"#.to_owned())?;
+/// assert_eq!(kvim_lsp::server_is_ready(Some(&params)), Some(false));
+/// assert_eq!(kvim_lsp::server_is_ready(None), None);
+/// # Ok::<(), serde_json::Error>(())
+/// ```
+#[must_use]
+pub fn server_is_ready(params: Option<&RawValue>) -> Option<bool> {
+    let params: Value = serde_json::from_str(params?.get()).ok()?;
+    let quiescent = params.get("quiescent")?.as_bool()?;
+    Some(quiescent && params.get("health").and_then(Value::as_str) != Some("error"))
+}
+
 /// What one server confirmed in its handshake.
 ///
 /// The values belong to one server attempt, so a restart reads them again. See
 /// `docs/language-services.md`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ServerCapabilities {
+    save: Option<SaveNotification>,
     encoding: PositionEncoding,
     synchronization: SynchronizationMode,
     diagnostics: DiagnosticsModel,
 }
 
 impl ServerCapabilities {
+    /// Returns what a save notification carries, or `None` when the server asks
+    /// for none.
+    #[must_use]
+    pub const fn save(&self) -> Option<SaveNotification> {
+        self.save
+    }
+
     /// Returns the position encoding that the handshake negotiated.
     #[must_use]
     pub const fn encoding(&self) -> PositionEncoding {
@@ -1114,10 +1181,13 @@ async fn negotiate(
                         // server and asks for every open document again.
                         "diagnostics": { "refreshSupport": true },
                     },
+                    // A loading server answers with empty values, so kvim asks
+                    // for the report of that state.
+                    "experimental": { "serverStatusNotification": true },
                     "textDocument": {
                         "synchronization": {
                             "dynamicRegistration": false,
-                            "didSave": false,
+                            "didSave": true,
                         },
                         "publishDiagnostics": { "versionSupport": true },
                         "definition": {
@@ -1153,6 +1223,7 @@ async fn negotiate(
     // complete text to a server that asks for a full synchronization, and one
     // range for each change to a server that asks for an incremental one.
     let synchronization = synchronization_mode(answer.pointer("/capabilities/textDocumentSync"));
+    let save = save_notification(answer.pointer("/capabilities/textDocumentSync"));
     // A server that advertises a diagnostic provider answers the request of the
     // client instead of publishing a set on its own.
     let diagnostics = diagnostics_model(answer.pointer("/capabilities/diagnosticProvider"))?;
@@ -1166,6 +1237,7 @@ async fn negotiate(
             .await?;
     }
     Ok(ServerCapabilities {
+        save,
         encoding,
         synchronization,
         diagnostics,

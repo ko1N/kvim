@@ -98,6 +98,13 @@ pub enum LanguageRequest {
         /// The path of the document.
         path: PathBuf,
     },
+    /// Report that the file of one buffer now holds its text.
+    Saved {
+        /// The path of the document.
+        path: PathBuf,
+        /// The saved text.
+        text: Arc<str>,
+    },
     /// Ask one question about one buffer version.
     Query {
         /// The buffer that the question asks about.
@@ -119,6 +126,7 @@ impl LanguageRequest {
             Self::Open { path, .. }
             | Self::Change { path, .. }
             | Self::Close { path }
+            | Self::Saved { path, .. }
             | Self::Query { path, .. } => path,
         }
     }
@@ -127,7 +135,7 @@ impl LanguageRequest {
     #[must_use]
     pub const fn kind(&self) -> LanguageRequestKind {
         match self {
-            Self::Open { .. } | Self::Change { .. } | Self::Close { .. } => {
+            Self::Open { .. } | Self::Change { .. } | Self::Close { .. } | Self::Saved { .. } => {
                 LanguageRequestKind::Synchronization
             }
             Self::Query { .. } => LanguageRequestKind::Query,
@@ -145,7 +153,9 @@ impl LanguageRequest {
             Self::Open { buffer, .. }
             | Self::Change { buffer, .. }
             | Self::Query { buffer, .. } => Some(*buffer),
-            Self::Close { .. } => None,
+            // A lost save notification leaves no server copy behind the
+            // buffer, so no fresh open repairs anything.
+            Self::Close { .. } | Self::Saved { .. } => None,
         }
     }
 
@@ -190,13 +200,17 @@ pub struct AcceptedQuery {
 /// reaches each of them and answers with one identity for each. A formatting
 /// request reaches the one declared server that formats.
 ///
-/// One server that refuses the request leaves the remaining servers serving.
-/// The call fails only when no server took the request at all.
+/// One server that refuses a question leaves the remaining servers serving, and
+/// the question fails only when no server took it. A document that one full
+/// server could not take is behind that server, so the call reports
+/// [`LspError::Saturated`] although other servers took it. The caller then opens
+/// the document again.
 ///
 /// # Errors
 ///
 /// Returns [`LspError::NoServerDeclared`] when no running server serves this
-/// request, [`LspError::Saturated`] when every request queue is full, and
+/// request, [`LspError::Saturated`] when a question meets only full request
+/// queues or a synchronization meets one, and
 /// [`LspError::Stopped`] after every session stopped.
 pub(super) fn send_request(
     handles: &[&LanguageServerHandle],
@@ -219,11 +233,18 @@ pub(super) fn send_request(
             }
             Ok(None) => served += 1,
             // The first refusal names the state that the message line reports,
-            // because a later refusal describes the same lost request.
-            Err(error) => refused = refused.or(Some(error)),
+            // because a later refusal describes the same lost request. A full
+            // queue takes its place, because that server must be repaired.
+            Err(error) => {
+                if refused.is_none() || matches!(error, LspError::Saturated) {
+                    refused = Some(error);
+                }
+            }
         }
     }
-    if served > 0 {
+    let drifted = matches!(refused, Some(LspError::Saturated))
+        && request.kind() == LanguageRequestKind::Synchronization;
+    if served > 0 && !drifted {
         return Ok(accepted);
     }
     // No server took the request. A refusal names its typed reason, and no
@@ -244,6 +265,7 @@ fn serves(handle: &LanguageServerHandle, request: &LanguageRequest) -> bool {
         LanguageRequest::Open { .. }
         | LanguageRequest::Change { .. }
         | LanguageRequest::Close { .. }
+        | LanguageRequest::Saved { .. }
         | LanguageRequest::Query { .. } => true,
     }
 }
@@ -271,6 +293,7 @@ fn send_one(
             .change(path, *revision, changes.clone())
             .map(|()| None),
         LanguageRequest::Close { path } => handle.close(path).map(|()| None),
+        LanguageRequest::Saved { path, text } => handle.save(path, Arc::clone(text)).map(|()| None),
         LanguageRequest::Query {
             path,
             revision,
@@ -442,16 +465,33 @@ impl PendingQuery {
         );
     }
 
-    /// Reports whether one answer belongs to this question.
-    pub(super) fn owns(&self, request: LanguageRequestId) -> bool {
-        self.slots()
-            .is_some_and(|slots| slots.iter().any(|slot| slot.request == request))
+    /// Reports whether one answer of one server belongs to this question.
+    ///
+    /// Each server counts its requests on its own, so the identity is the pair.
+    pub(super) fn owns(&self, server: LanguageServerId, request: LanguageRequestId) -> bool {
+        self.slots().is_some_and(|slots| {
+            slots
+                .iter()
+                .any(|slot| slot.server == server && slot.request == request)
+        })
+    }
+
+    /// Returns the servers that took the question.
+    pub(super) fn servers(&self) -> impl Iterator<Item = LanguageServerId> {
+        self.slots().into_iter().flatten().map(|slot| slot.server)
     }
 
     /// Records one answer, and reports whether every server answered.
-    pub(super) fn resolve(&mut self, request: LanguageRequestId, answer: Answer) -> QueryState {
+    pub(super) fn resolve(
+        &mut self,
+        server: LanguageServerId,
+        request: LanguageRequestId,
+        answer: Answer,
+    ) -> QueryState {
         if let QueryDispatch::Accepted(slots) = &mut self.dispatch
-            && let Some(slot) = slots.iter_mut().find(|slot| slot.request == request)
+            && let Some(slot) = slots
+                .iter_mut()
+                .find(|slot| slot.server == server && slot.request == request)
             && slot.answer.is_none()
         {
             slot.answer = Some(answer);
@@ -1045,6 +1085,8 @@ fn merge(servers: &BTreeMap<LanguageServerId, DiagnosticSet>) -> Vec<Diagnostic>
 pub(super) struct LanguageState {
     /// The requests that wait for the event loop.
     outbox: VecDeque<LanguageRequest>,
+    /// The servers that reported that they still load.
+    pub(super) loading: BTreeSet<LanguageServerId>,
     /// The buffers that need a fresh open, after a restart or a lost change.
     resync: BTreeSet<BufferId>,
     /// The question that the editor waits for.

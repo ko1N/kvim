@@ -315,9 +315,9 @@ pub fn document_position(buffer: &TextBuffer, position: CharPosition) -> Documen
 ///
 /// # Errors
 ///
-/// Returns [`LspError::MalformedResponse`] when the buffer holds no such line,
-/// when the column passes the end of its line, or when the column falls inside
-/// a character.
+/// Returns [`LspError::MalformedResponse`] when the buffer holds no such line
+/// or when the column falls inside a character. A column behind the end of its
+/// line means that end, in front of the line ending, as the protocol defines.
 pub fn buffer_position(
     position: DocumentPosition,
     buffer: &TextBuffer,
@@ -325,11 +325,9 @@ pub fn buffer_position(
     let index = usize::try_from(position.line).map_err(|_| LspError::MalformedResponse)?;
     let (start_byte, end_byte) = protocol_line(buffer, index).ok_or(LspError::MalformedResponse)?;
     let column = usize::try_from(position.byte_column).map_err(|_| LspError::MalformedResponse)?;
-    // The column must stay inside its own line, so a large column cannot
-    // address the following lines.
-    if column > end_byte - start_byte {
-        return Err(LspError::MalformedResponse);
-    }
+    // The column stays inside its own line, so a large column cannot address
+    // the line ending or the following lines.
+    let column = column.min(end_byte - start_byte);
     let offset = buffer
         .byte_offset(start_byte + column)
         .map_err(|_| LspError::MalformedResponse)?;

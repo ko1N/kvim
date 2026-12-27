@@ -317,6 +317,22 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   exists, a submodule with an unchanged commit shows `?`.
 - Owning architecture section: [Git](git.md#no-submodule)
 
+## Language Services
+
+**D-028 - kvim says when a language server cannot answer yet or is missing**
+- Status: Accepted
+- Decision: A hover or a definition that finds nothing while its server loads shows
+  `the language server is still loading`. A save whose formatting server is not installed
+  shows the message of a missing formatter program.
+- Alternatives considered: Show the same texts as for a real empty answer, and only
+  `written` for the save, as Neovim does.
+- Rationale: The texts of Neovim look as if nothing was missing. On 2026-12-27 the user
+  chose "Yes, use it" and "Yes, tell me". This differs from D-007.
+- Consequences/constraints: Only a server that reports its status can show the first text,
+  at present mainly `rust-analyzer`.
+- Owning architecture section:
+  [The Load State Of One Server](language-services.md#the-load-state-of-one-server)
+
 ## Process
 
 **D-014 - Plans are committed project records**

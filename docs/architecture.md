@@ -581,6 +581,11 @@ patch release must not intentionally break a documented public facade.
 
 ### Migration Notes
 
+- `kvim_language::LanguageOutcome` adds `Refused`, `PullFailed`, and `Load`, and
+  every pending request now ends with one outcome. `kvim_lsp::LspBound` adds
+  `OutgoingMessageBytes`, and `kvim_lsp::RpcResponseError` adds `data`.
+  `kvim_tui::LanguageRequest` adds `Saved`.
+  [`language-services.md`](language-services.md) holds the steps of each change.
 - `kvim_core::FinalLineEnding`, `TextBuffer::final_line_ending`, and
   `TextBuffer::set_final_line_ending` are removed. A save writes
   `TextBuffer::file_content`, which ends text that is not empty with a line

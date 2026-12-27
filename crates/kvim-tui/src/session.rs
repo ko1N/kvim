@@ -6321,7 +6321,7 @@ impl Session {
             Err(error) => {
                 let redraw = self.report_language_error(&error);
                 match request.kind() {
-                    LanguageRequestKind::Query => self.abandon_query().or(redraw),
+                    LanguageRequestKind::Query => self.refuse_question(&error).or(redraw),
                     LanguageRequestKind::Synchronization => {
                         self.repair_document(request, &error).or(redraw)
                     }
@@ -6376,45 +6376,64 @@ impl Session {
                 request,
                 revision,
                 locations,
-            } => self.answer_query(request, Some(revision), Answer::Definition(locations)),
+            } => self.answer_query(
+                server,
+                request,
+                Some(revision),
+                Answer::Definition(locations),
+            ),
             LanguageOutcome::Hover {
                 request,
                 revision,
                 markup,
             } => self.answer_query(
+                server,
                 request,
                 Some(revision),
                 markup.map_or(Answer::Empty, Answer::Hover),
             ),
             LanguageOutcome::Formatting { request, edits } => {
-                self.answer_query(request, None, Answer::Formatting(edits))
+                self.answer_query(server, request, None, Answer::Formatting(edits))
             }
-            LanguageOutcome::Failed { request, error } => {
-                let redraw = match request {
-                    Some(request) => self.answer_query(request, None, Answer::Empty),
-                    // A session failure carries no request, so every question
-                    // that the failed server took loses its answer.
-                    None => {
-                        self.record_server(
-                            server,
-                            MessageLevel::Error,
-                            &format!("failed: {error}"),
-                        );
-                        self.abandon_server(server)
-                    }
-                };
+            LanguageOutcome::Failed {
+                request: Some(request),
+                error,
+            } => self.end_failed_question(server, request, &error),
+            // A session failure carries no request, so every question that the
+            // failed server took loses its answer.
+            LanguageOutcome::Failed {
+                request: None,
+                error,
+            } => {
+                self.language.loading.remove(&server);
+                self.record_server(server, MessageLevel::Error, &format!("failed: {error}"));
+                let redraw = self.abandon_server(server);
                 self.report_language_error(&error).or(redraw)
             }
+            LanguageOutcome::Refused { error } => {
+                self.record_server(server, MessageLevel::Warning, &format!("failed: {error}"));
+                self.report_language_error(&error)
+            }
+            // Neovim shows nothing for a failed pull, so the log holds it
+            // (D-007).
+            LanguageOutcome::PullFailed { error } => {
+                self.record_server(server, MessageLevel::Warning, &format!("failed: {error}"));
+                Redraw::Skipped
+            }
+            LanguageOutcome::Load(load) => self.apply_server_load(server, load),
             LanguageOutcome::Unavailable => {
+                self.language.loading.remove(&server);
                 self.record_server(server, MessageLevel::Info, "is not installed");
                 let redraw = self.report_language_notice(LanguageNotice::NotInstalled);
-                self.abandon_server(server).or(redraw)
+                self.abandon_missing_server(server).or(redraw)
             }
             LanguageOutcome::Restarted => {
+                self.language.loading.remove(&server);
                 self.record_server(server, MessageLevel::Warning, "restarted");
                 self.reopen_documents()
             }
             LanguageOutcome::Stopped => {
+                self.language.loading.remove(&server);
                 self.record_server(server, MessageLevel::Info, "stopped");
                 let redraw = self.report_language_notice(LanguageNotice::Stopped);
                 self.abandon_server(server).or(redraw)
@@ -6602,6 +6621,7 @@ impl Session {
     /// because the buffer that every server described no longer exists.
     fn answer_query(
         &mut self,
+        server: LanguageServerId,
         request: LanguageRequestId,
         revision: Option<BufferRevision>,
         answer: Answer,
@@ -6609,7 +6629,7 @@ impl Session {
         let Some(mut pending) = self.language.pending.take() else {
             return Redraw::Skipped;
         };
-        if !pending.owns(request) {
+        if !pending.owns(server, request) {
             // The answer belongs to a question that the editor already
             // released, so it changes nothing.
             self.language.pending = Some(pending);
@@ -6618,7 +6638,7 @@ impl Session {
         if revision.is_some_and(|revision| !self.answers_current_buffer(pending.origin, revision)) {
             return self.release_query(&pending);
         }
-        let state = pending.resolve(request, answer);
+        let state = pending.resolve(server, request, answer);
         self.settle_query(pending, state)
     }
 
@@ -6756,6 +6776,9 @@ impl Session {
     /// finds nothing. See `docs/language-services.md`.
     fn follow_definition(&mut self, pending: &PendingQuery) -> Redraw {
         let Some(location) = pending.definition().first() else {
+            if self.still_loads(pending) {
+                return self.report_loading();
+            }
             self.set_message("no definition found", MessageLevel::Warning);
             return Redraw::Needed;
         };
@@ -6795,6 +6818,9 @@ impl Session {
     fn show_hover(&mut self, pending: &PendingQuery) -> Redraw {
         let answers = pending.hover();
         if answers.is_empty() {
+            if self.still_loads(pending) {
+                return self.report_loading();
+            }
             self.set_message("no hover information", MessageLevel::Info);
             return Redraw::Needed;
         }
@@ -9900,6 +9926,9 @@ impl Session {
             self.analysis.remove(&buffer);
             self.language.mark_resync(buffer);
         }
+        if !copy {
+            self.notify_saved(buffer, saved.content);
+        }
         // A current save deletes the record of the session. A stale one writes
         // the newer text.
         self.queue_recovery_checkpoint(buffer);
@@ -10959,6 +10988,7 @@ const DIAGNOSTIC_TITLE: &str = " Diagnostics ";
 mod files;
 pub use files::FileReach;
 mod held_input;
+mod language_state;
 mod question;
 mod recovery;
 mod recovery_question;

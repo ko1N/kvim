@@ -238,7 +238,7 @@ pub use session::{
     LSP_DIAGNOSTIC_DEADLINE, LSP_DIAGNOSTIC_PULL_DELAY, LSP_FORMAT_DEADLINE, LSP_FORMAT_EDITS_MAX,
     LSP_HOVER_BYTES_MAX, LSP_LOCATIONS_MAX, LSP_PENDING_REQUESTS_MAX, LSP_REQUEST_DEADLINE,
     LSP_REQUEST_QUEUE_CAPACITY, LanguageEvent, LanguageOutcome, LanguageRequestId,
-    LanguageServerHandle,
+    LanguageServerHandle, ServerLoad,
 };
 #[cfg(feature = "grammar-sql")]
 pub use sql::SqlAdapter;

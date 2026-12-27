@@ -21,7 +21,7 @@
 //! produced its input. A result for an obsolete revision is rejected before
 //! publication and never applied. See `docs/language-services.md`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU8;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,13 +37,14 @@ use tokio_util::sync::CancellationToken;
 
 use kvim_core::BufferRevision;
 use kvim_lsp::{
-    ArrayBudget, Attempt, AttemptEnd, ContentChange, DiagnosticsModel, DocumentMapping,
-    DocumentPosition, Envelopes, Handshake, LSP_DIAGNOSTICS_MAX, LSP_OPEN_DOCUMENTS_MAX,
-    LSP_RESULT_ID_BYTES_MAX, LspBound, LspError, PositionEncoding, ProjectEvent, ProjectEvents,
-    ProjectId, ProtocolSpan, ProtocolWriter, RawDiagnostic, RawTextEdit, RpcEnvelope, RpcId,
+    ArrayBudget, Attempt, AttemptEnd, ContentChange, Diagnostic, DiagnosticsModel, DocumentMapping,
+    DocumentPosition, Envelopes, Handshake, LSP_CONTENT_MODIFIED, LSP_DIAGNOSTICS_MAX,
+    LSP_OPEN_DOCUMENTS_MAX, LSP_RESULT_ID_BYTES_MAX, LSP_SERVER_CANCELLED, LspBound, LspError,
+    PositionEncoding, ProjectEvent, ProjectEvents, ProjectId, ProtocolSpan, ProtocolWriter,
+    RawDiagnostic, RawTextEdit, RpcEnvelope, RpcId, SERVER_STATUS_METHOD, SaveNotification,
     ServerConversation, ServerEvent, ServerId, ServerInput, ServerReport, ServerSupervisor,
     SessionGeneration, SourceLocation, SynchronizationMode, TextEdit, TransportFactory,
-    WorkspaceRoot, deserialize_bounded_array, enforce, file_uri_path,
+    WorkspaceRoot, deserialize_bounded_array, enforce, file_uri_path, server_is_ready,
 };
 use kvim_settings::IndentSettings;
 use kvim_syntax::SyntaxHighlighter;
@@ -137,6 +138,18 @@ pub enum DefinitionTargets {
     AnyFile,
 }
 
+/// Whether one language server can answer its questions.
+///
+/// A server that reports its status answers with empty values while it loads,
+/// so a caller reads an empty answer of a loading server as unknown.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ServerLoad {
+    /// The server still loads its workspace.
+    Loading,
+    /// The server can answer.
+    Ready,
+}
+
 /// One typed result of one language-server session.
 #[derive(Debug)]
 pub enum LanguageOutcome {
@@ -181,6 +194,24 @@ pub enum LanguageOutcome {
         /// The typed reason.
         error: LspError,
     },
+    /// One message of the editor or of the server could not be used.
+    ///
+    /// No request waits for it, the session keeps serving, and every pending
+    /// request still receives its own outcome.
+    Refused {
+        /// The typed reason.
+        error: LspError,
+    },
+    /// One diagnostic pull of the session failed or got no answer.
+    ///
+    /// No user action asked for it, and the previous set stays. A caller
+    /// records it and shows nothing.
+    PullFailed {
+        /// The typed reason.
+        error: LspError,
+    },
+    /// The server reported whether it still loads.
+    Load(ServerLoad),
     /// The declared server is not installed, so this language has no service.
     ///
     /// The state is normal. The editor stays fully usable, and the session
@@ -270,6 +301,8 @@ enum SessionRequest {
     },
     /// Close one document.
     Close { path: PathBuf },
+    /// Report that the file of one document now holds its saved text.
+    Save { path: PathBuf, text: Arc<str> },
     /// Ask one question about one document version.
     Query {
         id: LanguageRequestId,
@@ -363,6 +396,22 @@ impl LanguageServerHandle {
     pub fn close(&self, path: &Path) -> Result<(), LspError> {
         self.send(SessionRequest::Close {
             path: path.to_path_buf(),
+        })
+    }
+
+    /// Reports that the file of one document was written.
+    ///
+    /// `text` is the saved text. The session sends `textDocument/didSave` only
+    /// to a server that asks for it, and the text only when the server asks
+    /// for the text. A document that the session does not hold is ignored.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failures of [`LanguageServerHandle::open`].
+    pub fn save(&self, path: &Path, text: Arc<str>) -> Result<(), LspError> {
+        self.send(SessionRequest::Save {
+            path: path.to_path_buf(),
+            text,
         })
     }
 
@@ -532,6 +581,13 @@ struct OpenDocument {
     /// `None` names a document that needs no pull. A push session never sets
     /// the field.
     pull_due: Option<Instant>,
+    /// The last published set of a pull session, which a pull never replaces.
+    ///
+    /// A pull server publishes the findings of its compiler check on its own.
+    pushed: Vec<Diagnostic>,
+    /// The last pulled set of a pull session, which a publication never
+    /// replaces.
+    pulled: Vec<Diagnostic>,
     /// Whether one pull of this document waits for its answer.
     ///
     /// One document holds at most one pull at a time, so a burst of edits
@@ -546,6 +602,11 @@ impl OpenDocument {
     /// is never due.
     fn is_pull_due(&self, now: Instant) -> bool {
         !self.pull_running && self.pull_due.is_some_and(|due| due <= now)
+    }
+
+    /// Returns the published and the pulled findings of a pull session.
+    fn both_sets(&self) -> Vec<Diagnostic> {
+        self.pushed.iter().chain(&self.pulled).cloned().collect()
     }
 }
 
@@ -596,7 +657,7 @@ pub(super) fn start(
 async fn supervise(
     factory: TransportFactory,
     config: SessionConfig,
-    requests: mpsc::Receiver<SessionRequest>,
+    mut requests: mpsc::Receiver<SessionRequest>,
     events: mpsc::Sender<LanguageEvent>,
     cancellation: CancellationToken,
 ) {
@@ -613,11 +674,12 @@ async fn supervise(
         conversation: LanguageConversation {
             config: &config,
             events: &events,
-            requests,
+            requests: &mut requests,
         },
         events: LanguageEvents {
             server,
             events: events.clone(),
+            cancellation: cancellation.clone(),
         },
         report: move |report| {
             // A full result queue drops the report. The capture is a report,
@@ -630,6 +692,49 @@ async fn supervise(
         },
     };
     supervisor.run(&cancellation).await;
+    // No attempt follows, so every question that still waits in the queue ends
+    // here.
+    requests.close();
+    while let Ok(request) = requests.try_recv() {
+        if let SessionRequest::Query { id, .. } = request {
+            end_stopped(&events, server, id, &cancellation).await;
+        }
+    }
+}
+
+/// Delivers one result, and gives it up when the session is cancelled while
+/// the result queue is full.
+///
+/// A cancelled session has no reader that must receive the result, and a wait
+/// for room would hold the shutdown.
+async fn deliver(
+    events: &mpsc::Sender<LanguageEvent>,
+    server: LanguageServerId,
+    outcome: LanguageOutcome,
+    cancellation: &CancellationToken,
+) -> Result<(), LspError> {
+    tokio::select! {
+        biased;
+        sent = events.send(LanguageEvent { server, outcome }) => {
+            sent.map_err(|_| LspError::Stopped)
+        }
+        () = cancellation.cancelled() => Ok(()),
+    }
+}
+
+/// Ends one request of a session that serves it no longer.
+async fn end_stopped(
+    events: &mpsc::Sender<LanguageEvent>,
+    server: LanguageServerId,
+    request: LanguageRequestId,
+    cancellation: &CancellationToken,
+) {
+    let outcome = LanguageOutcome::Failed {
+        request: Some(request),
+        error: LspError::Stopped,
+    };
+    // A closed queue has no editor that waits for the request.
+    let _ = deliver(events, server, outcome, cancellation).await;
 }
 
 /// Translates every neutral record of one supervised server.
@@ -641,6 +746,8 @@ struct LanguageEvents {
     server: LanguageServerId,
     /// The result queue of the language service.
     events: mpsc::Sender<LanguageEvent>,
+    /// The token that ends the session, also while the result queue is full.
+    cancellation: CancellationToken,
 }
 
 impl ProjectEvents for LanguageEvents {
@@ -658,13 +765,7 @@ impl ProjectEvents for LanguageEvents {
             ServerEvent::Restarted { .. } => LanguageOutcome::Restarted,
             ServerEvent::Stopped => LanguageOutcome::Stopped,
         };
-        let _ = self
-            .events
-            .send(LanguageEvent {
-                server: self.server,
-                outcome,
-            })
-            .await;
+        let _ = deliver(&self.events, self.server, outcome, &self.cancellation).await;
     }
 }
 
@@ -676,7 +777,7 @@ impl ProjectEvents for LanguageEvents {
 struct LanguageConversation<'a> {
     config: &'a SessionConfig,
     events: &'a mpsc::Sender<LanguageEvent>,
-    requests: mpsc::Receiver<SessionRequest>,
+    requests: &'a mut mpsc::Receiver<SessionRequest>,
 }
 
 impl ServerConversation for LanguageConversation<'_> {
@@ -691,14 +792,27 @@ impl ServerConversation for LanguageConversation<'_> {
             synchronization: attempt.capabilities.synchronization(),
             diagnostics: attempt.capabilities.diagnostics().clone(),
             events: self.events,
+            cancellation: attempt.cancellation.clone(),
             writer: attempt.writer,
             documents: HashMap::new(),
             pending: HashMap::new(),
             highlighter: SyntaxHighlighter::new(),
+            save: attempt.capabilities.save(),
+            refused: HashSet::new(),
+            load: None,
         };
-        session
-            .serve(attempt.envelopes, &mut self.requests, attempt.cancellation)
-            .await
+        let end = session
+            .serve(attempt.envelopes, self.requests, attempt.cancellation)
+            .await;
+        // The next attempt answers no question of this one.
+        for request in session
+            .pending
+            .drain()
+            .filter_map(|(_, pending)| pending.id)
+        {
+            end_stopped(self.events, self.config.id, request, attempt.cancellation).await;
+        }
+        end
     }
 }
 
@@ -723,6 +837,8 @@ struct Session<'a> {
     /// capability again. See `docs/language-services.md`.
     diagnostics: DiagnosticsModel,
     events: &'a mpsc::Sender<LanguageEvent>,
+    /// The token of the attempt, which ends a wait for the result queue.
+    cancellation: CancellationToken,
     /// The writer of the attempt, which the supervisor keeps for the shutdown.
     writer: &'a mut ProtocolWriter<ServerInput>,
     documents: HashMap<PathBuf, OpenDocument>,
@@ -732,6 +848,14 @@ struct Session<'a> {
     /// The session owns it, so the compiled query of a language serves every
     /// later answer of that session and leaves with it.
     highlighter: SyntaxHighlighter,
+    /// What a save notification carries, or `None` for a server that asks for
+    /// none.
+    save: Option<SaveNotification>,
+    /// The documents whose text the server cannot take, so their later changes
+    /// report nothing again.
+    refused: HashSet<PathBuf>,
+    /// The last load state that the server reported.
+    load: Option<ServerLoad>,
 }
 
 impl Session<'_> {
@@ -793,6 +917,9 @@ impl Session<'_> {
                     _ => self.writer.reject_server_request(id).await,
                 };
             }
+            if method == SERVER_STATUS_METHOD {
+                return self.status(envelope.params.as_deref()).await;
+            }
             let result = self.notification(&method, envelope.params.as_deref());
             return self.report(None, result).await;
         }
@@ -802,6 +929,14 @@ impl Session<'_> {
         let Some(pending) = self.pending.remove(&id) else {
             return Ok(());
         };
+        if pending.id.is_none()
+            && let Some(error) = &envelope.error
+            && matches!(error.code, LSP_SERVER_CANCELLED | LSP_CONTENT_MODIFIED)
+        {
+            let wanted = error.code == LSP_CONTENT_MODIFIED || error.retriggers();
+            self.cancelled_pull(&pending.path, wanted);
+            return Ok(());
+        }
         let result = match (envelope.error, envelope.result) {
             (Some(error), _) => Err(LspError::Response { code: error.code }),
             (None, Some(value)) => self.answer(&pending, &value),
@@ -841,12 +976,28 @@ impl Session<'_> {
             .await
     }
 
+    /// Records and publishes the load state of one server status.
+    async fn status(&mut self, params: Option<&RawValue>) -> Result<(), LspError> {
+        let load = match server_is_ready(params) {
+            Some(true) => ServerLoad::Ready,
+            Some(false) => ServerLoad::Loading,
+            None => return Ok(()),
+        };
+        let previous = self.load.replace(load);
+        match (previous, load) {
+            (Some(ServerLoad::Loading), ServerLoad::Ready) => self.schedule_every_pull(),
+            (_, ServerLoad::Loading) if previous != Some(load) => {}
+            _ => return Ok(()),
+        }
+        self.publish(LanguageOutcome::Load(load)).await
+    }
+
     /// Publishes the diagnostics and the progress of one notification.
     ///
     /// Every other notification carries no visible state, so the session
     /// ignores it.
     fn notification(
-        &self,
+        &mut self,
         method: &str,
         params: Option<&RawValue>,
     ) -> Result<Option<LanguageOutcome>, LspError> {
@@ -859,15 +1010,23 @@ impl Session<'_> {
     }
 
     /// Publishes the diagnostics of one notification.
-    fn diagnostics(&self, params: Option<&RawValue>) -> Result<Option<LanguageOutcome>, LspError> {
+    fn diagnostics(
+        &mut self,
+        params: Option<&RawValue>,
+    ) -> Result<Option<LanguageOutcome>, LspError> {
         if !self.config.diagnostics_enabled {
             return Ok(None);
         }
         let params = params.ok_or(LspError::MalformedResponse)?;
         let published: PublishedDiagnostics =
             serde_json::from_str(params.get()).map_err(|_| LspError::MalformedResponse)?;
-        let path = self.config.root.path_from_uri(&published.uri)?;
-        let Some(document) = self.documents.get(&path) else {
+        // A server may describe a file outside the root, such as the source of
+        // a dependency. The editor opened no such document for it.
+        let Ok(path) = self.config.root.path_from_uri(&published.uri) else {
+            return Ok(None);
+        };
+        let pulls = self.pulls();
+        let Some(document) = self.documents.get_mut(&path) else {
             // The server may describe a file that the editor never opened.
             return Ok(None);
         };
@@ -895,6 +1054,12 @@ impl Session<'_> {
                 diagnostic.into_diagnostic(self.config.id.server(), &document.mapping)
             })
             .collect::<Result<Vec<_>, LspError>>()?;
+        let diagnostics = if pulls {
+            document.pushed = diagnostics;
+            document.both_sets()
+        } else {
+            diagnostics
+        };
         let set = DiagnosticSet::new(path, document.buffer_revision, diagnostics);
         Ok(Some(LanguageOutcome::Diagnostics(set)))
     }
@@ -907,19 +1072,30 @@ impl Session<'_> {
                 revision,
                 text,
             } => {
-                let result = self.open(path, revision, &text).await;
-                self.report(None, result.map(|()| None)).await
+                self.refused.remove(&path);
+                let result = self.open(path.clone(), revision, &text).await;
+                self.synchronized(path, result).await
             }
             SessionRequest::Change {
                 path,
                 revision,
                 changes,
             } => {
+                if self.refused.contains(&path) {
+                    return Ok(());
+                }
                 let result = self.change(&path, revision, &changes).await;
-                self.report(None, result.map(|()| None)).await
+                self.synchronized(path, result).await
             }
             SessionRequest::Close { path } => {
+                if self.refused.remove(&path) {
+                    return Ok(());
+                }
                 let result = self.close(&path).await;
+                self.report(None, result.map(|()| None)).await
+            }
+            SessionRequest::Save { path, text } => {
+                let result = self.saved(&path, &text).await;
                 self.report(None, result.map(|()| None)).await
             }
             SessionRequest::Query {
@@ -932,6 +1108,43 @@ impl Session<'_> {
                 self.report(Some(id), result.map(|()| None)).await
             }
         }
+    }
+
+    /// Reports the result of one open or change.
+    ///
+    /// A text above the message bound never reaches the server, so the server
+    /// would answer about other text. The session therefore gives the document
+    /// up until the next open, and it keeps serving every other document.
+    async fn synchronized(
+        &mut self,
+        path: PathBuf,
+        result: Result<(), LspError>,
+    ) -> Result<(), LspError> {
+        if matches!(
+            result,
+            Err(LspError::Bounds {
+                measure: LspBound::OutgoingMessageBytes,
+                ..
+            })
+        ) {
+            if self.documents.contains_key(&path) {
+                self.close(&path).await?;
+            }
+            self.refused.insert(path);
+        }
+        self.report(None, result.map(|()| None)).await
+    }
+
+    /// Sends the save notification that the server asked for.
+    async fn saved(&mut self, path: &Path, text: &str) -> Result<(), LspError> {
+        let (Some(save), Some(document)) = (self.save, self.documents.get(path)) else {
+            return Ok(());
+        };
+        let mut params = json!({ "textDocument": { "uri": document.uri } });
+        if save == SaveNotification::Text {
+            params["text"] = Value::String(text.to_owned());
+        }
+        self.writer.notify("textDocument/didSave", params).await
     }
 
     async fn open(
@@ -979,6 +1192,8 @@ impl Session<'_> {
                     text,
                 ),
                 result_id: None,
+                pushed: Vec::new(),
+                pulled: Vec::new(),
                 pull_due,
                 pull_running: false,
             },
@@ -1065,10 +1280,23 @@ impl Session<'_> {
             .documents
             .remove(path)
             .ok_or(LspError::DocumentNotOpen)?;
-        // A pending answer for a closed document can never publish, so the
-        // session drops it instead of waiting for its deadline.
-        self.pending
-            .retain(|_, pending| pending.path.as_path() != path);
+        // A pending answer for a closed document can never publish, so every
+        // request of it ends now.
+        let mut ended = Vec::new();
+        self.pending.retain(|_, pending| {
+            if pending.path.as_path() != path {
+                return true;
+            }
+            ended.extend(pending.id);
+            false
+        });
+        for request in ended {
+            self.publish(LanguageOutcome::Failed {
+                request: Some(request),
+                error: LspError::StaleVersion,
+            })
+            .await?;
+        }
         self.writer
             .notify(
                 "textDocument/didClose",
@@ -1263,10 +1491,12 @@ impl Session<'_> {
                 LspBound::ResultIdBytes,
             )?;
         }
+        let loading = self.load == Some(ServerLoad::Loading);
         let outcome = {
+            let server = self.config.id.server();
             let document = self
                 .documents
-                .get(&pending.path)
+                .get_mut(&pending.path)
                 .ok_or(LspError::DocumentNotOpen)?;
             // The buffer changed after the request, so the report describes text
             // that no longer exists.
@@ -1288,14 +1518,19 @@ impl Session<'_> {
                 // set does, so a merge names the server that found each problem.
                 let diagnostics = raw
                     .into_iter()
-                    .map(|diagnostic| {
-                        diagnostic.into_diagnostic(self.config.id.server(), &document.mapping)
-                    })
+                    .map(|diagnostic| diagnostic.into_diagnostic(server, &document.mapping))
                     .collect::<Result<Vec<_>, LspError>>()?;
+                // An empty report of a loading server, or one that the server
+                // answered before it was ready, says nothing about the text.
+                // Its result identifier must not stand for it either.
+                if diagnostics.is_empty() && (loading || document.pull_due.is_some()) {
+                    return Ok(None);
+                }
+                document.pulled = diagnostics;
                 Some(LanguageOutcome::Diagnostics(DiagnosticSet::new(
                     pending.path.clone(),
                     document.buffer_revision,
-                    diagnostics,
+                    document.both_sets(),
                 )))
             }
         };
@@ -1312,9 +1547,10 @@ impl Session<'_> {
 
     /// Publishes the answer of one pull that the session asked for.
     ///
-    /// Diagnostics are decoration, and no editor request waits for this answer,
-    /// so a failed, timed-out, or obsolete pull leaves the previous set and
-    /// reports nothing. A fatal failure still ends the session attempt.
+    /// No editor request waits for this answer. An obsolete pull leaves the
+    /// previous set and reports nothing, because a later pull follows. Every
+    /// other failure is a [`LanguageOutcome::PullFailed`]. A fatal failure ends
+    /// the session attempt.
     async fn report_pull(
         &mut self,
         path: &Path,
@@ -1325,7 +1561,25 @@ impl Session<'_> {
             Ok(None) => Ok(()),
             Ok(Some(outcome)) => self.publish(outcome).await,
             Err(error) if error.is_fatal() => Err(error),
-            Err(_) => Ok(()),
+            Err(LspError::StaleVersion | LspError::DocumentNotOpen) => Ok(()),
+            Err(error) => self.publish(LanguageOutcome::PullFailed { error }).await,
+        }
+    }
+
+    /// Asks again for one document whose pull the server gave up.
+    ///
+    /// The repeat takes the settle delay of a change, so a server that keeps
+    /// cancelling meets one request for each delay. A pull that is already due
+    /// wins. A loading server is asked when it reports that it is ready.
+    fn cancelled_pull(&mut self, path: &Path, wanted: bool) {
+        self.finish_pull(path);
+        if !wanted || self.load == Some(ServerLoad::Loading) {
+            return;
+        }
+        if let Some(document) = self.documents.get_mut(path) {
+            document
+                .pull_due
+                .get_or_insert_with(|| Instant::now() + LSP_DIAGNOSTIC_PULL_DELAY);
         }
     }
 
@@ -1447,9 +1701,15 @@ impl Session<'_> {
                     })
                     .await?;
                 }
-                // No editor request waits for a pull, and diagnostics are
-                // decoration, so a timeout leaves the previous set.
-                None => self.finish_pull(&pending.path),
+                // No editor request waits for a pull, so its missing answer is
+                // reported and leaves the previous set.
+                None => {
+                    self.finish_pull(&pending.path);
+                    self.publish(LanguageOutcome::PullFailed {
+                        error: LspError::Timeout,
+                    })
+                    .await?;
+                }
             }
         }
         Ok(())
@@ -1478,10 +1738,20 @@ impl Session<'_> {
         match result {
             Ok(None) => Ok(()),
             Ok(Some(outcome)) => self.publish(outcome).await,
-            Err(error) if error.is_fatal() => Err(error),
+            Err(error) if error.is_fatal() => {
+                // The attempt ends on this error, and the question that met it
+                // is not in the pending map.
+                if let Some(request) = request {
+                    end_stopped(self.events, self.config.id, request, &self.cancellation).await;
+                }
+                Err(error)
+            }
             Err(error) => {
-                self.publish(LanguageOutcome::Failed { request, error })
-                    .await
+                let outcome = match request {
+                    Some(_) => LanguageOutcome::Failed { request, error },
+                    None => LanguageOutcome::Refused { error },
+                };
+                self.publish(outcome).await
             }
         }
     }
@@ -1491,13 +1761,7 @@ impl Session<'_> {
     /// The send waits for queue space. It never blocks the terminal event loop,
     /// because the event loop is the reader of that queue.
     async fn publish(&mut self, outcome: LanguageOutcome) -> Result<(), LspError> {
-        self.events
-            .send(LanguageEvent {
-                server: self.config.id,
-                outcome,
-            })
-            .await
-            .map_err(|_| LspError::Stopped)
+        deliver(self.events, self.config.id, outcome, &self.cancellation).await
     }
 }
 

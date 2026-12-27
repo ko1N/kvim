@@ -40,13 +40,15 @@ use kvim_path::WorktreeRelativePath;
 
 use crate::document::{Diagnostic, RawDiagnostic};
 use crate::encoding::{DocumentMapping, TextMirroring};
-use crate::process::{DiagnosticsModel, LSP_RESULT_ID_BYTES_MAX};
+use crate::process::{
+    DiagnosticsModel, LSP_RESULT_ID_BYTES_MAX, SERVER_STATUS_METHOD, server_is_ready,
+};
 use crate::project::{
     Attempt, AttemptEnd, LSP_SESSIONS_MAX, ServerConversation, ServerEvent, ServerId,
 };
 use crate::protocol::{
-    ArrayBudget, LspBound, LspError, ProtocolSpan, RpcEnvelope, RpcId, SourceSpan,
-    deserialize_bounded_array, enforce,
+    ArrayBudget, LSP_SERVER_CANCELLED, LspBound, LspError, ProtocolSpan, RpcEnvelope, RpcId,
+    SourceSpan, deserialize_bounded_array, enforce,
 };
 
 /// The bytes of the exact text of one changed document.
@@ -120,9 +122,6 @@ const PULL_METHOD: &str = "textDocument/diagnostic";
 
 /// The method that carries one published diagnostic set.
 const PUBLISH_METHOD: &str = "textDocument/publishDiagnostics";
-
-/// The JSON-RPC code for an LSP request cancelled by the server.
-const REQUEST_CANCELLED: i64 = -32802;
 
 /// The `kind` value of a report that repeats the previous set.
 const UNCHANGED_REPORT: &str = "unchanged";
@@ -1289,6 +1288,7 @@ impl DiagnosticsHub {
             completion,
             open: None,
             refresh_ready: false,
+            status_ready: None,
         })
     }
 
@@ -1424,6 +1424,9 @@ pub struct DiagnosticsConversation {
     open: Option<String>,
     /// Whether this server attempt has proved that initial analysis is ready.
     refresh_ready: bool,
+    /// Whether this attempt can answer, as its server reported, or `None`
+    /// while it reported nothing.
+    status_ready: Option<bool>,
 }
 
 /// What one attempt waits for after it synchronized the document.
@@ -1449,6 +1452,7 @@ impl ServerConversation for DiagnosticsConversation {
         // attempt opens every document that it serves again.
         self.open = None;
         self.refresh_ready = false;
+        self.status_ready = None;
         loop {
             let active = self.jobs.borrow_and_update().clone();
             if let Some(job) = active
@@ -1596,7 +1600,11 @@ impl DiagnosticsConversation {
         let mut target = target;
         let mut refresh_pulls = 0_usize;
         let mut refresh_pending = false;
-        let mut initial_empty = false;
+        // No pull runs, and the next refresh or ready status asks again.
+        let mut awaiting = false;
+        // The server became ready after it received the running pull, so an
+        // empty answer of that pull can describe the loading server.
+        let mut outdated = false;
         let mut traffic = 0_usize;
         loop {
             let envelope = tokio::select! {
@@ -1614,42 +1622,44 @@ impl DiagnosticsConversation {
             enforce(traffic, job.limits.protocol_bytes, LspBound::RequestBytes)?;
             if let Some(method) = envelope.method.as_deref() {
                 if method == PUBLISH_METHOD {
-                    if (matches!(target, Target::Push) || refresh_aware)
+                    // A pull is the one completion of a refresh-aware server. A
+                    // published set of it can hold the findings of an earlier
+                    // text under the version of this one.
+                    if matches!(target, Target::Push)
                         && let Some(outcome) = self.accept_publish(job, uri, mapping, &envelope)?
-                        && (!refresh_aware || !outcome.is_empty())
                     {
-                        self.refresh_ready = true;
                         return Ok(Some(outcome));
                     }
                     continue;
                 }
-                if method == DIAGNOSTIC_REFRESH_METHOD
+                let mut ask_again = false;
+                if method == SERVER_STATUS_METHOD && envelope.id.is_none() {
+                    let ready = server_is_ready(envelope.params.as_deref());
+                    if ready == Some(true) && self.status_ready == Some(false) {
+                        outdated = true;
+                        ask_again = awaiting;
+                    }
+                    self.status_ready = ready.or(self.status_ready);
+                } else if method == DIAGNOSTIC_REFRESH_METHOD
                     && let Some(id) = envelope.id
                 {
                     attempt.writer.accept_server_request(id).await?;
-                    if !refresh_aware {
-                        continue;
-                    }
-                    refresh_pending = true;
-                    if !self.refresh_ready
-                        && initial_empty
-                        && matches!(target, Target::InitialPull { .. })
-                    {
-                        debug_assert!(
-                            refresh_pulls < LSP_DIAGNOSTIC_REFRESH_PULLS_MAX,
-                            "an initial pull can schedule only its first refresh-driven pull"
-                        );
-                        refresh_pending = false;
-                        initial_empty = false;
-                        refresh_pulls += 1;
-                        target = self.request_refresh_pull(attempt, uri).await?;
-                    }
-                    continue;
-                }
-                // Other server-to-client requests are unsupported. Answer each
-                // one so the server cannot stall behind this operation.
-                if let Some(id) = envelope.id {
+                    ask_again = refresh_aware && awaiting;
+                    refresh_pending = refresh_aware && !awaiting;
+                } else if let Some(id) = envelope.id {
+                    // Other server-to-client requests are unsupported. Answer
+                    // each one so the server cannot stall behind this operation.
                     attempt.writer.reject_server_request(id).await?;
+                }
+                // A loading server answers nothing of value, so the request
+                // waits for its next report.
+                if ask_again
+                    && self.status_ready != Some(false)
+                    && refresh_pulls < LSP_DIAGNOSTIC_REFRESH_PULLS_MAX
+                {
+                    (awaiting, outdated, refresh_pending) = (false, false, false);
+                    refresh_pulls += 1;
+                    target = self.request_refresh_pull(attempt, uri).await?;
                 }
                 continue;
             }
@@ -1661,38 +1671,43 @@ impl DiagnosticsConversation {
             let Some(RpcId::Unsigned(id)) = envelope.id else {
                 continue;
             };
-            if id != number {
+            if id != number || awaiting {
                 continue;
             }
             if let Some(error) = envelope.error {
-                if refresh_aware && error.code == REQUEST_CANCELLED {
-                    if !refresh_pending || refresh_pulls >= LSP_DIAGNOSTIC_REFRESH_PULLS_MAX {
-                        return Err(LspError::Response { code: error.code });
-                    }
-                    refresh_pending = false;
-                    initial_empty = false;
-                    refresh_pulls += 1;
-                    target = self.request_refresh_pull(attempt, uri).await?;
-                    continue;
+                if !refresh_aware
+                    || error.code != LSP_SERVER_CANCELLED
+                    || refresh_pulls >= LSP_DIAGNOSTIC_REFRESH_PULLS_MAX
+                {
+                    return Err(LspError::Response { code: error.code });
                 }
-                return Err(LspError::Response { code: error.code });
+            } else {
+                let result = envelope.result.ok_or(LspError::MalformedResponse)?;
+                let outcome = self.read_report(job, mapping, uri, &result)?;
+                if !refresh_aware || !outcome.is_empty() {
+                    self.refresh_ready = true;
+                    return Ok(Some(outcome));
+                }
+                // An empty report is clean only from a server that is ready.
+                let trusted = match self.status_ready {
+                    Some(false) => false,
+                    Some(true) => !outdated && (self.refresh_ready || refresh_driven),
+                    None => self.refresh_ready || refresh_driven,
+                };
+                if trusted {
+                    self.refresh_ready = true;
+                    return Ok(Some(outcome));
+                }
             }
-            let result = envelope.result.ok_or(LspError::MalformedResponse)?;
-            let outcome = self.read_report(job, mapping, uri, &result)?;
-            if !refresh_aware || self.refresh_ready || refresh_driven || !outcome.is_empty() {
-                self.refresh_ready = true;
-                return Ok(Some(outcome));
-            }
-            initial_empty = true;
-            if refresh_pending {
-                debug_assert!(
-                    refresh_pulls < LSP_DIAGNOSTIC_REFRESH_PULLS_MAX,
-                    "an initial pull can schedule only its first refresh-driven pull"
-                );
-                refresh_pending = false;
-                initial_empty = false;
+            if (refresh_pending || outdated)
+                && self.status_ready != Some(false)
+                && refresh_pulls < LSP_DIAGNOSTIC_REFRESH_PULLS_MAX
+            {
+                (outdated, refresh_pending) = (false, false);
                 refresh_pulls += 1;
                 target = self.request_refresh_pull(attempt, uri).await?;
+            } else {
+                awaiting = true;
             }
         }
     }

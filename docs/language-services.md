@@ -345,6 +345,28 @@ existing editor-service surface. Use `default-features = false` for the
 grammar-free `DiagnosticsRegistry` and `HeadlessDiagnosticsProject` surface.
 Every `grammar-*` feature implies `editor-services`.
 
+### Request outcomes and server state
+
+`LanguageOutcome` has three new variants, so add their match arms. `Refused`
+carries a failure that no request waits for. Such a failure arrived as
+`Failed` with no request before. `PullFailed` carries a failed diagnostic pull,
+which was silent before. `Failed` with no request now reports a failed
+attempt only. `Load` carries `ServerLoad`. Each pending request now ends with
+`Failed` when its document closes or its session ends.
+
+`LanguageServerHandle::save` sends the save notification.
+`kvim_lsp::ServerCapabilities::save` names what the server asked for.
+`LspBound::OutgoingMessageBytes` names a message of kvim above the message
+bound, which was `MessageBytes` before and ended the session.
+`kvim_lsp::server_is_ready` reads one server status of the method
+`kvim_lsp::SERVER_STATUS_METHOD`. `kvim_lsp::RpcResponseError` adds the field
+`data` and `retriggers`. `kvim_lsp::LSP_SERVER_CANCELLED` and
+`LSP_CONTENT_MODIFIED` name the two codes.
+
+`kvim_tui::LanguageRequest` has the new variant `Saved`. `send_request` now
+returns `LspError::Saturated` when one full server refused a document that
+other servers took.
+
 ### Formatter deadline
 
 `kvim_language::FORMATTER_DEADLINE` is removed. The process request of an
@@ -687,23 +709,37 @@ observation of
 observation received an early empty pull report during startup, followed by a
 `workspace/diagnostic/refresh` request when analysis became ready. For an
 initial empty report, Kvim accepts that request and repeats the pull for the
-same open text and revision. A non-empty initial report completes at once. Any
-full response to the first refresh-driven pull proves that the warm server
-attempt is ready, including an empty clean report. Later revisions complete on
-their first full pull report. One changed-file operation permits at most eight
-refresh-driven pulls. This bound limits cancellation and refresh turnover.
-Repeated refresh requests are acknowledged but cannot create an endless pull
-loop. If cancellation exhausts the bound, the server returns a typed failure
-instead of an unready clean result. The repeated pull keeps the job's original
-deadline, cancellation, supersession, exact text and revision checks, traffic
-budget, and result slot.
-Kvim does not poll and does not infer readiness from a quiet period.
+same open text and revision. A non-empty report completes at once. Without a
+server status, a full response to the first refresh-driven pull proves that the
+warm server attempt is ready, including an empty clean report. Later revisions
+complete on their first full pull report.
 
-The same observation received a versioned `textDocument/publishDiagnostics`
-notification,
-but pull is the safer completion boundary because the response directly
-completes the request. Kvim does not depend on the additional push notification.
-A versionless publication is not a completion signal and remains unsupported.
+kvim declares the `experimental.serverStatusNotification` capability. A server
+that sends `experimental/serverStatus` states itself when it can answer: it is
+quiescent, and its health is not `error`. Until then an empty report is not
+clean, and kvim waits for the next status. An empty report of a pull that was
+sent before the server became ready is not clean either, and kvim pulls again.
+A server that never becomes ready ends the request at its deadline.
+
+A server can cancel a pull before it asks for the refresh. kvim then waits for
+the next refresh or ready status and pulls again. One changed-file operation
+permits at most eight repeated pulls. This bound limits cancellation and refresh
+turnover. Repeated refresh requests are acknowledged but cannot create an
+endless pull loop. A cancellation past the bound is a typed failure. The
+repeated pull keeps the deadline, cancellation, supersession, exact text and
+revision checks, traffic budget, and result slot of the job. Kvim does not poll
+and does not infer readiness from a quiet period.
+
+A published set never completes a refresh-aware request. The compiler check of
+`rust-analyzer` publishes findings of the files on disk, and it can publish
+them again under the version of a newer text. A pull completes the request
+alone.
+
+A refresh-aware result therefore holds the analysis of the server over the
+exact text of the request. It does not hold the findings of a compiler check,
+such as a name that does not resolve in Rust, because that check reads the
+files on disk. A versionless publication is not a completion signal and remains
+unsupported.
 
 The service profile declares each server as data: the identifier, fallback
 diagnostic source, program, ordered arguments, protocol language identifier,
@@ -1120,6 +1156,47 @@ so `LSP_MESSAGE_BYTES_MAX` bounds both by the same rule. A full session spends
 the cumulative `LSP_INPUT_BYTES_MAX` budget in proportion to the size of the
 document, because each change carries that text again.
 
+### The End Of One Request
+
+Every request of a session ends with exactly one outcome. A close and a new
+open of its document end it as a stale request. A failed attempt and a stopped
+session end it as stopped, also when it still waits in the request queue. The
+editor drops a definition or a hover question of a changed document without a
+message. A save that waits for its format writes the buffer.
+
+Two servers of one language number their requests on their own. The editor
+therefore matches an answer by the server and the request number together.
+
+A failure that no request waits for is `LanguageOutcome::Refused` or
+`LanguageOutcome::PullFailed`. An unusable notification and a text above the
+message bound are refusals. The editor shows a refusal on the message line. A
+failed pull is the work of the session alone, so the editor only records it. The
+session keeps serving, and each pending request still ends. A publication for a
+file outside the workspace root describes no open document, so the session
+ignores it.
+
+A text can be below the file bound and above the message bound, because the
+protocol escapes it. The session refuses that one message before it writes a
+byte. It gives the document up until the next open, and it reports the refusal
+once. A position behind the end of a line means that end, in front of the line
+ending.
+
+### The Save Notification
+
+A server asks for `textDocument/didSave` with the `save` member of its
+`textDocumentSync` capability. `true` and every object ask for it. The
+notification carries the saved text only for `includeText`. These rules follow
+the Neovim client (D-007). The editor reports a confirmed write of the file
+that a buffer owns. A copy to another path reports nothing.
+
+### The Load State Of One Server
+
+A server that sends `experimental/serverStatus` states whether it still loads.
+The session publishes each change as `LanguageOutcome::Load`. A loading server
+answers with empty values. The editor therefore reports
+`the language server is still loading` instead of `no hover information` or
+`no definition found`. A server that sends no status keeps those messages.
+
 ### The Refused Synchronization
 
 The dispatch of one synchronization can fail before the request reaches a
@@ -1127,10 +1204,11 @@ server. The typed state of that failure decides whether a server copy drifted.
 
 A full request queue answers `Saturated`. That session runs, it holds a copy of
 each open document, and it drops the request. kvim therefore opens that document
-again. The fresh open carries the complete text of the current buffer version,
-and it supersedes every queued change of that buffer. The dispatch of that pass
-stops, because the same session refuses every further request of the pass. The
-next pass sends the open to a queue that drained.
+again, also when another server of the language took the request. The fresh open
+carries the complete text of the current buffer version, and it supersedes every
+queued change of that buffer. The dispatch of that pass stops, because the same
+session refuses every further request of the pass. The next pass sends the open
+to a queue that drained.
 
 Every other refusal names a state where no session holds a copy:
 
@@ -1258,10 +1336,26 @@ documents. The session ignores that member and never parses it. kvim pulls each
 open document on its own, so a related report would repeat a set that the
 session already asks for, and an ignored member allocates nothing.
 
-A pull that fails, that times out, or that answers for an obsolete buffer
-version publishes nothing. Diagnostics are decoration, so a lost pull leaves the
-previous set and never reports a request failure to the editor. A transport
-failure still ends the session attempt, as every other fatal failure does.
+A pull that fails or times out keeps the previous set. The session publishes
+`LanguageOutcome::PullFailed`, and the editor writes it into its log only, as
+Neovim shows nothing for it (D-007). A pull of an obsolete buffer version
+reports nothing, because a later pull follows. A transport failure still ends
+the session attempt, as every other fatal failure does.
+
+A server can give up a pull with `ServerCancelled` or `ContentModified`. The
+session then asks again after `LSP_DIAGNOSTIC_PULL_DELAY`, so a server that
+keeps cancelling meets one request for each delay. It does not ask again when
+the data of a `ServerCancelled` error names `retriggerRequest` as `false`, which
+is the Neovim rule. A pull that is already due wins. A loading server is asked
+when it reports that it is ready.
+
+A loading server answers a pull with no item. The session publishes no such
+report, and it pulls every open document again when the server is ready.
+
+A pull server can also publish a set. The session keeps the published set and
+the pulled set of one document apart and publishes both together, so neither
+one replaces the other. The compiler check that `didSave` starts publishes its
+findings this way.
 
 The server asks kvim to pull again with `workspace/diagnostic/refresh`. The
 session accepts that request and schedules one pull for each open document of
@@ -1615,7 +1709,7 @@ row below must always agree.
 | Root markers of one server | `LANGUAGE_ROOT_MARKERS_MAX` | 16 markers | One linter names every file name that can hold its configuration. The reference `eslint` configuration names twelve of them, so sixteen covers that practice and still bounds the probe of one workspace. |
 | Sessions of one project | `LSP_SESSIONS_MAX` | 16 sessions | One project mixes few languages, and a session starts only when a caller opens a document of its language. Sixteen exceeds normal practice and still bounds one project's child processes. |
 | Frame header | `LSP_HEADER_BYTES_MAX` | 256 B | One `Content-Length` header and one optional `Content-Type` header fit far below this value, so a header that never ends stops early. |
-| Frame body | `LSP_MESSAGE_BYTES_MAX` | 8 MiB | One `didOpen` carries a complete file, and one full `didChange` carries the same text. [`text-model.md`](text-model.md) bounds one file at 4 MiB, so 8 MiB keeps headroom for JSON escaping. |
+| Frame body | `LSP_MESSAGE_BYTES_MAX` | 8 MiB | One `didOpen` carries a complete file, and one full `didChange` carries the same text. [`text-model.md`](text-model.md) bounds one file at 4 MiB, so 8 MiB keeps headroom for JSON escaping. A larger body of the server ends the session. A larger body of kvim is not written and fails alone. |
 | Session input | `LSP_INPUT_BYTES_MAX` | 512 MiB | The cumulative bytes that one session writes. A day of editing stays far below this value for an incremental server, and an unbounded write loop stops. A full server receives the text of the document in every change, so its session spends this budget in proportion to that size. |
 | Session output | `LSP_OUTPUT_BYTES_MAX` | 512 MiB | The cumulative bytes that one session reads. The value matches the input budget, so neither direction can grow without limit. |
 | Session requests | `LSP_REQUESTS_MAX` | 1,000,000 requests | One keystroke starts at most one request, so this budget covers a long session and still bounds a request loop. |
@@ -1662,6 +1756,8 @@ capacity. The merged diagnostics of one buffer
 therefore hold at most `LANGUAGE_SERVERS_MAX` times `LSP_DIAGNOSTICS_MAX`
 entries, because only the servers of one adapter describe one buffer. The merge
 removes the duplicates, so the visible list is normally far shorter.
+A pull server holds a published set and a pulled set of one document, each
+under that bound, so it can contribute twice as many entries.
 
 A language-server session uses `TransportFactory::process(request)` with the
 Tokio launcher by default. A host injects an owned process launcher with
@@ -1957,6 +2053,9 @@ The rule gives the user three readable outcomes:
 | The save wrote formatted content, or no format ran | `"<path>" <lines>L, <bytes>B written` | Info |
 | The formatter is not installed | `the formatter is not installed, so the file holds unformatted content; ` before the same report | Info |
 | The formatter produced no usable document | `the formatter failed, so the file holds unformatted content; ` before the same report | Warning |
+
+A formatting server that is not installed gives the second outcome, as a
+missing formatter program does.
 
 The reason leads the report. The message line clips at the terminal width, and
 the path is the one unbounded part of the report. A narrow terminal therefore

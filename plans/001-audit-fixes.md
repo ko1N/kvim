@@ -174,12 +174,19 @@ Target workflow: agent-orchestration
   Depends on: 13
   Parallel: no - session.rs
 
-- [ ] Slice 16: Correct language requests
+- [x] Slice 16: Correct language requests
   Goal: Every request ends with one outcome. A diagnostics request never reports broken code as clean, and it never reports a finding of an older text. The real language-server test cannot pass without a finding. Equal numbers from two servers do not collide. A format at the end of a file works.
   Acceptance: Every finding is fixed: KG-5, KG-6, CONF-4, LANG-1, LANG-2, LANG-3, LANG-8, LANG-9, LANG-13, LANG-14, LANG-16, FLOW-17.
   Verification: Language tests with the mock server.
   Depends on: 4, 9
   Parallel: yes - kvim-language and kvim-lsp, after a check of session.rs edits
+
+- [ ] Slice 16b: Replace the limits of language requests
+  Goal: A language request has no deadline. A cursor move, a newer request, or `Ctrl-C` cancels it at the server, and a notice shows the wait. Diagnostics of an older text show a "not current" state. The bounds without an anchor go away.
+  Acceptance: `LSP_REQUEST_DEADLINE`, `LSP_DIAGNOSTIC_DEADLINE`, `LSP_PENDING_REQUESTS_MAX`, `LSP_LOCATIONS_MAX`, `LSP_HOVER_BYTES_MAX`, `LSP_DIAGNOSTICS_MAX`, and `LSP_DIAGNOSTIC_PULL_DELAY` follow the anchored decisions (D-022, D-023).
+  Verification: Language and session tests with the mock server.
+  Depends on: 16
+  Parallel: no - session.rs and the language session
 
 - [ ] Slice 17: Make language processes robust
   Goal: A server that stops reading never blocks kvim. An idle session answers its server. Formatters run in the workspace root. A file outside the workspace that a jump opened joins the session of the server that named it, as in Neovim, so `gd` and hover work there too.
@@ -494,6 +501,10 @@ Target workflow: agent-orchestration
   a design for it, for example a public state that tells the host to hold the keys.
 - The overwrite question of the file tree opens from a background result, so a key that the
   user typed before can answer it. Decide this with the question of D-009.
+- A headless diagnostics request cannot see an error that only the compiler finds, such as
+  an unknown name in Rust. `rust-analyzer` finds it with `cargo check` on the saved files.
+  Let the caller state that its text is on disk, then send `didSave` and wait for that
+  check. This is a new interface, so it needs its own design.
 - `gap-lsp.md` in the audit directory compares the language-server code with Maschine. It
   defines the findings KG-1 to KG-8 and names designs of Maschine for the slices "Correct
   language requests" and "Make language processes robust". Nobody ran a reproduction yet.
@@ -567,4 +578,11 @@ Target workflow: agent-orchestration
   words of 2026-12-25: "Maybe we can make them more similar and improve both on the other
   implementation if we find gaps in either implementation". Send each new finding about
   Maschine to its session.
+- Follow mode (user idea of 2026-12-27): "a follow mode that follows and highlights code
+  change as they come in". The user calls it independent of the Maschine integration, but
+  entangled with it. It needs its own plan and a design that the user approves. The source
+  of a change is any program: the file watcher reports it, and Maschine can later name the
+  exact edit and its agent. It builds on the merge of outside changes and on slice 19.
+  Proposals that the user did not confirm yet: a key pauses the mode, the view never moves
+  while the user types, and the highlight stays until the user saw it.
 - Review `smallvec` 1.16 (D-011).

@@ -121,5 +121,5 @@ tokio-util = { workspace = true, optional = true }
 kvim-lsp = { workspace = true, features = ["test-support"] }
 
 # Runtime
-tokio.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tokio-util.workspace = true

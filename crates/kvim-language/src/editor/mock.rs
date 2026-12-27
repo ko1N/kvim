@@ -89,6 +89,11 @@ impl MockServer {
         serde_json::from_slice(&body).expect("the session writes valid JSON")
     }
 
+    /// Closes the input of the server, so the next write of the session fails.
+    pub fn stop_reading(&mut self) {
+        self.output = duplex(PIPE_BYTES).0;
+    }
+
     /// Reads the next message and asserts its method.
     pub async fn expect(&mut self, method: &str) -> Value {
         let message = self.read_message().await;
@@ -326,6 +331,25 @@ fn config(id: LanguageServerId, root: PathBuf, diagnostics_enabled: bool) -> Ses
         // the code of a fence exactly as a declared server does.
         registry: LanguageRegistry::first_release(),
     }
+}
+
+/// Starts one session whose result queue holds `capacity` results, and returns
+/// the token that cancels it.
+pub fn queued_session(transport: Transport, capacity: usize) -> (Harness, CancellationToken) {
+    let (events, receiver) = mpsc::channel(capacity);
+    let cancellation = CancellationToken::new();
+    let (handle, task) = start(
+        TransportFactory::Prepared(vec![transport]),
+        config(SERVER, PathBuf::from(ROOT), true),
+        events,
+        cancellation.clone(),
+    );
+    let harness = Harness {
+        handle: Some(handle),
+        events: receiver,
+        task,
+    };
+    (harness, cancellation)
 }
 
 /// Starts one session over prepared transports.

@@ -21,7 +21,7 @@ use crate::protocol::{LSP_OUTPUT_BYTES_MAX, LspBound, LspError, WorkspaceRoot, r
 use super::{
     ChangedFile, CompletionPolicy, DiagnosticsHub, DiagnosticsLimits, DiagnosticsOutcome,
     DiagnosticsServer, DocumentRevision, LSP_DIAGNOSTICS_MAX, LSP_SERVER_LANGUAGES_MAX, LanguageId,
-    RevisionPolicy, ServerOutcome, Truncation, WaitPolicy,
+    RevisionPolicy, ServerDiagnostics, ServerOutcome, Truncation, WaitPolicy,
 };
 
 /// The capacity of one test pipe, in bytes.
@@ -1161,7 +1161,10 @@ async fn real_rust_analyzer_reports_a_finding_and_then_clean()
         "[package]\nname = \"kvim_lsp_smoke\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
     )
     .expect("the fixture manifest is written");
-    let invalid = "fn main() { missing(); }\n";
+    // The server finds this error with its own analysis. A name error such as an
+    // unknown function reaches only the compiler check of the files on disk,
+    // which no changed-file request can tie to its text.
+    let invalid = "fn main() { let = ; }\n";
     std::fs::write(source_dir.join("main.rs"), invalid).expect("the invalid source is written");
     let workspace = WorkspaceRoot::new(root.clone()).expect("the fixture root is absolute");
     let transport = TransportFactory::process(
@@ -1174,36 +1177,38 @@ async fn real_rust_analyzer_reports_a_finding_and_then_clean()
         vec![transport],
     );
 
-    let finding = match session
-        .ask(
-            ChangedFile::new(
-                WorktreeRelativePath::new(DOCUMENT).expect("the path is relative"),
-                invalid.to_owned(),
-                DocumentRevision::new(1),
-                language(),
+    // A missing or silent server is a failure, not a reason to skip: the pinned
+    // toolchain supplies `rust-analyzer` to every environment that runs this.
+    let finding = ready(
+        session
+            .ask(
+                ChangedFile::new(
+                    WorktreeRelativePath::new(DOCUMENT).expect("the path is relative"),
+                    invalid.to_owned(),
+                    DocumentRevision::new(1),
+                    language(),
+                )
+                .wait(WaitPolicy::Until(Duration::from_secs(60))),
             )
-            .wait(WaitPolicy::Until(Duration::from_secs(60))),
-        )
-        .await
-    {
-        DiagnosticsOutcome::Ready(report) => report,
-        // A real server is not guaranteed on every CI runner. The request
-        // then reports the environment instead of a finding, so the smoke
-        // test skips rather than fails the suite.
-        DiagnosticsOutcome::Cancelled => return Ok(()),
-        other => panic!("the request returned {other:?} instead of one report"),
-    };
-    if finding.diagnostics().is_empty() {
-        // The server answered but reported no finding. A rustup shim or a
-        // sandboxed server can answer without analyzing the fixture, so the
-        // smoke test skips rather than fails the suite.
-        return Ok(());
-    }
+            .await,
+    );
+    assert!(
+        !finding.diagnostics().is_empty(),
+        "rust-analyzer must report a finding for the broken source: {:?}",
+        finding.servers()
+    );
 
+    // An empty list is clean only when the server itself answered.
     let clean = ready(session.ask(request(2)).await);
     assert!(
-        clean.diagnostics().is_empty(),
-        "the corrected revision must return Clean"
+        matches!(
+            clean.servers(),
+            [ServerDiagnostics {
+                outcome: ServerOutcome::Ready { diagnostics: 0, .. },
+                ..
+            }]
+        ),
+        "rust-analyzer must answer clean for the corrected revision: {clean:?}"
     );
 
     session.close().await;
@@ -1273,4 +1278,143 @@ async fn is_running(pid: u32) -> bool {
         .await
         .expect("the probe runs")
         .success()
+}
+
+/// A server status of one rust-analyzer style server.
+fn status(health: &str, quiescent: bool) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "experimental/serverStatus",
+        "params": { "health": health, "quiescent": quiescent },
+    })
+}
+
+#[tokio::test]
+async fn an_empty_report_of_a_loading_server_is_not_clean() {
+    let (transport, mut mock) = pipe();
+    let session = Session::open(
+        vec![declared(0, CompletionPolicy::PullAfterRefresh)],
+        vec![transport],
+    );
+    let server = tokio::spawn(async move {
+        mock.handshake(pull_capabilities()).await;
+        mock.send(&status("ok", false)).await;
+        let empty = |pull: &Value| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": pull["id"],
+                "result": { "kind": "full", "items": [] },
+            })
+        };
+        let pull = mock.expect("textDocument/diagnostic").await;
+        mock.send(&empty(&pull)).await;
+        mock.send(&json!({
+            "jsonrpc": "2.0", "id": 90, "method": "workspace/diagnostic/refresh",
+        }))
+        .await;
+        // The session answers in order, so the answer of this request proves
+        // that it handled the refresh. A pull that it sends while the server
+        // loads is answered with an empty report too.
+        mock.send(&json!({ "jsonrpc": "2.0", "id": 91, "method": "test/barrier" }))
+            .await;
+        loop {
+            let message = mock.read_message().await.expect("the session runs");
+            if message["id"] == 91 {
+                break;
+            }
+            if message["method"] == "textDocument/diagnostic" {
+                mock.send(&empty(&message)).await;
+            }
+        }
+        mock.send(&status("ok", true)).await;
+        let pull = mock.expect("textDocument/diagnostic").await;
+        mock.send(&json!({
+            "jsonrpc": "2.0",
+            "id": pull["id"],
+            "result": { "kind": "full", "items": [item(0, 3, 7, 1, "found when ready")] },
+        }))
+        .await;
+        mock
+    });
+
+    let report = ready(session.ask(request(1)).await);
+
+    assert_eq!(report.diagnostics().len(), 1);
+    drop(server.await);
+    session.close().await;
+}
+
+#[tokio::test]
+async fn a_pull_that_the_server_cancels_before_its_refresh_is_asked_again() {
+    let (transport, mut mock) = pipe();
+    let session = Session::open(
+        vec![declared(0, CompletionPolicy::PullAfterRefresh)],
+        vec![transport],
+    );
+    let server = tokio::spawn(async move {
+        mock.handshake(pull_capabilities()).await;
+        let pull = mock.expect("textDocument/diagnostic").await;
+        mock.send(&json!({
+            "jsonrpc": "2.0",
+            "id": pull["id"],
+            "error": { "code": -32802, "message": "cancelled" },
+        }))
+        .await;
+        mock.send(&json!({
+            "jsonrpc": "2.0", "id": 90, "method": "workspace/diagnostic/refresh",
+        }))
+        .await;
+        let pull = mock.expect("textDocument/diagnostic").await;
+        mock.send(&json!({
+            "jsonrpc": "2.0",
+            "id": pull["id"],
+            "result": { "kind": "full", "items": [item(0, 3, 7, 1, "found")] },
+        }))
+        .await;
+        mock
+    });
+
+    let report = ready(session.ask(request(1)).await);
+
+    assert_eq!(report.diagnostics().len(), 1);
+    drop(server.await);
+    session.close().await;
+}
+
+#[tokio::test]
+async fn a_published_set_never_completes_a_refresh_aware_request() {
+    let (transport, mut mock) = pipe();
+    let session = Session::open(
+        vec![declared(0, CompletionPolicy::PullAfterRefresh)],
+        vec![transport],
+    );
+    let server = tokio::spawn(async move {
+        mock.handshake(pull_capabilities()).await;
+        let pull = mock.expect("textDocument/diagnostic").await;
+        // A compiler check publishes a finding of an older text under the new
+        // version.
+        mock.send(&json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {
+                "uri": DOCUMENT_URI,
+                "version": 1,
+                "diagnostics": [item(0, 3, 7, 1, "older text")],
+            },
+        }))
+        .await;
+        mock.send(&json!({
+            "jsonrpc": "2.0",
+            "id": pull["id"],
+            "result": { "kind": "full", "items": [item(0, 3, 7, 1, "this text")] },
+        }))
+        .await;
+        mock
+    });
+
+    let report = ready(session.ask(request(1)).await);
+
+    assert_eq!(report.diagnostics()[0].diagnostic.message, "this text");
+    drop(server.await);
+    session.close().await;
 }

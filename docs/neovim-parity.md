@@ -71,6 +71,9 @@ D-003 and D-008 own the refusal of a quit. The rows below complete them.
 | `Ctrl-Z` | It suspends kvim, except in Insert mode. The screen returns on resume. | Known |
 | `:w` on a file that changed on disk | It asks. Only `y` overwrites, and only the version that the question was about. Keys typed before the question never answer it. Neovim lets them answer, and it overwrites a later version. | Run, protection chosen |
 | `:w <path>` on an existing file | It refuses and names `:w! <path>`. A file of another loaded buffer is refused also with `!`. | Run |
+| Hover or `gd` while a server loads | An empty answer shows `the language server is still loading`. Neovim shows its text for an empty answer. | D-028 |
+| Format on save without the formatting server | The save writes and names the missing formatter. Neovim is silent. | D-028 |
+| Failed request for diagnostics | A server that cancels it is asked again. Another failure goes to `:logs` only. Neovim shows nothing. | Source |
 | Format on a copy | `:w <path>` to another file does not format. In Neovim a format on save also changes the buffer then. | Chosen |
 | `Ctrl-C` during a format before a save | The format ends, the file gets the unformatted text, and `:wq` still closes. A filter such as `%!cmd` that is stopped writes an empty file in Neovim. kvim keeps the text. | Run, text kept |
 | `Ctrl-C` during a quit that waits for a save | kvim quits at once, names the save, and reports a failure status. | Chosen by the user on 2026-12-26 |

@@ -51,6 +51,11 @@ pub enum LspBound {
     HeaderBytes,
     /// The size of one frame body, in bytes.
     MessageBytes,
+    /// The size of one frame body that kvim refused to write, in bytes.
+    ///
+    /// Nothing reached the stream, so the failure belongs to that one message
+    /// and the session continues.
+    OutgoingMessageBytes,
     /// The bytes written to the server in one session.
     InputBytes,
     /// The bytes read from the server in one session.
@@ -803,11 +808,54 @@ pub enum RpcId {
     String(String),
 }
 
+/// `ContentModified` of the protocol: the document changed inside the server
+/// while it answered.
+pub const LSP_CONTENT_MODIFIED: i64 = -32_801;
+
+/// `ServerCancelled` of the protocol: the server gave up a request on its own.
+pub const LSP_SERVER_CANCELLED: i64 = -32_802;
+
 /// The error member of one JSON-RPC response.
 #[derive(Debug, Deserialize)]
 pub struct RpcResponseError {
     /// The stable JSON-RPC or LSP error code.
     pub code: i64,
+    /// The unparsed details of the error.
+    #[serde(default)]
+    pub data: Option<Box<RawValue>>,
+}
+
+impl RpcResponseError {
+    /// Reports whether a server that cancelled a diagnostic request wants it
+    /// again.
+    ///
+    /// The protocol asks for the request again unless the details name
+    /// `retriggerRequest` as `false`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kvim_lsp::{LSP_SERVER_CANCELLED, RpcResponseError};
+    ///
+    /// let error: RpcResponseError =
+    ///     serde_json::from_str(r#"{"code":-32802,"data":{"retriggerRequest":false}}"#)?;
+    /// assert_eq!(error.code, LSP_SERVER_CANCELLED);
+    /// assert!(!error.retriggers());
+    /// # Ok::<(), serde_json::Error>(())
+    /// ```
+    #[must_use]
+    pub fn retriggers(&self) -> bool {
+        #[derive(Deserialize)]
+        struct Details {
+            #[serde(rename = "retriggerRequest")]
+            retrigger_request: Option<bool>,
+        }
+        self.data
+            .as_deref()
+            .and_then(|data| serde_json::from_str::<Details>(data.get()).ok())
+            .and_then(|details| details.retrigger_request)
+            != Some(false)
+    }
 }
 
 /// Writes bounded JSON-RPC frames to one server.
@@ -948,7 +996,11 @@ where
 
     async fn write(&mut self, value: &Value) -> Result<(), LspError> {
         let body = serde_json::to_vec(value).map_err(|_| LspError::MalformedResponse)?;
-        enforce(body.len(), LSP_MESSAGE_BYTES_MAX, LspBound::MessageBytes)?;
+        enforce(
+            body.len(),
+            LSP_MESSAGE_BYTES_MAX,
+            LspBound::OutgoingMessageBytes,
+        )?;
         let header = format!("Content-Length: {}\r\n\r\n", body.len());
         let frame_bytes = header.len().saturating_add(body.len());
         let next = self.input_bytes.saturating_add(frame_bytes);

@@ -21,9 +21,9 @@ use kvim_language::mock::{
     self, Harness, MockServer, OTHER_SERVER, named_session_at, pipe, session_at,
 };
 use kvim_language::{
-    FormatterFailure, LanguageOutcome, LanguageRegistry, LanguageServerHandle, LspError,
-    MARKUP_SOURCE_BYTES_MAX, MarkupDocument, MarkupKind, MarkupRole, MarkupText, SyntaxHighlighter,
-    SyntaxRole,
+    FormatterFailure, LanguageEvent, LanguageOutcome, LanguageRegistry, LanguageServerHandle,
+    LspError, MARKUP_SOURCE_BYTES_MAX, MarkupDocument, MarkupKind, MarkupRole, MarkupText,
+    SyntaxHighlighter, SyntaxRole,
 };
 use kvim_runtime::ProcessOutput;
 use kvim_settings::EditorSettings;
@@ -31,7 +31,7 @@ use kvim_terminal::{Key, KeyCode, TerminalEvent};
 use kvim_workspace::temp::TempDir;
 
 use crate::language::{
-    FLOAT_COLUMNS_MAX, FLOAT_ROWS_MAX, Float, LanguageRequestKind, send_request,
+    FLOAT_COLUMNS_MAX, FLOAT_ROWS_MAX, Float, LanguageRequest, LanguageRequestKind, send_request,
 };
 use crate::markup::{FloatLine, FloatStyle};
 use crate::overlay::float_lines;
@@ -107,8 +107,28 @@ impl Editor {
         self.open(first).await;
     }
 
+    /// Starts one editor whose server answers the named capabilities.
+    async fn start_with_capabilities(
+        label: &str,
+        files: &[(&str, &str)],
+        capabilities: Value,
+    ) -> Self {
+        let mut editor = Self::prepare_capable(label, files, 1, Some(capabilities)).await;
+        editor.open_first(files).await;
+        editor
+    }
+
     /// Prepares the editor and its sessions without opening a buffer.
     async fn prepare(label: &str, files: &[(&str, &str)], attempts: usize) -> Self {
+        Self::prepare_capable(label, files, attempts, None).await
+    }
+
+    async fn prepare_capable(
+        label: &str,
+        files: &[(&str, &str)],
+        attempts: usize,
+        capabilities: Option<Value>,
+    ) -> Self {
         assert!(
             (1..=2).contains(&attempts),
             "the harness prepares one server for each attempt"
@@ -130,7 +150,10 @@ impl Editor {
         // serves the attempt that follows a failure.
         let spare = (servers.len() > 1).then(|| servers.remove(1));
         let mut server = servers.remove(0);
-        server.handshake().await;
+        match capabilities {
+            Some(capabilities) => server.handshake_capabilities(capabilities).await,
+            None => server.handshake().await,
+        }
 
         let settings = EditorSettings::default();
         Self {
@@ -1878,4 +1901,234 @@ async fn an_external_format_answer_saves_the_buffer_that_asked() {
     editor.run_file_request();
     assert_eq!(editor.file("flake.nix"), "{ }\n");
     assert_eq!(editor.file("other.rs"), "mod  other;\n");
+}
+
+#[tokio::test]
+async fn equal_request_numbers_of_two_servers_complete_one_hover() {
+    let mut editor =
+        Editor::start_with_two_servers("language-equal-ids", &[("main.rs", "fn main() {}\n")])
+            .await;
+
+    editor.press(" k");
+    editor.pump();
+    let first = editor.expect_request("textDocument/hover").await;
+    let other = editor.other.as_mut().expect("two servers run");
+    let second = other.expect("textDocument/hover").await;
+    assert_eq!(first["id"], second["id"], "both sessions count from one");
+    editor
+        .server
+        .respond(&first["id"], json!({ "contents": "first" }))
+        .await;
+    editor.publish().await;
+    let other = editor.other.as_mut().expect("two servers run");
+    other
+        .respond(&second["id"], json!({ "contents": "second" }))
+        .await;
+    editor.publish_other().await;
+
+    assert_eq!(editor.float_rows(), ["first", "", "second"]);
+}
+
+#[tokio::test]
+async fn a_change_that_one_full_server_refuses_is_reported_as_saturated() {
+    let editor =
+        Editor::start_with_two_servers("language-one-full", &[("main.rs", "fn main() {}\n")]).await;
+    let path = editor.root.join("main.rs");
+    let second = editor.second.as_ref().expect("two servers run");
+    // The test never yields here, so the second session drains nothing.
+    while second.handle().close(&path).is_ok() {}
+    let change = LanguageRequest::Change {
+        buffer: editor.session.active(),
+        path,
+        revision: editor.session.buffer().revision(),
+        changes: Vec::new(),
+    };
+
+    let result = send_request(&editor.handles(), &change);
+
+    assert!(matches!(result, Err(LspError::Saturated)), "{result:?}");
+}
+
+#[tokio::test]
+async fn a_save_without_the_formatting_server_says_that_it_is_missing() {
+    let directory = TempDir::new("language-no-formatting-server");
+    let path = directory.write("main.rs", "fn  main() {}\n");
+    let mut session = Session::new(
+        AREA,
+        EditorSettings::default(),
+        test_root(directory.path.clone()),
+    );
+    session.open_path(path);
+    let request = session.take_file_request().expect("one read");
+    let _ = session.apply_file_result(request.run());
+    while let Some(request) = session.take_language_request() {
+        let _ = session.apply_language_dispatch(&request, Ok(Vec::new()));
+    }
+
+    session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char('s'))), NOW);
+    while let Some(request) = session.take_language_request() {
+        let _ = session.apply_language_dispatch(&request, Err(LspError::NotInstalled));
+    }
+    let request = session.take_file_request().expect("the save writes");
+    let _ = session.apply_file_result(request.run());
+
+    let message = session
+        .message()
+        .expect("the save reports")
+        .text()
+        .to_owned();
+    assert!(
+        message
+            .starts_with("the formatter is not installed, so the file holds unformatted content; "),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn a_confirmed_save_notifies_a_server_that_asks_for_it() {
+    // The capability, and the text that the notification carries.
+    let cases = [
+        ("language-did-save", json!({}), Value::Null),
+        ("language-did-save-true", json!(true), Value::Null),
+        (
+            "language-did-save-text",
+            json!({ "includeText": true }),
+            json!("xfn main() {}\n"),
+        ),
+    ];
+    for (label, save, text) in cases {
+        let mut editor = Editor::start_with_capabilities(
+            label,
+            &[("main.py", "fn main() {}\n")],
+            json!({
+                "positionEncoding": "utf-8",
+                "textDocumentSync": { "change": 2, "save": save },
+            }),
+        )
+        .await;
+        editor.press("ix");
+        editor.press_code(KeyCode::Esc);
+        editor.pump();
+        editor.server.expect("textDocument/didChange").await;
+        editor.save();
+        let _ = editor.take_format();
+        let _ = editor.session.apply_format_result(Ok(None));
+        editor.run_file_request();
+        editor.pump();
+
+        let saved = editor.server.expect("textDocument/didSave").await;
+        assert_eq!(
+            saved["params"]["textDocument"]["uri"],
+            editor.uri("main.py")
+        );
+        assert_eq!(saved["params"]["text"], text, "{label}");
+    }
+}
+
+#[tokio::test]
+async fn an_empty_answer_of_a_loading_server_says_that_it_loads() {
+    let mut editor = Editor::start("language-loading", &[("main.rs", "fn main() {}\n")]).await;
+    editor
+        .server
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "method": "experimental/serverStatus",
+            "params": { "health": "ok", "quiescent": false },
+        }))
+        .await;
+    editor.press(" k");
+    editor.pump();
+    let request = editor.expect_request("textDocument/hover").await;
+    editor.publish().await;
+    editor.server.respond(&request["id"], Value::Null).await;
+    editor.publish().await;
+
+    assert_eq!(editor.message(), "the language server is still loading");
+}
+
+#[tokio::test]
+async fn a_save_is_written_when_its_document_opens_again() {
+    let mut editor = Editor::start("language-reopen-save", &[("main.rs", "fn main() {}\n")]).await;
+    editor.press("ix");
+    editor.press_code(KeyCode::Esc);
+    editor.save();
+    editor.pump();
+    editor.expect_request("textDocument/formatting").await;
+    let path = editor.root.join("main.rs");
+    let text = editor.session.buffer().to_string();
+    editor
+        .harness
+        .handle()
+        .open(&path, editor.session.buffer().revision(), text.into())
+        .expect("the queue is empty");
+
+    editor.publish().await;
+    editor.run_file_request();
+
+    assert_eq!(editor.file("main.rs"), "xfn main() {}\n");
+    assert!(
+        editor.message().starts_with("the formatter failed"),
+        "{}",
+        editor.message()
+    );
+}
+
+#[tokio::test]
+async fn a_save_whose_formatting_server_proves_missing_says_so() {
+    let mut editor = Editor::start(
+        "language-server-proves-missing",
+        &[("main.rs", "fn main() {}\n")],
+    )
+    .await;
+    editor.save();
+    editor.pump();
+    let _ = editor.session.apply_language_event(LanguageEvent {
+        server: kvim_language::mock::SERVER,
+        outcome: LanguageOutcome::Unavailable,
+    });
+    editor.run_file_request();
+
+    assert!(
+        editor
+            .message()
+            .starts_with("the formatter is not installed, so the file holds unformatted content; "),
+        "{}",
+        editor.message()
+    );
+}
+
+#[tokio::test]
+async fn a_failed_pull_reaches_the_log_and_not_the_message_line() {
+    let mut editor = Editor::start_with_capabilities(
+        "language-failed-pull",
+        &[("main.py", "x = 1\n")],
+        json!({
+            "positionEncoding": "utf-8",
+            "textDocumentSync": 2,
+            "diagnosticProvider": {},
+        }),
+    )
+    .await;
+    let pull = editor.server.expect("textDocument/diagnostic").await;
+    editor
+        .server
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "id": pull["id"],
+            "error": { "code": -32603, "message": "broken" },
+        }))
+        .await;
+    editor.publish().await;
+
+    assert!(
+        !editor.message().contains("JSON-RPC"),
+        "{}",
+        editor.message()
+    );
+    let rows = open_log(&mut editor.session);
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("failed: the language server returned JSON-RPC error -32603")),
+        "{rows:?}"
+    );
 }

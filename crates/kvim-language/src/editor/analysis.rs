@@ -93,19 +93,18 @@ where
 
 /// Returns the bounds failure of one truncated buffer analysis.
 ///
-/// A truncated syntax-error list changes no published value, because a buffer
-/// analysis carries spans alone, so that bound alone keeps the result.
+/// A buffer analysis carries spans alone, so a bound that stops the walk of the
+/// syntax errors changes no published value and keeps the result. That walk
+/// alone reports the parse depth.
 fn rejected_truncation(highlighted: &Highlighted) -> Option<AnalysisError> {
     let Truncation::Truncated { limit } = highlighted.truncation() else {
         return None;
     };
     let (measure, bound) = match limit {
         LimitKind::Spans => (BoundMeasure::HighlightSpans, ANALYSIS_HIGHLIGHT_SPANS_MAX),
-        LimitKind::CaptureDepth | LimitKind::ParseDepth => {
-            (BoundMeasure::Depth, ANALYSIS_DEPTH_MAX)
-        }
+        LimitKind::CaptureDepth => (BoundMeasure::Depth, ANALYSIS_DEPTH_MAX),
         LimitKind::SourceBytes => (BoundMeasure::Bytes, ANALYSIS_SOURCE_BYTES_MAX),
-        LimitKind::ParserWork | LimitKind::SyntaxErrors => return None,
+        LimitKind::ParseDepth | LimitKind::ParserWork | LimitKind::SyntaxErrors => return None,
         _ => return None,
     };
     Some(AnalysisError::Bounds {

@@ -2619,3 +2619,47 @@ fn a_formatting_edit_changes_the_line_that_it_names() {
     text.apply(transaction).expect("the range fits the buffer");
     assert_eq!(text.to_string(), "a\u{c}\u{2028}\r\nb\r\nC\r\nd\r\n");
 }
+
+// The text ends with a line ending, so the protocol holds one empty line behind
+// the last line. A column behind the end of a line stops at the end of that
+// line, in front of its line ending.
+#[test]
+fn a_formatting_edit_behind_an_end_stops_at_that_end() {
+    // The buffer, the edited span, the new text, and the result.
+    let cases = [
+        ("fn main() {}\n\n\n", (1, 0), (3, 0), "", "fn main() {}\n"),
+        ("ab  \r\n", (0, 2), (0, 999), "", "ab\r\n"),
+        ("ab  \n", (0, 2), (0, 999), "", "ab\n"),
+    ];
+    for (content, start, end, new_text, expected) in cases {
+        let mut text = buffer(content);
+        let edits = FormatEdits::new(
+            PathBuf::from("/workspace/main.rs"),
+            text.revision(),
+            vec![TextEdit {
+                span: SourceSpan::new(
+                    DocumentPosition::new(start.0, start.1),
+                    DocumentPosition::new(end.0, end.1),
+                ),
+                text: new_text.to_owned(),
+            }],
+        );
+        let cursor = text.char_position(0).expect("the position exists");
+        let transaction = edits
+            .transaction(&text, cursor)
+            .expect("the buffer holds the range")
+            .expect("the edit changes the text");
+        text.apply(transaction).expect("the range fits the buffer");
+        assert_eq!(text.to_string(), expected, "{content:?}");
+    }
+}
+
+#[test]
+fn one_deep_syntax_error_keeps_the_highlights() {
+    let nesting = ANALYSIS_DEPTH_MAX + 12;
+    let source = format!("{}1 2{}\n", "[".repeat(nesting), "]".repeat(nesting));
+
+    let analysis = analyze_path("/workspace/deep.json", &source);
+
+    assert!(!analysis.highlights().is_empty());
+}

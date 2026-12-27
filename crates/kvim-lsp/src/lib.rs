@@ -91,10 +91,11 @@ pub use process::{
     LSP_RESTARTS_MAX, LSP_RESULT_ID_BYTES_MAX, LSP_SERVER_ARGUMENT_BYTES_MAX,
     LSP_SERVER_ARGUMENTS_MAX, LSP_SERVER_COMMAND_BYTES_MAX, LSP_SERVER_PROGRAM_BYTES_MAX,
     LSP_SHUTDOWN_DEADLINE, LSP_STDERR_BYTES_MAX, LSP_STDERR_LINE_BYTES_MAX, LaunchedServer,
-    ServerCapabilities, ServerCleanupError, ServerCloseIntent, ServerInput, ServerLaunchError,
-    ServerLaunchRequest, ServerLauncher, ServerProcess, ServerProcessHandle, ServerReport,
-    ServerStreams, ServerTerminate, ServerTerminateError, ServerWait, ServerWaitError,
-    SynchronizationMode, Transport, TransportFactory, initialize, shutdown,
+    SERVER_STATUS_METHOD, SaveNotification, ServerCapabilities, ServerCleanupError,
+    ServerCloseIntent, ServerInput, ServerLaunchError, ServerLaunchRequest, ServerLauncher,
+    ServerProcess, ServerProcessHandle, ServerReport, ServerStreams, ServerTerminate,
+    ServerTerminateError, ServerWait, ServerWaitError, SynchronizationMode, Transport,
+    TransportFactory, initialize, server_is_ready, shutdown,
 };
 pub use project::{
     Attempt, AttemptEnd, LSP_EVENT_QUEUE_CAPACITY, LSP_MANAGER_DOCUMENTS_MAX,
@@ -105,8 +106,9 @@ pub use project::{
     ServerDeclaration, ServerEvent, ServerId, ServerSupervisor, SessionGeneration,
 };
 pub use protocol::{
-    ArrayBudget, DocumentPosition, LSP_HEADER_BYTES_MAX, LSP_INPUT_BYTES_MAX,
-    LSP_MESSAGE_BYTES_MAX, LSP_MESSAGES_MAX, LSP_OUTPUT_BYTES_MAX, LSP_REQUESTS_MAX, LspBound,
-    LspError, ProtocolPosition, ProtocolSpan, ProtocolWriter, RpcEnvelope, RpcId, RpcResponseError,
-    SourceSpan, WorkspaceRoot, deserialize_bounded_array, enforce, file_uri_path, read_frame,
+    ArrayBudget, DocumentPosition, LSP_CONTENT_MODIFIED, LSP_HEADER_BYTES_MAX, LSP_INPUT_BYTES_MAX,
+    LSP_MESSAGE_BYTES_MAX, LSP_MESSAGES_MAX, LSP_OUTPUT_BYTES_MAX, LSP_REQUESTS_MAX,
+    LSP_SERVER_CANCELLED, LspBound, LspError, ProtocolPosition, ProtocolSpan, ProtocolWriter,
+    RpcEnvelope, RpcId, RpcResponseError, SourceSpan, WorkspaceRoot, deserialize_bounded_array,
+    enforce, file_uri_path, read_frame,
 };
