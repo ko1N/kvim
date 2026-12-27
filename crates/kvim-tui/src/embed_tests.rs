@@ -16,7 +16,7 @@ use ratatui::style::Style;
 use tokio::time::timeout;
 
 use kvim_input::{BindingScope, Command, CommandAuthority, PasteText};
-use kvim_path::WorktreeRelativePath;
+use kvim_path::{FileLocation, WorktreeRelativePath};
 use kvim_runtime::{RuntimeLimits, WORKER_CONCURRENCY_LIMIT_MAX};
 use kvim_settings::EditorSettings;
 use kvim_ui::{BandRank, BandSegment, ChromeBand};
@@ -453,7 +453,7 @@ fn a_completed_write_publishes_its_mandatory_fact() {
     assert!(
         events.iter().any(|published| published.event
             == EditorEvent::FileWritten {
-                path: written.clone()
+                path: FileLocation::Contained(written.clone())
             }),
         "a completed write publishes its fact: {events:?}"
     );
@@ -749,7 +749,7 @@ fn an_active_file_change_publishes_its_path() {
     assert!(
         events.iter().any(|published| published.event
             == EditorEvent::ActiveFileChanged {
-                path: Some(relative("main.rs")),
+                path: Some(FileLocation::Contained(relative("main.rs"))),
             }),
         "the open published the new active file: {events:?}"
     );
@@ -889,7 +889,7 @@ fn the_editor_events_hold_no_review_fact() {
     let names: Vec<&str> = vec![
         EditorEvent::ActiveFileChanged { path: None },
         EditorEvent::FileWritten {
-            path: relative("main.rs"),
+            path: FileLocation::Contained(relative("main.rs")),
         },
         EditorEvent::WorkspaceChanged {
             operation: FileOperation::Delete {
@@ -897,7 +897,7 @@ fn the_editor_events_hold_no_review_fact() {
             },
         },
         EditorEvent::SaveReconciliationRequired {
-            path: relative("main.rs"),
+            path: FileLocation::Contained(relative("main.rs")),
         },
         EditorEvent::WorkspaceReconciliationRequired {
             operation: FileOperation::Delete {
@@ -1034,7 +1034,7 @@ fn a_saturated_editor_leaves_the_outbox_of_its_neighbour_free() {
             published.instance == second.instance()
                 && published.event
                     == EditorEvent::FileWritten {
-                        path: written.clone(),
+                        path: FileLocation::Contained(written.clone()),
                     }
         }),
         "the neighbour publishes the fact of its own completed write"
@@ -1175,11 +1175,11 @@ async fn two_editors_on_one_root_publish_only_their_own_facts() {
     );
     assert!(opened_first.iter().any(|published| published.event
         == EditorEvent::ActiveFileChanged {
-            path: Some(relative("first.rs"))
+            path: Some(FileLocation::Contained(relative("first.rs")))
         }));
     assert!(opened_second.iter().any(|published| published.event
         == EditorEvent::ActiveFileChanged {
-            path: Some(relative("second.rs"))
+            path: Some(FileLocation::Contained(relative("second.rs")))
         }));
 
     assert!(matches!(

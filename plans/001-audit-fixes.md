@@ -144,7 +144,7 @@ Target workflow: agent-orchestration
   Depends on: 9
   Parallel: no - shares file.rs with 6 and 9
 
-- [ ] Slice 13c: Open and save files outside the workspace
+- [x] Slice 13c: Open and save files outside the workspace
   Goal: `:e`, `:w`, and links reach every file that the user names (D-010, D-027). The host of an embedded editor can keep the border.
   Acceptance: Undo, recovery, outside changes, and language servers have a recorded rule for an outside file. The tree, the search, and the Git marks stay inside the workspace.
   Verification: Workspace and session tests with two roots, consumer check, and terminal runs against Neovim.
@@ -182,7 +182,7 @@ Target workflow: agent-orchestration
   Parallel: yes - kvim-language and kvim-lsp, after a check of session.rs edits
 
 - [ ] Slice 17: Make language processes robust
-  Goal: A server that stops reading never blocks kvim. An idle session answers its server. Formatters run in the workspace root.
+  Goal: A server that stops reading never blocks kvim. An idle session answers its server. Formatters run in the workspace root. A file outside the workspace that a jump opened joins the session of the server that named it, as in Neovim, so `gd` and hover work there too.
   Acceptance: Every finding is fixed: KG-1, KG-3, KG-7, LANG-5, LANG-6, LANG-7, LANG-10, LANG-11, LANG-12, WS-21.
   Verification: Language and runtime tests with a paused clock.
   Depends on: 16
@@ -440,6 +440,11 @@ Target workflow: agent-orchestration
 - The name of the editor can change before the Maschine integration. The user looks for a
   name that fits Fabrik and Maschine. Ask again before that plan starts, because the name
   is in the command, the crate names, and the state directories.
+- kvim has no focus events. Neovim checks the loaded files when its terminal gets the focus
+  again. Add the check in the slice for the terminal lifecycle. Until then, kvim checks a
+  file outside the workspace at a save, at `:e`, and at a change in the workspace.
+- The messages of an open and a save show the full path. Neovim shortens the home directory
+  to `~`. Decide this in the slice for the messages.
 - The command catalog of `kvim-embed` has no identity for `:wq!`, `:x`, `:wa`, and `:wqa`. The
   present bound of 16 entries has no anchor. Bound the catalog by the number of commands, and
   add the four, in the slice "Correct the embedded surfaces".

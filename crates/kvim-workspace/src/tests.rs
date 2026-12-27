@@ -511,7 +511,7 @@ fn open_lists_a_recovery_record_without_replacing_disk_text() {
 
         let opened = FileRequest::Open(OpenRequest {
             root: Arc::clone(&root),
-            path: relative,
+            path: crate::FilePath::Contained(relative),
             files: FileSettings::default(),
             state_directory: Some(state),
             recovery: RecoveryLookup::Claim,
@@ -563,7 +563,7 @@ fn open_ignores_malformed_and_configured_oversize_recovery() {
         settings.recovery_max_bytes = maximum;
         let opened = FileRequest::Open(OpenRequest {
             root: Arc::clone(&root),
-            path: relative.clone(),
+            path: crate::FilePath::Contained(relative.clone()),
             files: settings,
             state_directory: Some(state.clone()),
             recovery: RecoveryLookup::Claim,
@@ -587,7 +587,7 @@ fn an_open_request_builds_one_buffer_and_a_save_request_writes_it() {
 
     let opened = FileRequest::Open(OpenRequest {
         root,
-        path: relative(&directory, &path),
+        path: crate::FilePath::Contained(relative(&directory, &path)),
         files: FileSettings::default(),
         state_directory: None,
         recovery: RecoveryLookup::Claim,
@@ -636,7 +636,7 @@ fn the_undo_history_persists_only_under_a_given_state_directory() {
     let open = |state_directory: Option<PathBuf>| {
         let FileResult::Opened { outcome, .. } = FileRequest::Open(OpenRequest {
             root: Arc::clone(&root),
-            path: relative(&directory, &path),
+            path: crate::FilePath::Contained(relative(&directory, &path)),
             files: FileSettings::default(),
             state_directory,
             recovery: RecoveryLookup::Claim,
@@ -721,7 +721,7 @@ fn a_save_that_changes_nothing_keeps_every_byte_and_ends_the_last_line() {
         let path = directory.write(&format!("file{index}.txt"), content);
         let opened = FileRequest::Open(OpenRequest {
             root: Arc::clone(&root),
-            path: relative(&directory, &path),
+            path: crate::FilePath::Contained(relative(&directory, &path)),
             files: FileSettings::default(),
             state_directory: None,
             recovery: RecoveryLookup::Claim,
@@ -1000,7 +1000,11 @@ mod confinement {
 
         assert_eq!(direct.target, linked.target);
         assert_eq!(
-            linked.target.relative_path().as_path(),
+            linked
+                .target
+                .relative_path()
+                .expect("the file is contained")
+                .as_path(),
             relative(&directory, &target).as_path()
         );
     }
@@ -1067,7 +1071,11 @@ mod confinement {
         .expect("the contained parent link is valid");
 
         assert_eq!(
-            loaded.target.relative_path().as_path(),
+            loaded
+                .target
+                .relative_path()
+                .expect("the file is contained")
+                .as_path(),
             std::path::Path::new("actual/nested/new.rs")
         );
         file::save(
@@ -1255,7 +1263,7 @@ fn every_state_file_is_closed_to_other_users() {
     assert!(matches!(saved, FileResult::Saved { .. }));
     let opened = FileRequest::Open(OpenRequest {
         root: Arc::clone(&root),
-        path: relative(&directory, &path),
+        path: crate::FilePath::Contained(relative(&directory, &path)),
         files,
         state_directory: Some(state.clone()),
         recovery: RecoveryLookup::Claim,

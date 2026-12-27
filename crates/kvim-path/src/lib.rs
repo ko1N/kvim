@@ -49,6 +49,55 @@ pub const WORKTREE_PATH_COMPONENTS_MAX: usize = 256;
 /// The maximum number of symbolic links resolved for one target.
 pub const WORKTREE_SYMLINKS_MAX: usize = 40;
 
+/// Where one file lies, as an editor names it to a host.
+///
+/// A file below the worktree root has a contained path. A file outside that root
+/// has its real absolute path alone, so no relative path names it falsely.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::{Path, PathBuf};
+///
+/// use kvim_path::{FileLocation, WorktreeRelativePath};
+///
+/// let inside = FileLocation::Contained(WorktreeRelativePath::new("src/lib.rs")?);
+/// assert_eq!(inside.as_path(), Path::new("src/lib.rs"));
+/// assert!(inside.contained().is_some());
+///
+/// let outside = FileLocation::Outside(PathBuf::from("/etc/hosts"));
+/// assert_eq!(outside.contained(), None);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum FileLocation {
+    /// A file below the worktree root.
+    Contained(WorktreeRelativePath),
+    /// The real absolute path of a file outside the worktree root.
+    Outside(PathBuf),
+}
+
+impl FileLocation {
+    /// Returns the contained path, or `None` for a file outside the root.
+    #[must_use]
+    pub const fn contained(&self) -> Option<&WorktreeRelativePath> {
+        match self {
+            Self::Contained(path) => Some(path),
+            Self::Outside(_) => None,
+        }
+    }
+
+    /// Returns the path as it shows: relative to the root for a contained file,
+    /// and absolute for a file outside.
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        match self {
+            Self::Contained(path) => path.as_path(),
+            Self::Outside(path) => path,
+        }
+    }
+}
+
 /// An owned canonical worktree identity and its filesystem capability.
 ///
 /// Construction requires an existing absolute directory. It canonicalizes the

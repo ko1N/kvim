@@ -10,8 +10,8 @@ use std::mem;
 use std::num::NonZeroU32;
 
 use kvim_input::{Command, CommandLineCommand};
-use kvim_path::WorktreeRelativePath;
 use kvim_terminal::{PasteText, TerminalEvent};
+use kvim_workspace::FilePath;
 
 use super::{
     AfterSave, BlockingFile, ClipboardActivity, ClipboardWork, MessageLevel, PendingFile, Redraw,
@@ -65,7 +65,7 @@ pub(super) enum HeldInput {
     /// One command line that the host parsed.
     CommandLine(CommandLineCommand),
     /// One file that the host opens.
-    Open(WorktreeRelativePath),
+    Open(FilePath),
 }
 
 /// The held inputs, in arrival order.
@@ -238,7 +238,7 @@ impl Session {
                 let _ = self.settle(now);
             }
             HeldInput::Open(path) => {
-                let _ = self.open(path);
+                let _ = self.open_now(path, None);
                 let _ = self.settle(now);
             }
         }

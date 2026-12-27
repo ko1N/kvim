@@ -392,7 +392,17 @@ impl TreeSidebar {
 
     /// Returns the workspace root as the header row shows it.
     pub(super) fn root_label(&self) -> String {
-        root_label(self.tree.root(), self.home.as_deref())
+        let label = home_label(self.tree.root(), self.home.as_deref());
+        debug_assert!(
+            label.len() <= FILE_SIDEBAR_ROOT_LABEL_BYTES_MAX,
+            "the validated worktree path bounds its lossy root label allocation"
+        );
+        label
+    }
+
+    /// Returns the home directory that paths shorten to `~`.
+    pub(super) fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
     }
 
     /// Returns how the file-operation clipboard holds one entry.
@@ -1355,25 +1365,21 @@ fn entry_name(path: &Path) -> String {
     )
 }
 
-/// Returns the workspace root as the header row shows it.
+/// Returns one absolute path as the interface shows it.
 ///
-/// The header shortens the home directory to `~`, as the reference shell and
-/// the reference editor configuration do. A root outside the home directory,
-/// and a session without one, keep the complete path.
-pub(super) fn root_label(root: &Path, home: Option<&Path>) -> String {
-    let label = match home {
-        None => root.to_string_lossy().into_owned(),
-        Some(home) => match root.strip_prefix(home) {
+/// The home directory shortens to `~`, as the reference shell and the reference
+/// editor configuration do. A path outside the home directory, and a session
+/// without one, keep the complete path. The tree header, the window bar, and the
+/// buffer list share this rule.
+pub(super) fn home_label(path: &Path, home: Option<&Path>) -> String {
+    match home {
+        None => path.to_string_lossy().into_owned(),
+        Some(home) => match path.strip_prefix(home) {
             Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
             Ok(rest) => format!("~/{}", rest.to_string_lossy()),
-            Err(_) => root.to_string_lossy().into_owned(),
+            Err(_) => path.to_string_lossy().into_owned(),
         },
-    };
-    debug_assert!(
-        label.len() <= FILE_SIDEBAR_ROOT_LABEL_BYTES_MAX,
-        "the validated worktree path bounds its lossy root label allocation"
-    );
-    label
+    }
 }
 
 /// Returns what one tree row shows to an embedded host.

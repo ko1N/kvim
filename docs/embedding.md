@@ -106,7 +106,7 @@ input passes it first and renders after that.
 Recovery uses a facade-owned `WorktreeRecoveryId` for each undecided record of a
 file-backed buffer. `WorktreeEvent::RecoveryCandidate { id, path, status }`
 announces it, for host ownership, with that identity, the addressed editor through `id.instance()`, a
-bounded contained path, and `WorktreeRecoveryStatus`: `Current`, `FileChanged`,
+bounded file location, and `WorktreeRecoveryStatus`: `Current`, `FileChanged`,
 or `FileGone`. `WorktreeEditor::recovery_candidates` lists every candidate that
 still waits, newest first for each file. The host decides each one through
 `WorktreeEditor::decide_recovery` with `WorktreeRecoveryDecision::Restore`,
@@ -171,6 +171,27 @@ Kvim's internal confirmation dialog to the destructive continuation after the
 user selects the affirmative named choice. The generic dialog state and
 placement stay in `kvim-ui`; the supported facade lifecycle stays in
 `kvim-embed`.
+
+### File Reach
+
+`WorktreeEditorBuilder::file_reach` states which files the file commands reach
+(D-027).
+
+- `WorktreeFileReach::Workspace` is the default, because the host gave one
+  worktree. A path outside the root is refused, also through a link.
+- `WorktreeFileReach::AnyPath` opens and saves every file that the user names.
+  The `kvim` binary selects it. A definition jump then also reaches a file
+  outside the root.
+
+[`files.md`](files.md#files-outside-the-root) owns the rules of such a file. The
+file sidebar, the search, the Git marks, and the file operations of the sidebar
+stay inside the root for both values. `WorktreeEditor::open_file` takes a
+contained path for both, and a link there follows the reach.
+
+A file location in an event is a `kvim_path::FileLocation`. A contained file is
+`Contained` with its relative path. A file outside the root is `Outside` with its
+absolute path. No relative path names such a file. `EditorStatusSnapshot::path`
+is `None` for it, and `EditorStatusSnapshot::outside_path` names it.
 
 ## Audit Invariant Ownership
 
@@ -339,7 +360,7 @@ loop, search, match spans, and semantic page movement.
 
 The status snapshot is now a supported publication, not a planned addition.
 `WorktreeEditor::status` returns a cheap borrowed `EditorStatusSnapshot` for one
-`WorktreeInstanceId`. It includes the editing mode, active contained path,
+`WorktreeInstanceId`. It includes the editing mode, active contained or outside path,
 modified state, one-based logical cursor position, access, bounded diagnostic
 counts, and formatter availability with format-on-save state. It contains no
 preformatted labels or private implementation values. The host polls it after
@@ -954,10 +975,10 @@ reports current state instead of a history, so a burst consumes no queue slot
 and can never saturate the queue. Recovery candidates use a separate queue
 bounded by the editor buffer limit. A candidate that finds that queue full
 stays pending and publishes after the host reads an event. Each candidate
-publishes once, and again after `:recover`. The event exposes only its bounded contained path, neutral
-file status, and opaque facade identity. It never exposes recovered
-text or an absolute filesystem path. The bounded mandatory queue therefore
-holds the facts of durable operations alone.
+publishes once, and again after `:recover`. The event exposes only its bounded
+file location, neutral file status, and opaque facade identity. It never exposes
+recovered text. It exposes an absolute filesystem path only for a file outside
+the root. The bounded mandatory queue therefore holds the facts of durable operations alone.
 
 A host decides a recovery candidate through `WorktreeEditor::decide_recovery`.
 Each decision is valid for each file status. A refusal before acceptance

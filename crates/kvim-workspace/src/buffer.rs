@@ -428,10 +428,10 @@ impl Buffers {
         self.entries
             .iter()
             .filter_map(|(id, buffer)| {
-                let target = buffer.target().filter(|target| target.root() == root)?;
-                Some(OpenBuffer {
+                let (owner, path) = buffer.target()?.contained()?;
+                (&**owner == root).then(|| OpenBuffer {
                     id: *id,
-                    path: target.relative_path().clone(),
+                    path: path.clone(),
                     is_modified: buffer.is_modified(),
                 })
             })

@@ -33,7 +33,7 @@ use std::mem;
 use std::num::NonZeroU8;
 use std::num::NonZeroU16;
 use std::num::NonZeroU32;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -62,7 +62,7 @@ use kvim_language::{
     ServerReport, SyntaxHighlighter, SyntaxTree, buffer_position, content_changes,
     document_position,
 };
-use kvim_path::{WORKTREE_PATH_BYTES_MAX, WorktreeRelativePath, WorktreeRoot};
+use kvim_path::{FileLocation, WORKTREE_PATH_BYTES_MAX, WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{ProcessOutput, ProcessRequest, WatchBatch, WatchCoverage, watch_limit_setting};
 use kvim_settings::EditorSettings;
 use kvim_terminal::{
@@ -79,7 +79,7 @@ use kvim_ui::{
 use kvim_workspace::{
     Acceptance, BUFFERS_MAX, BufferId, BufferPathUpdate, Buffers, Candidate, DiffComparison,
     DiffTarget, DurableOutcome, EntryKind, ExternalChange, FileBuffer, FileIdentity, FileOperation,
-    FileRequest, FileResult, FileTarget, FileTree, GitStatusFailure, GitStatusRead,
+    FilePath, FileRequest, FileResult, FileTarget, FileTree, GitStatusFailure, GitStatusRead,
     GitStatusRequest, MutationError, MutationOutcome, OpenError, OpenRequest, OpenedFile,
     Overwrite, PICKER_QUERY_CHARS_MAX, PickerKind, PickerRequest, PickerResult, PickerSlot,
     PreviewKey, RELOAD_TARGETS_MAX, RecoveryLookup, ReloadOutcome, ReloadRequest, ReloadTarget,
@@ -113,7 +113,7 @@ use super::language::{
     AcceptedQuery, AfterSave, Answer, DiagnosticJump, Float, FormatOnSave, LanguageNotice,
     LanguageQuery, LanguageRequest, LanguageRequestKind, LanguageState, NamedPath, Origin, OwnSave,
     PendingPosition, PendingQuery, QueryPurpose, QueryState, Refusal as LanguageRefusal, formatter,
-    has_formatter, jump_target,
+    jump_target,
 };
 use super::log::{EditorLog, LOG_BUFFER_NAME, LogSource};
 use super::notify::NotificationBoard;
@@ -131,7 +131,7 @@ use super::source_presentation::{
 use super::theme::Theme;
 use super::tree::{
     GitPublication, TREE_NAME_BYTES_MAX, TREE_TITLE_ROWS, TreeMatchOutcome, TreeMotion,
-    TreeRefusal, TreeSidebar, delete_question, overwrite_question, tree_body_geometry,
+    TreeRefusal, TreeSidebar, delete_question, home_label, overwrite_question, tree_body_geometry,
 };
 use super::window::{WindowOutcome, Windows};
 
@@ -314,6 +314,9 @@ enum PendingFile {
         /// The cursor target inside the file, for a jump. A failed open drops
         /// it together with the request.
         position: Option<PendingPosition>,
+        /// The path as the user typed it, which the message of a failed open
+        /// shows. `None` for a path that no user typed.
+        typed: Option<PathBuf>,
     },
     /// The standalone startup file is loading beside its construction scratch.
     InitialOpen {
@@ -425,10 +428,7 @@ impl WaitingWrite {
 #[derive(Debug, Eq, PartialEq)]
 enum BlockingFile {
     /// One file opens.
-    Open {
-        path: WorktreeRelativePath,
-        target: OpenTarget,
-    },
+    Open { path: FilePath, target: OpenTarget },
     /// One buffer reads its file again.
     Reload {
         buffer: BufferId,
@@ -459,6 +459,9 @@ enum OpenTarget {
     Window {
         window: WindowId,
         position: Option<PendingPosition>,
+        /// The path as the user typed it, which the message of a failed open
+        /// shows. `None` for a path that no user typed.
+        typed: Option<PathBuf>,
     },
     /// The standalone startup, which replaces its unchanged scratch buffer.
     Startup {
@@ -495,7 +498,7 @@ enum SaveGoal {
     Approved(FileIdentity),
     /// The path that `:w <path>` named.
     Path {
-        path: WorktreeRelativePath,
+        path: FilePath,
         /// The path text of the user, which every message shows.
         typed: PathBuf,
         intent: SaveIntent,
@@ -1429,6 +1432,8 @@ pub struct EditorStatus<'a> {
     pub instance: EditorInstanceId,
     pub mode: Mode,
     pub path: Option<&'a WorktreeRelativePath>,
+    /// The absolute path of a file outside the root, which `path` cannot name.
+    pub outside: Option<&'a Path>,
     pub modified: bool,
     pub cursor: Cursor,
     pub access: EditorAccess,
@@ -1580,7 +1585,16 @@ fn editor_status(context: EditorStatusContext<'_>) -> EditorStatus<'_> {
         .state(windows.focused_window())
         .map_or(Cursor::ORIGIN, WindowState::cursor);
     let diagnostics = diagnostic_summary(language.diagnostics(active));
-    let formatter = if !has_formatter(languages, buffer.path()) {
+    // A formatting server holds no document of a file outside the root.
+    let outside = buffer
+        .target()
+        .is_some_and(|target| target.contained().is_none());
+    let formats = match formatter(languages, buffer.path()) {
+        None => false,
+        Some(LanguageFormatter::Server(_)) => !outside,
+        Some(LanguageFormatter::External(_)) => true,
+    };
+    let formatter = if !formats {
         EditorFormatterStatus::Unavailable
     } else {
         let default = FormatOnSave::from_setting(settings.files.format_on_save);
@@ -1592,7 +1606,11 @@ fn editor_status(context: EditorStatusContext<'_>) -> EditorStatus<'_> {
     EditorStatus {
         instance,
         mode,
-        path: buffer.target().map(FileTarget::relative_path),
+        path: buffer.target().and_then(FileTarget::relative_path),
+        outside: buffer
+            .target()
+            .filter(|target| target.contained().is_none())
+            .map(FileTarget::as_path),
         modified: buffer.text().is_modified(),
         cursor,
         access,
@@ -1943,6 +1961,7 @@ pub struct Session {
     variables: fn(&str) -> Option<OsString>,
     /// The home directory, for a `~` in a typed path.
     home_directory: Option<PathBuf>,
+    file_reach: FileReach,
     /// Monotonic identity of the newest host-owned command line.
     host_command_session: u64,
     /// Whether the newest host-owned command line remains open.
@@ -2106,6 +2125,7 @@ impl Session {
             completion_walk: CompletionWalk::Unasked,
             variables: no_variable,
             home_directory: None,
+            file_reach: FileReach::default(),
             host_command_session: 0,
             host_command_session_open: false,
             host_probe: HostProbe::Unasked,
@@ -2463,8 +2483,9 @@ impl Session {
     #[must_use]
     pub fn open(&mut self, path: WorktreeRelativePath) -> Redraw {
         if self.holds_input() {
-            return self.hold_input(HeldInput::Open(path));
+            return self.hold_input(HeldInput::Open(self.reached_path(path)));
         }
+        let path = self.reached_path(path);
         self.open_now(path, None)
     }
 
@@ -2472,13 +2493,16 @@ impl Session {
     ///
     /// Every caller inside the editor uses this, because its input already
     /// passed [`Session::holds_input`] or it answers background work.
-    fn open_now(
-        &mut self,
-        path: WorktreeRelativePath,
-        position: Option<PendingPosition>,
-    ) -> Redraw {
+    fn open_now(&mut self, path: FilePath, position: Option<PendingPosition>) -> Redraw {
         let window = self.windows.focused_window();
-        self.start_open(path, OpenTarget::Window { window, position })
+        self.start_open(
+            path,
+            OpenTarget::Window {
+                window,
+                position,
+                typed: None,
+            },
+        )
     }
 
     /// Opens the standalone startup file beside the construction scratch.
@@ -2497,14 +2521,17 @@ impl Session {
             return self.open(path);
         }
         let revision = self.active_buffer().text().revision();
+        let path = self.reached_path(path);
         self.start_open(path, OpenTarget::Startup { scratch, revision })
     }
 
-    fn start_open(&mut self, path: WorktreeRelativePath, target: OpenTarget) -> Redraw {
-        let display_path = self.root.as_path().join(path.as_path());
+    fn start_open(&mut self, path: FilePath, target: OpenTarget) -> Redraw {
+        let display_path = path.absolute(&self.root);
         if let Some(id) = self.buffers.find_path(&display_path) {
             let redraw = match target {
-                OpenTarget::Window { window, position } => self.show_loaded(window, id, position),
+                OpenTarget::Window {
+                    window, position, ..
+                } => self.show_loaded(window, id, position),
                 OpenTarget::Startup { .. } => self.switch_to(id),
             };
             self.note_redraw(redraw);
@@ -2514,7 +2541,15 @@ impl Session {
             return self.wait_blocking(BlockingFile::Open { path, target });
         }
         let pending = match target {
-            OpenTarget::Window { window, position } => PendingFile::Open { window, position },
+            OpenTarget::Window {
+                window,
+                position,
+                typed,
+            } => PendingFile::Open {
+                window,
+                position,
+                typed,
+            },
             OpenTarget::Startup { scratch, revision } => {
                 PendingFile::InitialOpen { scratch, revision }
             }
@@ -2794,7 +2829,7 @@ impl Session {
     }
 
     /// Publishes the mandatory fact of one completed write.
-    fn publish_write(&mut self, slot: Option<EventReservation>, path: WorktreeRelativePath) {
+    fn publish_write(&mut self, slot: Option<EventReservation>, path: FileLocation) {
         match slot {
             Some(slot) => self.events.commit(slot, EditorEvent::FileWritten { path }),
             None => debug_assert!(
@@ -2805,11 +2840,7 @@ impl Session {
     }
 
     /// Publishes the mandatory reconciliation request of one uncertain save.
-    fn publish_save_reconciliation(
-        &mut self,
-        slot: Option<EventReservation>,
-        path: WorktreeRelativePath,
-    ) {
+    fn publish_save_reconciliation(&mut self, slot: Option<EventReservation>, path: FileLocation) {
         match slot {
             Some(slot) => self
                 .events
@@ -2921,7 +2952,7 @@ impl Session {
         };
         self.active_buffer()
             .target()
-            .is_some_and(|target| target.relative_path() == presentation.path())
+            .is_some_and(|target| target.relative_path() == Some(presentation.path()))
     }
 
     pub(super) fn emphasize_source_change(
@@ -2979,7 +3010,7 @@ impl Session {
         Ok(self.start_file_request(
             FileRequest::Open(OpenRequest {
                 root: Arc::clone(&self.root),
-                path,
+                path: FilePath::Contained(path),
                 files,
                 state_directory: self.state_directory.clone(),
                 recovery: self.recovery_lookup(),
@@ -3064,7 +3095,7 @@ impl Session {
         let redraw = self.start_file_request(
             FileRequest::Open(OpenRequest {
                 root: Arc::clone(&self.root),
-                path,
+                path: FilePath::Contained(path),
                 files,
                 state_directory: self.state_directory.clone(),
                 recovery: self.recovery_lookup(),
@@ -4490,7 +4521,7 @@ impl Session {
             .buffers
             .get(buffer)
             .and_then(FileBuffer::target)
-            .map(|target| target.relative_path().clone());
+            .map(FileTarget::location);
         self.events.note_active_file(path);
 
         // The recorded matches belong to the previous buffer.
@@ -4775,11 +4806,7 @@ impl Session {
         if after == before.revision() {
             return;
         }
-        let Some(file) = self.buffers.get(buffer) else {
-            debug_assert!(false, "the caller names a loaded buffer");
-            return;
-        };
-        let Some(path) = file.path().map(Path::to_path_buf) else {
+        let Some(path) = self.document_path(buffer) else {
             return;
         };
         if self.language.awaits_open(buffer) {
@@ -5266,7 +5293,12 @@ impl Session {
             .into_iter()
             .filter_map(|id| {
                 let file = self.buffers.get(id)?;
-                Some(Candidate::buffer(root, id, file.path(), file.name()))
+                // A path outside the root shows as the window bar shows it.
+                let path = file.target().map(|target| match target.contained() {
+                    Some(_) => target.as_path().to_path_buf(),
+                    None => PathBuf::from(home_label(target.as_path(), self.tree.home())),
+                });
+                Some(Candidate::buffer(root, id, path.as_deref(), file.name()))
             })
             .collect()
     }
@@ -5779,16 +5811,7 @@ impl Session {
             CommandLineCommand::WriteQuitAll => {
                 return self.save_all_buffers(SaveIntent::Checked, RunEnd::Quit);
             }
-            CommandLineCommand::Edit(path) => {
-                let path = match self.command_path(syntax, &path, "open") {
-                    Ok(path) => path,
-                    Err(redraw) => return redraw,
-                };
-                return match self.contained_path(&path) {
-                    Ok(relative) => self.open_now(relative, None),
-                    Err(redraw) => redraw,
-                };
-            }
+            CommandLineCommand::Edit(typed) => return self.open_typed(typed, syntax),
             CommandLineCommand::Reload => return self.reload_active(UnsavedChanges::Protect),
             CommandLineCommand::ReloadDiscard => {
                 return self.reload_active(UnsavedChanges::Discard);
@@ -5947,42 +5970,46 @@ impl Session {
     /// assert!(session.message().is_some());
     /// ```
     pub fn open_path(&mut self, path: PathBuf) -> Redraw {
-        match self.contained_path(&path) {
-            Ok(relative) => self.open(relative),
+        match self.requested_path(&path) {
+            Ok(path) if self.holds_input() => self.hold_input(HeldInput::Open(path)),
+            Ok(path) => self.open_now(path, None),
             Err(redraw) => redraw,
         }
     }
 
-    /// Turns one typed path into a contained path, or reports the refusal.
-    fn contained_path(&mut self, path: &Path) -> Result<WorktreeRelativePath, Redraw> {
-        self.contain(path).map_err(|error| {
-            self.set_message(
-                format!("cannot open {}: {error}", path.display()),
-                MessageLevel::Error,
-            );
-            Redraw::Needed
-        })
+    /// Turns one path into a request path, or reports the refusal.
+    fn requested_path(&mut self, path: &Path) -> Result<FilePath, Redraw> {
+        self.file_path(path)
+            .map_err(|error| self.refuse_open(path, &error))
     }
 
-    /// Turns one typed path into a contained path, or returns the reason of the
-    /// refusal. `:e <path>` and `:w <path>` share this one rule.
-    fn contain(&self, path: &Path) -> Result<WorktreeRelativePath, String> {
-        let relative = if path.is_absolute() {
-            path.strip_prefix(self.root.as_path())
-        } else {
-            Ok(path)
+    /// Opens the path of `:e`. Every message names it as the user typed it.
+    fn open_typed(&mut self, typed: PathBuf, syntax: PathSyntax) -> Redraw {
+        let expanded = match self.command_path(syntax, &typed, "open") {
+            Ok(path) => path,
+            Err(redraw) => return redraw,
         };
-        relative
-            .map_err(|_| "the path is outside the worktree".to_owned())
-            .map(|path| {
-                path.components()
-                    .filter_map(|component| match component {
-                        Component::CurDir => None,
-                        other => Some(other.as_os_str()),
-                    })
-                    .collect::<PathBuf>()
-            })
-            .and_then(|path| WorktreeRelativePath::new(path).map_err(|error| error.to_string()))
+        let path = match self.file_path(&expanded) {
+            Ok(path) => path,
+            Err(error) => return self.refuse_open(&typed, &error),
+        };
+        let window = self.windows.focused_window();
+        self.start_open(
+            path,
+            OpenTarget::Window {
+                window,
+                position: None,
+                typed: Some(typed),
+            },
+        )
+    }
+
+    fn refuse_open(&mut self, shown: &Path, error: &str) -> Redraw {
+        self.set_message(
+            format!("cannot open {}: {error}", shown.display()),
+            MessageLevel::Error,
+        );
+        Redraw::Needed
     }
 
     /// Takes the file request that the event loop must submit.
@@ -6393,7 +6420,7 @@ impl Session {
     /// Returns the open request of one buffer, with its exact current text.
     fn open_request(&self, buffer: BufferId) -> Option<LanguageRequest> {
         let file = self.buffers.get(buffer)?;
-        let path = file.path()?.to_path_buf();
+        let path = self.document_path(buffer)?;
         let text = file.text();
         Some(LanguageRequest::Open {
             buffer,
@@ -6604,7 +6631,7 @@ impl Session {
             debug_assert!(false, "the session always keeps the active buffer loaded");
             return Redraw::Skipped;
         };
-        let Some(path) = file.path().map(Path::to_path_buf) else {
+        let Some(path) = self.document_path(buffer) else {
             return self.report_language_notice(LanguageNotice::NoServer);
         };
         let text = file.text();
@@ -6686,8 +6713,8 @@ impl Session {
     /// already holds moves the cursor at once. Every other path needs one file
     /// read, and the recorded jump waits for the completed load.
     fn open_at(&mut self, path: PathBuf, position: PendingPosition) -> Redraw {
-        match self.contained_path(&path) {
-            Ok(relative) => self.open_now(relative, Some(position)),
+        match self.requested_path(&path) {
+            Ok(path) => self.open_now(path, Some(position)),
             Err(redraw) => redraw,
         }
     }
@@ -6996,8 +7023,7 @@ impl Session {
     /// save can perform.
     fn toggle_format_on_save(&mut self) -> Redraw {
         let buffer = self.active;
-        let path = self.buffers.get(buffer).and_then(FileBuffer::path);
-        if !has_formatter(self.languages, path) {
+        if self.buffer_formatter(buffer).is_none() {
             self.set_message(NO_FORMATTER_NOTE, MessageLevel::Info);
             return Redraw::Needed;
         }
@@ -7228,8 +7254,8 @@ impl Session {
         let window = self.windows.focused_window();
         self.windows.focus_region(window);
         self.sync_context();
-        match self.contained_path(&path) {
-            Ok(relative) => self.open_now(relative, None).or(Redraw::Needed),
+        match self.requested_path(&path) {
+            Ok(path) => self.open_now(path, None).or(Redraw::Needed),
             Err(redraw) => redraw,
         }
     }
@@ -7997,15 +8023,23 @@ impl Session {
                     };
                     redraw.or(self.remove_initial_scratch(scratch, revision, loaded))
                 }
-                (Some(PendingFile::Open { window, position }), Ok(file)) => {
-                    self.publish_open(file, window, position)
-                }
+                (
+                    Some(PendingFile::Open {
+                        window, position, ..
+                    }),
+                    Ok(file),
+                ) => self.publish_open(file, window, position),
                 (_, Ok(file)) => {
                     let window = self.windows.focused_window();
                     self.publish_open(file, window, None)
                 }
-                (_, Err(error)) => {
-                    let requested = self.root.as_path().join(requested.as_path());
+                (pending, Err(error)) => {
+                    let requested = match pending {
+                        Some(PendingFile::Open {
+                            typed: Some(typed), ..
+                        }) => typed,
+                        _ => requested.absolute(&self.root),
+                    };
                     self.set_message(
                         format!("cannot open {}: {error}", requested.display()),
                         MessageLevel::Error,
@@ -8019,6 +8053,7 @@ impl Session {
             FileResult::Saved {
                 buffer,
                 requested,
+                target,
                 outcome,
             } => {
                 let (then, format, run, goal) = match pending {
@@ -8046,7 +8081,7 @@ impl Session {
                 };
                 self.publish_save(
                     buffer,
-                    requested.as_path(),
+                    (&requested, target.as_ref()),
                     outcome,
                     then,
                     format,
@@ -8816,12 +8851,12 @@ impl Session {
         };
         // A trailing separator names a directory, which the contained form of
         // the path would drop.
-        let contained = if expanded.as_os_str().as_encoded_bytes().ends_with(b"/") {
+        let requested = if expanded.as_os_str().as_encoded_bytes().ends_with(b"/") {
             Err(SaveError::Directory.to_string())
         } else {
-            self.contain(&expanded)
+            self.file_path(&expanded)
         };
-        let path = match contained {
+        let path = match requested {
             Ok(path) => path,
             Err(reason) => {
                 self.set_message(
@@ -9006,8 +9041,7 @@ impl Session {
         if self.language.pending.is_some() || self.language.formats() {
             return false;
         }
-        let path = self.buffers.get(buffer).and_then(FileBuffer::path);
-        if !has_formatter(self.languages, path) {
+        if self.buffer_formatter(buffer).is_none() {
             return false;
         }
         self.format_on_save(buffer) == FormatOnSave::Enabled
@@ -9622,7 +9656,7 @@ impl Session {
                 self.buffers
                     .get(buffer)
                     .and_then(FileBuffer::target)
-                    .is_some_and(|target| target.relative_path() == presentation.path())
+                    .is_some_and(|target| target.relative_path() == Some(presentation.path()))
                     && !presentation.fits(lines)
             });
         if presentation_invalid {
@@ -9769,7 +9803,7 @@ impl Session {
     fn publish_save(
         &mut self,
         buffer: BufferId,
-        requested: &Path,
+        (requested, written): (&Path, Option<&FileTarget>),
         outcome: DurableOutcome<SavedBuffer, SaveError>,
         then: AfterSave,
         format: FormatBeforeSave,
@@ -9797,12 +9831,10 @@ impl Session {
                 return self.fail_save(text, run);
             }
             DurableOutcome::Indeterminate(report) => {
-                let relative = requested
-                    .strip_prefix(self.root.as_path())
-                    .ok()
-                    .and_then(|path| WorktreeRelativePath::new(path).ok())
-                    .expect("a pending save path belongs to the session root");
-                self.publish_save_reconciliation(slot, relative);
+                match written {
+                    Some(written) => self.publish_save_reconciliation(slot, written.location()),
+                    None => self.release_slot(slot),
+                }
                 self.tree.refresh_all();
                 self.reload_due = true;
                 let text = match report.primary() {
@@ -9819,7 +9851,7 @@ impl Session {
         };
         // The write reached the filesystem, so its mandatory fact publishes
         // through the slot that the save reserved. See `docs/embedding.md`.
-        self.publish_write(slot, saved.target.relative_path().clone());
+        self.publish_write(slot, saved.target.location());
         let Some(target) = self.buffers.get_mut(buffer) else {
             // The buffer left the list while the save ran. The file holds its
             // text, so a running run counts the write and continues.
@@ -10312,11 +10344,8 @@ impl Session {
             }
         };
         let closed = self
-            .active_buffer()
-            .path()
-            .map(|path| LanguageRequest::Close {
-                path: path.to_path_buf(),
-            });
+            .document_path(self.active)
+            .map(|path| LanguageRequest::Close { path });
         self.close_recovery(id);
         self.buffers.remove(id);
         self.recent.forget(id);
@@ -10899,6 +10928,8 @@ const HOVER_TITLE: &str = " Hover ";
 /// The title band of the diagnostic float.
 const DIAGNOSTIC_TITLE: &str = " Diagnostics ";
 
+mod files;
+pub use files::FileReach;
 mod held_input;
 mod recovery;
 mod recovery_question;

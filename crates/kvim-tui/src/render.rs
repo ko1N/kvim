@@ -123,15 +123,15 @@ pub(super) fn draw(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Positi
                 let searched = id == view.active && match_chars > 0;
                 let presentation = view.source_presentation.filter(|presentation| {
                     id == view.active
-                        && file
-                            .target()
-                            .is_some_and(|target| target.relative_path() == presentation.path())
+                        && file.target().is_some_and(|target| {
+                            target.relative_path() == Some(presentation.path())
+                        })
                 });
                 let emphasis = view.source_change_emphasis.filter(|emphasis| {
                     id == view.active
                         && file
                             .target()
-                            .is_some_and(|target| target.relative_path() == emphasis.path())
+                            .is_some_and(|target| target.relative_path() == Some(emphasis.path()))
                 });
                 let (source_region, panel) = source_area(
                     region.area,
@@ -150,6 +150,7 @@ pub(super) fn draw(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Positi
                     path: file.path(),
                     external: file.external_change(),
                     root: view.tree.tree().root(),
+                    home: view.tree.home(),
                     first_line: state.first_line(),
                     left_column: state.left_column(),
                     cursor: state.cursor(),

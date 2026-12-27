@@ -33,7 +33,8 @@ use tokio_util::sync::CancellationToken;
 use kvim_settings::EditorSettings;
 
 use super::session::{
-    FormatIndent, LanguageEvent, LanguageOutcome, LanguageServerHandle, SessionConfig, start,
+    DefinitionTargets, FormatIndent, LanguageEvent, LanguageOutcome, LanguageServerHandle,
+    SessionConfig, start,
 };
 use super::{AnalysisError, LanguageRegistry};
 use crate::server::{
@@ -66,6 +67,7 @@ pub struct LanguageServices {
     root: WorkspaceRoot,
     markers: RootMarkers,
     settings: EditorSettings,
+    definition_targets: DefinitionTargets,
     services: HashMap<LanguageServerId, LanguageService>,
     events: mpsc::Sender<LanguageEvent>,
     results: mpsc::Receiver<LanguageEvent>,
@@ -131,6 +133,7 @@ impl LanguageServices {
             root,
             markers,
             settings,
+            definition_targets: DefinitionTargets::default(),
             services: HashMap::new(),
             events,
             results,
@@ -138,6 +141,16 @@ impl LanguageServices {
             project: ProjectId::FIRST,
             next_server: 0,
         })
+    }
+
+    /// Sets which definition targets the answers offer.
+    ///
+    /// The default offers targets inside the root alone. A target outside the
+    /// root joins no session: the caller opens it as a plain file.
+    #[must_use]
+    pub fn with_definition_targets(mut self, targets: DefinitionTargets) -> Self {
+        self.definition_targets = targets;
+        self
     }
 
     /// Returns the containment boundary of every served document.
@@ -278,6 +291,7 @@ impl LanguageServices {
         indent: FormatIndent,
     ) -> LanguageService {
         let config = SessionConfig {
+            definition_targets: self.definition_targets,
             id,
             project: self.project,
             server_id,

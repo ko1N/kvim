@@ -785,7 +785,8 @@ fn fail_write(session: &mut Session) {
     };
     let _ = session.apply_file_result(FileResult::Saved {
         buffer: save.buffer,
-        requested: save.target.clone(),
+        requested: save.target.clone().as_path().to_path_buf(),
+        target: Some(save.target.clone()),
         outcome: DurableOutcome::Unchanged(SaveError::ReadOnly),
     });
 }

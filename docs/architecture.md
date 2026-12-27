@@ -668,6 +668,12 @@ patch release must not intentionally break a documented public facade.
 - `WorktreeEditor::close` and `WorktreeEditor::shutdown` no longer cancel a
   write that the driver accepted and that did not start yet. The write runs, and
   the drain holds it past a deadline (D-012, D-023).
+- `WorktreeEvent::ActiveFileChanged`, `FileWritten`,
+  `SaveReconciliationRequired`, `RecoveryCandidate`, and
+  `WorktreeRecoveryCandidate::path` hold a `kvim_path::FileLocation` instead of a
+  `WorktreeRelativePath`. A host with the default file reach receives
+  `FileLocation::Contained` alone, so it takes the path with
+  `FileLocation::contained` (D-012, D-027).
 
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays

@@ -120,7 +120,7 @@ pub mod __private {
         ReviewFocus, ReviewModel, ReviewOutcome, ReviewPainter, ReviewRestore,
     };
     pub use crate::session::{
-        EditorDiagnosticSummary, EditorFormatterStatus, EditorStatus, RecoveryDecision,
+        EditorDiagnosticSummary, EditorFormatterStatus, EditorStatus, FileReach, RecoveryDecision,
         RecoveryDecisionError, RecoveryIdentity, RecoveryOutcome, RecoveryRefused, RecoveryStatus,
         Redraw, RunState, Session, UnconfirmedSave, WAIT_NOTICE_DELAY,
     };
@@ -183,8 +183,9 @@ pub use language::{
 pub use picker::PickerFailure;
 #[cfg(feature = "editor")]
 pub use session::{
-    AnalysisRequest, AnalysisResult, FileRequestFailure, HostProbeFailure, MESSAGE_CHARS_MAX,
-    Message, MessageLevel, Redraw, RunState, Session, UnconfirmedSave, WAIT_NOTICE_DELAY,
+    AnalysisRequest, AnalysisResult, FileReach, FileRequestFailure, HostProbeFailure,
+    MESSAGE_CHARS_MAX, Message, MessageLevel, Redraw, RunState, Session, UnconfirmedSave,
+    WAIT_NOTICE_DELAY,
 };
 #[cfg(feature = "editor")]
 pub use theme::{IconRole, Theme, ThemeRole};

@@ -153,6 +153,8 @@ pub struct Candidate {
     directory: String,
     /// The validated worktree path used by a file preview.
     relative: Option<WorktreeRelativePath>,
+    /// Whether the directory is that of a file outside the workspace root.
+    outside: bool,
     /// What the accepted row opens.
     target: CandidateTarget,
 }
@@ -167,6 +169,7 @@ impl Candidate {
             name,
             directory,
             relative: Some(relative),
+            outside: false,
             target: CandidateTarget::File { path },
         }
     }
@@ -188,6 +191,7 @@ impl Candidate {
             name,
             directory,
             relative: Some(relative),
+            outside: false,
             target: CandidateTarget::Match {
                 path,
                 line,
@@ -200,11 +204,13 @@ impl Candidate {
     /// Creates one candidate for one loaded buffer.
     #[must_use]
     pub fn buffer(root: &Path, buffer: BufferId, path: Option<&Path>, name: &str) -> Self {
+        let outside = path.is_some_and(|path| !path.starts_with(root));
         let directory = path.map_or_else(String::new, |path| split_path(root, path).1);
         Self {
             name: name.to_owned(),
             directory,
             relative: None,
+            outside,
             target: CandidateTarget::Buffer { buffer },
         }
     }
@@ -219,6 +225,12 @@ impl Candidate {
     #[must_use]
     pub fn directory(&self) -> &str {
         &self.directory
+    }
+
+    /// Reports whether the row names a file outside the workspace root.
+    #[must_use]
+    pub const fn lies_outside(&self) -> bool {
+        self.outside
     }
 
     /// Returns the path of the row, relative to the workspace root.

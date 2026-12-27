@@ -24,6 +24,7 @@ use super::cells::{RowCell, layout_row, terminal_column, text_cells, truncate_ce
 use super::chrome::draw_band;
 use super::source_change_emphasis::SourceChangeRange;
 use super::theme::{Theme, ThemeRole};
+use super::tree::home_label;
 
 /// The number of rows that the winbar of one window occupies.
 pub(super) const WINBAR_ROWS: u16 = 1;
@@ -216,6 +217,8 @@ pub(super) struct WindowView<'a> {
     /// The winbar strips this prefix from the path of the buffer, so a window
     /// names the file the way the user opened it. See `docs/windows.md`.
     pub(super) root: &'a Path,
+    /// The home directory that a path outside the root shortens to `~`.
+    pub(super) home: Option<&'a Path>,
     /// The first visible line of the window.
     pub(super) first_line: usize,
     /// The first visible source column of the window.
@@ -536,15 +539,16 @@ impl ScrollPosition {
 ///
 /// A file inside the workspace root shows its path relative to that root, so
 /// the winbar names the file the way the user opened it. A file outside the
-/// root keeps its complete path, because no relative path reaches it. A buffer
-/// that holds no file shows its short name.
+/// root shows its absolute path, with `~` for the home directory. A buffer that
+/// holds no file shows its short name.
 fn window_path<'a>(view: &WindowView<'a>) -> Cow<'a, str> {
     let Some(path) = view.path else {
         return Cow::Borrowed(view.name);
     };
-    path.strip_prefix(view.root)
-        .unwrap_or(path)
-        .to_string_lossy()
+    match path.strip_prefix(view.root) {
+        Ok(relative) => relative.to_string_lossy(),
+        Err(_) => Cow::Owned(home_label(path, view.home)),
+    }
 }
 
 /// Returns the cells that the winbar leaves to the path of the buffer.

@@ -26,7 +26,8 @@ use kvim_settings::IndentSettings;
 
 use super::LanguageRegistry;
 use super::session::{
-    FormatIndent, LanguageEvent, LanguageOutcome, LanguageServerHandle, SessionConfig, start,
+    DefinitionTargets, FormatIndent, LanguageEvent, LanguageOutcome, LanguageServerHandle,
+    SessionConfig, start,
 };
 use crate::server::{LanguageServerId, ServerFormatting};
 use kvim_lsp::{
@@ -304,6 +305,7 @@ pub fn connected_with_indent_columns(columns: NonZeroU8) -> (Harness, MockServer
 /// Creates the stable configuration of one session under test.
 fn config(id: LanguageServerId, root: PathBuf, diagnostics_enabled: bool) -> SessionConfig {
     SessionConfig {
+        definition_targets: DefinitionTargets::Workspace,
         id,
         // Every session of this harness belongs to one project, and the
         // declaration order of the identity names its server.
@@ -389,6 +391,26 @@ pub fn process_session(program: &str, args: &[&str], root: PathBuf) -> Harness {
         events: receiver,
         task,
     }
+}
+
+/// Starts one session that offers definition targets outside the root.
+pub fn connected_to_any_file() -> (Harness, MockServer) {
+    let (transport, server) = pipe();
+    let mut config = config(SERVER, PathBuf::from(ROOT), true);
+    config.definition_targets = DefinitionTargets::AnyFile;
+    let (events, receiver) = mpsc::channel(LSP_EVENT_QUEUE_CAPACITY);
+    let (handle, task) = start(
+        TransportFactory::Prepared(vec![transport]),
+        config,
+        events,
+        CancellationToken::new(),
+    );
+    let harness = Harness {
+        handle: Some(handle),
+        events: receiver,
+        task,
+    };
+    (harness, server)
 }
 
 /// Starts one session over one transport and returns its mock server.

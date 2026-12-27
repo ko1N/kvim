@@ -57,6 +57,7 @@ D-003 and D-008 own the refusal of a quit. The rows below complete them.
 | Topic | Behavior | Basis |
 |---|---|---|
 | `:w <path>` | It names an unnamed buffer. It writes a copy for a named buffer. | Run |
+| A file outside the workspace | `:e`, `:w`, links, and `gd` reach it. `~` stands for the home directory. An external formatter runs for it. A second path to the file gives the same buffer. | Run |
 | Read-only file | `:w` refuses. `:w!` writes and keeps the mode. | Run |
 | Hard links and symlinks | A save keeps them. A save through a symlink replaces the target by a rename. | Chosen |
 | Write in place | A file with hard links, with an owner that a new file cannot take, or in a directory without write permission is written in place after a backup copy. The copy is `<name>~` beside the file, or a file below the state directory. This path is not atomic. | Run |

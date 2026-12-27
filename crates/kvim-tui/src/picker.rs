@@ -25,6 +25,7 @@
 //! The one icon setting of the file tree turns the icon column off, and the
 //! rows stay aligned without it. See `docs/files.md`.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use ratatui::buffer::Buffer as CellBuffer;
@@ -42,6 +43,7 @@ use kvim_workspace::{
 };
 
 use super::cells::text_cells;
+use super::cells::truncate_cells_left;
 use super::highlight::role_pieces;
 use super::icons::{ICON_CELLS, file_icon};
 use super::session::{PromptLine, Redraw};
@@ -1053,6 +1055,13 @@ fn render_result_row(
     let directory = candidate.directory();
     if !directory.is_empty() {
         x = x.saturating_add(RESULT_COLUMN_GAP_CELLS);
+        // The end of a directory outside the root tells where the file is, so
+        // it loses its start, as the window bar does.
+        let directory = if candidate.lies_outside() {
+            truncate_cells_left(directory, usize::from(right.saturating_sub(x)))
+        } else {
+            Cow::Borrowed(directory)
+        };
         // The directory follows the name that the reader searches, so a dim
         // color holds it behind that name. A selected row keeps the readable
         // foreground of its band for the same reason the filename does.
@@ -1067,7 +1076,7 @@ fn render_result_row(
         (x, _) = target.set_stringn(
             x,
             area.y,
-            directory,
+            &directory,
             usize::from(right.saturating_sub(x)),
             directory_style,
         );

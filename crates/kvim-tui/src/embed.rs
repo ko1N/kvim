@@ -38,11 +38,12 @@ use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::{Position, Rect};
 use thiserror::Error;
 
+use crate::session::FileReach;
 use kvim_input::{
     BindingScope, Command, CommandLineCommand, InputContextSnapshot, Mode, PasteText, Registry,
 };
 use kvim_language::LanguageServices;
-use kvim_path::{WorktreeRelativePath, WorktreeRoot};
+use kvim_path::{FileLocation, WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{EventReceiver, FileWatcher, Runtime, RuntimeLimits};
 use kvim_settings::{EditorSettings, SettingsError};
 use kvim_terminal::TerminalEvent;
@@ -302,14 +303,14 @@ impl Reduction {
 pub enum EditorEvent {
     /// The editor shows another file, or a buffer without a file.
     ActiveFileChanged {
-        /// The contained path of the new active file, or `None` for a buffer
-        /// that no file backs.
-        path: Option<WorktreeRelativePath>,
+        /// Where the new active file lies, or `None` for a buffer that no file
+        /// backs.
+        path: Option<FileLocation>,
     },
     /// One buffer reached the filesystem as a completed write.
     FileWritten {
-        /// The contained path that the write produced.
-        path: WorktreeRelativePath,
+        /// Where the write reached the filesystem.
+        path: FileLocation,
     },
     /// One workspace mutation completed.
     WorkspaceChanged {
@@ -318,8 +319,8 @@ pub enum EditorEvent {
     },
     /// One save reached a point where its durable state needs reconciliation.
     SaveReconciliationRequired {
-        /// The contained path that a reload must check.
-        path: WorktreeRelativePath,
+        /// The file that a reload must check.
+        path: FileLocation,
     },
     /// One workspace mutation reached an uncertain durable state.
     WorkspaceReconciliationRequired {
@@ -409,7 +410,7 @@ pub(super) struct EditorOutbox {
     ///
     /// The outer option reports whether a change waits. The inner option is
     /// the path of the active buffer, which a scratch buffer leaves empty.
-    active_file: Option<Option<WorktreeRelativePath>>,
+    active_file: Option<Option<FileLocation>>,
 }
 
 impl EditorOutbox {
@@ -498,7 +499,7 @@ impl EditorOutbox {
     ///
     /// The latch reports the current active file, so a second change replaces
     /// the first one instead of taking a slot of the bounded queue.
-    pub(super) fn note_active_file(&mut self, path: Option<WorktreeRelativePath>) {
+    pub(super) fn note_active_file(&mut self, path: Option<FileLocation>) {
         self.active_file = Some(path);
     }
 
@@ -870,6 +871,7 @@ pub struct EmbeddedEditorBuilder {
     state_directory: Option<PathBuf>,
     home_directory: Option<PathBuf>,
     variables: Option<fn(&str) -> Option<OsString>>,
+    file_reach: FileReach,
 }
 
 impl EmbeddedEditorBuilder {
@@ -978,6 +980,14 @@ impl EmbeddedEditorBuilder {
         self
     }
 
+    /// Sets which files the file commands reach.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn file_reach(mut self, reach: FileReach) -> Self {
+        self.file_reach = reach;
+        self
+    }
+
     /// Sets the lookup that a `$NAME` in a typed path reads.
     #[doc(hidden)]
     #[must_use]
@@ -1009,6 +1019,7 @@ impl EmbeddedEditorBuilder {
             state_directory,
             home_directory,
             variables,
+            file_reach,
         } = self;
         if area.width == 0 || area.height == 0 {
             return Err(GeometryError::Empty { area }.into());
@@ -1030,6 +1041,7 @@ impl EmbeddedEditorBuilder {
             presentation,
         )
         .with_access(access)
+        .with_file_reach(file_reach)
         .with_clipboard(clipboard)
         .with_git_status(git_status);
         if let Some(directory) = state_directory {
@@ -1150,6 +1162,7 @@ impl EmbeddedEditor {
             state_directory: None,
             home_directory: None,
             variables: None,
+            file_reach: FileReach::default(),
         }
     }
 
@@ -1192,8 +1205,8 @@ impl EmbeddedEditor {
 
     /// Opens one file of this worktree.
     ///
-    /// The path is relative to the root, so the editor reaches no file outside
-    /// it. The open leaves the editor as one queued file request, which
+    /// The path is relative to the root. A link there reaches a file outside
+    /// the root only with [`FileReach::AnyPath`]. The open leaves the editor as one queued file request, which
     /// [`EmbeddedEditor::dispatch`] hands to the spawner.
     pub fn open_file(&mut self, path: WorktreeRelativePath) -> Redraw {
         self.editor.open(path)

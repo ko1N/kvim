@@ -108,5 +108,5 @@ pub use protocol::{
     ArrayBudget, DocumentPosition, LSP_HEADER_BYTES_MAX, LSP_INPUT_BYTES_MAX,
     LSP_MESSAGE_BYTES_MAX, LSP_MESSAGES_MAX, LSP_OUTPUT_BYTES_MAX, LSP_REQUESTS_MAX, LspBound,
     LspError, ProtocolPosition, ProtocolSpan, ProtocolWriter, RpcEnvelope, RpcId, RpcResponseError,
-    SourceSpan, WorkspaceRoot, deserialize_bounded_array, enforce, read_frame,
+    SourceSpan, WorkspaceRoot, deserialize_bounded_array, enforce, file_uri_path, read_frame,
 };

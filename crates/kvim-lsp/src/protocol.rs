@@ -585,6 +585,35 @@ impl WorkspaceRoot {
     }
 }
 
+/// Returns the path of one `file` URI, inside or outside a workspace root.
+///
+/// A client that offers a target outside its root to a user reads it here, and
+/// [`WorkspaceRoot::path_from_uri`] keeps the border for every other use.
+///
+/// # Errors
+///
+/// Returns [`LspError::PathEscape`] for a URI with another scheme, a relative
+/// path, or a traversal component, and [`LspError::Encoding`] or
+/// [`LspError::MalformedResponse`] for a malformed escape.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::PathBuf;
+///
+/// use kvim_lsp::file_uri_path;
+///
+/// assert_eq!(file_uri_path("file:///usr/lib/a.rs")?, PathBuf::from("/usr/lib/a.rs"));
+/// assert!(file_uri_path("file:///usr/../etc/a").is_err());
+/// assert!(file_uri_path("https://example.com/a.rs").is_err());
+/// # Ok::<(), kvim_lsp::LspError>(())
+/// ```
+pub fn file_uri_path(uri: &str) -> Result<PathBuf, LspError> {
+    let path = uri_to_path(uri)?;
+    reject_unsafe_components(&path)?;
+    Ok(path)
+}
+
 /// Rejects a path that holds a traversal or a current-directory component.
 fn reject_unsafe_components(path: &Path) -> Result<(), LspError> {
     if path

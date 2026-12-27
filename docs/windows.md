@@ -959,9 +959,10 @@ One winbar row sits above the text of every window. It shows, from the left, one
 blank, the path of the buffer, and a marker for a modified buffer. It shows the
 scroll position at the right edge.
 
-The path is relative to the explicit worktree root that the file tree shows. An
-outside path is rejected before a buffer opens. A buffer that holds no file
-shows its short name. A path that is too long for the row loses its start, and a
+The path is relative to the explicit worktree root that the file tree shows. A
+file [outside the root](files.md#files-outside-the-root) shows its real absolute
+path, with `~` for the home directory. A buffer that holds no file shows its
+short name. A path that is too long for the row loses its start, and a
 `<` marks the cut, so the file name always stays visible. The cut counts terminal
 cells, so it never splits a wide character or overflows the row.
 

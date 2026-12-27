@@ -19,16 +19,49 @@ use super::buffer::{BUFFERS_MAX, BufferId};
 use super::file::{self, FileChange, FileIdentity, FileTarget, OpenError, SaveError};
 use super::recovery::{RecoveryHandle, RecoveryScan};
 use super::undo_file::{self, UndoRecord};
-use crate::file::{SaveIntent, WriteNotice};
+use crate::file::{LoadedFile, SaveIntent, WriteNotice};
+use crate::named::real_path;
 use crate::open::close_state_directory;
+
+/// The path of one open or one save, as the caller means it.
+///
+/// The variant is the border of the request: a contained path never reaches a
+/// file outside the root, also through a link.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FilePath {
+    /// A path below the root. A link that leaves the root is refused.
+    Contained(WorktreeRelativePath),
+    /// Any path that the user named. A relative one starts at the root.
+    Named(PathBuf),
+}
+
+impl FilePath {
+    /// Returns the path as an absolute one, without any resolution.
+    #[must_use]
+    pub fn absolute(&self, root: &WorktreeRoot) -> PathBuf {
+        match self {
+            Self::Contained(path) => root.as_path().join(path.as_path()),
+            Self::Named(path) => root.as_path().join(path),
+        }
+    }
+
+    /// Returns the part that names the file.
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        match self {
+            Self::Contained(path) => path.as_path(),
+            Self::Named(path) => path,
+        }
+    }
+}
 
 /// One file to load into a new buffer.
 #[derive(Clone, Debug)]
 pub struct OpenRequest {
     /// The capability root that owns the file access.
     pub root: Arc<WorktreeRoot>,
-    /// The validated path that the user named.
-    pub path: WorktreeRelativePath,
+    /// The path that the user named.
+    pub path: FilePath,
     /// The load and save policy of this editor.
     pub files: FileSettings,
     /// The state directory that the caller injects. It holds the persistent
@@ -85,8 +118,8 @@ pub struct SaveAsRequest {
     pub buffer: BufferId,
     /// The root of the named path.
     pub root: Arc<WorktreeRoot>,
-    /// The validated path that the user named.
-    pub path: WorktreeRelativePath,
+    /// The path that the user named.
+    pub path: FilePath,
     /// The target and the recorded file state of the buffer, or `None` for a
     /// buffer without a file. A save to the own target is a plain save.
     pub own: Option<(FileTarget, Option<FileIdentity>)>,
@@ -229,7 +262,7 @@ pub enum FileResult {
     /// One load finished.
     Opened {
         /// The path that the user named.
-        requested: WorktreeRelativePath,
+        requested: FilePath,
         /// The loaded buffer, or the reason that kvim rejected the file.
         outcome: Result<OpenedFile, OpenError>,
     },
@@ -242,8 +275,11 @@ pub enum FileResult {
     Saved {
         /// The buffer that the save belongs to.
         buffer: BufferId,
-        /// The path that the user named.
-        requested: FileTarget,
+        /// The path that a message names.
+        requested: PathBuf,
+        /// The file that the save wrote or tried to write, or `None` for a
+        /// named path that was refused before it gave one.
+        target: Option<FileTarget>,
         /// The durable save outcome.
         outcome: DurableOutcome<SavedBuffer, SaveError>,
     },
@@ -315,24 +351,25 @@ impl FileRequest {
             },
             Self::Save(request) => {
                 let buffer = request.buffer;
-                let requested = request.target.clone();
+                let target = request.target.clone();
                 FileResult::Saved {
                     buffer,
                     outcome: write(request),
-                    requested,
+                    requested: target.as_path().to_path_buf(),
+                    target: Some(target),
                 }
             }
             Self::SaveAs(request) => {
                 // The message names the path as the user wrote it, resolved or
                 // not.
-                let requested =
-                    FileTarget::resolved(Arc::clone(&request.root), request.path.clone());
+                let requested = request.path.absolute(&request.root);
                 let buffer = request.buffer;
                 match write_as(request) {
-                    SaveAs::Written(outcome) => FileResult::Saved {
+                    SaveAs::Written { target, outcome } => FileResult::Saved {
                         buffer,
                         outcome,
                         requested,
+                        target,
                     },
                     SaveAs::FormatFirst(target) => FileResult::FormatFirst { buffer, target },
                 }
@@ -390,14 +427,12 @@ fn check(
         (FileChange::Missing, _) => Ok(ReloadOutcome::Missing),
         (FileChange::Changed, ReloadTrigger::Compare(_)) => Ok(ReloadOutcome::Conflict),
         (FileChange::Changed, ReloadTrigger::Refresh(_) | ReloadTrigger::Read) => {
-            let opened = open_with_limit(
-                &OpenRequest {
-                    root: target.target.root_handle(),
-                    path: target.target.relative_path().clone(),
-                    files: *files,
-                    state_directory: state_directory.map(Path::to_path_buf),
-                    recovery: RecoveryLookup::Skip,
-                },
+            let loaded = file::load_target(&target.target, files)?;
+            let opened = opened(
+                loaded,
+                files,
+                state_directory,
+                RecoveryLookup::Skip,
                 target.bytes_max,
             )?;
             if opened.target != target.target {
@@ -412,35 +447,41 @@ fn check(
 fn open(request: &OpenRequest) -> Result<OpenedFile, OpenError> {
     let bytes_max = BufferBytesMax::new(request.files.max_file_bytes)
         .expect("settings are realized before file requests run");
-    open_with_limit(request, bytes_max)
+    let loaded = match &request.path {
+        FilePath::Contained(path) => file::load(&request.root, path, &request.files)?,
+        FilePath::Named(_) => file::load_named(
+            &request.root,
+            &request.path.absolute(&request.root),
+            &request.files,
+        )?,
+    };
+    opened(
+        loaded,
+        &request.files,
+        request.state_directory.as_deref(),
+        request.recovery,
+        bytes_max,
+    )
 }
 
-fn open_with_limit(
-    request: &OpenRequest,
+fn opened(
+    loaded: LoadedFile,
+    files: &FileSettings,
+    state_directory: Option<&Path>,
+    lookup: RecoveryLookup,
     bytes_max: BufferBytesMax,
 ) -> Result<OpenedFile, OpenError> {
-    let loaded = file::load(&request.root, &request.path, &request.files)?;
     let text = TextBuffer::from_text(&loaded.text, bytes_max).map_err(|error| match error {
         LoadError::TooLarge { bytes, max_bytes } => OpenError::TooLarge { bytes, max_bytes },
     })?;
-    let text = restore_undo(
-        text,
-        &loaded.text,
-        &loaded.target,
-        &request.files,
-        request.state_directory.as_deref(),
-    );
+    let text = restore_undo(text, &loaded.text, &loaded.target, files, state_directory);
     // The claim is last, so a rejected open takes no name.
-    let recovery = request
-        .state_directory
-        .as_ref()
-        .filter(|_| request.recovery == RecoveryLookup::Claim && request.files.recovery_enabled)
+    let recovery = state_directory
+        .filter(|_| lookup == RecoveryLookup::Claim && files.recovery_enabled)
         .map(|state| {
-            let handle = RecoveryHandle::new(state.clone(), loaded.target.as_path().to_path_buf());
-            let text_max = request
-                .files
-                .recovery_max_bytes
-                .min(request.files.max_file_bytes);
+            let handle =
+                RecoveryHandle::new(state.to_path_buf(), loaded.target.as_path().to_path_buf());
+            let text_max = files.recovery_max_bytes.min(files.max_file_bytes);
             let scan = handle.claim(text_max);
             Box::new(OpenedRecovery { handle, scan })
         });
@@ -486,36 +527,33 @@ fn write(request: SaveRequest) -> DurableOutcome<SavedBuffer, SaveError> {
 fn write_as(request: SaveAsRequest) -> SaveAs {
     let notice = request.notice.clone();
     // A save that ends before the write changed nothing.
-    let refused = |error| {
+    let refused = |target, error| {
         notice.not_written();
-        SaveAs::Written(DurableOutcome::Unchanged(error))
+        SaveAs::Written {
+            target,
+            outcome: DurableOutcome::Unchanged(error),
+        }
     };
-    let resolved = match request.root.resolve(&request.path) {
-        Ok(resolved) => resolved,
-        Err(error) => return refused(error.into()),
+    let target = match resolve_save(&request.root, &request.path) {
+        Ok(target) => target,
+        Err(error) => return refused(None, error),
     };
-    let target = FileTarget::resolved(Arc::clone(&request.root), resolved.path().clone());
     let (expected, undo, copy) = match &request.own {
         Some((own, identity)) if *own == target => (*identity, UndoFile::Write, false),
         own => {
             if request.others.contains(&target) {
-                return refused(SaveError::LoadedElsewhere);
+                return refused(Some(target), SaveError::LoadedElsewhere);
             }
-            let found = match request
-                .root
-                .directory()
-                .metadata(target.relative_path().as_path())
-            {
-                Ok(metadata) if metadata.is_dir() => {
-                    return refused(SaveError::Directory);
+            let found = match file::metadata(&target) {
+                Ok(Some(metadata)) if metadata.is_dir() => {
+                    return refused(Some(target), SaveError::Directory);
                 }
-                Ok(metadata) => Some(FileIdentity::from_metadata(&metadata)),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Ok(metadata) => metadata.as_ref().map(FileIdentity::from_metadata),
                 // The save meets the same failure and reports it.
                 Err(_) => None,
             };
             if found.is_some() && request.intent != SaveIntent::Force {
-                return refused(SaveError::Exists);
+                return refused(Some(target), SaveError::Exists);
             }
             let undo = match own {
                 None => UndoFile::Write,
@@ -533,7 +571,7 @@ fn write_as(request: SaveAsRequest) -> SaveAs {
     let outcome = write_recorded(
         SaveRequest {
             buffer: request.buffer,
-            target,
+            target: target.clone(),
             content: request.content,
             revision: request.revision,
             expected,
@@ -545,18 +583,35 @@ fn write_as(request: SaveAsRequest) -> SaveAs {
         },
         undo,
     );
-    SaveAs::Written(match outcome {
-        // A file appeared at a free path while the save ran.
-        DurableOutcome::Unchanged(SaveError::Conflict { .. }) if copy => {
-            DurableOutcome::Unchanged(SaveError::Exists)
+    SaveAs::Written {
+        target: Some(target),
+        outcome: match outcome {
+            // A file appeared at a free path while the save ran.
+            DurableOutcome::Unchanged(SaveError::Conflict { .. }) if copy => {
+                DurableOutcome::Unchanged(SaveError::Exists)
+            }
+            outcome => outcome,
+        },
+    }
+}
+
+/// Returns the file that a save to one path writes.
+fn resolve_save(root: &Arc<WorktreeRoot>, path: &FilePath) -> Result<FileTarget, SaveError> {
+    Ok(match path {
+        FilePath::Contained(contained) => {
+            let resolved = root.resolve(contained)?;
+            FileTarget::resolved(Arc::clone(root), resolved.path().clone())
         }
-        outcome => outcome,
+        FilePath::Named(_) => FileTarget::of_real_path(root, real_path(&path.absolute(root))?)?,
     })
 }
 
 /// The end of one save to a path.
 enum SaveAs {
-    Written(DurableOutcome<SavedBuffer, SaveError>),
+    Written {
+        target: Option<FileTarget>,
+        outcome: DurableOutcome<SavedBuffer, SaveError>,
+    },
     FormatFirst(FileTarget),
 }
 

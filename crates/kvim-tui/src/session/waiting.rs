@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use kvim_input::{InputContext, Mode};
-use kvim_workspace::{BufferId, WriteEnd, WriteNotice};
+use kvim_workspace::{BufferId, FileTarget, WriteEnd, WriteNotice};
 
 use super::{
     AfterSave, BlockingFile, ClipboardActivity, ClipboardWork, ConfirmedAction, FileRequestFailure,
@@ -331,7 +331,7 @@ impl Session {
                 .buffers
                 .get(buffer)
                 .and_then(|file| file.target())
-                .is_none_or(|own| own.relative_path() == path),
+                .is_none_or(|own| own.as_path() == path.absolute(&self.root)),
         }
     }
 
@@ -429,7 +429,7 @@ impl Session {
                 .buffers
                 .get(*buffer)
                 .and_then(|file| file.target())
-                .map(|target| target.relative_path().clone());
+                .map(FileTarget::location);
             let slot = self.write_slot.take();
             match path {
                 Some(path) => self.publish_save_reconciliation(slot, path),
@@ -546,7 +546,7 @@ impl Session {
             let named = self
                 .language
                 .format_name()
-                .map(|name| self.root.as_path().join(name.path.as_path()));
+                .map(|name| name.path.absolute(&self.root));
             saves.push((buffer, named));
         }
         if let Some(OpenQuestion::Confirm(confirmation)) = &self.confirmation
@@ -586,8 +586,8 @@ impl Session {
             return None;
         };
         let own = self.buffers.get(buffer).and_then(|file| file.target());
-        (own.map(|own| own.relative_path()) != Some(path))
-            .then(|| self.root.as_path().join(path.as_path()))
+        let path = path.absolute(&self.root);
+        (own.map(FileTarget::as_path) != Some(path.as_path())).then_some(path)
     }
 
     fn step_path(&self, buffer: BufferId, step: &SaveStep) -> Option<PathBuf> {

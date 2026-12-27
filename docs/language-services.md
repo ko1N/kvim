@@ -792,9 +792,17 @@ unimplemented request cannot stall the server.
 
 Workspace containment rejects a path outside the workspace root with a typed
 result. The session decodes a `file` URI and rejects another scheme, a malformed
-escape, and a traversal component. A definition target outside the root is
-rejected and never offered. kvim validates every server-supplied range against
-the exact source bytes before it uses that range.
+escape, and a traversal component. kvim validates every server-supplied range
+against the exact source bytes before it uses that range.
+
+A definition target outside the root is offered only when the editor reaches
+files outside the root (D-027). `DefinitionTargets` selects that rule, and its
+default offers contained targets alone. The target opens as a
+[file outside the root](files.md#files-outside-the-root). No server holds its
+document, so it has no diagnostics, no hover, no server format, and no further
+definition jump. A question there reports that no language server serves the
+buffer. A session for such a file would need its own document rules in the
+running server, and a way back to the diagnostics of that server.
 
 The session sends `didOpen`, `didChange`, and `didClose` for the buffers that
 it queries. It sends `didChange` only after an edit transaction completes. The
@@ -1861,12 +1869,16 @@ close, and reports that the format was stopped.
 ### The External Formatter
 
 An external formatter is adapter data: the program, and its arguments in command
-order. One argument is a literal text, or the place of the document path. A
-formatter that reads its rules from the file name needs that place. `prettier`
-takes the document on standard input, and it selects its parser from the path
-that this argument carries. `clang-format` reads the same kind of path in the
-argument that follows its `--assume-filename` flag, and it selects its style and
-its language from that path.
+order. The program runs in the working directory of the editor process, also for
+a file outside the root. The adapter names the program, so no directory of a
+file selects it. A formatter can read its own configuration from the directories
+above the document path, also above a file outside the root, as in Neovim. One
+argument is a literal text, or the place of the document path. A formatter that
+reads its rules from the file name needs that place. `prettier` takes the
+document on standard input, and it selects its parser from the path that this
+argument carries. `clang-format` reads the same kind of path in the argument
+that follows its `--assume-filename` flag, and it selects its style and its
+language from that path.
 
 A formatter that reads the format from the extension of that path needs one more
 argument as soon as its adapter owns a file name. A file name key exists exactly

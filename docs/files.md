@@ -19,9 +19,14 @@ is an owned, canonical, absolute directory identity. A
 Public APIs expose no unchecked path constructor.
 
 A `cap-std` capability directory owns access below one root. Existing symbolic
-links are usable only when their resolved target remains below that root. A new
-target resolves through its nearest existing parent below the root. Tree and
-picker traversal never crosses the root and never loops through links.
+links of a `WorktreeRelativePath` are usable only when their resolved target
+remains below that root. A new target resolves through its nearest existing
+parent below the root. Tree and picker traversal never crosses the root and never
+loops through links.
+
+The file tree, the search, the Git marks, and the file operations of the tree
+stay inside the root. [Files Outside The Root](#files-outside-the-root) states
+how a file command reaches a file beyond it.
 
 A delete, a rename, and a move act on the last name of a path itself (D-010).
 `WorktreeRoot::resolve_entry` resolves the directories above that name and keeps
@@ -40,6 +45,41 @@ children receive the canonical root as their explicit working directory. Two
 instances can use the same relative path under different roots without sharing
 file identity or state. [`architecture.md`](architecture.md) records the
 `cap-std` security purpose.
+
+### Files Outside The Root
+
+`:e <path>`, `:w <path>`, `:wq <path>`, a link, and a definition jump reach every
+file that the user names, as in Neovim (D-027). A host of an embedded editor can
+keep the border. [`embedding.md`](embedding.md#file-reach) owns that switch.
+
+A file target has one of two kinds:
+
+- A file below the root is the root and its contained path.
+- A file outside the root is its real parent directory and its name.
+
+A worker turns a named path into its target. It follows each link as the system
+does, so `..` leaves the real directory. A link to a missing target leads to that
+target. A path that leads into the root gives a contained file. Therefore every
+name of one file gives one buffer. A hard link is a separate file for this rule.
+
+A file outside the root has these rules:
+
+- It opens and saves as a contained file does. The same size bound, file kinds,
+  permissions, overwrite questions, backup copy, recovery record, and persistent
+  undo apply.
+- The window bar and the buffer picker show its real absolute path (D-010), with
+  `~` for the home directory. A message that names the path shows it complete.
+- A message of a failed `:e` or `:w <path>` shows the path as the user typed it.
+- Each operation resolves the path again, and it opens the parent directory anew.
+  A path that now leads elsewhere takes no write. A renamed parent directory
+  therefore takes no write.
+- No watcher observes its directory. [Reload](#reload) states when kvim checks
+  it.
+- The file tree marks no such file as current, and it carries no Git mark.
+- It starts no language server and joins no server session. See
+  [`language-services.md`](language-services.md#the-language-server-session).
+
+A tree operation acts on a link itself, also when the link leads outside.
 
 ### Standalone Root Selection
 
@@ -68,8 +108,8 @@ link before these rules apply. A link to a file outside the working directory
 therefore opens that file, roots the session at the target, and shows the real
 path (D-010). A link to a missing target selects that target, and the first
 save creates it. The binary follows at most `WORKTREE_SYMLINKS_MAX` links.
-Inside a session, a link that leads outside the root stays refused, because the
-root never moves.
+Inside a session, a link that leads outside the root opens its target as a file
+outside the root. The root never moves.
 
 A missing directory inside the argument ends no run. The editor opens one new
 buffer, and a later save reports the missing directory, exactly as it reports
@@ -205,8 +245,8 @@ identity stays unchanged.
 
 Opening a path that a loaded buffer already owns reuses that buffer. It does not
 create a second buffer for the same file. A buffer records its root identity and
-canonical contained target, so two contained spellings of one file reach one
-buffer. A path that matches no loaded buffer needs one file read, and the
+canonical target, so two spellings of one file reach one buffer. A path that
+matches no loaded buffer needs one file read, and the
 completed load compares the resolved target again before publication.
 
 Opening a path that holds no file starts an empty buffer. The first save writes
@@ -426,8 +466,8 @@ or stale save closes nothing.
 
 `:w <path>` follows Neovim. The path has the rules of `:e <path>`: it is the
 complete text after the command name, it expands as
-[`input-actions.md`](input-actions.md#typed-paths) states, and it lies below the
-root. A worker resolves it.
+[`input-actions.md`](input-actions.md#typed-paths) states. A worker resolves it.
+It can lie [outside the root](#files-outside-the-root).
 
 - A buffer without a file takes that name when the write commits. Its language
   and its colors then follow the name, and its recovery record follows the file.
@@ -437,7 +477,8 @@ root. A worker resolves it.
 - A file that exists is refused, and `:w! <path>` replaces it. A link to a file
   is written through, so the link stays.
 - A file that another buffer holds is refused, also for `:w! <path>`.
-- A directory, a missing directory, and a path outside the root are refused.
+- A directory and a missing directory are refused.
+- An editor that keeps the border also refuses a path outside the root.
 
 A save to a path that leads to the file of the buffer formats as `:w` does. A
 save that names a buffer without a file formats with the external formatter of
@@ -517,6 +558,11 @@ bounded check of every loaded buffer against its file, because a content change
 names no path and a removed entry names only its directory. The check is one
 file operation on the bounded worker service, like an open and a save, so the
 terminal event loop reads no file.
+
+The same check covers a file outside the root. No watcher observes its directory,
+so such a file is checked only when a burst of the workspace arrives. Its save
+and `:e` also read it. A change outside kvim therefore never gets overwritten
+without a question, but the buffer can show old text until one of these events.
 
 The check reads a file only when it must:
 
@@ -1556,6 +1602,11 @@ right edge, so a narrow result column writes no cell outside the row. Every row
 reserves a two-cell marker column, selected or not, so the icons and the
 filenames of every row line up on one column. The selected row fills the
 complete row with an accent band and writes the marker glyph in that column.
+
+A directory that is too long for its row loses its end. The directory of a file
+[outside the root](#files-outside-the-root) loses its start instead, and a `<`
+marks the cut, because its end tells where the file is. A query matches the
+directory as the row shows it before the cut.
 
 The filename normally carries the title color and the directory a dim color, so
 the reader finds the name first. A selected row keeps the readable foreground of

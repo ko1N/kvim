@@ -100,10 +100,14 @@ pub use durable::{
     RECOVERY_FAILURES_MAX, RecoveryAction, RecoveryFailure,
 };
 #[cfg(feature = "services")]
+mod named;
+#[cfg(feature = "services")]
 pub use file::{
     FileChange, FileIdentity, FileTarget, LoadedFile, OpenError, SaveError, SaveIntent, SavedFile,
-    WriteEnd, WriteNotice, identity, load, render_content, save,
+    WriteEnd, WriteNotice, identity, load, load_named, render_content, save,
 };
+#[cfg(feature = "services")]
+pub use named::NamedPathError;
 // The workspace crate uses the domain-neutral selector for picker ranking. It
 // does not re-export the lower-level fuzzy API. See `docs/files.md`.
 #[cfg(feature = "services")]
@@ -138,7 +142,7 @@ pub use recovery::{
 };
 #[cfg(feature = "services")]
 pub use request::{
-    FileRequest, FileResult, OpenRequest, OpenedFile, OpenedRecovery, RELOAD_TARGETS_MAX,
+    FilePath, FileRequest, FileResult, OpenRequest, OpenedFile, OpenedRecovery, RELOAD_TARGETS_MAX,
     RecoveryLookup, ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger, ReloadedBuffer,
     SaveAsRequest, SaveRequest, SavedBuffer,
 };

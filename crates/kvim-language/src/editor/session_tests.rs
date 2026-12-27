@@ -28,7 +28,7 @@ use crate::editor::session::{
 };
 use crate::mock::{
     self, DOCUMENT, DOCUMENT_URI, FULL_SYNC, Harness, INCREMENTAL_SYNC, MockServer, ROOT,
-    TEST_DEADLINE, connected, pipe, session,
+    TEST_DEADLINE, connected, connected_to_any_file, pipe, session,
 };
 use crate::{
     CommentStyle, CompletionPolicy, DiagnosticSeverity, Grammar, IndentRule, IndentScope,
@@ -722,6 +722,42 @@ async fn answers_a_definition_inside_the_workspace() {
     // The target outside the workspace root never reaches the editor.
     assert_eq!(locations.len(), 1);
     assert_eq!(locations[0].path, Path::new(DOCUMENT));
+}
+
+#[tokio::test]
+async fn offers_a_definition_outside_the_workspace_when_asked_to() {
+    let (mut harness, mut server) = connected_to_any_file();
+    server.handshake().await;
+    let text = opened(&harness, &mut server, "fn main() {}\n").await;
+
+    let _request = harness
+        .handle()
+        .definition(
+            Path::new(DOCUMENT),
+            text.version(),
+            DocumentPosition::new(0, 3),
+        )
+        .expect("the queue is empty");
+    let sent = server.expect("textDocument/definition").await;
+    let range = json!({ "start": { "line": 2, "character": 1 },
+                        "end": { "line": 2, "character": 4 } });
+    server
+        .respond(
+            &sent["id"],
+            json!([
+                { "uri": "file:///usr/lib/dependency.rs", "range": range },
+                { "uri": "file:///usr/lib/../secret", "range": range },
+                { "uri": "https://example.com/a.rs", "range": range },
+            ]),
+        )
+        .await;
+
+    let LanguageOutcome::Definition { locations, .. } = harness.next().await else {
+        panic!("the session answers the definition");
+    };
+    // A traversal and another scheme stay refused.
+    assert_eq!(locations.len(), 1);
+    assert_eq!(locations[0].path, Path::new("/usr/lib/dependency.rs"));
 }
 
 #[tokio::test]

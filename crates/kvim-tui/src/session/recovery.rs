@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use kvim_core::{BufferBytesMax, CharRange, EditTransaction, TextBuffer, TextChange};
 use kvim_input::Mode;
-use kvim_path::WorktreeRelativePath;
+use kvim_path::FileLocation;
 use kvim_workspace::{
     BufferId, DurableOutcome, FileBuffer, OpenedRecovery, Protection, RECOVERY_NAMES_MAX,
     RecoveryBaseline, RecoveryError, RecoveryHandle, RecoveryRecord, RecoveryRefusal, RecoveryScan,
@@ -338,7 +338,7 @@ pub struct RecoveryIdentity {
     pub(super) instance: EditorInstanceId,
     buffer: BufferId,
     pub(super) serial: u64,
-    path: WorktreeRelativePath,
+    path: FileLocation,
 }
 
 impl RecoveryIdentity {
@@ -348,7 +348,7 @@ impl RecoveryIdentity {
     }
 
     /// Returns the bounded contained target path.
-    pub const fn path(&self) -> &WorktreeRelativePath {
+    pub const fn path(&self) -> &FileLocation {
         &self.path
     }
 }
@@ -653,7 +653,7 @@ impl Session {
             instance: self.instance,
             buffer: self.active,
             serial: first.serial,
-            path: file.target()?.relative_path().clone(),
+            path: file.target()?.location(),
         };
         self.recovery.asks_about(&identity).then(|| {
             RecoveryQuestion::new(
@@ -1079,7 +1079,7 @@ impl Session {
                             instance: self.instance,
                             buffer,
                             serial: candidate.serial,
-                            path: file.target()?.relative_path().clone(),
+                            path: file.target()?.location(),
                         },
                         status_of(file, &candidate.listed),
                     ))

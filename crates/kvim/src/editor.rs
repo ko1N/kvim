@@ -26,8 +26,8 @@ use tokio::time::sleep;
 
 use kvim_embed::{
     ServicePolicy, WAIT_NOTICE_DELAY, WorktreeBindingMode, WorktreeCapabilities,
-    WorktreeCursorShape, WorktreeEditor, WorktreeEvent, WorktreeInput, WorktreePresentation,
-    WorktreeRunState, WorktreeUnconfirmedSave, WorktreeUpdate,
+    WorktreeCursorShape, WorktreeEditor, WorktreeEvent, WorktreeFileReach, WorktreeInput,
+    WorktreePresentation, WorktreeRunState, WorktreeUnconfirmedSave, WorktreeUpdate,
 };
 use kvim_path::{WorktreeRelativePath, WorktreeRoot};
 use kvim_settings::EditorSettings;
@@ -173,6 +173,8 @@ async fn drive<C: TerminalControl>(
         .capabilities(capabilities)
         .binding_mode(binding_mode)
         .presentation(presentation)
+        // The user of this binary names files, and no host owns a border.
+        .file_reach(WorktreeFileReach::AnyPath)
         // A typed path reads its variables through this binary alone.
         .variables(|name| env::var_os(name));
     // This binary is the only reader of these two variables. Every library

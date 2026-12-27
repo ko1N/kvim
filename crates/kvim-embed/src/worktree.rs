@@ -21,16 +21,16 @@ use kvim_input::{
     TypedText, is_register_name,
 };
 use kvim_keymap::PointerEvent;
-use kvim_language::{LanguageRegistry, LanguageServices};
-use kvim_path::{WorktreeRelativePath, WorktreeRoot};
+use kvim_language::{DefinitionTargets, LanguageRegistry, LanguageServices};
+use kvim_path::{FileLocation, WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{FileWatcher, RuntimeLimits};
 use kvim_settings::EditorSettings;
 use kvim_tui::__private::{
     ClipboardAccess as TuiClipboardAccess, Completed, CursorShape as TuiCursorShape,
     EditorAccess as TuiEditorAccess, EditorCapacity as TuiEditorCapacity,
     EditorEvent as TuiEditorEvent, EditorFormatterStatus as TuiFormatterStatus,
-    EditorShutdown as TuiEditorShutdown, EmbeddedEditor, FileRow as TuiFileRow,
-    FileRowDimming as TuiFileRowDimming, FileRowGit as TuiFileRowGit,
+    EditorShutdown as TuiEditorShutdown, EmbeddedEditor, FileReach as TuiFileReach,
+    FileRow as TuiFileRow, FileRowDimming as TuiFileRowDimming, FileRowGit as TuiFileRowGit,
     FileRowIdentity as TuiFileRowIdentity, FileRowKind as TuiFileRowKind,
     FileRowNoticeKind as TuiFileRowNoticeKind,
     FileSidebarClipboardOperation as TuiFileSidebarClipboardOperation,
@@ -1275,6 +1275,7 @@ pub struct EditorStatusSnapshot<'a> {
     instance: WorktreeInstanceId,
     mode: Mode,
     path: Option<&'a WorktreeRelativePath>,
+    outside_path: Option<&'a Path>,
     modified: bool,
     cursor: EditorCursorPosition,
     access: WorktreeAccess,
@@ -1293,10 +1294,18 @@ impl<'a> EditorStatusSnapshot<'a> {
     pub const fn mode(self) -> Mode {
         self.mode
     }
-    /// Returns the active contained path, or `None` for a generated buffer.
+    /// Returns the active contained path, or `None` for a generated buffer and
+    /// for a file outside the worktree.
     #[must_use]
     pub const fn path(self) -> Option<&'a WorktreeRelativePath> {
         self.path
+    }
+    /// Returns the absolute path of an active file outside the worktree.
+    ///
+    /// Only [`WorktreeFileReach::AnyPath`] gives such a file.
+    #[must_use]
+    pub const fn outside_path(self) -> Option<&'a Path> {
+        self.outside_path
     }
     /// Reports whether active text differs from its saved state.
     #[must_use]
@@ -1335,6 +1344,33 @@ pub enum ServicePolicy {
     BuiltIn,
     /// Use kvim's production built-in service, but continue without it if startup fails.
     BestEffortBuiltIn,
+}
+
+/// Which files the file commands of one worktree editor reach.
+///
+/// The file sidebar, the search, the Git marks, and the file operations of the
+/// sidebar stay inside the worktree in both cases.
+///
+/// # Examples
+///
+/// ```
+/// use kvim_embed::{WorktreeEditor, WorktreeFileReach};
+/// use ratatui::layout::Rect;
+///
+/// let root = std::env::current_dir().expect("the process holds a working directory");
+/// let builder = WorktreeEditor::builder(&root, Rect::new(0, 0, 80, 24))
+///     .file_reach(WorktreeFileReach::AnyPath);
+/// # drop(builder);
+/// ```
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum WorktreeFileReach {
+    /// Files below the worktree root alone. A link that leaves the root is
+    /// refused.
+    #[default]
+    Workspace,
+    /// Every file that the user names, also outside the worktree. Such a file
+    /// starts no language server.
+    AnyPath,
 }
 
 /// Explicit optional capabilities of one worktree editor.
@@ -1986,8 +2022,8 @@ pub enum WorktreeRecoveryStatus {
 pub struct WorktreeRecoveryCandidate {
     /// Opaque address required to decide this candidate.
     pub id: WorktreeRecoveryId,
-    /// Bounded contained path of the buffer.
-    pub path: WorktreeRelativePath,
+    /// Where the file of the buffer lies.
+    pub path: FileLocation,
     /// The relation of the record to the file.
     pub status: WorktreeRecoveryStatus,
 }
@@ -2053,13 +2089,13 @@ pub enum WorktreeRecoveryError {
 pub enum WorktreeEvent {
     /// The active file changed.
     ActiveFileChanged {
-        /// Active contained path.
-        path: Option<WorktreeRelativePath>,
+        /// Where the active file lies.
+        path: Option<FileLocation>,
     },
     /// A file write committed.
     FileWritten {
-        /// Written contained path.
-        path: WorktreeRelativePath,
+        /// Where the written file lies.
+        path: FileLocation,
     },
     /// A workspace operation committed.
     WorkspaceChanged {
@@ -2068,8 +2104,8 @@ pub enum WorktreeEvent {
     },
     /// A save has an uncertain durable result and requires reconciliation.
     SaveReconciliationRequired {
-        /// Path requiring reconciliation.
-        path: WorktreeRelativePath,
+        /// File requiring reconciliation.
+        path: FileLocation,
     },
     /// A workspace operation has an uncertain durable result.
     WorkspaceReconciliationRequired {
@@ -2087,8 +2123,8 @@ pub enum WorktreeEvent {
     RecoveryCandidate {
         /// Opaque address required to resolve this candidate.
         id: WorktreeRecoveryId,
-        /// Bounded contained target path.
-        path: WorktreeRelativePath,
+        /// Where the target file lies.
+        path: FileLocation,
         /// Neutral baseline status for host presentation.
         status: WorktreeRecoveryStatus,
     },
@@ -2409,6 +2445,7 @@ pub struct WorktreeEditorBuilder {
     state_directory: Option<PathBuf>,
     home_directory: Option<PathBuf>,
     variables: Option<fn(&str) -> Option<OsString>>,
+    file_reach: WorktreeFileReach,
 }
 
 impl WorktreeEditorBuilder {
@@ -2434,6 +2471,15 @@ impl WorktreeEditorBuilder {
     #[must_use]
     pub fn capabilities(mut self, capabilities: WorktreeCapabilities) -> Self {
         self.capabilities = capabilities;
+        self
+    }
+    /// Sets which files the file commands reach.
+    ///
+    /// The default is [`WorktreeFileReach::Workspace`], because the host gave
+    /// this editor one worktree.
+    #[must_use]
+    pub fn file_reach(mut self, file_reach: WorktreeFileReach) -> Self {
+        self.file_reach = file_reach;
         self
     }
     /// Selects facade-owned or host-owned physical binding resolution.
@@ -2611,6 +2657,10 @@ impl WorktreeEditorBuilder {
             .state_directory(self.state_directory)
             .home_directory(self.home_directory)
             .variables(self.variables)
+            .file_reach(match self.file_reach {
+                WorktreeFileReach::Workspace => TuiFileReach::Workspace,
+                WorktreeFileReach::AnyPath => TuiFileReach::AnyPath,
+            })
             .access(match self.access {
                 WorktreeAccess::ReadWrite => TuiEditorAccess::ReadWrite,
                 WorktreeAccess::ViewOnly => TuiEditorAccess::ViewOnly,
@@ -2623,12 +2673,17 @@ impl WorktreeEditorBuilder {
                     TuiClipboardAccess::System
                 }
             });
+        let definition_targets = match self.file_reach {
+            WorktreeFileReach::Workspace => DefinitionTargets::Workspace,
+            WorktreeFileReach::AnyPath => DefinitionTargets::AnyFile,
+        };
         let language = construct_service(self.capabilities.language, || {
             LanguageServices::new(
                 LanguageRegistry::first_release(),
                 root.as_path().to_path_buf(),
                 self.settings,
             )
+            .map(|services| services.with_definition_targets(definition_targets))
         })
         .map_err(|source| WorktreeOpenError::new(WorktreeOpenErrorKind::Language, None, source))?;
         if let Some(language) = language {
@@ -2764,6 +2819,7 @@ impl WorktreeEditor {
             state_directory: None,
             home_directory: None,
             variables: None,
+            file_reach: WorktreeFileReach::default(),
         }
     }
     #[cfg(test)]
@@ -3632,7 +3688,7 @@ impl WorktreeEditor {
     /// ```
     #[must_use]
     pub fn command_catalog(&self) -> EditorCommandCatalog {
-        let has_file = self.status().path().is_some();
+        let has_file = self.status().path().is_some() || self.status().outside_path().is_some();
         let writable = self.status().access() == WorktreeAccess::ReadWrite;
         // A buffer without a file takes its name from `write <path>`, so a
         // write does not require a file.
@@ -3931,6 +3987,7 @@ impl WorktreeEditor {
             instance: WorktreeInstanceId(status.instance.get()),
             mode: status.mode,
             path: status.path,
+            outside_path: status.outside,
             modified: status.modified,
             cursor: EditorCursorPosition {
                 line: status.cursor.line().get() + 1,

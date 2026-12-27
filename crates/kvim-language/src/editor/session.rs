@@ -43,7 +43,7 @@ use kvim_lsp::{
     ProjectId, ProtocolSpan, ProtocolWriter, RawDiagnostic, RawTextEdit, RpcEnvelope, RpcId,
     ServerConversation, ServerEvent, ServerId, ServerInput, ServerReport, ServerSupervisor,
     SessionGeneration, SourceLocation, SynchronizationMode, TextEdit, TransportFactory,
-    WorkspaceRoot, deserialize_bounded_array, enforce,
+    WorkspaceRoot, deserialize_bounded_array, enforce, file_uri_path,
 };
 use kvim_settings::IndentSettings;
 use kvim_syntax::SyntaxHighlighter;
@@ -126,6 +126,17 @@ impl LanguageRequestId {
     }
 }
 
+/// Which targets one definition answer offers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DefinitionTargets {
+    /// Targets inside the workspace root alone.
+    #[default]
+    Workspace,
+    /// Every file target, also outside the root, such as the source of a
+    /// dependency.
+    AnyFile,
+}
+
 /// One typed result of one language-server session.
 #[derive(Debug)]
 pub enum LanguageOutcome {
@@ -143,7 +154,7 @@ pub enum LanguageOutcome {
         request: LanguageRequestId,
         /// The buffer revision that produced the answer.
         revision: BufferRevision,
-        /// The targets inside the workspace root, in answer order.
+        /// The offered targets, in answer order. See [`DefinitionTargets`].
         locations: Vec<SourceLocation>,
     },
     /// The server answered one hover request.
@@ -457,6 +468,8 @@ impl FormatIndent {
 
 /// The stable data of one session, which every restart reuses.
 pub(super) struct SessionConfig {
+    /// Which definition targets the session offers.
+    pub(super) definition_targets: DefinitionTargets,
     /// The server that owns the session.
     pub(super) id: LanguageServerId,
     /// The neutral address of this session inside its project.
@@ -1176,7 +1189,8 @@ impl Session<'_> {
 
     /// Converts one definition answer into contained workspace locations.
     ///
-    /// A target outside the workspace root is rejected and never offered. A
+    /// A target outside the workspace root is offered only with
+    /// [`DefinitionTargets::AnyFile`]. A
     /// target of a document that this session does not hold open keeps the
     /// column of the server, because no mirrored text holds the line that the
     /// column indexes. See `docs/language-services.md`.
@@ -1198,7 +1212,11 @@ impl Session<'_> {
             .into_iter()
             .filter_map(|location| {
                 let (uri, span) = location.parts();
-                let path = self.config.root.path_from_uri(&uri).ok()?;
+                let path = match self.config.definition_targets {
+                    DefinitionTargets::Workspace => self.config.root.path_from_uri(&uri),
+                    DefinitionTargets::AnyFile => file_uri_path(&uri),
+                }
+                .ok()?;
                 let mapping = self
                     .documents
                     .get(&path)

@@ -25,8 +25,8 @@ use thiserror::Error;
 
 use kvim_core::TextBuffer;
 use kvim_path::{
-    ResolvedTargetState, ResolvedWorktreePath, WorktreeConfinementError, WorktreeRelativePath,
-    WorktreeRoot,
+    FileLocation, ResolvedTargetState, ResolvedWorktreePath, WorktreeConfinementError,
+    WorktreeRelativePath, WorktreeRoot,
 };
 use kvim_settings::FileSettings;
 
@@ -35,6 +35,7 @@ use crate::durable::{
     fail_at,
 };
 use crate::hash::content_hash;
+use crate::named::{DirectoryIdentity, NamedPathError, open_outside, real_path};
 use crate::open::{
     OpenRefusal, PRIVATE_FILE_MODE, accept_mode, close_state_directory, create_private_directories,
     open_regular,
@@ -121,6 +122,9 @@ pub enum OpenError {
     /// The target did not remain confined to its worktree root.
     #[error("the file target is not confined to the worktree")]
     Confinement(#[from] WorktreeConfinementError),
+    /// A path that the user named leads to no file.
+    #[error(transparent)]
+    Named(NamedPathError),
     /// The path names a directory.
     #[error("the path is a directory")]
     Directory,
@@ -156,6 +160,9 @@ pub enum SaveError {
     /// The target did not remain confined to its worktree root.
     #[error("the file target is not confined to the worktree")]
     Confinement(#[from] WorktreeConfinementError),
+    /// A path that the user named leads to no file.
+    #[error(transparent)]
+    Named(NamedPathError),
     /// The path names a directory.
     #[error("the path is a directory")]
     Directory,
@@ -203,6 +210,26 @@ pub enum SaveError {
     Replace(#[source] io::Error),
 }
 
+impl From<NamedPathError> for OpenError {
+    fn from(error: NamedPathError) -> Self {
+        match error {
+            NamedPathError::Directory => Self::Directory,
+            NamedPathError::Access(source) => Self::Read(source),
+            other => Self::Named(other),
+        }
+    }
+}
+
+impl From<NamedPathError> for SaveError {
+    fn from(error: NamedPathError) -> Self {
+        match error {
+            NamedPathError::Directory => Self::Directory,
+            NamedPathError::Access(source) => Self::Write(source),
+            other => Self::Named(other),
+        }
+    }
+}
+
 /// Which refusals one save passes over.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SaveIntent {
@@ -243,41 +270,87 @@ pub struct LoadedFile {
     pub identity: Option<FileIdentity>,
 }
 
-/// The canonical identity of one loaded or new worktree file.
+/// The canonical identity of one loaded or new file.
 ///
-/// Equality includes both the canonical root and the contained target. Equal
-/// relative paths under different roots are different file identities.
+/// A file below the worktree root is the root and its contained path. A file
+/// outside is its real parent directory and its name. One file has one target:
+/// every path that leads into the root gives the first kind. Equal relative
+/// paths under different roots are different file identities.
 #[derive(Clone, Debug)]
 pub struct FileTarget {
-    root: Arc<WorktreeRoot>,
-    relative: WorktreeRelativePath,
+    place: Place,
     absolute: PathBuf,
+}
+
+/// Where the file of one target lies.
+#[derive(Clone, Debug)]
+enum Place {
+    Inside {
+        root: Arc<WorktreeRoot>,
+        relative: WorktreeRelativePath,
+    },
+    /// The directory is the real parent, and each operation opens it anew.
+    Outside { directory: PathBuf, name: OsString },
 }
 
 impl FileTarget {
     pub(crate) fn resolved(root: Arc<WorktreeRoot>, relative: WorktreeRelativePath) -> Self {
         let absolute = root.as_path().join(relative.as_path());
         Self {
-            root,
-            relative,
+            place: Place::Inside { root, relative },
             absolute,
         }
     }
 
-    /// Returns the canonical worktree root of this target.
-    #[must_use]
-    pub fn root(&self) -> &WorktreeRoot {
-        &self.root
+    /// Returns the target of one real path, which holds no link, no `.`, and no
+    /// `..`. A path below the root gives a contained target.
+    pub(crate) fn of_real_path(
+        root: &Arc<WorktreeRoot>,
+        real: PathBuf,
+    ) -> Result<Self, NamedPathError> {
+        if let Ok(relative) = real.strip_prefix(root.as_path()) {
+            if relative.as_os_str().is_empty() {
+                return Err(NamedPathError::Directory);
+            }
+            let relative =
+                WorktreeRelativePath::new(relative).map_err(NamedPathError::Unsupported)?;
+            return Ok(Self::resolved(Arc::clone(root), relative));
+        }
+        let (Some(directory), Some(name)) = (real.parent(), real.file_name()) else {
+            return Err(NamedPathError::Directory);
+        };
+        let place = Place::Outside {
+            directory: directory.to_path_buf(),
+            name: name.to_os_string(),
+        };
+        Ok(Self {
+            place,
+            absolute: real,
+        })
     }
 
-    pub(crate) fn root_handle(&self) -> Arc<WorktreeRoot> {
-        Arc::clone(&self.root)
+    /// Returns the root and the contained path, or `None` for a file outside.
+    #[must_use]
+    pub fn contained(&self) -> Option<(&Arc<WorktreeRoot>, &WorktreeRelativePath)> {
+        match &self.place {
+            Place::Inside { root, relative } => Some((root, relative)),
+            Place::Outside { .. } => None,
+        }
     }
 
-    /// Returns the canonical contained path of this target.
+    /// Returns the contained path, or `None` for a file outside the root.
     #[must_use]
-    pub const fn relative_path(&self) -> &WorktreeRelativePath {
-        &self.relative
+    pub fn relative_path(&self) -> Option<&WorktreeRelativePath> {
+        self.contained().map(|(_, relative)| relative)
+    }
+
+    /// Returns how a host names this file.
+    #[must_use]
+    pub fn location(&self) -> FileLocation {
+        match &self.place {
+            Place::Inside { relative, .. } => FileLocation::Contained(relative.clone()),
+            Place::Outside { .. } => FileLocation::Outside(self.absolute.clone()),
+        }
     }
 
     /// Returns the canonical absolute display path of this target.
@@ -286,16 +359,23 @@ impl FileTarget {
         &self.absolute
     }
 
+    /// Returns the contained target of a moved path. A tree operation moves
+    /// contained files alone.
     pub(crate) fn retarget(&self, path: &Path) -> Option<Self> {
-        let relative = path.strip_prefix(self.root.as_path()).ok()?;
+        let (root, _) = self.contained()?;
+        let relative = path.strip_prefix(root.as_path()).ok()?;
         let relative = WorktreeRelativePath::new(relative).ok()?;
-        Some(Self::resolved(Arc::clone(&self.root), relative))
+        Some(Self::resolved(Arc::clone(root), relative))
     }
 }
 
 impl PartialEq for FileTarget {
     fn eq(&self, other: &Self) -> bool {
-        self.root == other.root && self.relative == other.relative
+        match (self.contained(), other.contained()) {
+            (Some(left), Some(right)) => left == right,
+            (None, None) => self.absolute == other.absolute,
+            (Some(_), None) | (None, Some(_)) => false,
+        }
     }
 }
 
@@ -303,15 +383,18 @@ impl Eq for FileTarget {}
 
 impl Hash for FileTarget {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.root.hash(state);
-        self.relative.hash(state);
+        match self.contained() {
+            Some(contained) => contained.hash(state),
+            None => self.absolute.hash(state),
+        }
     }
 }
 
-/// Reads one file into memory.
+/// Reads one contained file into memory.
 ///
 /// A path that holds no file is not a failure. The result then carries an empty
-/// text and no identity, so the editor opens a new file.
+/// text and no identity, so the editor opens a new file. No link of the path
+/// leads outside the root.
 ///
 /// # Errors
 ///
@@ -324,24 +407,112 @@ pub fn load(
 ) -> Result<LoadedFile, OpenError> {
     let resolved = root.resolve(path)?;
     let target = FileTarget::resolved(Arc::clone(root), resolved.path().clone());
-    if resolved.state() == ResolvedTargetState::Missing {
-        root.revalidate(path, &resolved)?;
-        return Ok(LoadedFile {
+    let opened = (root.directory(), resolved.path().as_path());
+    let present = resolved.state() == ResolvedTargetState::Existing;
+    let content = if present {
+        Some(read_content(opened.0, opened.1, files)?)
+    } else {
+        None
+    };
+    root.revalidate(path, &resolved)?;
+    loaded(target, opened, content)
+}
+
+/// Reads the file that a path leads to, also outside the root.
+///
+/// The path is absolute. A path that leads into the root gives a contained
+/// target, which the root capability reads.
+///
+/// # Errors
+///
+/// Returns the failures of [`load`], and [`OpenError::Named`] for a path that
+/// leads to no file.
+pub fn load_named(
+    root: &Arc<WorktreeRoot>,
+    path: &Path,
+    files: &FileSettings,
+) -> Result<LoadedFile, OpenError> {
+    let target = FileTarget::of_real_path(root, real_path(path)?)?;
+    read_target(target, files, || {
+        Ok(real_path(path).map_err(OpenError::from)?)
+    })
+}
+
+/// Reads the file of one stored target again.
+pub(crate) fn load_target(
+    target: &FileTarget,
+    files: &FileSettings,
+) -> Result<LoadedFile, OpenError> {
+    match target.contained() {
+        Some((root, relative)) => load(root, relative, files),
+        None => read_target(target.clone(), files, || {
+            Ok(real_path(target.as_path()).map_err(OpenError::from)?)
+        }),
+    }
+}
+
+/// Reads one resolved target. `resolve_again` must still lead to it after the
+/// read.
+fn read_target(
+    target: FileTarget,
+    files: &FileSettings,
+    resolve_again: impl Fn() -> Result<PathBuf, OpenError>,
+) -> Result<LoadedFile, OpenError> {
+    let outside;
+    let opened: Option<(&cap_std::fs::Dir, &Path)> = match &target.place {
+        Place::Inside { root, relative } => Some((root.directory(), relative.as_path())),
+        Place::Outside { directory, name } => match open_outside(directory) {
+            Ok((handle, _)) => {
+                outside = handle;
+                Some((&outside, Path::new(name)))
+            }
+            // A missing directory holds no file, as for a contained path.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(OpenError::Read(error)),
+        },
+    };
+    let content = match opened {
+        Some((directory, name)) => match directory.symlink_metadata(name) {
+            Ok(_) => Some(read_content(directory, name, files)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(OpenError::Read(error)),
+        },
+        None => None,
+    };
+    if resolve_again()? != target.absolute {
+        return Err(OpenError::Named(NamedPathError::Replaced));
+    }
+    match opened {
+        Some(opened) => loaded(target.clone(), opened, content),
+        None => Ok(LoadedFile {
             text: String::new(),
             target,
             identity: None,
-        });
+        }),
     }
-    let (mut file, metadata) = open_regular(
-        root.directory(),
-        resolved.path().as_path(),
-        cap_std::fs::OpenOptions::new().read(true),
-    )
-    .map_err(|refusal| match refusal {
-        OpenRefusal::Directory => OpenError::Directory,
-        OpenRefusal::Special => OpenError::UnsupportedKind,
-        OpenRefusal::Io(error) => replaced_or_open_error(error, &resolved),
-    })?;
+}
+
+/// The bytes of one regular file and the state that they were read in.
+type Content = (Vec<u8>, FileIdentity);
+
+/// Reads the bytes of one existing regular file, inside the size bound.
+fn read_content(
+    directory: &cap_std::fs::Dir,
+    path: &Path,
+    files: &FileSettings,
+) -> Result<Content, OpenError> {
+    let (mut file, metadata) =
+        open_regular(directory, path, cap_std::fs::OpenOptions::new().read(true)).map_err(
+            |refusal| match refusal {
+                OpenRefusal::Directory => OpenError::Directory,
+                OpenRefusal::Special => OpenError::UnsupportedKind,
+                // The file was there a moment ago.
+                OpenRefusal::Io(error) if error.kind() == io::ErrorKind::NotFound => {
+                    OpenError::Confinement(WorktreeConfinementError::Replaced)
+                }
+                OpenRefusal::Io(error) => OpenError::Read(error),
+            },
+        )?;
     // Reject the size before the read, so an oversized file never enters memory.
     if metadata.len() > files.max_file_bytes {
         return Err(OpenError::TooLarge {
@@ -372,18 +543,30 @@ pub fn load(
     if descriptor_identity != identity {
         return Err(OpenError::Confinement(WorktreeConfinementError::Replaced));
     }
-    root.revalidate(path, &resolved)?;
-    let path_metadata = root
-        .directory()
-        .metadata(resolved.path().as_path())
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                OpenError::Confinement(WorktreeConfinementError::Replaced)
-            } else {
-                OpenError::Read(error)
-            }
-        })?;
-    if FileIdentity::from_metadata(&path_metadata) != descriptor_identity {
+    Ok((bytes, identity))
+}
+
+/// Confirms that the path still names what was read, and decodes the text.
+fn loaded(
+    target: FileTarget,
+    (directory, path): (&cap_std::fs::Dir, &Path),
+    content: Option<Content>,
+) -> Result<LoadedFile, OpenError> {
+    let Some((bytes, identity)) = content else {
+        return Ok(LoadedFile {
+            text: String::new(),
+            target,
+            identity: None,
+        });
+    };
+    let path_metadata = directory.metadata(path).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            OpenError::Confinement(WorktreeConfinementError::Replaced)
+        } else {
+            OpenError::Read(error)
+        }
+    })?;
+    if FileIdentity::from_metadata(&path_metadata) != identity {
         return Err(OpenError::Confinement(WorktreeConfinementError::Replaced));
     }
     let text = String::from_utf8(bytes).map_err(|error| OpenError::NotUtf8 {
@@ -408,15 +591,38 @@ pub fn load(
 /// Returns [`OpenError::Read`] when the metadata read failed for another reason
 /// than a missing file.
 pub fn identity(target: &FileTarget) -> Result<Option<FileIdentity>, OpenError> {
-    let resolved = validate_stored_target(target)?;
-    match target
-        .root()
-        .directory()
-        .metadata(resolved.path().as_path())
-    {
+    let metadata = match &target.place {
+        Place::Inside { root, .. } => {
+            let resolved = validate_stored_target(target)?;
+            root.directory().metadata(resolved.path().as_path())
+        }
+        Place::Outside { directory, name } => {
+            if real_path(&target.absolute)? != target.absolute {
+                return Err(OpenError::Named(NamedPathError::Replaced));
+            }
+            open_outside(directory).and_then(|(handle, _)| handle.metadata(name))
+        }
+    };
+    match metadata {
         Ok(metadata) => Ok(Some(FileIdentity::from_metadata(&metadata))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(OpenError::Read(error)),
+    }
+}
+
+/// Reads the metadata of the file of one resolved target, or `None` while it
+/// holds no file.
+pub(crate) fn metadata(target: &FileTarget) -> io::Result<Option<cap_std::fs::Metadata>> {
+    let metadata = match &target.place {
+        Place::Inside { root, relative } => root.directory().metadata(relative.as_path()),
+        Place::Outside { directory, name } => {
+            open_outside(directory).and_then(|(handle, _)| handle.metadata(name))
+        }
+    };
+    match metadata {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -593,23 +799,12 @@ fn save_inner(
     state_directory: Option<&Path>,
     notice: &WriteNotice,
 ) -> Result<SavedFile, SaveFailure> {
-    let resolved = validate_stored_target(target).map_err(SaveError::from)?;
-    let parent_path = resolved
-        .path()
-        .as_path()
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let name = resolved
-        .path()
-        .as_path()
-        .file_name()
-        .ok_or(SaveError::NoDirectory)?;
-    let parent = target
-        .root()
-        .directory()
-        .open_dir(parent_path)
-        .map_err(SaveError::Write)?;
+    let Checked {
+        parent,
+        name,
+        proof,
+    } = check_target(target)?;
+    let name = name.as_os_str();
     let existing = match parent.metadata(name) {
         Ok(metadata) => Some(metadata),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -640,7 +835,7 @@ fn save_inner(
     };
     let job = Job {
         target,
-        resolved: &resolved,
+        proof: &proof,
         directory: &parent,
         name,
         content,
@@ -710,7 +905,7 @@ fn sync_directory(_directory: &cap_std::fs::Dir) -> io::Result<()> {
 /// The checked input of one write.
 struct Job<'a> {
     target: &'a FileTarget,
-    resolved: &'a ResolvedWorktreePath,
+    proof: &'a Proof,
     directory: &'a cap_std::fs::Dir,
     name: &'a OsStr,
     content: &'a str,
@@ -725,9 +920,7 @@ impl Job<'_> {
     /// Confirms that the target and its file are still those that the save
     /// checked.
     fn revalidate(&self) -> Result<(), SaveError> {
-        self.target
-            .root()
-            .revalidate(self.target.relative_path(), self.resolved)?;
+        recheck_target(self.target, self.proof)?;
         current_identity(self.directory, self.name)
             .map_err(SaveError::Write)
             .and_then(|current| require_expected_identity(self.expected, current))
@@ -1203,11 +1396,89 @@ pub(super) fn temporary_name() -> String {
     format!(".kvim-{}-{counter}.tmp", std::process::id())
 }
 
+/// The opened parent directory of one target, and what proves it later.
+struct Checked {
+    parent: cap_std::fs::Dir,
+    name: OsString,
+    proof: Proof,
+}
+
+/// What the parent directory of a save must still be before the write.
+enum Proof {
+    Inside(ResolvedWorktreePath),
+    Outside(DirectoryIdentity),
+}
+
+/// Opens the parent directory of one stored target.
+///
+/// A target whose path now leads elsewhere is refused, so a save never follows a
+/// link that appeared after the load.
+fn check_target(target: &FileTarget) -> Result<Checked, SaveError> {
+    match &target.place {
+        Place::Inside { root, .. } => {
+            let resolved = validate_stored_target(target)?;
+            let path = resolved.path().as_path();
+            let parent = path
+                .parent()
+                .filter(|path| !path.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            let name = path
+                .file_name()
+                .ok_or(SaveError::NoDirectory)?
+                .to_os_string();
+            let parent = root
+                .directory()
+                .open_dir(parent)
+                .map_err(SaveError::Write)?;
+            Ok(Checked {
+                parent,
+                name,
+                proof: Proof::Inside(resolved),
+            })
+        }
+        Place::Outside { directory, name } => {
+            if real_path(&target.absolute)? != target.absolute {
+                return Err(SaveError::Named(NamedPathError::Replaced));
+            }
+            let (parent, identity) = open_outside(directory).map_err(SaveError::Write)?;
+            Ok(Checked {
+                parent,
+                name: name.clone(),
+                proof: Proof::Outside(identity),
+            })
+        }
+    }
+}
+
+/// Confirms that the path of the target still leads to the checked directory.
+fn recheck_target(target: &FileTarget, proof: &Proof) -> Result<(), SaveError> {
+    match (&target.place, proof) {
+        (Place::Inside { root, relative }, Proof::Inside(resolved)) => {
+            Ok(root.revalidate(relative, resolved)?)
+        }
+        (Place::Outside { directory, .. }, Proof::Outside(identity)) => {
+            let same = real_path(&target.absolute)? == target.absolute
+                && DirectoryIdentity::of(directory).map_err(SaveError::Write)? == *identity;
+            if same {
+                Ok(())
+            } else {
+                Err(SaveError::Named(NamedPathError::Replaced))
+            }
+        }
+        (Place::Inside { .. }, Proof::Outside(_)) | (Place::Outside { .. }, Proof::Inside(_)) => {
+            unreachable!("check_target makes the proof of the place of its own target")
+        }
+    }
+}
+
 fn validate_stored_target(
     target: &FileTarget,
 ) -> Result<ResolvedWorktreePath, WorktreeConfinementError> {
-    let resolved = target.root().resolve(target.relative_path())?;
-    if resolved.path() != target.relative_path() || resolved.followed_link() {
+    let Some((root, relative)) = target.contained() else {
+        unreachable!("the callers match the place of the target first")
+    };
+    let resolved = root.resolve(relative)?;
+    if resolved.path() != relative || resolved.followed_link() {
         return Err(WorktreeConfinementError::Replaced);
     }
     Ok(resolved)
@@ -1234,15 +1505,6 @@ fn require_expected_identity(
         (FileChange::Changed, Some(found)) => Err(SaveError::Conflict { found }),
         // A file that another program removed carries no content to lose.
         (FileChange::Changed | FileChange::Unchanged | FileChange::Missing, _) => Ok(()),
-    }
-}
-
-fn replaced_or_open_error(error: io::Error, resolved: &ResolvedWorktreePath) -> OpenError {
-    if resolved.state() == ResolvedTargetState::Existing && error.kind() == io::ErrorKind::NotFound
-    {
-        OpenError::Confinement(WorktreeConfinementError::Replaced)
-    } else {
-        OpenError::Read(error)
     }
 }
 

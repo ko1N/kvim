@@ -2060,6 +2060,52 @@ async fn drive_until(editor: &mut WorktreeEditor, wanted: impl Fn(&WorktreeEvent
     drop(take_until(editor, wanted).await);
 }
 
+/// The border is the default, and the host alone opens it.
+#[tokio::test]
+async fn a_link_out_of_the_worktree_opens_only_with_the_wider_reach() {
+    // `None` is the builder as a host gets it.
+    for reach in [None, Some(WorktreeFileReach::AnyPath)] {
+        let root = TestRoot::new("file-reach");
+        fs::create_dir_all(root.0.join("ws")).unwrap();
+        fs::write(root.0.join("far.txt"), "far\n").unwrap();
+        std::os::unix::fs::symlink("../far.txt", root.0.join("ws/link")).unwrap();
+        let mut builder = WorktreeEditor::builder(root.0.join("ws"), Rect::new(0, 0, 80, 8));
+        if let Some(reach) = reach {
+            builder = builder.file_reach(reach);
+        }
+        let mut editor = builder.open().unwrap();
+
+        editor.open_file(WorktreeRelativePath::new("link").unwrap());
+        let far = root.0.join("far.txt").canonicalize().unwrap();
+        let (expected, outside) = match reach {
+            None | Some(WorktreeFileReach::Workspace) => {
+                // The second open waits for the refused one, so its
+                // announcement proves that the link opened nothing.
+                editor.open_file(WorktreeRelativePath::new("in.txt").unwrap());
+                let inside = WorktreeRelativePath::new("in.txt").unwrap();
+                (FileLocation::Contained(inside), None)
+            }
+            Some(WorktreeFileReach::AnyPath) => {
+                (FileLocation::Outside(far.clone()), Some(far.as_path()))
+            }
+        };
+
+        let announced = take_until(&mut editor, |event| {
+            matches!(event, WorktreeEvent::ActiveFileChanged { path: Some(_) })
+        })
+        .await;
+
+        assert_eq!(
+            announced,
+            WorktreeEvent::ActiveFileChanged {
+                path: Some(expected)
+            },
+            "{reach:?}"
+        );
+        assert_eq!(editor.status().outside_path(), outside, "{reach:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_save_keeps_its_undo_file_under_the_host_state_directory() {
     let root = TestRoot::new("host-state");
@@ -2533,7 +2579,7 @@ async fn recovery_event_is_bounded_addressed_and_rejects_wrong_or_stale_decision
     else {
         unreachable!("the predicate selected a recovery event")
     };
-    assert_eq!(event_path, path);
+    assert_eq!(event_path, FileLocation::Contained(path));
     assert_eq!(status, WorktreeRecoveryStatus::Current);
     assert_eq!(id.instance(), owner.instance());
 

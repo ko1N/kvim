@@ -24,8 +24,8 @@ use kvim_language::{
     LanguageServerHandle, LanguageServerId, LspError, MarkupDocument, MarkupKind, MarkupText,
     ServerFormatting, SourceLocation,
 };
-use kvim_path::WorktreeRelativePath;
 use kvim_ui::WindowId;
+use kvim_workspace::FilePath;
 use kvim_workspace::{BufferId, SaveIntent};
 
 /// The requests that the session holds for the event loop.
@@ -321,7 +321,7 @@ pub(super) struct OwnSave {
 #[derive(Debug)]
 pub(super) struct NamedPath {
     /// The contained path that the save writes.
-    pub(super) path: WorktreeRelativePath,
+    pub(super) path: FilePath,
     /// The path text of the user, which every message shows.
     pub(super) typed: PathBuf,
 }
@@ -668,14 +668,6 @@ pub(super) fn formatter(
     path: Option<&Path>,
 ) -> Option<LanguageFormatter> {
     languages.adapter(path?).ok()?.formatter()
-}
-
-/// Reports whether a formatter can format one document.
-///
-/// The answer covers both paths: an adapter that declares an external formatter
-/// and an adapter that declares a formatting server can both format a buffer.
-pub(super) fn has_formatter(languages: LanguageRegistry, path: Option<&Path>) -> bool {
-    formatter(languages, path).is_some()
 }
 
 /// Whether one buffer formats through its language server before a save.

@@ -38,7 +38,7 @@ use crate::session::{FileRequestFailure, Redraw, Session, test_root, watch_cover
 use crate::theme::{Theme, ThemeRole};
 use crate::tree::{
     GENERATED_NAMES, RowState, TREE_NAME_BYTES_MAX, TREE_TITLE_ROWS, TreeRefusal, check_name,
-    delete_question, overwrite_question, parse_new_entry, root_label, selected_cell,
+    delete_question, home_label, overwrite_question, parse_new_entry, selected_cell,
 };
 
 const NOW: Duration = Duration::ZERO;
@@ -2356,18 +2356,18 @@ fn theme() -> Theme {
 #[test]
 fn the_header_row_shortens_the_home_directory_to_one_character() {
     let home = Path::new("/home/reader");
-    assert_eq!(root_label(Path::new("/home/reader"), Some(home)), "~");
+    assert_eq!(home_label(Path::new("/home/reader"), Some(home)), "~");
     assert_eq!(
-        root_label(Path::new("/home/reader/work/kvim"), Some(home)),
+        home_label(Path::new("/home/reader/work/kvim"), Some(home)),
         "~/work/kvim"
     );
     assert_eq!(
-        root_label(Path::new("/srv/kvim"), Some(home)),
+        home_label(Path::new("/srv/kvim"), Some(home)),
         "/srv/kvim",
         "a root outside the home directory keeps its complete path"
     );
     assert_eq!(
-        root_label(Path::new("/srv/kvim"), None),
+        home_label(Path::new("/srv/kvim"), None),
         "/srv/kvim",
         "a session without a home directory keeps the complete path"
     );

@@ -5347,7 +5347,8 @@ fn an_indeterminate_save_keeps_dirty_state_and_queues_reconciliation() {
     .expect("the report stays inside its collection bounds");
     let _ = session.apply_file_result(FileResult::Saved {
         buffer: request.buffer,
-        requested: request.target,
+        requested: request.target.as_path().to_path_buf(),
+        target: Some(request.target),
         outcome: DurableOutcome::Indeterminate(report),
     });
 
@@ -5400,7 +5401,8 @@ fn a_partly_written_file_names_the_copy_of_its_old_text() {
     .expect("the report stays inside its collection bounds");
     let _ = session.apply_file_result(FileResult::Saved {
         buffer: request.buffer,
-        requested: request.target,
+        requested: request.target.as_path().to_path_buf(),
+        target: Some(request.target),
         outcome: DurableOutcome::Indeterminate(report),
     });
 
@@ -5858,7 +5860,8 @@ fn save_all_buffers_goes_on_past_a_failed_save() {
     };
     let _ = session.apply_file_result(FileResult::Saved {
         buffer: request.buffer,
-        requested: request.target,
+        requested: request.target.as_path().to_path_buf(),
+        target: Some(request.target),
         outcome: DurableOutcome::Unchanged(SaveError::ReadOnly),
     });
 
@@ -8546,7 +8549,7 @@ fn a_paste_lands_in_the_buffer_of_its_key() {
     // A definition answer opens a file while the paste waits for the clipboard.
     press(&mut session, 'p');
     let path = WorktreeRelativePath::new("new.txt").expect("a relative path");
-    let _ = session.open_now(path, None);
+    let _ = session.open_now(kvim_workspace::FilePath::Contained(path), None);
     run_file_request(&mut session);
     assert_ne!(session.active(), scratch);
     answer_paste(&mut session, "clip\n");
@@ -8991,7 +8994,7 @@ fn asking_session(directory: &TempDir, path: &Path) -> Session {
 }
 
 /// Returns the rows of one frame, which also shows an open question.
-fn frame_text(session: &Session) -> String {
+pub(super) fn frame_text(session: &Session) -> String {
     let buffer = draw(session);
     let area = *buffer.area();
     let mut text = String::new();
