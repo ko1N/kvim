@@ -58,7 +58,7 @@ use super::file_sidebar::{
 };
 use super::session::{
     RecoveryDecision, RecoveryDecisionError, RecoveryIdentity, RecoveryOutcome, RecoveryRefused,
-    RecoveryStatus, Redraw, RunState, Session, UnconfirmedSave,
+    RecoveryStatus, Redraw, RunState, Session, UnconfirmedWrite,
 };
 use super::source_change_emphasis::{SourceChangeEmphasis, SourceChangeEmphasisRefusal};
 use super::source_presentation::{SourcePresentation, SourcePresentationRefusal};
@@ -1397,10 +1397,10 @@ impl EmbeddedEditor {
     }
 
     /// Takes the saves that are not confirmed.
-    /// [`Session::take_unconfirmed_saves`] states the rule.
+    /// [`Session::take_unconfirmed_writes`] states the rule.
     #[must_use]
-    pub fn take_unconfirmed_saves(&mut self) -> Vec<UnconfirmedSave> {
-        self.editor.take_unconfirmed_saves()
+    pub fn take_unconfirmed_writes(&mut self) -> Vec<UnconfirmedWrite> {
+        self.editor.take_unconfirmed_writes()
     }
 
     /// Applies one resolved editor command.

@@ -116,6 +116,7 @@ fn directory_of(path: &str) -> WorktreeDirectoryPath {
 /// Returns one loaded buffer that holds no unsaved change.
 fn open_buffer(id: u32, path: &str) -> OpenBuffer {
     OpenBuffer {
+        is_missing: false,
         id: BufferId::new(id),
         path: relative(path),
         is_modified: false,
@@ -1819,6 +1820,8 @@ fn the_clipboard_builds_one_paste_of_the_held_entries() {
         .expect("the clipboard holds one entry");
 
     let result = WorkspaceRequest::Mutate(MutateRequest {
+        named: Vec::new(),
+        notice: Default::default(),
         operation,
         root: worktree(&root),
         buffers: Vec::new(),

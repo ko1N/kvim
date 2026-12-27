@@ -79,13 +79,13 @@ use kvim_workspace::{
     Acceptance, BUFFERS_MAX, BufferId, BufferPathUpdate, Buffers, Candidate, DiffComparison,
     DiffTarget, DurableOutcome, EntryKind, ExternalChange, FileBuffer, FileIdentity, FileOperation,
     FilePath, FileRequest, FileResult, FileTarget, FileTree, GitStatusFailure, GitStatusRead,
-    GitStatusRequest, MutationError, MutationOutcome, OpenError, OpenRequest, OpenedFile,
-    Overwrite, PICKER_QUERY_CHARS_MAX, PickerKind, PickerRequest, PickerResult, PickerSlot,
-    PreviewKey, RELOAD_TARGETS_MAX, RecoveryLookup, ReloadOutcome, ReloadRequest, ReloadTarget,
-    ReloadTrigger, ReloadedBuffer, SCRATCH_BUFFER_NAME, SaveApplyOutcome, SaveAsRequest, SaveError,
-    SaveIntent, SaveRequest, SavedBuffer, TREE_SEARCH_CHARS_MAX, TakenDestination, TransferMode,
-    WorkspaceRequest, WorkspaceResult, WorktreeDiffFailure, WorktreeDiffRead, WorktreeDiffRequest,
-    WriteNotice, render_content,
+    GitStatusRequest, MutationError, MutationOutcome, NamedEntry, OpenError, OpenRequest,
+    OpenedFile, Overwrite, PICKER_QUERY_CHARS_MAX, PickerKind, PickerRequest, PickerResult,
+    PickerSlot, PreviewKey, RELOAD_TARGETS_MAX, RecoveryLookup, ReloadOutcome, ReloadRequest,
+    ReloadTarget, ReloadTrigger, ReloadedBuffer, SCRATCH_BUFFER_NAME, SaveApplyOutcome,
+    SaveAsRequest, SaveError, SaveIntent, SaveRequest, SavedBuffer, TREE_SEARCH_CHARS_MAX,
+    TakenDestination, TransferMode, WorkspaceRequest, WorkspaceResult, WorktreeDiffFailure,
+    WorktreeDiffRead, WorktreeDiffRequest, WriteNotice, render_content,
 };
 
 use super::buffer_view::text_surface_geometry;
@@ -129,14 +129,14 @@ use super::source_presentation::{
 };
 use super::theme::Theme;
 use super::tree::{
-    GitPublication, TREE_NAME_BYTES_MAX, TREE_TITLE_ROWS, TreeMatchOutcome, TreeMotion,
+    GitPublication, TREE_NAME_BYTES_MAX, TREE_TITLE_ROWS, TreeChange, TreeMatchOutcome, TreeMotion,
     TreeRefusal, TreeSidebar, delete_question, home_label, overwrite_question, tree_body_geometry,
 };
 use super::window::{WindowOutcome, Windows};
 
 pub(crate) use waiting::StoppedWork;
 use waiting::{SaveWait, Wait};
-pub use waiting::{UnconfirmedSave, WAIT_NOTICE_DELAY};
+pub use waiting::{UnconfirmedWrite, WAIT_NOTICE_DELAY};
 
 /// The largest message that the message line keeps, in characters.
 ///
@@ -306,6 +306,19 @@ impl LastBuffer {
 /// apply an obsolete result over a newer buffer state.
 #[derive(Debug, Eq, PartialEq)]
 enum PendingFile {
+    /// One change of the file tree runs. It is a file operation too, so no save
+    /// runs beside it.
+    TreeChange {
+        kind: tree_change::ChangeKind,
+        /// The name of the first entry that the change acts on.
+        name: String,
+        /// The first named entry, as the report of the editor's end names it.
+        path: PathBuf,
+        /// What the worker tells an editor that ended before the result.
+        notice: WriteNotice,
+        /// Whether input still waits for the change.
+        wait: SaveWait,
+    },
     /// One ordinary file is loading.
     Open {
         /// The editor window that asked, which shows the file.
@@ -443,6 +456,11 @@ enum BlockingFile {
     QuitAll { unsaved: UnsavedChanges },
     /// One buffer leaves the buffer list.
     RemoveBuffer { buffer: BufferId, last: LastBuffer },
+    /// One change of the file tree.
+    TreeChange {
+        change: TreeChange,
+        overwrite: Overwrite,
+    },
     /// One save that closes a window after it completes.
     CloseSave {
         buffer: BufferId,
@@ -1257,16 +1275,16 @@ pub(super) enum ConfirmedAction {
     /// Remove the named workspace entries.
     DeleteEntries {
         /// The entries that the question named.
-        paths: Vec<PathBuf>,
+        entries: Vec<NamedEntry>,
     },
     /// Replace the entries of the named destinations.
     ///
-    /// The variant holds the operation as well, because the destinations name
-    /// what the overwrite destroys, not what it writes there. The operation
+    /// The variant holds the change as well, because the destinations name
+    /// what the overwrite destroys, not what it writes there. The change
     /// already names every path, so it reads no tree state again.
     Overwrite {
-        /// The operation that the user asked for.
-        operation: FileOperation,
+        /// The change that the user asked for.
+        change: TreeChange,
         /// The destinations that the question named, with the kind that the
         /// staging observed.
         destinations: Vec<TakenDestination>,
@@ -1822,7 +1840,7 @@ pub struct Session {
     /// The jobs that `Ctrl-C` gave up and the driver has not cancelled yet.
     stopped_work: Vec<StoppedWork>,
     /// The saves without a confirmed outcome when the editor ended.
-    unconfirmed: Vec<UnconfirmedSave>,
+    unconfirmed: Vec<UnconfirmedWrite>,
     /// The identity that every published event of this editor carries.
     instance: EditorInstanceId,
     /// What the host granted this editor.
@@ -2783,7 +2801,7 @@ impl Session {
         match &self.confirmation {
             // A cancel is not the answer no, which lets a closing save close
             // its window. It drops the question and keeps the file.
-            Some(OpenQuestion::Confirm(_)) if self.asks_overwrite() => {
+            Some(OpenQuestion::Confirm(_)) if self.asks_about_result() => {
                 self.confirmation = None;
                 self.sync_context();
                 redraw = self.start_waiting().or(Redraw::Needed);
@@ -3318,8 +3336,8 @@ impl Session {
                 .tree
                 .stage_paste()
                 .map_err(file_sidebar_paste_refusal)
-                .and_then(|operation| {
-                    self.queue_tree_mutation_result(operation, Overwrite::Refuse)
+                .and_then(|change| {
+                    self.request_tree_change(change, Overwrite::Refuse)
                         .map_err(file_sidebar_queue_refusal)
                 }),
         };
@@ -4986,7 +5004,8 @@ impl Session {
     /// one place that decides what text the line starts with and where its
     /// cursor stands, so every caller opens a prompt the same way.
     fn open_prompt(&mut self, kind: PromptKind) -> Redraw {
-        self.prompt = Some(PromptLine::opened(kind, self.prompt_seed(kind)));
+        let seed = self.prompt_seed(kind);
+        self.prompt = Some(PromptLine::opened(kind, seed));
         // The new line asks for its own walk, and it asks when it first holds a
         // path argument. A seeded rename line asks for none either, because
         // `sync_completion_walk` only ever queues a walk for `CommandLine`.
@@ -5008,10 +5027,10 @@ impl Session {
     /// A rename prompt while no entry is selected still starts empty; the
     /// submitted rename then reports [`TreeRefusal::NoSelection`], exactly as
     /// it did before the prompt seeded a name. See `docs/files.md`.
-    fn prompt_seed(&self, kind: PromptKind) -> PromptSeed {
+    fn prompt_seed(&mut self, kind: PromptKind) -> PromptSeed {
         match kind {
             PromptKind::Tree(TreePrompt::Rename) => {
-                PromptSeed::before_extension(self.tree.selected_entry_name().unwrap_or_default())
+                PromptSeed::before_extension(self.tree.begin_rename().unwrap_or_default())
             }
             PromptKind::CommandLine
             | PromptKind::Search
@@ -5140,6 +5159,10 @@ impl Session {
         };
         self.sync_context();
         match (answer, confirmation.action) {
+            // The writes that waited for the change still run.
+            (YesNo::No, ConfirmedAction::Overwrite { .. }) => {
+                self.start_waiting().or(Redraw::Needed)
+            }
             (
                 answer,
                 ConfirmedAction::OverwriteChanged {
@@ -5164,12 +5187,15 @@ impl Session {
         }
     }
 
-    /// Reports whether the question about a changed file is open.
-    fn asks_overwrite(&self) -> bool {
+    /// Reports whether the open question follows the result of a file
+    /// operation, so held input never answers it and nothing starts before the
+    /// answer.
+    fn asks_about_result(&self) -> bool {
         matches!(
             &self.confirmation,
             Some(OpenQuestion::Confirm(Confirmation {
-                action: ConfirmedAction::OverwriteChanged { .. },
+                action: ConfirmedAction::OverwriteChanged { .. }
+                    | ConfirmedAction::Overwrite { .. },
                 ..
             }))
         )
@@ -5255,16 +5281,16 @@ impl Session {
         match action {
             // The tree stages the removal here, not when the question opened,
             // so a watcher event that dropped the entry meanwhile refuses it.
-            ConfirmedAction::DeleteEntries { paths } => {
-                let staged = self.tree.stage_delete(paths);
+            ConfirmedAction::DeleteEntries { entries } => {
+                let staged = self.tree.stage_delete(entries);
                 self.start_tree_mutation(staged)
             }
             // The worker stages the operation again here, so a destination
             // that changed while the question waited refuses the overwrite.
             ConfirmedAction::Overwrite {
-                operation,
+                change,
                 destinations,
-            } => self.start_tree_overwrite(operation, destinations),
+            } => self.start_tree_overwrite(change, destinations),
             // The reload names its buffer, so it reads the file of the buffer
             // that the question named, never of the focused window.
             ConfirmedAction::DiscardOnReload { buffer } => {
@@ -5366,6 +5392,11 @@ impl Session {
         // of the focused window, so the position under the picker joins the
         // list before either move.
         self.record_jump();
+        // A picker that opened over the file sidebar gives the keys to the
+        // chosen file, as a picker of Neovim does.
+        let window = self.windows.focused_window();
+        self.windows.focus_region(window);
+        self.sync_context();
         match acceptance {
             Acceptance::ShowBuffer { buffer } => self.switch_to(buffer).or(Redraw::Needed),
             Acceptance::OpenFile {
@@ -7321,97 +7352,23 @@ impl Session {
     /// the removal, so the entries reach the worker at answer time. See
     /// `docs/files.md`.
     fn confirm_tree_delete(&mut self) -> Redraw {
-        let paths = match self.tree.delete_selection() {
-            Ok(paths) => paths,
+        let entries = match self.tree.delete_selection() {
+            Ok(entries) => entries,
             Err(refusal) => {
                 self.set_message(refusal.message(), MessageLevel::Warning);
                 return Redraw::Needed;
             }
         };
         debug_assert!(
-            !paths.is_empty(),
+            !entries.is_empty(),
             "a selection that names no entry refuses instead"
         );
+        let paths: Vec<PathBuf> = entries
+            .iter()
+            .map(|entry| entry.path.as_path().to_path_buf())
+            .collect();
         let question = delete_question(&paths);
-        self.ask_confirmation(question, ConfirmedAction::DeleteEntries { paths })
-    }
-
-    /// Queues one staged workspace mutation, or reports the refusal.
-    ///
-    /// The mutation destroys no entry that holds a destination. A taken
-    /// destination returns as one refusal, which opens the question of the
-    /// overwrite. See `docs/files.md`.
-    fn start_tree_mutation(&mut self, staged: Result<FileOperation, TreeRefusal>) -> Redraw {
-        let operation = match staged {
-            Ok(operation) => operation,
-            Err(refusal) => {
-                self.set_message(refusal.message(), MessageLevel::Warning);
-                return Redraw::Needed;
-            }
-        };
-        self.queue_tree_mutation(operation, Overwrite::Refuse)
-    }
-
-    /// Queues the operation that one confirmed overwrite approved.
-    ///
-    /// The request names every destination that loses its entry, so the worker
-    /// replaces exactly the entries that the question named.
-    fn start_tree_overwrite(
-        &mut self,
-        operation: FileOperation,
-        destinations: Vec<TakenDestination>,
-    ) -> Redraw {
-        debug_assert!(
-            !destinations.is_empty(),
-            "a question of an overwrite names at least one destination"
-        );
-        self.queue_tree_mutation(operation, Overwrite::Replace(destinations))
-    }
-
-    /// Hands one operation to the bounded worker service.
-    fn queue_tree_mutation(&mut self, operation: FileOperation, overwrite: Overwrite) -> Redraw {
-        match self.queue_tree_mutation_result(operation, overwrite) {
-            Ok(()) => Redraw::Needed,
-            Err(TreeMutationQueueRefusal::ViewOnly) => self.refuse(Refusal::ViewOnly),
-            Err(TreeMutationQueueRefusal::Saturated) => self.refuse(Refusal::Saturated),
-            Err(TreeMutationQueueRefusal::Tree(refusal)) => {
-                self.set_message(refusal.message(), MessageLevel::Warning);
-                Redraw::Needed
-            }
-        }
-    }
-
-    /// Reserves the event and queues one workspace mutation atomically.
-    fn queue_tree_mutation_result(
-        &mut self,
-        operation: FileOperation,
-        overwrite: Overwrite,
-    ) -> Result<(), TreeMutationQueueRefusal> {
-        if self.access == EditorAccess::ViewOnly {
-            return Err(TreeMutationQueueRefusal::ViewOnly);
-        }
-        if self.mutation_slot.is_some() {
-            return Err(TreeMutationQueueRefusal::Tree(TreeRefusal::Busy));
-        }
-        // The mutation owns the slot of its `WorkspaceChanged` fact before the
-        // filesystem sees it. See `docs/embedding.md`.
-        let slot = self
-            .events
-            .reserve()
-            .map_err(|_| TreeMutationQueueRefusal::Saturated)?;
-        // The worker validates the operation against the loaded buffers, so it
-        // receives the complete list with the request.
-        let buffers = self.buffers.open_buffers(&self.root);
-        if let Err(refusal) = self.tree.start_mutation(operation, overwrite, buffers) {
-            self.events.release(slot);
-            return Err(TreeMutationQueueRefusal::Tree(refusal));
-        }
-        assert!(
-            self.mutation_slot.is_none(),
-            "the busy check prevents replacing a live mutation reservation"
-        );
-        self.mutation_slot = Some(slot);
-        Ok(())
+        self.ask_confirmation(question, ConfirmedAction::DeleteEntries { entries })
     }
 
     /// Runs one accepted file-tree prompt line.
@@ -7783,7 +7740,11 @@ impl Session {
                 self.tree.apply_directory(&path, outcome);
                 Redraw::Needed
             }
-            WorkspaceResult::Mutated { outcome } => self.publish_mutation(outcome),
+            WorkspaceResult::Mutated { outcome } => {
+                self.end_tree_change();
+                let redraw = self.publish_mutation(outcome);
+                self.after_tree_change().or(redraw)
+            }
         };
         self.reconcile_tree();
         if self.reload_due {
@@ -7798,11 +7759,17 @@ impl Session {
     /// request, so the user can repeat the operation.
     #[must_use]
     pub fn abandon_workspace_request(&mut self, failure: FileRequestFailure) -> Redraw {
+        if self.tree.reads_directory() {
+            self.tree.abandon_request();
+            self.set_message(failure.message(), MessageLevel::Error);
+            return Redraw::Needed;
+        }
         let slot = self.mutation_slot.take();
         self.release_slot(slot);
         self.tree.abandon_request();
+        self.end_tree_change();
         self.set_message(failure.message(), MessageLevel::Error);
-        Redraw::Needed
+        self.after_tree_change().or(Redraw::Needed)
     }
 
     /// Publishes one completed mutation as one visible state change.
@@ -7884,7 +7851,10 @@ impl Session {
                 Some((update.buffer, path.to_path_buf()))
             })
             .collect();
+        // A replaced buffer leaves first, so no two buffers share one path.
+        let replaced = self.drop_replaced_buffers(&outcome.replaced);
         self.buffers.apply_path_updates(&outcome.updates);
+        self.show_surviving_buffers(&replaced);
         for (buffer, from) in previous {
             self.queue_recovery_rename(buffer, from);
         }
@@ -7923,19 +7893,19 @@ impl Session {
     /// The refusal arrives from the worker, so another question can wait
     /// already. The editor then reports the collision and destroys nothing.
     fn report_collision(&mut self, entries: Vec<TakenDestination>) -> Redraw {
-        let operation = self.tree.pending_mutation();
+        let change = self.tree.pending_change();
         self.tree.abandon_request();
         let report = MutationError::Collision {
             entries: entries.clone(),
         }
         .to_string();
-        let Some(operation) = operation.filter(replaces_an_entry) else {
+        let Some(change) = change.filter(|change| replaces_an_entry(&change.operation)) else {
             self.set_message(report, MessageLevel::Error);
             return Redraw::Needed;
         };
         let question = overwrite_question(&entries);
         let action = ConfirmedAction::Overwrite {
-            operation,
+            change,
             destinations: entries,
         };
         if self.open_confirmation(question, action) == ConfirmationRequest::Refused {
@@ -8101,7 +8071,8 @@ impl Session {
                         ..
                     }) => (then, format, run, goal),
                     Some(
-                        PendingFile::Open { .. }
+                        PendingFile::TreeChange { .. }
+                        | PendingFile::Open { .. }
                         | PendingFile::InitialOpen { .. }
                         | PendingFile::SourceChangeOpen { .. }
                         | PendingFile::SourceChangeReload { .. }
@@ -8554,10 +8525,13 @@ impl Session {
                 ..
             }) => true,
             Some(_) => false,
-            None => matches!(self.waiting.blocking, Some(BlockingFile::CloseSave { .. })),
+            None => matches!(
+                self.waiting.blocking,
+                Some(BlockingFile::CloseSave { .. } | BlockingFile::TreeChange { .. })
+            ),
         };
         // A save that asks about a changed file is not finished.
-        if self.asks_overwrite()
+        if self.asks_about_result()
             || self.file_pending.is_some()
             || (needs_format_slot && self.closing_save_blocked())
         {
@@ -8610,6 +8584,9 @@ impl Session {
             } => self.close_named_window(region, buffer, unsaved),
             BlockingFile::QuitAll { unsaved } => self.quit_all(unsaved),
             BlockingFile::RemoveBuffer { buffer, last } => self.remove_named_buffer(buffer, last),
+            BlockingFile::TreeChange { change, overwrite } => {
+                self.queue_tree_mutation(change, overwrite)
+            }
             BlockingFile::CloseSave {
                 buffer,
                 window,
@@ -8999,6 +8976,16 @@ impl Session {
                 Some(Redraw::Needed)
             }
             AfterSave::Stay if self.write_waits() => Some(self.refuse_running_file_operation()),
+            // No part of a save, its format included, runs beside a tree change.
+            AfterSave::Stay
+                if matches!(self.file_pending, Some(PendingFile::TreeChange { .. })) =>
+            {
+                Some(self.wait_write(WaitingWrite::Buffer {
+                    buffer: self.active,
+                    step,
+                    run: None,
+                }))
+            }
             AfterSave::CloseWindow(window) if self.closing_save_blocked() => {
                 Some(self.wait_blocking(BlockingFile::CloseSave {
                     buffer: self.active,
@@ -10382,12 +10369,7 @@ impl Session {
         let closed = self
             .document_path(self.active)
             .map(|path| LanguageRequest::Close { path });
-        self.close_recovery(id);
-        self.buffers.remove(id);
-        self.recent.forget(id);
-        self.discards.remove(&id);
-        self.language.forget(id);
-        self.analysis.remove(&id);
+        self.forget_buffer(id);
         if let Some(request) = closed {
             self.queue_language(request);
         }
@@ -10410,6 +10392,16 @@ impl Session {
         let redraw = self.switch_to(next);
         self.set_message(last.note(), MessageLevel::Info);
         redraw.or(Redraw::Needed)
+    }
+
+    /// Removes one buffer from the list and from every state that names it.
+    fn forget_buffer(&mut self, id: BufferId) {
+        self.close_recovery(id);
+        self.buffers.remove(id);
+        self.recent.forget(id);
+        self.discards.remove(&id);
+        self.language.forget(id);
+        self.analysis.remove(&id);
     }
 
     /// Shows one loaded buffer in the focused window.
@@ -10970,6 +10962,7 @@ mod held_input;
 mod question;
 mod recovery;
 mod recovery_question;
+mod tree_change;
 mod waiting;
 
 pub(crate) use held_input::HELD_INPUTS_MAX;

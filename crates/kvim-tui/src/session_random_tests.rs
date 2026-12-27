@@ -10,10 +10,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, SystemTime};
 
 use kvim_language::{FormatterFailure, FormatterRequest};
-use kvim_workspace::FileBuffer;
+use kvim_workspace::{FileBuffer, WorkspaceRequest};
 
 use super::*;
-use crate::session::{PointerDragState, StoppedWork};
+use crate::session::{BlockingFile, PendingFile, PointerDragState, StoppedWork};
 
 /// The number of seeds of the complete run. It is the bound of the crate audit
 /// of this session, which the user approved for this test.
@@ -55,6 +55,8 @@ enum Reached {
     Drag,
     StoppedFileWork,
     StoppedFormat,
+    SaveDuringTreeChange,
+    TreeChangeDuringSave,
 }
 
 const FILES: [&str; 3] = ["a.nix", "b.txt", "c.txt"];
@@ -237,6 +239,7 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
     let mut now = Duration::ZERO;
     let mut file_request: Option<FileRequest> = None;
     let mut format_request: Option<FormatterRequest> = None;
+    let mut change_request: Option<WorkspaceRequest> = None;
     let mut writes = 0;
     for _ in 0..STEPS_MIN + random.below(STEPS_SPAN) {
         now += Duration::from_millis(random.below(700) as u64);
@@ -244,7 +247,8 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
         let column = random.below(usize::from(area.width) + 1) as u16;
         let row = random.below(usize::from(area.height) + 1) as u16;
         // The user loses patience with a slow formatter or file operation.
-        if (file_request.is_some() || format_request.is_some()) && random.below(4) == 0 {
+        let slow = file_request.is_some() || format_request.is_some() || change_request.is_some();
+        if slow && random.below(4) == 0 {
             trace.push("stop waiting".to_owned());
             key(&mut session, Key::ctrl(KeyCode::Char('c')), now);
         }
@@ -259,8 +263,42 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
         }
         let revision = session.buffer().revision();
         let active = session.active();
-        let step = random.below(24);
+        let step = random.below(30);
         match step {
+            24 | 25 => {
+                // A change of the active file through the tree, or of the
+                // entry that the sidebar selects already.
+                let keys = random.pick(&["rz\n", "dy", "xp", "cp", "az\n"]);
+                trace.push(format!("tree {keys:?}"));
+                if !session.sidebar_has_focus() {
+                    key(&mut session, Key::ctrl(KeyCode::Char('e')), now);
+                }
+                for value in keys.chars() {
+                    let code = match value {
+                        '\n' => KeyCode::Enter,
+                        value => KeyCode::Char(value),
+                    };
+                    key(&mut session, Key::plain(code), now);
+                }
+            }
+            26 => {
+                trace.push("editor and save".to_owned());
+                key(&mut session, Key::ctrl(KeyCode::Char('h')), now);
+                for value in "ix".chars() {
+                    key(&mut session, Key::plain(KeyCode::Char(value)), now);
+                }
+                key(&mut session, Key::plain(KeyCode::Esc), now);
+                for value in ":w".chars() {
+                    key(&mut session, Key::plain(KeyCode::Char(value)), now);
+                }
+                key(&mut session, Key::plain(KeyCode::Enter), now);
+            }
+            27 => {
+                trace.push("change answer".to_owned());
+                if let Some(request) = change_request.take() {
+                    let _ = session.apply_workspace_result(request.run());
+                }
+            }
             0..=8 => {
                 let keys = random.pick(KEYS);
                 trace.push(format!("keys {keys:?}"));
@@ -358,8 +396,7 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
                 trace.push("file answer".to_owned());
                 if let Some(request) = file_request.take() {
                     let _ = session.apply_file_result(request.run());
-                    if step == 23
-                        && session.active() == active
+                    if session.active() == active
                         && session.buffer().revision().generation() != revision.generation()
                     {
                         reached.insert(Reached::ReloadedText);
@@ -394,7 +431,36 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
             let _ = session.apply_analysis_result(request.run(&CancellationToken::new()));
         }
         while let Some(request) = session.take_workspace_request() {
-            let _ = session.apply_workspace_result(request.run());
+            if matches!(request, WorkspaceRequest::Mutate(_)) {
+                assert!(change_request.is_none(), "one change runs at a time");
+                change_request = Some(request);
+            } else {
+                let _ = session.apply_workspace_result(request.run());
+            }
+        }
+        // A tree change and a save never run at once.
+        if matches!(session.file_pending, Some(PendingFile::TreeChange { .. })) {
+            if !session.waiting.writes.is_empty() {
+                reached.insert(Reached::SaveDuringTreeChange);
+            }
+        } else {
+            assert!(
+                session.tree.pending_mutation().is_none(),
+                "a change lost its operation"
+            );
+        }
+        if matches!(
+            session.waiting.blocking,
+            Some(BlockingFile::TreeChange { .. })
+        ) && matches!(session.file_pending, Some(PendingFile::Save { .. }))
+        {
+            reached.insert(Reached::TreeChangeDuringSave);
+        }
+        let mut paths = BTreeSet::new();
+        for id in session.buffers().ids() {
+            if let Some(path) = session.buffers().get(id).and_then(FileBuffer::path) {
+                assert!(paths.insert(path), "two buffers hold one path");
+            }
         }
         while session.take_event().is_some() {}
         if session.run_state() == RunState::Finished {
@@ -438,6 +504,8 @@ fn run_seeds(seeds: u64) {
             Reached::Drag,
             Reached::StoppedFileWork,
             Reached::StoppedFormat,
+            Reached::SaveDuringTreeChange,
+            Reached::TreeChangeDuringSave,
         ]),
         "the seeds reach every state that this test exists for"
     );

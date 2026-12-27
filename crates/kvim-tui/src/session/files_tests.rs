@@ -20,7 +20,7 @@ use super::*;
 use crate::__private::EditorEvent;
 use crate::language::PendingPosition;
 use crate::session::tests::*;
-use crate::session::{RecoveryDecision, RunState, UnconfirmedSave};
+use crate::session::{RecoveryDecision, RunState, UnconfirmedWrite};
 
 fn layout(label: &str) -> TempDir {
     let base = TempDir::new(label);
@@ -263,9 +263,9 @@ fn a_quit_over_a_hanging_save_names_the_outside_file() {
 
     assert_eq!(session.run_state(), RunState::Finished);
     let notes: Vec<String> = session
-        .take_unconfirmed_saves()
+        .take_unconfirmed_writes()
         .iter()
-        .filter_map(UnconfirmedSave::report)
+        .filter_map(UnconfirmedWrite::report)
         .collect();
     let expected = format!("cannot confirm the save of {}", far.display());
     assert!(

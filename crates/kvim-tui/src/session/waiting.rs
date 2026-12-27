@@ -59,13 +59,29 @@ pub(super) enum SaveWait {
     Released,
 }
 
-/// One requested save that had no confirmed outcome when the editor ended or
-/// began to end (D-024).
+/// One requested save or tree change that had no confirmed outcome when the
+/// editor ended or began to end (D-024).
 ///
 /// The worker of a running write can still finish it. [`Self::report`] reads
 /// that fact when it is called, so call it after the last wait.
 #[derive(Clone, Debug)]
-pub struct UnconfirmedSave {
+pub struct UnconfirmedWrite(Unconfirmed);
+
+#[derive(Clone, Debug)]
+enum Unconfirmed {
+    Save(UnconfirmedSave),
+    Change {
+        /// The first named entry.
+        path: PathBuf,
+        /// What the change does to it, such as `renamed`.
+        participle: &'static str,
+        /// The notice of the worker, or `None` when the change never started.
+        running: Option<WriteNotice>,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct UnconfirmedSave {
     path: PathBuf,
     /// The write of this file that ran.
     running: Option<WriteNotice>,
@@ -79,11 +95,47 @@ pub struct UnconfirmedSave {
     recoverable: bool,
 }
 
-impl UnconfirmedSave {
-    /// Returns the report for the normal screen, or `None` when the file holds
-    /// the requested text.
+impl UnconfirmedWrite {
+    pub(super) fn change(
+        path: PathBuf,
+        participle: &'static str,
+        running: Option<WriteNotice>,
+    ) -> Self {
+        Self(Unconfirmed::Change {
+            path,
+            participle,
+            running,
+        })
+    }
+
+    /// Returns the report for the normal screen, or `None` when the write
+    /// finished.
     #[must_use]
     pub fn report(&self) -> Option<String> {
+        match &self.0 {
+            Unconfirmed::Save(save) => save.report(),
+            Unconfirmed::Change {
+                path,
+                participle,
+                running,
+            } => {
+                let path = path.display();
+                match running.as_ref().map(WriteNotice::end) {
+                    Some(None | Some(WriteEnd::Unknown)) => {
+                        Some(format!("cannot confirm that {path} was {participle}"))
+                    }
+                    Some(Some(WriteEnd::NotWritten)) | None => {
+                        Some(format!("{path} was not {participle}"))
+                    }
+                    Some(Some(WriteEnd::Committed)) => None,
+                }
+            }
+        }
+    }
+}
+
+impl UnconfirmedSave {
+    fn report(&self) -> Option<String> {
         let path = self.path.display();
         let held = self.holding.as_ref().and_then(WriteNotice::end) == Some(WriteEnd::Committed);
         let running = self.running.as_ref().map(|write| (write, write.end()));
@@ -144,6 +196,14 @@ impl Session {
             return Some(Redraw::Needed);
         }
         match &self.file_pending {
+            // A tree change that runs cannot be taken back. `Ctrl-C` drops
+            // what follows it (D-023), and a quit ends the editor (D-024).
+            Some(PendingFile::TreeChange { .. }) => {
+                if self.quit_waits() {
+                    return Some(self.quit_without_saves());
+                }
+                return holds.then(|| self.release_tree_change());
+            }
             Some(PendingFile::Save { .. }) if self.save_is_waited_for() => {
                 return Some(if self.quit_waits() {
                     self.quit_without_saves()
@@ -196,7 +256,7 @@ impl Session {
     }
 
     /// Drops the held input and every step that waits. A requested save stays.
-    fn release_waiting(&mut self) {
+    pub(super) fn release_waiting(&mut self) {
         self.drop_held_input();
         // The discarded buffers stay modified, so no old text shows as saved.
         self.discards.clear();
@@ -413,7 +473,10 @@ impl Session {
     fn quit_without_saves(&mut self) -> Redraw {
         let saves = self.buffers_of_the_quit();
         if let Some((blocker, scope)) = self.blocker_of_the_quit(&saves) {
-            let redraw = self.release_save();
+            let redraw = match self.file_pending {
+                Some(PendingFile::TreeChange { .. }) => self.release_tree_change(),
+                _ => self.release_save(),
+            };
             self.refuse_quit(blocker, scope);
             return redraw;
         }
@@ -422,7 +485,7 @@ impl Session {
             // The running write has no confirmed outcome in any case.
             unsaved.insert(*buffer);
         }
-        self.unconfirmed = self.outstanding_saves();
+        self.unconfirmed = self.outstanding_writes();
         // The write may or may not commit, so the host must look at the file.
         if let Some(PendingFile::Save { buffer, .. }) = &self.file_pending {
             let path = self
@@ -436,6 +499,7 @@ impl Session {
                 None => self.release_slot(slot),
             }
         }
+        self.abandon_tree_change();
         self.file_pending = None;
         self.file_outbox = None;
         self.waiting = Default::default();
@@ -447,10 +511,19 @@ impl Session {
         Redraw::Needed
     }
 
-    /// Returns every requested save that has not finished.
+    /// Returns every requested save and tree change that has not finished.
     ///
     /// The immediate quit and the shutdown of a host both ask here. A buffer
     /// whose save the user never requested is not in the list.
+    fn outstanding_writes(&self) -> Vec<UnconfirmedWrite> {
+        let (running, waiting) = self.outstanding_changes();
+        let saves = self
+            .outstanding_saves()
+            .into_iter()
+            .map(|save| UnconfirmedWrite(Unconfirmed::Save(save)));
+        running.into_iter().chain(saves).chain(waiting).collect()
+    }
+
     fn outstanding_saves(&self) -> Vec<UnconfirmedSave> {
         let mut saves = Vec::new();
         // The running write, unless its request still waits for the driver.
@@ -597,17 +670,17 @@ impl Session {
         }
     }
 
-    /// Takes the saves that are not confirmed.
+    /// Takes the writes that are not confirmed.
     ///
-    /// The list holds the saves that `Ctrl-C` gave up at a quit, and every
-    /// requested save that has not finished. A host calls this once, right
-    /// before it consumes the editor, and reads each
-    /// [`UnconfirmedSave::report`] after its last wait.
+    /// The list holds the saves and tree changes that `Ctrl-C` gave up at a
+    /// quit, and every requested one that has not finished. A host calls this
+    /// once, right before it consumes the editor, and reads each
+    /// [`UnconfirmedWrite::report`] after its last wait.
     #[must_use]
-    pub fn take_unconfirmed_saves(&mut self) -> Vec<UnconfirmedSave> {
-        let mut saves = mem::take(&mut self.unconfirmed);
-        saves.extend(self.outstanding_saves());
-        saves
+    pub fn take_unconfirmed_writes(&mut self) -> Vec<UnconfirmedWrite> {
+        let mut writes = mem::take(&mut self.unconfirmed);
+        writes.extend(self.outstanding_writes());
+        writes
     }
 
     /// Gives up the running open, reload, or check, and what waits for it.
@@ -672,6 +745,22 @@ impl Session {
             return Some("reading the clipboard; Ctrl-C stops waiting".to_owned());
         }
         let what = match self.file_pending.as_ref()? {
+            PendingFile::TreeChange { kind, name, .. } => {
+                let what = format!("{} {name}", kind.progressive());
+                if !holds {
+                    return self.write_waits().then(|| format!("still {what}"));
+                }
+                let quits = self.quit_waits()
+                    && self
+                        .blocker_of_the_quit(&self.buffers_of_the_quit())
+                        .is_none();
+                let effect = if quits {
+                    "quits without waiting"
+                } else {
+                    "stops waiting"
+                };
+                return Some(format!("{what}; Ctrl-C {effect}"));
+            }
             PendingFile::Save {
                 buffer, goal, wait, ..
             } => {
@@ -773,7 +862,8 @@ fn ends_editor(operation: &BlockingFile, last_window: bool) -> bool {
         BlockingFile::CloseWindow { .. } | BlockingFile::CloseSave { .. } => last_window,
         BlockingFile::Open { .. }
         | BlockingFile::Reload { .. }
-        | BlockingFile::RemoveBuffer { .. } => false,
+        | BlockingFile::RemoveBuffer { .. }
+        | BlockingFile::TreeChange { .. } => false,
     }
 }
 

@@ -16,7 +16,7 @@ use ratatui::layout::Rect;
 use super::*;
 use crate::embed::{EDITOR_EVENTS_MAX, EditorAccess};
 use crate::session::tests::*;
-use crate::session::{ConfirmedAction, RunState, Session, UnconfirmedSave, test_root};
+use crate::session::{ConfirmedAction, RunState, Session, UnconfirmedWrite, test_root};
 
 /// The last moment before the notice of a wait that started at zero.
 const BEFORE_NOTICE: Duration = Duration::from_millis(999);
@@ -80,9 +80,9 @@ fn written_name(request: &FileRequest) -> String {
 
 fn unconfirmed(session: &mut Session) -> Vec<String> {
     session
-        .take_unconfirmed_saves()
+        .take_unconfirmed_writes()
         .iter()
-        .filter_map(UnconfirmedSave::report)
+        .filter_map(UnconfirmedWrite::report)
         .collect()
 }
 
@@ -329,7 +329,7 @@ fn the_report_reads_what_the_write_did_after_the_editor_ended() {
     run_command(&mut session, "wq");
     let write = hang(&mut session);
     ctrl_c(&mut session);
-    let saves = session.take_unconfirmed_saves();
+    let saves = session.take_unconfirmed_writes();
     let FileRequest::Save(request) = &write else {
         panic!("expected a save");
     };
@@ -356,11 +356,11 @@ fn the_report_reads_what_the_write_did_after_the_editor_ended() {
 /// Begins the end of the editor as a host does after a termination signal, and
 /// returns the reports after each queued request ran or was given up.
 fn reports_at_the_end(session: &mut Session, finished: Option<FileRequest>) -> Vec<String> {
-    let saves = session.take_unconfirmed_saves();
+    let saves = session.take_unconfirmed_writes();
     if let Some(write) = finished {
         let _outcome = write.run();
     }
-    saves.iter().filter_map(UnconfirmedSave::report).collect()
+    saves.iter().filter_map(UnconfirmedWrite::report).collect()
 }
 
 #[test]

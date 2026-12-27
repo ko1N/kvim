@@ -1007,10 +1007,11 @@ these calls:
   its own keys calls it for its `Ctrl-C`. The call changes nothing while the
   editor waits for nothing. Call `dispatch` afterwards, so the facade gives up
   the stopped job.
-- `WorktreeEditor::take_unconfirmed_saves` returns each requested save that did
-  not finish, and each save that `Ctrl-C` gave up at a quit (D-024). Call it
-  right before the editor is consumed. After the last wait, show each
-  `WorktreeUnconfirmedSave::report`. It is `None` when the write finished.
+- `WorktreeEditor::take_unconfirmed_writes` returns each requested save and tree
+  change that did not finish, and each one that `Ctrl-C` gave up at a quit
+  (D-024). Call it right before the editor is consumed. After the last wait, show
+  each `WorktreeUnconfirmedWrite::report`. It is `None` when the write
+  finished.
 - `WorktreeEditor::close` consumes the editor and waits for every write that the
   driver accepted, without a deadline. A shutdown never cancels such a write
   (D-023). A host that will not wait longer drops the future, which gives those

@@ -97,7 +97,7 @@ pub use worktree::{
     WorktreeOpenError, WorktreeOpenErrorKind, WorktreePresentation, WorktreeRecoveryCandidate,
     WorktreeRecoveryDecision, WorktreeRecoveryError, WorktreeRecoveryId, WorktreeRecoveryOutcome,
     WorktreeRecoveryRefused, WorktreeRecoveryStatus, WorktreeRefusal, WorktreeRunState,
-    WorktreeSemanticDispatch, WorktreeShutdown, WorktreeUnconfirmedSave, WorktreeUpdate,
+    WorktreeSemanticDispatch, WorktreeShutdown, WorktreeUnconfirmedWrite, WorktreeUpdate,
 };
 
 use std::num::{NonZeroU16, NonZeroU32};

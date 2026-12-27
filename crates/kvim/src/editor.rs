@@ -27,7 +27,7 @@ use tokio::time::sleep;
 use kvim_embed::{
     ServicePolicy, WAIT_NOTICE_DELAY, WorktreeBindingMode, WorktreeCapabilities,
     WorktreeCursorShape, WorktreeEditor, WorktreeEvent, WorktreeFileReach, WorktreeInput,
-    WorktreePresentation, WorktreeRunState, WorktreeUnconfirmedSave, WorktreeUpdate,
+    WorktreePresentation, WorktreeRunState, WorktreeUnconfirmedWrite, WorktreeUpdate,
 };
 use kvim_path::{WorktreeRelativePath, WorktreeRoot};
 use kvim_settings::EditorSettings;
@@ -60,12 +60,12 @@ pub enum EditorError {
     Open(#[source] kvim_embed::WorktreeOpenError),
 }
 
-/// Whether every requested save of one run is confirmed.
+/// Whether every requested save and tree change of one run is confirmed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Saves {
-    /// No requested save was given up.
+pub(super) enum Writes {
+    /// No requested write was given up.
     Confirmed,
-    /// The report names at least one file that may not hold its text.
+    /// The report names at least one write without its confirmed result.
     Unconfirmed,
 }
 
@@ -107,7 +107,7 @@ pub async fn run(
     root: WorktreeRoot,
     path: Option<WorktreeRelativePath>,
     probe: PanicProbe,
-) -> Result<Saves, EditorError> {
+) -> Result<Writes, EditorError> {
     let mut terminal =
         TerminalSession::enter(CrosstermControl::new()).map_err(EditorError::Terminal)?;
     // One source serves the complete run, so no signal is lost while the
@@ -130,7 +130,7 @@ pub async fn run(
     };
     let saves = match editor {
         Some(editor) => close(editor, &mut terminations).await,
-        None => Saves::Confirmed,
+        None => Writes::Confirmed,
     };
     restored?;
     outcome.map(|()| saves)
@@ -347,8 +347,8 @@ fn draw<C: TerminalControl>(
 
 /// Ends the editor and waits for its writes, until `interrupts` reports a
 /// request to give them up.
-async fn close(mut editor: WorktreeEditor, interrupts: &mut TerminationSource) -> Saves {
-    let unconfirmed = editor.take_unconfirmed_saves();
+async fn close(mut editor: WorktreeEditor, interrupts: &mut TerminationSource) -> Writes {
+    let unconfirmed = editor.take_unconfirmed_writes();
     let closing = editor.close();
     tokio::pin!(closing);
     // Every remaining event is a fact of a committed side effect. The process
@@ -377,11 +377,12 @@ pub(super) async fn given_up(terminations: &mut TerminationSource) {
     while terminations.recv().await == TerminationSignal::Hangup {}
 }
 
-/// Writes each save without a confirmed outcome to the normal screen.
-fn report_unconfirmed(saves: &[WorktreeUnconfirmedSave]) -> Saves {
-    let mut confirmed = Saves::Confirmed;
-    for report in saves.iter().filter_map(WorktreeUnconfirmedSave::report) {
-        confirmed = Saves::Unconfirmed;
+/// Writes each save and tree change without a confirmed outcome to the normal
+/// screen.
+fn report_unconfirmed(writes: &[WorktreeUnconfirmedWrite]) -> Writes {
+    let mut confirmed = Writes::Confirmed;
+    for report in writes.iter().filter_map(WorktreeUnconfirmedWrite::report) {
+        confirmed = Writes::Unconfirmed;
         // A closed terminal takes no message.
         let _ = writeln!(stderr(), "kvim: {report}");
     }

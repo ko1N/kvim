@@ -15,7 +15,7 @@ use kvim_workspace::FilePath;
 
 use super::{
     AfterSave, BlockingFile, ClipboardActivity, ClipboardWork, MessageLevel, PendingFile, Redraw,
-    ReloadOrigin, RunEnd, RunState, Session,
+    ReloadOrigin, RunEnd, RunState, SaveWait, Session,
 };
 
 /// The largest number of held inputs.
@@ -43,6 +43,8 @@ pub(super) enum InputWait {
     /// A save that closes a window or the editor, or a close or a quit that
     /// waits for a save.
     ClosingSave,
+    /// A change of the file tree runs, or waits for an earlier operation.
+    TreeChange,
 }
 
 /// One input that waits for the operation before it.
@@ -111,6 +113,7 @@ impl Session {
             return Some(InputWait::FileLoad);
         }
         match &self.waiting.blocking {
+            Some(BlockingFile::TreeChange { .. }) => return Some(InputWait::TreeChange),
             Some(BlockingFile::Open { .. } | BlockingFile::Reload { .. }) => {
                 return Some(InputWait::FileLoad);
             }
@@ -125,6 +128,11 @@ impl Session {
             None => {}
         }
         let save = match &self.file_pending {
+            Some(PendingFile::TreeChange {
+                wait: SaveWait::Attached,
+                ..
+            }) => return Some(InputWait::TreeChange),
+            Some(PendingFile::TreeChange { .. }) => None,
             Some(
                 PendingFile::Open { .. }
                 | PendingFile::InitialOpen { .. }
@@ -157,11 +165,11 @@ impl Session {
     /// Reports whether new input must wait.
     ///
     /// Input also waits while older input still waits, so no input overtakes
-    /// another one. The question about a changed file is the one exception:
-    /// it takes the new keys, which the user pressed to answer it, and the
-    /// older input stays behind it.
+    /// another one. A question that follows a file operation is the one
+    /// exception. It takes the new keys, which the user pressed to answer it,
+    /// and the older input stays behind it.
     pub(super) fn holds_input(&self) -> bool {
-        !self.asks_overwrite() && (self.input_wait().is_some() || !self.hold.inputs.is_empty())
+        !self.asks_about_result() && (self.input_wait().is_some() || !self.hold.inputs.is_empty())
     }
 
     /// Reports whether a held input runs now.
@@ -184,7 +192,9 @@ impl Session {
             return Redraw::Skipped;
         }
         let note = match self.input_wait() {
-            Some(InputWait::FileLoad | InputWait::ClosingSave) => HELD_FILE_FULL_NOTE,
+            Some(InputWait::FileLoad | InputWait::ClosingSave | InputWait::TreeChange) => {
+                HELD_FILE_FULL_NOTE
+            }
             Some(InputWait::ClipboardPaste) | None => HELD_INPUT_FULL_NOTE,
         };
         self.set_message(note, MessageLevel::Warning);
@@ -200,7 +210,7 @@ impl Session {
     #[must_use]
     pub(crate) fn run_held_input(&mut self) -> bool {
         // Input that was read before the question never answers it.
-        if self.asks_overwrite() || self.input_wait().is_some() {
+        if self.asks_about_result() || self.input_wait().is_some() {
             return false;
         }
         let mut waiting = mem::take(&mut self.hold.inputs);

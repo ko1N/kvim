@@ -50,7 +50,7 @@ use kvim_tui::__private::{
     SourceChangeEmphasisRefusal as TuiSourceChangeEmphasisRefusal,
     SourceChangeRange as TuiSourceChangeRange, SourcePresentation as TuiSourcePresentation,
     SourcePresentationRefusal as TuiSourcePresentationRefusal, TerminalEvent as TuiTerminalEvent,
-    UnconfirmedSave as TuiUnconfirmedSave,
+    UnconfirmedWrite as TuiUnconfirmedWrite,
 };
 use kvim_ui::Direction;
 use kvim_workspace::{EntryKind, FileOperation, TransferMode};
@@ -2350,20 +2350,20 @@ impl fmt::Debug for WorktreeCompletion {
     }
 }
 
-/// One requested save that had no confirmed outcome when the editor ended or
-/// began to end (D-024).
+/// One requested save or tree change that had no confirmed outcome when the
+/// editor ended or began to end (D-024).
 ///
 /// The running write can still finish it, so ask [`Self::report`] after the
 /// last wait.
 #[derive(Clone, Debug)]
-pub struct WorktreeUnconfirmedSave(TuiUnconfirmedSave);
+pub struct WorktreeUnconfirmedWrite(TuiUnconfirmedWrite);
 
-impl WorktreeUnconfirmedSave {
-    /// Returns the report for the user, or `None` when the file holds the
-    /// requested text.
+impl WorktreeUnconfirmedWrite {
+    /// Returns the report for the user, or `None` when the write finished.
     ///
-    /// The report names the file, whether kvim keeps the text for recovery, and
-    /// the backup copy of a write in place.
+    /// The report of a save names the file, whether kvim keeps the text for
+    /// recovery, and the backup copy of a write in place. The report of a tree
+    /// change names its first entry.
     #[must_use]
     pub fn report(&self) -> Option<String> {
         self.0.report()
@@ -4388,18 +4388,18 @@ impl WorktreeEditor {
         convert_reduction(self.inner_mut().stop_waiting(now))
     }
 
-    /// Takes the saves that are not confirmed.
+    /// Takes the writes that are not confirmed.
     ///
-    /// The list holds the saves that `Ctrl-C` gave up at a quit, and every
-    /// requested save that has not finished. A host calls this once, right
-    /// before it consumes the editor, and shows each
-    /// [`WorktreeUnconfirmedSave::report`] after its last wait.
+    /// The list holds the saves and tree changes that `Ctrl-C` gave up at a
+    /// quit, and every requested one that has not finished. A host calls this
+    /// once, right before it consumes the editor, and shows each
+    /// [`WorktreeUnconfirmedWrite::report`] after its last wait.
     #[must_use]
-    pub fn take_unconfirmed_saves(&mut self) -> Vec<WorktreeUnconfirmedSave> {
+    pub fn take_unconfirmed_writes(&mut self) -> Vec<WorktreeUnconfirmedWrite> {
         self.inner_mut()
-            .take_unconfirmed_saves()
+            .take_unconfirmed_writes()
             .into_iter()
-            .map(WorktreeUnconfirmedSave)
+            .map(WorktreeUnconfirmedWrite)
             .collect()
     }
 

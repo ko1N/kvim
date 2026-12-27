@@ -1987,7 +1987,7 @@ pub(super) fn press_ctrl(session: &mut Session, value: char) -> Redraw {
 }
 
 /// Feeds one key without a character with the control chord.
-fn press_ctrl_code(session: &mut Session, code: KeyCode) -> Redraw {
+pub(super) fn press_ctrl_code(session: &mut Session, code: KeyCode) -> Redraw {
     session.handle_event(TerminalEvent::Key(Key::ctrl(code)), NOW)
 }
 
@@ -4431,6 +4431,7 @@ fn a_rename_moves_the_own_and_the_undecided_record() {
     let buffer = session.active();
     let _ = session.apply_workspace_result(WorkspaceResult::Mutated {
         outcome: DurableOutcome::Committed(MutationOutcome {
+            replaced: Vec::new(),
             updates: vec![BufferPathUpdate {
                 buffer,
                 path: moved.clone(),
@@ -4865,6 +4866,7 @@ fn path_retarget_keeps_the_active_checkpoint_as_the_new_target_barrier() {
 
     let _ = session.apply_workspace_result(WorkspaceResult::Mutated {
         outcome: DurableOutcome::Committed(MutationOutcome {
+            replaced: Vec::new(),
             updates: vec![BufferPathUpdate {
                 buffer,
                 path: moved.clone(),
@@ -6259,6 +6261,7 @@ fn a_reload_result_for_a_moved_target_is_obsolete() {
     std::fs::rename(path, &moved).expect("the file can move inside the worktree");
     let _ = session.apply_workspace_result(WorkspaceResult::Mutated {
         outcome: DurableOutcome::Committed(MutationOutcome {
+            replaced: Vec::new(),
             updates: vec![BufferPathUpdate {
                 buffer,
                 path: moved.clone(),
@@ -10628,7 +10631,11 @@ fn a_rename_through_a_linked_directory_moves_the_record_of_an_unloaded_file() {
     while let Some(request) = session.take_workspace_request() {
         let _ = session.apply_workspace_result(request.run());
     }
-    let _ = session.queue_tree_mutation(rename, Overwrite::Refuse);
+    let change = crate::tree::TreeChange {
+        operation: rename,
+        named: Vec::new(),
+    };
+    let _ = session.queue_tree_mutation(change, Overwrite::Refuse);
     let request = session
         .take_workspace_request()
         .expect("the rename queued one request");

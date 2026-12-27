@@ -665,6 +665,14 @@ patch release must not intentionally break a documented public facade.
   D-023).
 - `:wa`, `:wa!`, `:wqa`, and `:xa` go on after a failed write and report it
   (D-012).
+- `WorktreeEditor::take_unconfirmed_writes` returns each save and tree change
+  without a confirmed result as a `WorktreeUnconfirmedWrite`. A host calls it
+  before it closes the editor, and shows each report after the last wait
+  (D-012, D-024).
+- `kvim_workspace::MutateRequest` has the fields `named` and `notice`,
+  `MutationOutcome` has `replaced`, and `OpenBuffer` has `is_missing`.
+  `MutationError` has the variant `SourceChanged`. `FileBuffer` has
+  `forget_identity` (D-012).
 - `WorktreeEditor::close` and `WorktreeEditor::shutdown` no longer cancel a
   write that the driver accepted and that did not start yet. The write runs, and
   the drain holds it past a deadline (D-012, D-023).

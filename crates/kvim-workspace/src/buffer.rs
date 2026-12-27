@@ -241,6 +241,16 @@ impl FileBuffer {
         self.external = Some(change);
     }
 
+    /// Forgets the file state that the buffer recorded, because another file
+    /// took its path.
+    ///
+    /// The buffer then records no file at its path. Each file there counts as
+    /// another file, whatever its size and time, so a checked save asks before
+    /// it replaces one (D-009).
+    pub const fn forget_identity(&mut self) {
+        self.identity = None;
+    }
+
     /// Gives the buffer the path that a workspace mutation created.
     ///
     /// The identity of the buffer never changes, and the file identity stays
@@ -433,6 +443,7 @@ impl Buffers {
                     id: *id,
                     path: path.clone(),
                     is_modified: buffer.is_modified(),
+                    is_missing: buffer.external_change() == Some(ExternalChange::Missing),
                 })
             })
             .collect()

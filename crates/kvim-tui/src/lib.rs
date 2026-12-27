@@ -122,7 +122,7 @@ pub mod __private {
     pub use crate::session::{
         EditorDiagnosticSummary, EditorFormatterStatus, EditorStatus, FileReach, RecoveryDecision,
         RecoveryDecisionError, RecoveryIdentity, RecoveryOutcome, RecoveryRefused, RecoveryStatus,
-        Redraw, RunState, Session, UnconfirmedSave, WAIT_NOTICE_DELAY,
+        Redraw, RunState, Session, UnconfirmedWrite, WAIT_NOTICE_DELAY,
     };
     pub use crate::source_change_emphasis::{
         SourceChangeEmphasis, SourceChangeEmphasisRefusal, SourceChangeRange,
@@ -184,7 +184,7 @@ pub use picker::PickerFailure;
 #[cfg(feature = "editor")]
 pub use session::{
     AnalysisRequest, AnalysisResult, FileReach, FileRequestFailure, HostProbeFailure,
-    MESSAGE_CHARS_MAX, Message, MessageLevel, Redraw, RunState, Session, UnconfirmedSave,
+    MESSAGE_CHARS_MAX, Message, MessageLevel, Redraw, RunState, Session, UnconfirmedWrite,
     WAIT_NOTICE_DELAY,
 };
 #[cfg(feature = "editor")]

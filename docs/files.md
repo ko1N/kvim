@@ -135,12 +135,14 @@ content. The bounded worker service runs the blocking steps. The owner then
 applies the typed result as one state transition.
 
 The editor runs one file operation at a time. This rule keeps a result from
-reaching a buffer state that a newer operation already replaced.
+reaching a buffer state that a newer operation already replaced. A create,
+delete, rename, copy, or move of the file tree is such an operation too.
 
 A file operation that the user asks for waits for the running one, and then
 starts (D-017). The running one can be a background check, a write, a write of
-every modified buffer, or a file that the host presents. Each end of it starts the
-waiting operation: success, failure, refusal, cancellation, and timeout. A write
+every modified buffer, a tree change, or a file that the host presents. Each end
+of it starts the waiting operation: success, failure, refusal, cancellation, and
+timeout. A write
 of every modified buffer ends completely first. A save that closes a window also
 waits for the format of an earlier save, because one format runs at a time. The
 waiting operation acts on the target that exists when it starts.
@@ -166,10 +168,28 @@ and a window that shows another buffer, stay as they are.
 A save that formatted while another file operation started waits for that
 operation and then writes. It is not refused.
 
+### Tree Changes And Saves
+
+A tree change and a save never run at once, also for unrelated paths. A rule
+about paths would need the filesystem, which the event loop never reads.
+
+- A tree change waits for every save that the user asked for before it, also for
+  its format and for its question about a changed file.
+- A save that the user asks for during a tree change waits for that change, its
+  format included. It then writes the path that the buffer holds after it.
+- Input waits from the request of a tree change until its result, as for an open
+  (D-017). A later key therefore acts on the new entries.
+- A tree change that runs cannot be taken back. `Ctrl-C` releases the keys and
+  drops the opens, closes, and quits that wait. Its result still reaches the
+  tree and the buffers, and a later save still waits for it (D-023).
+- A quit that waits for such a save ends the editor at once on `Ctrl-C` (D-024).
+- An editor that ends before the result reports the change (see
+  [Unconfirmed Saves](#unconfirmed-saves)).
+
 Three operations can wait at most:
 
-- One operation that input waits for: an open, a reload, a close, a quit, or a
-  save that closes a window. [`input-actions.md`](input-actions.md#held-input)
+- One operation that input waits for: an open, a reload, a close, a quit, a tree
+  change, or a save that closes a window. [`input-actions.md`](input-actions.md#held-input)
   owns that wait.
 - Two writes. They run first, in their order. One is a plain write. The other is
   a closing save that `Ctrl-C` released, so both requested writes happen.
@@ -499,12 +519,12 @@ the editor open.
 
 ### Unconfirmed Saves
 
-A save can wait without an end, for example on a network drive that does not
-answer. `Ctrl-C` then ends the editor when only the save holds the quit (D-024).
-The write can still commit later, or never. The editor also ends for a
-termination signal or a closed terminal. Each time, it reports each requested
-save that is not confirmed.
-[`responsiveness.md`](responsiveness.md#the-report-of-unconfirmed-saves) owns
+A save or a tree change can wait without an end, for example on a network drive
+that does not answer. `Ctrl-C` then ends the editor when only that wait holds the
+quit (D-024). The write can still commit later, or never. The editor also ends
+for a termination signal or a closed terminal. Each time, it reports each
+requested save and tree change that is not confirmed.
+[`responsiveness.md`](responsiveness.md#the-report-of-unconfirmed-writes) owns
 the lines of the report and the exit status.
 
 ## External Change Detection
@@ -1430,6 +1450,17 @@ level removes every entry that the same call already made, so the reader learns
 which level failed and the workspace keeps the state that it held before the
 call.
 
+A rename prompt, a delete question, and the file-operation clipboard name an
+entry with its kind: file or directory, and link or not. A change acts on that
+entry only. An entry that is gone or of another kind refuses the complete
+change. The tree refuses it when it shows the difference, and the worker checks
+again.
+
+A rename or a move that changes only the spelling of a name, such as its case,
+is a plain rename on a file system that ignores the case. The identity of the
+entry decides this, not the text of the two names. A hard link is listed under
+its own name, so it stays a taken destination.
+
 A mutation plan contains capability-relative operations only. Kvim revalidates
 every source, parent, and destination immediately before commit. It never
 replaces a destination that changed without the exact prior approval.
@@ -1458,6 +1489,14 @@ successful create, delete, rename, copy, or move publishes one bounded
 `WorkspaceChanged` fact. Saturation refuses the mutation before it starts.
 
 A buffer of a moved or renamed entry follows that entry and keeps its identity.
+If a moved buffer takes the path of another buffer, that other buffer closes,
+and each window of it shows the moved buffer. Its undo history, recovery
+record, and language server document follow the moved buffer. A move onto a
+path whose buffer holds unsaved changes refuses. It also refuses when the file
+of that buffer is gone, because the buffer then holds the only copy. A buffer
+that the user edits after `Ctrl-C` released the move stays beside the moved one.
+It counts as changed on disk, whatever the size and the time of the two files,
+so a checked save of it asks first (D-009).
 A buffer of a removed entry stays loaded, so the user keeps the content. kvim
 refuses to remove an entry whose buffer holds unsaved changes.
 
@@ -1504,8 +1543,9 @@ staging decides again:
 kvim refuses to overwrite a destination whose buffer holds unsaved changes, as
 it refuses to remove such an entry. That refusal reaches the user before the
 question, so the user never approves a mutation that the second staging rejects.
-A buffer of an overwritten file without unsaved changes reloads through the
-workspace watch above.
+A buffer of an overwritten file without unsaved changes closes when a moved
+buffer takes its path. Otherwise it reloads through the workspace watch above.
+Held input never answers the question.
 
 ### Staged Application
 

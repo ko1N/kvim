@@ -36,8 +36,8 @@ use kvim_ui::{
 use kvim_workspace::{
     DirectoryListing, EntryKind, Expansion, FileClipboard, FileOperation, FileTree, GitStatus,
     GitStatusRead, GitStatusRequest, GitStatusSnapshot, LinkKind, MutateRequest, MutationOutcome,
-    Notice, OpenBuffer, Overwrite, ReadError, RowContent, TakenDestination, TransferMode, TreeRow,
-    WorkspaceRequest,
+    NamedEntry, Notice, OpenBuffer, Overwrite, ReadError, RowContent, TakenDestination,
+    TransferMode, TreeRow, WorkspaceRequest, WriteNotice,
 };
 
 use super::buffer_view::{RegionFocus, ScrollbarView, paint_scrollbar};
@@ -241,6 +241,17 @@ pub(super) enum TreeMotion {
     LastRow,
 }
 
+/// One tree change and the entries as the user saw them when the user named
+/// them.
+///
+/// Another program can replace an entry while a prompt, a question, or an
+/// earlier operation holds the change, so the worker compares each entry again.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct TreeChange {
+    pub(super) operation: FileOperation,
+    pub(super) named: Vec<NamedEntry>,
+}
+
 /// The workspace operation that the sidebar waits for.
 ///
 /// The editor runs one operation at a time, so the sidebar holds one value.
@@ -330,6 +341,14 @@ pub(super) struct TreeSidebar {
     root: Arc<WorktreeRoot>,
     tree: FileTree,
     clipboard: FileClipboard,
+    /// The entries of the clipboard as the user saw them.
+    held: Vec<NamedEntry>,
+    /// The entry that the open rename prompt names.
+    renamed: Option<NamedEntry>,
+    /// The mutation that follows the running directory read.
+    queued: Option<MutateRequest>,
+    /// The named entries of the mutation that the sidebar sent last.
+    sent: Vec<NamedEntry>,
     /// The generic rows: the selection, the scroll offset, and the placements.
     ///
     /// The identity of one row is its position in [`FileTree::rows`], so the
@@ -366,6 +385,10 @@ impl TreeSidebar {
             root,
             tree: FileTree::new(root_path),
             clipboard: FileClipboard::default(),
+            held: Vec::new(),
+            renamed: None,
+            queued: None,
+            sent: Vec::new(),
             view: SidebarState::default(),
             outbox: None,
             pending: None,
@@ -418,6 +441,11 @@ impl TreeSidebar {
     /// Returns the generic rows that the renderer walks.
     pub(super) const fn view(&self) -> &SidebarState<usize> {
         &self.view
+    }
+
+    /// Reports whether a change waits that the driver did not take yet.
+    pub(super) fn holds_unsent_mutation(&self) -> bool {
+        self.queued.is_some() || matches!(self.outbox, Some(WorkspaceRequest::Mutate(_)))
     }
 
     /// Returns the workspace request that the event loop must submit.
@@ -761,8 +789,9 @@ impl TreeSidebar {
     /// Returns [`TreeRefusal::NoSelection`] while the tree shows no entry.
     pub(super) fn hold(&mut self, mode: TransferMode) -> Result<PathBuf, TreeRefusal> {
         let path = self.selected_entry()?;
-        let contained = self.contained(&path).ok_or(TreeRefusal::EntryGone)?;
-        self.clipboard.hold(mode, vec![contained]);
+        let entry = self.named_selection()?;
+        self.clipboard.hold(mode, vec![entry.path.clone()]);
+        self.held = vec![entry];
         Ok(path)
     }
 
@@ -772,11 +801,16 @@ impl TreeSidebar {
     ///
     /// Returns [`TreeRefusal::ClipboardEmpty`] while the clipboard holds no
     /// entry.
-    pub(super) fn stage_paste(&self) -> Result<FileOperation, TreeRefusal> {
+    pub(super) fn stage_paste(&self) -> Result<TreeChange, TreeRefusal> {
         let destination = self.destination_target()?;
-        self.clipboard
+        let operation = self
+            .clipboard
             .paste(&destination)
-            .ok_or(TreeRefusal::ClipboardEmpty)
+            .ok_or(TreeRefusal::ClipboardEmpty)?;
+        Ok(TreeChange {
+            operation,
+            named: self.held.clone(),
+        })
     }
 
     /// Releases the entries that the file-operation clipboard holds.
@@ -798,8 +832,8 @@ impl TreeSidebar {
     /// # Errors
     ///
     /// Returns [`TreeRefusal::NoSelection`] while the tree shows no entry.
-    pub(super) fn delete_selection(&self) -> Result<Vec<PathBuf>, TreeRefusal> {
-        Ok(vec![self.selected_entry()?])
+    pub(super) fn delete_selection(&self) -> Result<Vec<NamedEntry>, TreeRefusal> {
+        Ok(vec![self.named_selection()?])
     }
 
     /// Returns the removal of the named entries.
@@ -813,19 +847,15 @@ impl TreeSidebar {
     ///
     /// Returns [`TreeRefusal::EntryGone`] when the tree shows no row of one
     /// named entry.
-    pub(super) fn stage_delete(&self, paths: Vec<PathBuf>) -> Result<FileOperation, TreeRefusal> {
-        let rows = self.tree.rows();
-        let mut contained = Vec::with_capacity(paths.len());
-        for path in &paths {
-            let shown = rows
-                .iter()
-                .any(|row| row.is_selectable() && row.path == *path);
-            if !shown {
-                return Err(TreeRefusal::EntryGone);
-            }
-            contained.push(self.contained(path).ok_or(TreeRefusal::EntryGone)?);
+    pub(super) fn stage_delete(&self, named: Vec<NamedEntry>) -> Result<TreeChange, TreeRefusal> {
+        if !named.iter().all(|entry| self.shows(entry)) {
+            return Err(TreeRefusal::EntryGone);
         }
-        Ok(FileOperation::Delete { paths: contained })
+        let paths = named.iter().map(|entry| entry.path.clone()).collect();
+        Ok(TreeChange {
+            operation: FileOperation::Delete { paths },
+            named,
+        })
     }
 
     /// Returns the creation of one entry inside the destination directory.
@@ -845,25 +875,41 @@ impl TreeSidebar {
         &self,
         text: &str,
         kind: EntryKind,
-    ) -> Result<FileOperation, TreeRefusal> {
+    ) -> Result<TreeChange, TreeRefusal> {
         let (path, kind) = parse_new_entry(text, kind)?;
         let destination = self.destination_target()?;
-        Ok(FileOperation::Create {
-            path: contained_child(&destination, &path)?,
-            kind,
+        Ok(TreeChange {
+            operation: FileOperation::Create {
+                path: contained_child(&destination, &path)?,
+                kind,
+            },
+            named: Vec::new(),
         })
     }
 
-    /// Returns the rename of the selected entry.
+    /// Records the entry that the rename prompt names and returns its name, or
+    /// `None` while no row is selected.
+    pub(super) fn begin_rename(&mut self) -> Option<String> {
+        self.renamed = self.named_selection().ok();
+        self.renamed
+            .as_ref()
+            .map(|entry| entry_name(entry.path.as_path()))
+    }
+
+    /// Returns the rename of the entry that the prompt named.
     ///
     /// # Errors
     ///
     /// Returns [`TreeRefusal`] for an empty name, for a name that holds a path
     /// component, and while the tree shows no entry.
-    pub(super) fn stage_rename(&self, name: &str) -> Result<FileOperation, TreeRefusal> {
+    pub(super) fn stage_rename(&mut self, name: &str) -> Result<TreeChange, TreeRefusal> {
+        let entry = self.renamed.take();
         let name = check_name(name)?;
-        let from = self.selected_entry()?;
-        let from = self.contained(&from).ok_or(TreeRefusal::EntryGone)?;
+        let entry = entry.ok_or(TreeRefusal::NoSelection)?;
+        if !self.shows(&entry) {
+            return Err(TreeRefusal::EntryGone);
+        }
+        let from = entry.path.clone();
         let parent = from
             .as_path()
             .parent()
@@ -871,9 +917,12 @@ impl TreeSidebar {
                 WorktreeRelativePath::new(parent)
                     .map_or(WorktreeDirectoryPath::Root, WorktreeDirectoryPath::Relative)
             });
-        Ok(FileOperation::Rename {
-            to: contained_child(&parent, name)?,
-            from,
+        Ok(TreeChange {
+            operation: FileOperation::Rename {
+                to: contained_child(&parent, name)?,
+                from,
+            },
+            named: vec![entry],
         })
     }
 
@@ -884,24 +933,28 @@ impl TreeSidebar {
     ///
     /// # Errors
     ///
-    /// Returns [`TreeRefusal::Busy`] while another workspace operation runs, so
-    /// no result can reach a tree state that a newer operation replaced.
+    /// Returns [`TreeRefusal::Busy`] while another mutation runs, so no result
+    /// can reach a tree state that a newer mutation replaced. A mutation that
+    /// finds a directory read running follows that read.
     pub(super) fn start_mutation(
         &mut self,
-        operation: FileOperation,
+        change: TreeChange,
         overwrite: Overwrite,
         buffers: Vec<OpenBuffer>,
+        notice: WriteNotice,
     ) -> Result<(), TreeRefusal> {
-        if self.pending.is_some() || self.outbox.is_some() {
+        if self.pending_mutation().is_some() {
             return Err(TreeRefusal::Busy);
         }
-        self.outbox = Some(WorkspaceRequest::Mutate(MutateRequest {
-            operation: operation.clone(),
+        self.queued = Some(MutateRequest {
+            notice,
+            operation: change.operation,
+            named: change.named,
             root: Arc::clone(&self.root),
             buffers,
             overwrite,
-        }));
-        self.pending = Some(PendingWorkspace::Mutation { operation });
+        });
+        self.pump();
         Ok(())
     }
 
@@ -910,10 +963,29 @@ impl TreeSidebar {
     /// The editor reads it when the worker refuses a taken destination, so the
     /// question of the overwrite names the operation that the user asked for.
     pub(super) fn pending_mutation(&self) -> Option<FileOperation> {
+        if let Some(queued) = &self.queued {
+            return Some(queued.operation.clone());
+        }
         match self.pending.as_ref()? {
             PendingWorkspace::Read { .. } => None,
             PendingWorkspace::Mutation { operation } => Some(operation.clone()),
         }
+    }
+
+    /// Returns the change of the mutation that the sidebar waits for.
+    ///
+    /// The question of an overwrite repeats the change.
+    pub(super) fn pending_change(&self) -> Option<TreeChange> {
+        let operation = self.pending_mutation()?;
+        Some(TreeChange {
+            operation,
+            named: self.sent.clone(),
+        })
+    }
+
+    /// Reports whether a directory read runs.
+    pub(super) const fn reads_directory(&self) -> bool {
+        matches!(self.pending, Some(PendingWorkspace::Read { .. }))
     }
 
     /// Moves the visible rows so the selected row keeps the scroll margin.
@@ -1170,22 +1242,54 @@ impl TreeSidebar {
             .ok_or(TreeRefusal::NoSelection)
     }
 
-    /// Returns the name of the selected entry, for the rename prompt to seed.
-    ///
-    /// The rename prompt reads a bare entry name, not a path, so the seed
-    /// carries the whole name, including any extension. The caller places the
-    /// cursor at the end of the stem, before the extension, so a reader who
-    /// edits the stem never moves the cursor first. The caller opens an empty
-    /// prompt while no row is selected, and the submitted rename then reports
-    /// [`TreeRefusal::NoSelection`], exactly as it did before the prompt
-    /// seeded a name. See `docs/files.md`.
+    /// Returns the name of the selected entry.
+    #[cfg(test)]
     pub(super) fn selected_entry_name(&self) -> Option<String> {
         self.selected_entry().ok().map(|path| entry_name(&path))
+    }
+
+    /// Returns the selected entry as the user sees it.
+    fn named_selection(&self) -> Result<NamedEntry, TreeRefusal> {
+        let row = self
+            .tree
+            .selected_row()
+            .filter(|row| row.is_selectable())
+            .ok_or(TreeRefusal::NoSelection)?;
+        self.named(row).ok_or(TreeRefusal::EntryGone)
+    }
+
+    /// Returns the entry that one row shows.
+    fn named(&self, row: &TreeRow) -> Option<NamedEntry> {
+        let link = match row.content {
+            RowContent::File { link, .. } | RowContent::Directory { link, .. } => link,
+            RowContent::Notice(_) => return None,
+        };
+        Some(NamedEntry {
+            path: self.contained(&row.path)?,
+            kind: row.kind()?,
+            link,
+        })
+    }
+
+    /// Reports whether the tree still shows the named entry.
+    fn shows(&self, entry: &NamedEntry) -> bool {
+        self.tree
+            .rows()
+            .iter()
+            .any(|row| self.named(row).as_ref() == Some(entry))
     }
 
     /// Queues the next directory read while no other operation runs.
     fn pump(&mut self) {
         if self.pending.is_some() || self.outbox.is_some() {
+            return;
+        }
+        if let Some(request) = self.queued.take() {
+            self.sent.clone_from(&request.named);
+            self.pending = Some(PendingWorkspace::Mutation {
+                operation: request.operation.clone(),
+            });
+            self.outbox = Some(WorkspaceRequest::Mutate(request));
             return;
         }
         let Some(path) = self.tree.take_pending_read() else {

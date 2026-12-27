@@ -2696,7 +2696,7 @@ async fn stop_waiting_ends_a_save_and_close_that_does_not_end() {
         editor.stop_waiting(Duration::ZERO),
         WorktreeInputOutcome::Applied
     );
-    assert!(editor.take_unconfirmed_saves().is_empty());
+    assert!(editor.take_unconfirmed_writes().is_empty());
 
     // Without a dispatch, the write never starts, so it never ends.
     editor
@@ -2709,9 +2709,9 @@ async fn stop_waiting_ends_a_save_and_close_that_does_not_end() {
 
     assert_eq!(editor.run_state(), WorktreeRunState::ExitRequested);
     let notes: Vec<String> = editor
-        .take_unconfirmed_saves()
+        .take_unconfirmed_writes()
         .iter()
-        .filter_map(WorktreeUnconfirmedSave::report)
+        .filter_map(WorktreeUnconfirmedWrite::report)
         .collect();
     assert_eq!(notes.len(), 1);
     // No driver took the request, so the write is known not to have started.

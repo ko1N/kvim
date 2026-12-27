@@ -1068,13 +1068,16 @@ the operation (D-017). Input waits for these operations:
 - A save that closes a window or the editor when it completes, such as `:wq`.
   The wait includes the format before the save.
 - A close or a quit that waits for an earlier save.
+- A create, delete, rename, copy, or move of the file tree, from the request
+  until its result. `Ctrl-C` releases the keys.
 
-An open, a reload, a close, a quit, or a closing save that waits for a file
-operation or a save makes input wait from the request on.
+An open, a reload, a close, a quit, a tree change, or a closing save that waits
+for a file operation or a save makes input wait from the request on.
 [`files.md`](files.md#file-operations) owns that order.
 
-The question about a changed file takes the new keys itself. Held input stays
-behind it and runs after the answer. A key that the user pressed before the
+The question about a changed file and the question about a taken destination
+take the new keys themselves. Held input stays behind such a question and runs
+after the answer. A key that the user pressed before the
 question was visible was not an answer to it. Such a key must never destroy the
 change of another program.
 
@@ -1747,6 +1750,9 @@ subset. See [`files.md`](files.md) for the behavior behind them.
 | `Backspace` | Remove the character before the query cursor |
 | `Ctrl-W` | Remove the word before the query cursor |
 | Every motion key of the prompt line | Move the query cursor |
+
+An accepted row gives the keys to the editor window, also when the picker opened
+from the file-tree sidebar. The sidebar stays open.
 
 Every other printable key extends the query. The picker reads its query through
 the prompt line, so the query takes every motion of that line and the query row

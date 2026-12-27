@@ -13,8 +13,10 @@ use kvim_path::{WorktreeDirectoryPath, WorktreeRoot};
 
 use crate::durable::DurableOutcome;
 
+use super::file::WriteNotice;
 use super::mutation::{
-    FileOperation, MutationError, MutationOutcome, MutationPlan, OpenBuffer, Overwrite,
+    FileOperation, MutationError, MutationOutcome, MutationPlan, NamedEntry, OpenBuffer, Overwrite,
+    check_named,
 };
 use super::tree::{self, DirectoryListing, ReadError};
 
@@ -23,6 +25,8 @@ use super::tree::{self, DirectoryListing, ReadError};
 pub struct MutateRequest {
     /// The operation that the user asked for.
     pub operation: FileOperation,
+    /// The entries as the user saw them when the user named them.
+    pub named: Vec<NamedEntry>,
     /// The capability root that owns every affected path.
     pub root: Arc<WorktreeRoot>,
     /// The loaded buffers that the mutation can affect.
@@ -32,6 +36,8 @@ pub struct MutateRequest {
     /// Every request of a user command refuses a taken destination. Only the
     /// answer of the overwrite question names one. See `docs/files.md`.
     pub overwrite: Overwrite,
+    /// What the worker tells an editor that ended before the result (D-024).
+    pub notice: WriteNotice,
 }
 
 /// One blocking workspace operation.
@@ -89,17 +95,22 @@ impl WorkspaceRequest {
                 outcome: tree::read_directory(&root, &path),
                 path: path.display_path(&root),
             },
-            Self::Mutate(request) => WorkspaceResult::Mutated {
-                outcome: match MutationPlan::stage_with(
-                    &request.operation,
-                    &request.root,
-                    &request.buffers,
-                    &request.overwrite,
-                ) {
+            Self::Mutate(request) => {
+                let staged = check_named(&request.root, &request.named).and_then(|()| {
+                    MutationPlan::stage_with(
+                        &request.operation,
+                        &request.root,
+                        &request.buffers,
+                        &request.overwrite,
+                    )
+                });
+                let outcome = match staged {
                     Ok(plan) => plan.apply(),
                     Err(error) => DurableOutcome::Unchanged(error),
-                },
-            },
+                };
+                request.notice.finish(&outcome);
+                WorkspaceResult::Mutated { outcome }
+            }
         }
     }
 }

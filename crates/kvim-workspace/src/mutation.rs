@@ -11,6 +11,9 @@
 //! the entry itself, so a failure names the exact level that failed. A level
 //! that holds another kind of entry refuses the whole create.
 //!
+//! A request can name the kind of each entry that the user saw. An entry that
+//! is gone or of another kind refuses the complete mutation.
+//!
 //! A destination that holds an entry refuses the mutation. [`Overwrite`] names
 //! the destinations that one confirmed answer approved, and only those
 //! destinations lose their entries. The commit parks each replaced entry under
@@ -33,7 +36,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cap_std::fs::{Dir, DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use cap_std::fs::{
+    Dir, DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
 use thiserror::Error;
 
 use kvim_path::{
@@ -47,7 +52,7 @@ use crate::durable::{
 
 use super::buffer::BufferId;
 use super::file::temporary_name;
-use super::tree::EntryKind;
+use super::tree::{EntryKind, LinkKind};
 use crate::open::{PRIVATE_DIRECTORY_MODE, PRIVATE_FILE_MODE, accept_mode, open_regular};
 
 /// The largest number of paths that one mutation names.
@@ -140,6 +145,47 @@ pub enum FileOperation {
     },
 }
 
+/// One entry as the user saw it when the user named it.
+///
+/// A prompt, a question, and the file clipboard name an entry before the
+/// mutation runs, and another program can replace it in between.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NamedEntry {
+    /// The contained path of the entry.
+    pub path: WorktreeRelativePath,
+    /// The kind that the user saw.
+    pub kind: EntryKind,
+    /// Whether the user saw a symbolic link.
+    pub link: LinkKind,
+}
+
+/// Rejects a mutation whose named entry is gone or is another entry kind now.
+///
+/// # Errors
+///
+/// Returns [`MutationError::Missing`] for an entry that is gone, and
+/// [`MutationError::SourceChanged`] for an entry of another kind.
+pub(crate) fn check_named(root: &WorktreeRoot, named: &[NamedEntry]) -> Result<(), MutationError> {
+    for entry in named {
+        let path = StagedPath::stage(root, &entry.path)?;
+        let kind = check_exists(root, &path)?;
+        let link = root
+            .directory()
+            .symlink_metadata(spelled_path(root, path.as_path()))
+            .map_err(|source| MutationError::Filesystem {
+                path: path.display_path(root),
+                source,
+            })?
+            .is_symlink();
+        if kind != entry.kind || link != (entry.link == LinkKind::Symlink) {
+            return Err(MutationError::SourceChanged {
+                path: path.display_path(root),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// One loaded buffer that a mutation can affect.
 #[derive(Clone, Debug)]
 pub struct OpenBuffer {
@@ -149,6 +195,18 @@ pub struct OpenBuffer {
     pub path: WorktreeRelativePath,
     /// Whether the buffer holds unsaved changes.
     pub is_modified: bool,
+    /// Whether the file of the buffer is gone, so no file holds its text.
+    pub is_missing: bool,
+}
+
+/// One buffer whose file a move or a rename replaced, with the buffer that
+/// holds that path now.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReplacedBuffer {
+    /// The buffer of the replaced file.
+    pub buffer: BufferId,
+    /// The moved buffer that owns the path.
+    pub by: BufferId,
 }
 
 /// The new path of one loaded buffer.
@@ -168,6 +226,9 @@ pub struct BufferPathUpdate {
 pub struct MutationOutcome {
     /// The buffers that the event loop retargets as one transition.
     pub updates: Vec<BufferPathUpdate>,
+    /// The buffers that lost their path to a moved buffer. None of them held
+    /// unsaved changes when the worker validated the mutation.
+    pub replaced: Vec<ReplacedBuffer>,
     /// The directories that need a new read.
     pub changed: Vec<PathBuf>,
     /// The entry that the tree selects after the refresh.
@@ -236,6 +297,12 @@ pub enum MutationError {
     #[error("{path} changed while the question waited")]
     DestinationChanged {
         /// The rejected destination.
+        path: PathBuf,
+    },
+    /// One named source holds another kind of entry now.
+    #[error("{path} is another kind of entry now")]
+    SourceChanged {
+        /// The rejected source.
         path: PathBuf,
     },
     /// The destination lies inside the moved or copied directory.
@@ -369,6 +436,9 @@ struct Relocation {
     destination: StagedPath,
     /// Whether the destination holds an entry that the commit replaces.
     replaces: bool,
+    /// Whether the destination is another spelling of the origin, such as
+    /// another case on a file system that ignores the case.
+    respells: bool,
 }
 
 /// One entry that a create makes.
@@ -401,6 +471,7 @@ pub struct MutationPlan {
     root: Arc<WorktreeRoot>,
     work: PlannedWork,
     updates: Vec<BufferPathUpdate>,
+    replaced: Vec<ReplacedBuffer>,
     changed: Vec<PathBuf>,
     selection: Option<PathBuf>,
     moved: Vec<(PathBuf, PathBuf)>,
@@ -499,6 +570,7 @@ impl MutationPlan {
         match result {
             Ok(()) => DurableOutcome::Committed(MutationOutcome {
                 updates: self.updates,
+                replaced: self.replaced,
                 changed: self.changed,
                 selection: self.selection,
                 moved: self.moved,
@@ -602,6 +674,7 @@ fn stage_create(
         changed,
         work: PlannedWork::Create(entries),
         updates: Vec::new(),
+        replaced: Vec::new(),
         moved: Vec::new(),
     })
 }
@@ -653,6 +726,7 @@ fn stage_delete(
         root: Arc::clone(root),
         work: PlannedWork::Discard(staged),
         updates: Vec::new(),
+        replaced: Vec::new(),
         moved: Vec::new(),
         changed,
         selection: None,
@@ -675,6 +749,8 @@ fn stage_relocations(
     let mut changed = Vec::new();
     let mut planned = Vec::with_capacity(pairs.len());
     let mut collisions = Vec::new();
+    // The path of each destination as its directory spells it.
+    let mut spelled = Vec::with_capacity(pairs.len());
     for (origin, destination) in pairs {
         let origin = StagedPath::stage(root, origin)?;
         let mut destination = StagedPath::stage(root, destination)?;
@@ -708,7 +784,31 @@ fn stage_relocations(
                 path: destination.display_path(root),
             });
         }
-        let replaces = check_destination(root, &destination, overwrite, buffers, &mut collisions)?;
+        let held = destination_entry(root, &origin, &destination)?;
+        let (respells, entry) = match held {
+            DestinationEntry::Respells if mode == TransferMode::Move => (true, None),
+            DestinationEntry::Respells => (false, Some(destination.entry().to_path_buf())),
+            DestinationEntry::Held(entry) => (false, Some(entry)),
+            DestinationEntry::Free => (false, None),
+        };
+        // A moved buffer must not share its path with a buffer that holds text
+        // that no file holds.
+        if mode == TransferMode::Move && !respells {
+            let path = entry.as_deref().unwrap_or_else(|| destination.entry());
+            check_saved_subtree(root, path, buffers)?;
+        }
+        let replaces = match &entry {
+            Some(entry) => check_destination(
+                root,
+                &destination,
+                entry,
+                overwrite,
+                buffers,
+                &mut collisions,
+            )?,
+            None => false,
+        };
+        spelled.push(entry.unwrap_or_else(|| destination.entry().to_path_buf()));
         changed.push(display_path(root, &parent));
         if mode == TransferMode::Move {
             changed.push(display_path(root, parent_of(origin.as_path())));
@@ -717,6 +817,7 @@ fn stage_relocations(
             origin,
             destination,
             replaces,
+            respells,
         });
     }
     if !collisions.is_empty() {
@@ -730,6 +831,10 @@ fn stage_relocations(
     let updates = match mode {
         TransferMode::Copy => Vec::new(),
         TransferMode::Move => buffer_updates(root, &planned, buffers),
+    };
+    let replaced = match mode {
+        TransferMode::Copy => Vec::new(),
+        TransferMode::Move => replaced_buffers(&planned, &spelled, buffers),
     };
     let moved = match mode {
         TransferMode::Copy => Vec::new(),
@@ -754,6 +859,7 @@ fn stage_relocations(
         root: Arc::clone(root),
         work,
         updates,
+        replaced,
         moved,
         changed,
         selection,
@@ -839,6 +945,134 @@ fn buffer_updates(
     updates
 }
 
+/// Returns the buffers below each replaced destination that have a moved buffer
+/// at their path.
+fn replaced_buffers(
+    relocations: &[Relocation],
+    spelled: &[PathBuf],
+    buffers: &[OpenBuffer],
+) -> Vec<ReplacedBuffer> {
+    let mut replaced = Vec::new();
+    for (relocation, entry) in relocations.iter().zip(spelled) {
+        if relocation.respells {
+            continue;
+        }
+        for buffer in buffers {
+            let path = buffer.path.as_path();
+            let Ok(below) = path.strip_prefix(entry) else {
+                continue;
+            };
+            let moved = relocation.origin.entry().join(below);
+            if let Some(by) = buffers.iter().find(|by| by.path.as_path() == moved) {
+                replaced.push(ReplacedBuffer {
+                    buffer: buffer.id,
+                    by: by.id,
+                });
+            }
+        }
+    }
+    replaced
+}
+
+/// What the destination of one relocation holds.
+enum DestinationEntry {
+    /// Nothing.
+    Free,
+    /// The origin itself, under another spelling of its name.
+    Respells,
+    /// Another entry, at the path as its directory spells it.
+    Held(PathBuf),
+}
+
+/// Reads what one destination holds.
+///
+/// A file system that ignores the case also answers for a spelling that its
+/// directory does not list. The identity of the entry then decides whether the
+/// spelling names the origin, not the text of the two names. A hard link of the
+/// origin is listed under its own name, so it stays another entry.
+fn destination_entry(
+    root: &WorktreeRoot,
+    origin: &StagedPath,
+    destination: &StagedPath,
+) -> Result<DestinationEntry, MutationError> {
+    let path = destination.as_path();
+    if peek(root, path)?.is_none() {
+        return Ok(DestinationEntry::Free);
+    }
+    let failed = |source| MutationError::Filesystem {
+        path: destination.display_path(root),
+        source,
+    };
+    let identity = |path: &Path| {
+        root.directory()
+            .symlink_metadata(spelled_path(root, path))
+            .map(|metadata| (metadata.dev(), metadata.ino()))
+    };
+    let held = identity(path).map_err(failed)?;
+    let parent = parent_of(path);
+    let listed = if parent.as_os_str().is_empty() {
+        root.directory().entries()
+    } else {
+        root.directory().read_dir(parent)
+    }
+    .map_err(failed)?;
+    let origin_name = origin.as_path().file_name();
+    let mut names_origin = false;
+    let mut other = None;
+    for entry in listed {
+        let name = entry.map_err(failed)?.file_name();
+        if Some(name.as_os_str()) == path.file_name() {
+            return Ok(DestinationEntry::Held(destination.entry().to_path_buf()));
+        }
+        let candidate = parent.join(&name);
+        // Another program can remove a listed entry at any time.
+        if identity(&candidate).ok() != Some(held) {
+            continue;
+        }
+        let entry_path = parent_of(destination.entry()).join(&name);
+        if Some(name.as_os_str()) == origin_name && entry_path == origin.entry() {
+            names_origin = true;
+        } else {
+            other = Some(entry_path);
+        }
+    }
+    Ok(match other {
+        Some(entry) => DestinationEntry::Held(entry),
+        None if names_origin => DestinationEntry::Respells,
+        None => DestinationEntry::Held(destination.entry().to_path_buf()),
+    })
+}
+
+/// Returns the name under which the file system finds `path`.
+///
+/// A test that sets [`tests::IGNORE_CASE`] stands for a file system that ignores
+/// the case.
+fn spelled_path(root: &WorktreeRoot, path: &Path) -> PathBuf {
+    #[cfg(test)]
+    if let Some(found) = tests::ignoring_case(root, path) {
+        return found;
+    }
+    let _ = root;
+    path.to_path_buf()
+}
+
+/// Rejects a move onto a path whose buffer holds text that no file holds.
+fn check_saved_subtree(
+    root: &WorktreeRoot,
+    path: &Path,
+    buffers: &[OpenBuffer],
+) -> Result<(), MutationError> {
+    let unsaved = buffers.iter().find(|buffer| {
+        (buffer.is_modified || buffer.is_missing) && buffer.path.as_path().starts_with(path)
+    });
+    match unsaved {
+        None => Ok(()),
+        Some(buffer) => Err(MutationError::DirtyBuffer {
+            path: display_path(root, buffer.path.as_path()),
+        }),
+    }
+}
+
 /// Rejects an empty or oversized path list.
 fn check_count(count: usize) -> Result<(), MutationError> {
     if count == 0 {
@@ -860,8 +1094,9 @@ fn check_count(count: usize) -> Result<(), MutationError> {
 /// directory cannot receive one of its own parents either.
 fn peek(root: &WorktreeRoot, path: &Path) -> Result<Option<EntryKind>, MutationError> {
     let directory = root.directory();
-    match directory.symlink_metadata(path) {
-        Ok(_) => Ok(Some(match directory.metadata(path) {
+    let found = spelled_path(root, path);
+    match directory.symlink_metadata(&found) {
+        Ok(_) => Ok(Some(match directory.metadata(&found) {
             Ok(metadata) if metadata.is_dir() => EntryKind::Directory,
             _ => EntryKind::File,
         })),
@@ -912,10 +1147,10 @@ fn check_clean_subtree(
 
 /// Reports whether one destination loses the entry that it holds.
 ///
-/// A free destination reports `false`. A taken destination that the answer
-/// approved reports `true`. Every other taken destination joins `collisions`,
-/// which refuses the complete mutation after the loop, so no unapproved entry
-/// reaches the commit.
+/// `held` is the path of that entry as its directory spells it. A destination
+/// that the answer approved reports `true`. Every other taken destination joins
+/// `collisions`, which refuses the complete mutation after the loop, so no
+/// unapproved entry reaches the commit.
 ///
 /// # Errors
 ///
@@ -925,6 +1160,7 @@ fn check_clean_subtree(
 fn check_destination(
     root: &WorktreeRoot,
     destination: &StagedPath,
+    held: &Path,
     overwrite: &Overwrite,
     buffers: &[OpenBuffer],
     collisions: &mut Vec<TakenDestination>,
@@ -933,7 +1169,7 @@ fn check_destination(
         return Ok(false);
     };
     // The destination loses its entry, so it follows the rule of a removal.
-    check_clean_subtree(root, destination.entry(), buffers)?;
+    check_clean_subtree(root, held, buffers)?;
     let taken = TakenDestination {
         path: destination.requested.clone(),
         kind,
@@ -1153,6 +1389,8 @@ struct StagedItem {
     replaces: bool,
     /// The identity that the destination must still hold at the commit.
     approved: StagedPath,
+    /// Whether the destination was another spelling of the origin.
+    respells: bool,
     /// The temporary name of the entry that held the destination.
     parked: Option<PathBuf>,
     /// Whether the destination holds the staged entry now.
@@ -1239,6 +1477,7 @@ impl<'a> StagedTransfer<'a> {
             destination: destination.to_path_buf(),
             replaces: relocation.replaces,
             approved: relocation.destination.clone(),
+            respells: relocation.respells,
             parked: None,
             committed: false,
         });
@@ -1254,7 +1493,18 @@ impl<'a> StagedTransfer<'a> {
         let directory = self.root.directory();
         for index in 0..self.items.len() {
             let step = (|| -> Result<(), MutationError> {
-                self.items[index].approved.revalidate(self.root)?;
+                let item = &self.items[index];
+                if item.respells {
+                    // The origin held the destination under its own spelling,
+                    // and it waits under the temporary name now.
+                    if peek(self.root, &item.destination)?.is_some() {
+                        return Err(MutationError::DestinationChanged {
+                            path: display_path(self.root, &item.destination),
+                        });
+                    }
+                } else {
+                    item.approved.revalidate(self.root)?;
+                }
                 if self.items[index].replaces {
                     self.items[index].parked = park(self.root, &self.items[index].destination)?;
                 }

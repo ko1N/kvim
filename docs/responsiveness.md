@@ -335,9 +335,9 @@ result. The previous visible state stays usable.
 
 ## Waiting For Slow Work
 
-A file open, a reload, a check of the loaded files, a save, and an external
-formatter have no deadline. They run until they end, until the user presses
-`Ctrl-C`, or until a newer request replaces them (D-023). The other deadlines
+A file open, a reload, a check of the loaded files, a save, a tree change that
+started, and an external formatter have no deadline. They run until they end,
+until the user presses `Ctrl-C`, or until a newer request replaces them (D-023). The other deadlines
 stay: the workspace mutation, recovery checkpoint, picker, completion, analysis,
 and host probe jobs, each other external program, and the language server
 requests. A clipboard read keeps its 10 seconds.
@@ -352,6 +352,9 @@ The notice names `Ctrl-C` only while the key ends that work.
 | Open or reload that input waits for | `opening <name>; Ctrl-C stops waiting` or `reading <name>; …` | The result is dropped, and the window keeps its buffer. A save that waits still runs. |
 | Check of the loaded files that something waits for | `checking the open files; Ctrl-C stops waiting` | The check is dropped. |
 | Format before a save | `formatting <name>; Ctrl-C saves without the format` | The formatter ends. The save writes the unformatted text and keeps its close, as in Neovim. |
+| Tree change that input waits for | `renaming <name>; Ctrl-C stops waiting`, also with `creating`, `deleting`, `copying`, or `moving` | The keys go on, and opens, closes, and quits that wait are dropped. The change goes on, and its result still applies. |
+| Tree change that only a later save waits for | `still renaming <name>` | None. The key keeps its meaning. |
+| Tree change and a save after which the editor would end | `renaming <name>; Ctrl-C quits without waiting` | The editor ends at once (D-024). |
 | Paste | `reading the clipboard; Ctrl-C stops waiting` | The clipboard read ends, and the paste changes nothing. |
 | Save that nothing waits for, such as `:w` | `still saving <name>` | None. The key keeps its meaning. |
 | Save that a close waits for | `saving <name>; Ctrl-C stops waiting` | The close is dropped, and the write goes on. A later save waits behind it. |
@@ -400,26 +403,34 @@ writes without a deadline. After `WAIT_NOTICE_DELAY` it prints
 ends that wait, also after a first `SIGHUP`. `SIGHUP` never ends it, because a
 closed terminal can send that signal more than once.
 
-### The Report Of Unconfirmed Saves
+### The Report Of Unconfirmed Writes
 
-The report names each requested save that is not confirmed after the last wait
-(D-024). It holds the same lines for each way the editor ends. The session
-collects the saves before the shutdown, and the worker of each write records its
-end. The report omits a write that finished during the wait.
+The report names each requested save and tree change that is not confirmed after
+the last wait (D-024). It holds the same lines for each way the editor ends. The
+session collects them before the shutdown, and the worker of each write records
+its end. The report omits a write that finished during the wait.
 
 | State of the save | Line |
 |---|---|
 | The write runs, or its end is unknown | `kvim: cannot confirm the save of <path>` |
 | The write never started, or changed nothing | `kvim: <path> is not saved` |
 
-A line adds `; kvim keeps your text for recovery` while a recovery record holds
+| State of the tree change | Line |
+|---|---|
+| The change runs, or its end is unknown | `kvim: cannot confirm that <path> was renamed` |
+| The change never started, or changed nothing | `kvim: <path> was not renamed` |
+
+The last word is `renamed`, `deleted`, `copied`, `moved`, or `created`. The path
+is that of the first entry of the change.
+
+A save line adds `; kvim keeps your text for recovery` while a recovery record holds
 the text. A running write in place adds `; the old text is in <backup>`. A
 modified buffer whose save the user never requested has no line. Its recovery
 record keeps its text after a termination signal.
 
 ### Exit Status
 
-The standalone binary ends with status 0 when each requested save is confirmed.
+The standalone binary ends with status 0 when each requested write is confirmed.
 It ends with the failure status 1 when the report has a line, so a caller such
 as `git commit` stops. It prints no further line for that status. An error of
 the editor also ends with status 1.

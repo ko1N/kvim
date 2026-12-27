@@ -167,7 +167,7 @@ Target workflow: agent-orchestration
 
 ### Remaining bugs
 
-- [ ] Slice 15: Correct tree changes
+- [x] Slice 15: Correct tree changes
   Goal: A rename waits for a running save and acts on the entry that the prompt named. A case-only rename works.
   Acceptance: Every finding is fixed: TUI-9, TUI-12, WS-5, WS-18, WS-19, FLOW-11, FLOW-12.
   Verification: Workspace and session tests.
@@ -196,7 +196,7 @@ Target workflow: agent-orchestration
   Parallel: no - session.rs
 
 - [ ] Slice 19: Correct the file watcher and change detection
-  Goal: A recreated directory is watched. A new file is not reported as deleted. Ignore rules match by path component.
+  Goal: A recreated directory is watched. A new file is not reported as deleted. Ignore rules match by path component. The check for a changed file also finds a replaced file with an equal size and modification time, for example after a copy over an open file that `Ctrl-C` released.
   Acceptance: Every finding is fixed: WS-4, WS-7, WS-9, WS-16, FLOW-10.
   Verification: Runtime and workspace tests.
   Depends on: 12

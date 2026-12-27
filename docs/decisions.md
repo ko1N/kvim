@@ -390,6 +390,9 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   file with hard links, so kvim prints the path of the backup copy at its exit.
 - Amendment (2026-12-26, user): kvim exits with a failure status when a save is unconfirmed
   or was given up. The user chose "Report failure", so that for example `git commit` stops.
+- Amendment (2026-12-27, user): The report and the failure status also cover a create, delete,
+  rename, copy, or move of the file tree without a confirmed result. The user chose "Yes, tell
+  me".
 - Owning architecture section: [Responsiveness](responsiveness.md)
 
 ## Agent Integration
