@@ -15,7 +15,7 @@ use kvim_workspace::FilePath;
 
 use super::{
     AfterSave, BlockingFile, ClipboardActivity, ClipboardWork, MessageLevel, PendingFile, Redraw,
-    ReloadOrigin, RunEnd, RunState, SaveWait, Session,
+    ReductionOutcome, ReloadOrigin, RunEnd, RunState, SaveWait, Session,
 };
 
 /// The largest number of held inputs.
@@ -202,6 +202,22 @@ impl Session {
         Redraw::Needed
     }
 
+    /// Publishes the request of an input whose caller got no reduction.
+    ///
+    /// A reduction takes its outcome with it, so a request that is still here
+    /// reached no caller: the input was a key of the internal resolver, a held
+    /// input that ran later, a parsed command line, or the end of a save that a
+    /// close waited for. The owner of the editor calls this after each such
+    /// input, and the host reads the request as one event. See
+    /// `docs/embedding.md`.
+    pub(crate) fn publish_unreturned_request(&mut self) {
+        if let ReductionOutcome::Request(request) =
+            mem::replace(&mut self.outcome, ReductionOutcome::Applied)
+        {
+            self.events.note_request(request);
+        }
+    }
+
     /// Runs the oldest held input, and reports whether one ran.
     ///
     /// The driver calls this once after each pass that drained the outboxes, so
@@ -232,16 +248,20 @@ impl Session {
                 count,
                 register,
             } => {
-                let _ = self.apply_command(command, count, register, now);
+                let reduction = self.apply_command(command, count, register, now);
+                self.outcome = reduction.outcome;
             }
             HeldInput::Dispatch(dispatch) => {
-                let _ = self.apply_semantic_dispatch(dispatch, now);
+                let reduction = self.apply_semantic_dispatch(dispatch, now);
+                self.outcome = reduction.outcome;
             }
             HeldInput::Literal(text) => {
-                let _ = self.insert_literal(text.as_str(), now);
+                let reduction = self.insert_literal(text.as_str(), now);
+                self.outcome = reduction.outcome;
             }
             HeldInput::Paste(text) => {
-                let _ = self.paste(&text, now);
+                let reduction = self.paste(&text, now);
+                self.outcome = reduction.outcome;
             }
             HeldInput::CommandLine(command) => {
                 let _ = self.run_command_line_command(command);
@@ -253,6 +273,8 @@ impl Session {
             }
         }
         self.hold.replaying = false;
+        // The caller of a held input got its answer before the input ran.
+        self.publish_unreturned_request();
         debug_assert!(
             self.hold.inputs.is_empty(),
             "no input arrives while a held input runs"

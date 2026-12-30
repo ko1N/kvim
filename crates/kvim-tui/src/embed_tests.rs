@@ -15,7 +15,7 @@ use ratatui::style::Style;
 
 use tokio::time::timeout;
 
-use kvim_input::{BindingScope, Command, CommandAuthority, PasteText};
+use kvim_input::{BindingScope, Command, CommandAuthority, CommandLineCommand, PasteText};
 use kvim_path::{FileLocation, WorktreeRelativePath};
 use kvim_runtime::{RuntimeLimits, WORKER_CONCURRENCY_LIMIT_MAX};
 use kvim_settings::EditorSettings;
@@ -788,7 +788,7 @@ fn a_focus_move_at_the_edge_reports_the_boundary() {
         Some(InputRequest::FocusBoundary(crate::Direction::Left))
     );
     assert_eq!(
-        reduction.request().and_then(InputRequest::event),
+        reduction.request().map(InputRequest::event),
         Some(EditorEvent::FocusBoundary(crate::Direction::Left))
     );
 
@@ -1263,4 +1263,114 @@ fn a_host_draws_one_statusline_band_with_a_mode_segment() {
     let narrow = band.placements(Rect::new(0, 0, 8, 1));
     assert_eq!(narrow.len(), 1);
     assert_eq!(narrow[0].segment.text, label);
+}
+
+/// Reports whether one event asks the host to close the editor.
+fn is_close_request(event: &EditorEvent) -> bool {
+    matches!(event, EditorEvent::CloseRequested)
+}
+
+#[test]
+fn a_request_that_a_reduction_carried_publishes_no_event() {
+    let directory = TempDir::new("embed-request-once");
+    let mut session = editor(&directory.path);
+
+    let reduction = session.apply_command(Command::FocusWindowLeft, None, None, NOW);
+    assert_eq!(
+        reduction.request(),
+        Some(InputRequest::FocusBoundary(crate::Direction::Left))
+    );
+    session.publish_unreturned_request();
+    assert!(
+        drain_events(&mut session)
+            .iter()
+            .all(|published| published.event == EditorEvent::RedrawRequested),
+        "the caller holds the request, so no event repeats it"
+    );
+}
+
+#[test]
+fn a_held_input_delivers_its_request_as_one_event_after_the_replay() {
+    let directory = TempDir::new("embed-held-request");
+    let path = directory.write("main.rs", "one\n");
+    // The host owns the command line of this editor.
+    let mut session = Session::new_with_registry_and_presentation(
+        AREA,
+        EditorSettings::default(),
+        test_root(directory.path.clone()),
+        kvim_input::Registry::first_release(),
+        crate::embed::EditorPresentation::new(false, true, true, true),
+    );
+    session.open_path(path);
+
+    // The file still loads, so both inputs wait and their callers learn
+    // nothing of the requests.
+    for command in [Command::FocusWindowLeft, Command::OpenCommandLine] {
+        let reduction = session.apply_command(command, None, None, NOW);
+        assert_eq!(reduction.request(), None, "a held input ran nothing yet");
+    }
+    settle(&mut session);
+    let _ = drain_events(&mut session);
+
+    assert!(session.run_held_input());
+    assert!(session.run_held_input());
+    let events: Vec<EditorEvent> = drain_events(&mut session)
+        .into_iter()
+        .map(|published| published.event)
+        .filter(|event| *event != EditorEvent::RedrawRequested)
+        .collect();
+    let [
+        EditorEvent::OpenCommandLine { session: opened },
+        EditorEvent::FocusBoundary(crate::Direction::Left),
+    ] = events[..]
+    else {
+        panic!("each held request arrives as one event: {events:?}");
+    };
+    assert!(session.host_command_session_is_current(opened));
+}
+
+#[tokio::test]
+async fn a_quit_through_a_parsed_command_line_asks_the_host_to_close() {
+    let directory = TempDir::new("embedded-command-quit");
+    let mut editor = embedded(&directory.path, AREA);
+
+    let _redraw = editor.run_command_line_command(CommandLineCommand::Quit);
+    let events: Vec<EditorEvent> = std::iter::from_fn(|| editor.take_event())
+        .map(|published| published.event)
+        .collect();
+    assert_eq!(
+        events.last(),
+        Some(&EditorEvent::CloseRequested),
+        "the close request leaves behind every other event: {events:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| is_close_request(event))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_close_that_waited_for_its_save_asks_the_host_to_close() {
+    let directory = TempDir::new("embedded-write-quit");
+    directory.file("main.rs", "one\n");
+    let mut editor = embedded(&directory.path, AREA);
+    let _redraw = editor.open_file(relative("main.rs"));
+    let _ = drive_until(&mut editor, is_active_file).await;
+    let _ = editor.command(Command::DeleteLine, None, None, NOW);
+
+    let _redraw = editor.run_command_line_command(CommandLineCommand::WriteQuit);
+    let events = drive_until(&mut editor, is_close_request).await;
+    assert!(
+        events
+            .iter()
+            .any(|published| is_file_written(&published.event)),
+        "the write is reported before the close: {events:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(directory.path.join("main.rs")).expect("the file exists"),
+        ""
+    );
 }

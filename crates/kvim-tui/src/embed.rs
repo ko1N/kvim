@@ -27,6 +27,7 @@
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fmt;
+use std::mem;
 use std::num::NonZeroU32;
 use std::num::NonZeroU64;
 use std::path::PathBuf;
@@ -193,7 +194,7 @@ pub struct Saturated;
 /// let request = InputRequest::FocusBoundary(Direction::Left);
 /// assert_eq!(
 ///     request.event(),
-///     Some(EditorEvent::FocusBoundary(Direction::Left))
+///     EditorEvent::FocusBoundary(Direction::Left)
 /// );
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -210,17 +211,18 @@ pub enum InputRequest {
 }
 
 impl InputRequest {
-    /// Returns the request as one legacy editor event, when it has one.
+    /// Returns the request as one editor event.
     ///
-    /// The synchronous command-line request carries its session identity and
-    /// therefore has no equivalent asynchronous event.
+    /// An input whose caller gets no [`Reduction`] delivers its request this
+    /// way: a key of the internal resolver, a held input that runs later, a
+    /// parsed command line, and a close that waited for a save.
     #[inline]
     #[must_use]
-    pub const fn event(self) -> Option<EditorEvent> {
+    pub const fn event(self) -> EditorEvent {
         match self {
-            Self::OpenCommandLine { .. } => None,
-            Self::FocusBoundary(direction) => Some(EditorEvent::FocusBoundary(direction)),
-            Self::CloseRequested => Some(EditorEvent::CloseRequested),
+            Self::OpenCommandLine { session } => EditorEvent::OpenCommandLine { session },
+            Self::FocusBoundary(direction) => EditorEvent::FocusBoundary(direction),
+            Self::CloseRequested => EditorEvent::CloseRequested,
         }
     }
 
@@ -357,9 +359,23 @@ pub enum EditorEvent {
     /// The outbox coalesces this request, so a burst of changes publishes it
     /// once.
     RedrawRequested,
+    /// A host-owned command line must become visible.
+    ///
+    /// The event arrives only when no [`Reduction`] carried the request to the
+    /// caller of the input. A newer session replaces an unread older one.
+    OpenCommandLine {
+        /// The bounded session identity created for this prompt.
+        session: u64,
+    },
     /// A focus move reached the outer edge of this editor.
+    ///
+    /// The event arrives only when no [`Reduction`] carried the request to the
+    /// caller of the input. A newer boundary replaces an unread older one.
     FocusBoundary(Direction),
     /// The editor closed its last window and asks the host to close it.
+    ///
+    /// The event arrives only when no [`Reduction`] carried the request to the
+    /// caller of the input.
     CloseRequested,
 }
 
@@ -409,6 +425,17 @@ pub(super) struct EditorOutbox {
     /// The outer option reports whether a change waits. The inner option is
     /// the path of the active buffer, which a scratch buffer leaves empty.
     active_file: Option<Option<FileLocation>>,
+    /// The host command session that no reduction carried to a caller.
+    ///
+    /// The editor holds one current session, so a newer one replaces it.
+    command_line: Option<u64>,
+    /// The focus boundary that no reduction carried to a caller.
+    ///
+    /// The host moves its focus once, so the newest direction replaces an
+    /// unread older one.
+    focus_boundary: Option<Direction>,
+    /// Whether a close request waits that no reduction carried to a caller.
+    close: bool,
 }
 
 impl EditorOutbox {
@@ -421,6 +448,9 @@ impl EditorOutbox {
             recovery: VecDeque::new(),
             redraw: false,
             active_file: None,
+            command_line: None,
+            focus_boundary: None,
+            close: false,
         }
     }
 
@@ -501,6 +531,18 @@ impl EditorOutbox {
         self.active_file = Some(path);
     }
 
+    /// Latches one request that no reduction carried to the caller.
+    ///
+    /// Each kind of request reports the current state, so it takes no slot of
+    /// the bounded queue and cannot saturate it.
+    pub(super) const fn note_request(&mut self, request: InputRequest) {
+        match request {
+            InputRequest::OpenCommandLine { session } => self.command_line = Some(session),
+            InputRequest::FocusBoundary(direction) => self.focus_boundary = Some(direction),
+            InputRequest::CloseRequested => self.close = true,
+        }
+    }
+
     /// Queues one validated recovery candidate when bounded capacity remains.
     ///
     /// A full queue returns the candidate unchanged. The session retains it
@@ -520,22 +562,26 @@ impl EditorOutbox {
     /// Takes the next event of this instance.
     ///
     /// The mandatory facts leave first, in the order that they committed. The
-    /// two latches follow, because each one reports the current state and not
-    /// a history.
+    /// latches follow, because each one reports the current state and not a
+    /// history. The close request leaves last, behind every other event of the
+    /// closed editor.
     pub(super) fn take(&mut self) -> Option<PublishedEvent> {
-        let event = match self.queued.pop_front() {
-            Some(event) => event,
-            None => match self.recovery.pop_front() {
-                Some((identity, status)) => EditorEvent::RecoveryCandidate { identity, status },
-                None => match self.active_file.take() {
-                    Some(path) => EditorEvent::ActiveFileChanged { path },
-                    None if self.redraw => {
-                        self.redraw = false;
-                        EditorEvent::RedrawRequested
-                    }
-                    None => return None,
-                },
-            },
+        let event = if let Some(event) = self.queued.pop_front() {
+            event
+        } else if let Some((identity, status)) = self.recovery.pop_front() {
+            EditorEvent::RecoveryCandidate { identity, status }
+        } else if let Some(path) = self.active_file.take() {
+            EditorEvent::ActiveFileChanged { path }
+        } else if let Some(session) = self.command_line.take() {
+            EditorEvent::OpenCommandLine { session }
+        } else if let Some(direction) = self.focus_boundary.take() {
+            EditorEvent::FocusBoundary(direction)
+        } else if mem::take(&mut self.redraw) {
+            EditorEvent::RedrawRequested
+        } else if mem::take(&mut self.close) {
+            EditorEvent::CloseRequested
+        } else {
+            return None;
         };
         Some(PublishedEvent {
             instance: self.instance,
@@ -671,13 +717,14 @@ pub(super) fn fits(area: Rect, buffer: Rect) -> bool {
 /// The largest number of events that one complete drain returns.
 ///
 /// The bounded mandatory queue and bounded recovery queue hold full events.
-/// The two coalesced latches sit beside them.
-const DRAINED_EVENTS_MAX: usize = EDITOR_EVENTS_MAX + BUFFERS_MAX + 2;
+/// The five coalesced latches sit beside them.
+const DRAINED_EVENTS_MAX: usize = EDITOR_EVENTS_MAX + BUFFERS_MAX + 5;
 
 /// Takes every event that one editor still holds.
 ///
-/// The bound above covers the queue and both latches, so the loop always ends.
+/// The bound above covers the queues and every latch, so the loop always ends.
 fn drain_published(editor: &mut Session) -> Vec<PublishedEvent> {
+    editor.publish_unreturned_request();
     let mut events = Vec::new();
     for _ in 0..DRAINED_EVENTS_MAX {
         let Some(event) = editor.take_event() else {
@@ -687,7 +734,7 @@ fn drain_published(editor: &mut Session) -> Vec<PublishedEvent> {
     }
     debug_assert!(
         false,
-        "the bounded queues and two latches hold at most DRAINED_EVENTS_MAX events"
+        "the bounded queues and five latches hold at most DRAINED_EVENTS_MAX events"
     );
     events
 }
@@ -1383,7 +1430,9 @@ impl EmbeddedEditor {
     /// supported `kvim-tui` host contract.
     #[doc(hidden)]
     pub fn input(&mut self, event: TerminalEvent, now: Duration) -> Redraw {
-        self.editor.handle_event(event, now)
+        let redraw = self.editor.handle_event(event, now);
+        self.editor.publish_unreturned_request();
+        redraw
     }
 
     /// Stops what the editor waits for, as `Ctrl-C` does (D-023).
@@ -1459,7 +1508,9 @@ impl EmbeddedEditor {
     #[doc(hidden)]
     #[must_use]
     pub fn run_command_line_command(&mut self, command: CommandLineCommand) -> Redraw {
-        self.editor.run_command_line_command(command)
+        let redraw = self.editor.run_command_line_command(command);
+        self.editor.publish_unreturned_request();
+        redraw
     }
 
     /// Queues one host-owned contained-path completion.
@@ -1689,9 +1740,12 @@ impl EmbeddedEditor {
     /// The call returns at once and starts no detached task. The host calls it
     /// after every input, every tick, and every applied result.
     pub fn dispatch(&mut self) -> Redraw {
-        self.driver
+        let redraw = self
+            .driver
             .dispatch(&mut self.editor)
-            .expect("the facade constructs one driver with its owned session")
+            .expect("the facade constructs one driver with its owned session");
+        self.editor.publish_unreturned_request();
+        redraw
     }
 
     /// Waits for the next finished unit of background work of this editor.
@@ -1713,9 +1767,10 @@ impl EmbeddedEditor {
         completed: Completed,
         now: Duration,
     ) -> Result<Redraw, EditorApplyError> {
-        self.driver
-            .apply(&mut self.editor, completed, now)
-            .map_err(Into::into)
+        let redraw = self.driver.apply(&mut self.editor, completed, now)?;
+        // A save that a close waited for ends here and closes the editor.
+        self.editor.publish_unreturned_request();
+        Ok(redraw)
     }
 
     /// Ends every background service of this editor.

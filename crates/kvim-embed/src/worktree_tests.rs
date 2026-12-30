@@ -1813,7 +1813,6 @@ fn addressed_command_catalog_tracks_state_and_rejects_wrong_or_stale_routes() {
         .open()
         .unwrap();
     let generated = editor.command_catalog();
-    assert!(generated.descriptors().len() <= EDITOR_COMMAND_DESCRIPTORS_MAX);
     let write = generated
         .descriptors()
         .iter()
@@ -1853,6 +1852,97 @@ fn addressed_command_catalog_tracks_state_and_rejects_wrong_or_stale_routes() {
         ),
         Err(EditorCommandExecutionError::IdentityMismatch),
     );
+}
+
+#[test]
+fn the_command_catalog_holds_one_descriptor_for_each_command() {
+    let root = TestRoot::new("command-catalog-complete");
+    let editor = WorktreeEditor::builder(&root.0, Rect::new(0, 0, 30, 6))
+        .open()
+        .unwrap();
+    let catalog = editor.command_catalog();
+    let identities: Vec<EditorCommandId> = catalog
+        .descriptors()
+        .iter()
+        .map(|entry| entry.id())
+        .collect();
+    assert_eq!(identities, EditorCommandId::ALL);
+    assert_eq!(identities.len(), EDITOR_COMMAND_DESCRIPTORS_MAX);
+
+    // Each line of the four commands that had no identity reaches its descriptor.
+    for (line, id) in [
+        ("wq!", EditorCommandId::WriteQuitForce),
+        ("x", EditorCommandId::Exit),
+        ("wa", EditorCommandId::WriteAll),
+        ("wqa", EditorCommandId::WriteQuitAll),
+        ("wq! a.txt", EditorCommandId::WriteQuitForce),
+        ("x!", EditorCommandId::Exit),
+        ("wa!", EditorCommandId::WriteAll),
+        ("xa", EditorCommandId::WriteQuitAll),
+    ] {
+        let parsed = CommandLineCommand::parse(line).unwrap();
+        assert_eq!(command_line_id(&parsed), id);
+        let entry = catalog
+            .descriptors()
+            .iter()
+            .find(|entry| entry.id() == id)
+            .unwrap();
+        let name = line.split(' ').next().unwrap();
+        assert!(entry.name() == name || entry.aliases().contains(&name));
+    }
+}
+
+#[test]
+fn a_quit_through_an_addressed_command_sends_the_close_request() {
+    let root = TestRoot::new("addressed-quit-close");
+    let mut editor = WorktreeEditor::builder(&root.0, Rect::new(0, 0, 30, 6))
+        .open()
+        .unwrap();
+    let quit = editor.command_catalog().address(EditorCommandId::Quit);
+    editor.execute_addressed_command(quit, "quit").unwrap();
+    assert_eq!(editor.run_state(), WorktreeRunState::ExitRequested);
+    let events: Vec<WorktreeEvent> = std::iter::from_fn(|| editor.take_event()).collect();
+    assert_eq!(events.last(), Some(&WorktreeEvent::CloseRequested));
+}
+
+#[tokio::test]
+async fn a_write_and_quit_sends_the_close_request_after_the_write() {
+    let root = TestRoot::new("addressed-wq-close");
+    fs::write(root.0.join("note.txt"), "hello\n").unwrap();
+    let mut editor = WorktreeEditor::builder(&root.0, Rect::new(0, 0, 30, 6))
+        .open()
+        .unwrap();
+    editor.open_file(WorktreeRelativePath::new("note.txt").unwrap());
+    let mut events = Vec::new();
+    let mut asked = false;
+    for _ in 0..TEST_STEPS_MAX {
+        editor.dispatch();
+        events.extend(std::iter::from_fn(|| editor.take_event()));
+        if events.contains(&WorktreeEvent::CloseRequested) {
+            break;
+        }
+        let opened = events
+            .iter()
+            .any(|event| matches!(event, WorktreeEvent::ActiveFileChanged { path: Some(_) }));
+        if opened && !asked {
+            asked = true;
+            let _ = editor
+                .command(Command::DeleteLine, None, None, Duration::ZERO)
+                .unwrap();
+            let exit = editor.command_catalog().address(EditorCommandId::Exit);
+            editor.execute_addressed_command(exit, "x").unwrap();
+            continue;
+        }
+        let ready = editor.ready().await;
+        editor.apply(ready, Duration::ZERO).unwrap();
+    }
+    assert_eq!(events.last(), Some(&WorktreeEvent::CloseRequested));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, WorktreeEvent::FileWritten { .. }))
+    );
+    assert_eq!(fs::read_to_string(root.0.join("note.txt")).unwrap(), "");
 }
 
 #[test]

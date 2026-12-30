@@ -81,8 +81,7 @@ header shortens to `~`.
 The facade reads no environment variable either. A `$NAME` in a typed path
 expands only through the lookup of `WorktreeEditorBuilder::variables`, and a `~`
 only through `home_directory`. A path that a host passes in a call expands
-nothing. The command catalog holds no identity for `:wq!`, `:x`, `:wa`, or
-`:wqa`, so an addressed line with one of them is refused.
+nothing.
 
 The facade assigns each `WorktreeEditor` an opaque `WorktreeInstanceId`.
 
@@ -382,6 +381,10 @@ identities, canonical and qualified names, aliases, descriptions, argument
 schemas, current availability, and completion capability. Host and editor
 commands remain separately addressed when their unqualified names collide.
 Kvim parses and validates the selected editor command line.
+The catalog holds one descriptor for each `EditorCommandId`, and every command
+line that kvim parses has an identity. `EditorCommandId::ALL` lists them in
+catalog order, and `EDITOR_COMMAND_DESCRIPTORS_MAX` is its length. The number of
+commands is the bound, so the catalog has no separate limit.
 `execute_addressed_command` rejects wrong-instance, stale-generation,
 unavailable, and identity-mismatch requests before mutation. Worktree path
 completion remains asynchronous work for the command-line lifecycle.
@@ -962,6 +965,7 @@ The lifecycle reads no terminal, clock, filesystem, process, or network state.
 - `FileActivated`,
 - `DialogAnswered(DialogAnswer)`,
 - `RedrawRequested`,
+- `OpenCommandLine(EditorCommandSessionId)`,
 - `FocusBoundary(Direction)`,
 - `CloseRequested`.
 
@@ -982,9 +986,27 @@ Each decision is valid for each file status. A refusal before acceptance
 consumes no candidate. A refused file operation keeps the candidate, except when
 the record is gone.
 
-Focus-boundary and close outcomes return from the synchronous input reduction
-that produced them. One reduction reports one outcome: applied, one host
-request, or one typed refusal. A refused operation performs no side effect. A
+Command-line, focus-boundary, and close requests return from the synchronous
+input reduction that produced them. One reduction reports one outcome: applied,
+one host request, or one typed refusal.
+
+A request that no reduction returned to a caller arrives as one event:
+`OpenCommandLine`, `FocusBoundary`, or `CloseRequested`. These are the cases:
+
+- a key that `WorktreeEditor::input` resolved, because that call returns only
+  the redraw state,
+- a held input that ran after its operation (`input-actions.md`), because its
+  caller already got the answer "applied",
+- a command line through `execute_addressed_command` or
+  `execute_session_command`,
+- a close or a quit that waited for its save, such as `:wq`.
+
+A request reaches the host exactly once, through the reduction or through the
+event, never through both. The three events are coalesced latches beside the
+queue. The editor holds one current command session and one focus, so a newer
+unread request of a kind replaces the older one. `CloseRequested` leaves behind
+every other event of the editor. `WorktreeEditor::run_state` reports the same
+end as a state. A refused operation performs no side effect. A
 full event queue returns a typed `Saturated` refusal and drops no event
 silently.
 

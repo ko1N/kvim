@@ -1025,8 +1025,11 @@ pub enum EditorCommandSessionError {
     InvalidCompletion,
 }
 
-/// Maximum descriptors in one editor command catalog.
-pub const EDITOR_COMMAND_DESCRIPTORS_MAX: usize = 16;
+/// The number of descriptors in one editor command catalog.
+///
+/// The catalog holds one descriptor for each [`EditorCommandId`], so the
+/// number of commands is the bound.
+pub const EDITOR_COMMAND_DESCRIPTORS_MAX: usize = EditorCommandId::ALL.len();
 
 /// Stable editor command identity.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -1045,6 +1048,15 @@ pub enum EditorCommandId {
     QuitAllDiscard,
     /// Write, then close the focused window.
     WriteQuit,
+    /// Write over a changed or a read-only file, then close the focused window.
+    WriteQuitForce,
+    /// Write the active buffer when it holds changes, then close the focused
+    /// window.
+    Exit,
+    /// Write every changed buffer.
+    WriteAll,
+    /// Write every changed buffer, then quit.
+    WriteQuitAll,
     /// Open a contained file.
     Edit,
     /// Reload the active file.
@@ -1059,6 +1071,30 @@ pub enum EditorCommandId {
     Diagnostics,
     /// Move to a one-based line number.
     GoToLine,
+}
+
+impl EditorCommandId {
+    /// Every command identity, in catalog order.
+    pub const ALL: [Self; 18] = [
+        Self::Write,
+        Self::WriteForce,
+        Self::Quit,
+        Self::QuitDiscard,
+        Self::QuitAll,
+        Self::QuitAllDiscard,
+        Self::WriteQuit,
+        Self::WriteQuitForce,
+        Self::Exit,
+        Self::WriteAll,
+        Self::WriteQuitAll,
+        Self::Edit,
+        Self::Reload,
+        Self::ReloadDiscard,
+        Self::Recover,
+        Self::Log,
+        Self::Diagnostics,
+        Self::GoToLine,
+    ];
 }
 
 /// Argument schema for one editor command.
@@ -1153,6 +1189,10 @@ impl EditorCommandDescriptor {
             EditorCommandId::QuitAll => "editor.qa",
             EditorCommandId::QuitAllDiscard => "editor.qa!",
             EditorCommandId::WriteQuit => "editor.wq",
+            EditorCommandId::WriteQuitForce => "editor.wq!",
+            EditorCommandId::Exit => "editor.x",
+            EditorCommandId::WriteAll => "editor.wa",
+            EditorCommandId::WriteQuitAll => "editor.wqa",
             EditorCommandId::Edit => "editor.edit",
             EditorCommandId::Reload => "editor.reload",
             EditorCommandId::ReloadDiscard => "editor.reload!",
@@ -2143,9 +2183,21 @@ pub enum WorktreeEvent {
     DialogAnswered(DialogAnswer),
     /// Visible state changed.
     RedrawRequested,
+    /// The host must show its command line for this facade session.
+    ///
+    /// The event carries a request that no [`WorktreeInputOutcome`] returned:
+    /// the input ran later, behind a file or a clipboard operation, or it was
+    /// a key that [`WorktreeEditor::input`] resolved.
+    OpenCommandLine(EditorCommandSessionId),
     /// Focus reached an outer edge.
+    ///
+    /// The event carries a request that no [`WorktreeInputOutcome`] returned.
     FocusBoundary(Direction),
     /// The last window closed.
+    ///
+    /// The event carries a request that no [`WorktreeInputOutcome`] returned:
+    /// a quit through a command line, a key that [`WorktreeEditor::input`]
+    /// resolved, or a close that waited for its save.
     CloseRequested,
 }
 
@@ -3765,6 +3817,42 @@ impl WorktreeEditor {
                 EditorCommandCompletion::ContainedPath,
             ),
             command_descriptor(
+                EditorCommandId::WriteQuitForce,
+                "wq!",
+                &[],
+                "Write over a changed or a read-only file, then close the focused window",
+                EditorCommandArguments::OptionalContainedPath,
+                write_availability,
+                EditorCommandCompletion::ContainedPath,
+            ),
+            command_descriptor(
+                EditorCommandId::Exit,
+                "x",
+                &["x!"],
+                "Write the active file when it holds changes, then close the focused window",
+                EditorCommandArguments::None,
+                write_availability,
+                EditorCommandCompletion::None,
+            ),
+            command_descriptor(
+                EditorCommandId::WriteAll,
+                "wa",
+                &["wa!"],
+                "Write every changed file",
+                EditorCommandArguments::None,
+                write_availability,
+                EditorCommandCompletion::None,
+            ),
+            command_descriptor(
+                EditorCommandId::WriteQuitAll,
+                "wqa",
+                &["xa"],
+                "Write every changed file, then quit",
+                EditorCommandArguments::None,
+                write_availability,
+                EditorCommandCompletion::None,
+            ),
+            command_descriptor(
                 EditorCommandId::Edit,
                 "edit",
                 &["e"],
@@ -3829,8 +3917,11 @@ impl WorktreeEditor {
             ),
         ];
         debug_assert!(
-            descriptors.len() <= EDITOR_COMMAND_DESCRIPTORS_MAX,
-            "the fixed command catalog respects its published bound"
+            descriptors
+                .iter()
+                .map(|descriptor| descriptor.id)
+                .eq(EditorCommandId::ALL),
+            "the catalog holds one descriptor for each command identity, in order"
         );
         EditorCommandCatalog {
             instance: self.instance,
@@ -3939,7 +4030,7 @@ impl WorktreeEditor {
             return Err(EditorCommandExecutionError::Unavailable);
         }
         let parsed = CommandLineCommand::parse(line)?;
-        if command_line_id(&parsed) != Some(addressed.id) {
+        if command_line_id(&parsed) != addressed.id {
             return Err(EditorCommandExecutionError::IdentityMismatch);
         }
         Ok(convert_redraw(
@@ -4585,8 +4676,8 @@ fn command_descriptor(
     }
 }
 
-fn command_line_id(command: &CommandLineCommand) -> Option<EditorCommandId> {
-    Some(match command {
+fn command_line_id(command: &CommandLineCommand) -> EditorCommandId {
+    match command {
         CommandLineCommand::Write | CommandLineCommand::WriteTo(_) => EditorCommandId::Write,
         CommandLineCommand::WriteForce | CommandLineCommand::WriteToForce(_) => {
             EditorCommandId::WriteForce
@@ -4594,6 +4685,14 @@ fn command_line_id(command: &CommandLineCommand) -> Option<EditorCommandId> {
         CommandLineCommand::WriteQuit | CommandLineCommand::WriteQuitTo(_) => {
             EditorCommandId::WriteQuit
         }
+        CommandLineCommand::WriteQuitForce | CommandLineCommand::WriteQuitForceTo(_) => {
+            EditorCommandId::WriteQuitForce
+        }
+        CommandLineCommand::Exit | CommandLineCommand::ExitForce => EditorCommandId::Exit,
+        CommandLineCommand::WriteAll | CommandLineCommand::WriteAllForce => {
+            EditorCommandId::WriteAll
+        }
+        CommandLineCommand::WriteQuitAll => EditorCommandId::WriteQuitAll,
         CommandLineCommand::Quit => EditorCommandId::Quit,
         CommandLineCommand::QuitDiscard => EditorCommandId::QuitDiscard,
         CommandLineCommand::QuitAll => EditorCommandId::QuitAll,
@@ -4605,16 +4704,7 @@ fn command_line_id(command: &CommandLineCommand) -> Option<EditorCommandId> {
         CommandLineCommand::Log => EditorCommandId::Log,
         CommandLineCommand::Diagnostics => EditorCommandId::Diagnostics,
         CommandLineCommand::GoToLine(_) => EditorCommandId::GoToLine,
-        // The catalog publishes no identity for these commands, so no
-        // addressed line reaches them.
-        CommandLineCommand::WriteQuitForce
-        | CommandLineCommand::WriteQuitForceTo(_)
-        | CommandLineCommand::Exit
-        | CommandLineCommand::ExitForce
-        | CommandLineCommand::WriteAll
-        | CommandLineCommand::WriteAllForce
-        | CommandLineCommand::WriteQuitAll => return None,
-    })
+    }
 }
 
 fn convert_redraw(redraw: TuiRedraw) -> WorktreeUpdate {
@@ -4702,6 +4792,9 @@ fn convert_published(published: TuiPublishedEvent) -> WorktreeEvent {
         },
         TuiEditorEvent::FileActivated { path } => WorktreeEvent::FileActivated { path },
         TuiEditorEvent::RedrawRequested => WorktreeEvent::RedrawRequested,
+        TuiEditorEvent::OpenCommandLine { session } => {
+            WorktreeEvent::OpenCommandLine(EditorCommandSessionId(session))
+        }
         TuiEditorEvent::FocusBoundary(direction) => WorktreeEvent::FocusBoundary(direction),
         TuiEditorEvent::CloseRequested => WorktreeEvent::CloseRequested,
     }
