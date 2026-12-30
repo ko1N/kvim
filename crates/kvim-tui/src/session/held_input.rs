@@ -13,9 +13,10 @@ use kvim_input::{Command, CommandLineCommand};
 use kvim_terminal::{PasteText, TerminalEvent};
 use kvim_workspace::FilePath;
 
+use super::clipboard_ops::ClipboardActivity;
 use super::{
-    AfterSave, BlockingFile, ClipboardActivity, ClipboardWork, MessageLevel, PendingFile, Redraw,
-    ReductionOutcome, ReloadOrigin, RunEnd, RunState, SaveWait, Session,
+    AfterSave, BlockingFile, ClipboardWork, MessageLevel, PendingFile, Redraw, ReductionOutcome,
+    ReloadOrigin, RunEnd, RunState, SaveWait, Session,
 };
 
 /// The largest number of held inputs.

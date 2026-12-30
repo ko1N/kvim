@@ -18,12 +18,12 @@ use std::time::Duration;
 use kvim_input::{InputContext, Mode};
 use kvim_workspace::{BufferId, FileTarget, WriteEnd, WriteNotice};
 
+use super::clipboard_ops::ClipboardActivity;
 use super::confirm::OpenQuestion;
 use super::{
-    AfterSave, BlockingFile, ClipboardActivity, ClipboardWork, ConfirmedAction, FileRequestFailure,
-    FormatBeforeSave, InputRequest, Message, MessageLevel, PendingFile, QuitScope, Redraw,
-    Reduction, ReloadOrigin, RunEnd, SaveAllRun, SaveGoal, SaveStep, Session, UnsavedChanges,
-    WaitingWrite,
+    AfterSave, BlockingFile, ClipboardWork, ConfirmedAction, FileRequestFailure, FormatBeforeSave,
+    InputRequest, Message, MessageLevel, PendingFile, QuitScope, Redraw, Reduction, ReloadOrigin,
+    RunEnd, SaveAllRun, SaveGoal, SaveStep, Session, UnsavedChanges, WaitingWrite,
 };
 
 /// The wait after which the message line names what kvim waits for.
