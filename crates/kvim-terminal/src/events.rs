@@ -11,11 +11,11 @@ use crossterm::event::{
 };
 use futures_util::stream::{Stream, StreamExt};
 
-use kvim_keymap::{Key, PasteError, PasteText};
+use kvim_keymap::{Key, KeyCode, PasteError, PasteText};
 use thiserror::Error;
 
 use super::TerminalError;
-use crate::key::{KeyRejection, normalize_key_event};
+use crate::key::{KeyRejection, escape_prefixed, normalize_key_event};
 
 pub use kvim_keymap::{
     CellPosition, POINTER_EVENTS_COALESCE_MAX, PointerAction, PointerButton, PointerEvent,
@@ -329,6 +329,9 @@ where
     /// and neither merges across. It retains the first incompatible event for
     /// the next call.
     ///
+    /// `Alt` over a key that no chord folds is `Esc` and then the key: the
+    /// call returns `Esc` and retains the key for the next call.
+    ///
     /// A skipped event is no failure, and the function skips any number of
     /// them. It yields to its caller once after each one, so a terminal that
     /// sends such events without a pause cannot keep the other arms of a
@@ -349,6 +352,15 @@ where
             Ok(event) => event,
             Err(error) => return Some(Read::Event(Err(TerminalError::Read(error)))),
         };
+        if let CrosstermEvent::Key(key) = event
+            && let Some(following) = escape_prefixed(key)
+        {
+            // `pending` is empty here: `next_raw` took its event.
+            self.pending = Some(Ok(CrosstermEvent::Key(following)));
+            return Some(Read::Event(Ok(TerminalEvent::Key(Key::plain(
+                KeyCode::Esc,
+            )))));
+        }
         Some(match TerminalEvent::from_crossterm(event) {
             Ok(TerminalEvent::Pointer(pointer)) => Read::Event(Ok(TerminalEvent::Pointer(
                 self.coalesce_pointer(pointer).await,

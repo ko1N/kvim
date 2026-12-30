@@ -161,6 +161,29 @@ fn unsupported_modifier(
     }
 }
 
+/// Returns the key that follows `Esc` when `event` is an `Esc` prefix.
+///
+/// A terminal sends `Alt` over a key as the `Esc` byte and then the key. The
+/// same bytes arrive when the user types `Esc` and the key, and one read
+/// returns both: after a paste of keys, or over a slow connection. No
+/// binding uses `Alt` alone, so such an event is `Esc` and then the key, as
+/// in Neovim. The `Alt` keys that [`normalize_key_event`] folds onto a bound
+/// chord keep their meaning, and so does a chord with another modifier.
+///
+/// The function returns `None` for every other event.
+pub(crate) fn escape_prefixed(event: KeyEvent) -> Option<KeyEvent> {
+    let is_prefix = matches!(event.kind, KeyEventKind::Press | KeyEventKind::Repeat)
+        && event.modifiers.contains(KeyModifiers::ALT)
+        && !event.modifiers.intersects(
+            KeyModifiers::CONTROL | KeyModifiers::SUPER | KeyModifiers::HYPER | KeyModifiers::META,
+        )
+        && alt_chord_alias(event.code).is_none();
+    is_prefix.then(|| KeyEvent {
+        modifiers: event.modifiers.difference(KeyModifiers::ALT),
+        ..event
+    })
+}
+
 /// Folds the `Alt` keys that kvim binds under another chord into that chord.
 ///
 /// Two sources produce an `Alt` chord that names a bound key. Several terminals

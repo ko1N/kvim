@@ -703,3 +703,36 @@ async fn a_ready_read_takes_a_waiting_event_and_keeps_the_task_wakeable() {
         Some(Ok(TerminalEvent::Key(_)))
     ));
 }
+
+#[tokio::test]
+async fn an_escape_byte_before_a_key_is_escape_and_then_the_key() {
+    // One read of `ESC j` reaches crossterm as `Alt-j`.
+    let mut source = source(vec![CrosstermEvent::Key(KeyEvent::new(
+        CrosstermKeyCode::Char('j'),
+        KeyModifiers::ALT,
+    ))]);
+
+    assert!(matches!(
+        source.next_event().await,
+        Some(Ok(TerminalEvent::Key(key))) if key == Key::plain(KeyCode::Esc)
+    ));
+    assert!(matches!(
+        source.next_event().await,
+        Some(Ok(TerminalEvent::Key(key))) if key == Key::plain(KeyCode::Char('j'))
+    ));
+    assert!(source.next_event().await.is_none());
+}
+
+#[tokio::test]
+async fn an_alt_key_that_folds_onto_a_chord_keeps_its_meaning() {
+    let mut source = source(vec![CrosstermEvent::Key(KeyEvent::new(
+        CrosstermKeyCode::Left,
+        KeyModifiers::ALT,
+    ))]);
+
+    assert!(matches!(
+        source.next_event().await,
+        Some(Ok(TerminalEvent::Key(key))) if key == Key::ctrl(KeyCode::Left)
+    ));
+    assert!(source.next_event().await.is_none());
+}
