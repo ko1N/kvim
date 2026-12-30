@@ -3,10 +3,10 @@
 //!
 //! The crate holds no terminal, no editor, and no rendering concept. A terminal
 //! adapter converts its own events into [`Key`] values, and a host composes one
-//! [`Registry`] from its own commands and scopes. Every bound is explicit:
-//! [`SEQUENCE_KEYS_MAX`], [`BINDINGS_MAX`], [`SCOPES_MAX`],
-//! [`KEY_LABEL_BYTES_MAX`], [`COMMAND_ID_BYTES_MAX`], and
-//! [`COMMAND_LABEL_BYTES_MAX`].
+//! [`Registry`] from its own commands and scopes. The crate holds two bounds:
+//! [`SEQUENCE_KEYS_MAX`], the mapping length of Neovim, and
+//! [`KEY_LABEL_BYTES_MAX`], which follows from the longest key label. A
+//! binding table, a scope set, and a command text have no bound.
 //!
 //! A registry validates its complete contribution list at construction. A
 //! duplicate sequence and an ambiguous prefix pair are typed errors, so a
@@ -90,20 +90,17 @@ mod registry;
 mod resolver;
 mod sequence;
 
-pub use binding::{
-    Binding, BoundCommand, COMMAND_ID_BYTES_MAX, COMMAND_LABEL_BYTES_MAX, CommandMetadata,
-    CommandOwner, SCOPES_MAX, Scope,
-};
+pub use binding::{Binding, BoundCommand, CommandMetadata, CommandOwner, Scope};
 pub use context::{
     ContextGeneration, InputContextSnapshot, Phase, SemanticPhases, TextFallback, UnboundInput,
 };
 pub use hint::{ScopedWhichKeyHint, WhichKeyHint, WhichKeyTarget};
 pub use key::{Chord, KEY_LABEL_BYTES_MAX, Key, KeyCode, KeyLabel};
 pub use pointer::{
-    CellPosition, POINTER_EVENTS_COALESCE_MAX, PointerAction, PointerButton, PointerEvent,
-    PointerModifiers, PointerWheel, PointerWheelDirection, PointerWheelError,
+    CellPosition, PointerAction, PointerButton, PointerEvent, PointerModifiers, PointerWheel,
+    PointerWheelDirection, PointerWheelError,
 };
-pub use registry::{BINDINGS_MAX, Registry, RegistryError};
+pub use registry::{Registry, RegistryError};
 pub use resolver::{
     Dispatch, DispatchContext, Input, PASTE_BYTES_MAX, PasteError, PasteText, Resolver, StepBack,
     TypedText, WhichKeyView,

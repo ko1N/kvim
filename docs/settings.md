@@ -44,7 +44,7 @@ structure, not a flat list of primitives.
 | Field | Default |
 |---|---|
 | Expand tab to spaces | Enabled |
-| Tab width | 4 columns |
+| Tab width | 4 columns (1 to 255) |
 | Shift width | Follows the tab width |
 | Indent width override | Follows the language |
 
@@ -138,7 +138,13 @@ See [`language-services.md`](language-services.md).
 |---|---|
 | Which-key delay | 500 ms |
 | Count maximum | 9,999 |
-| Pending keys maximum | 4 keys |
+| Pending keys maximum | 50 keys |
+
+The pending keys maximum is the length of the longest key sequence that one
+binding holds. Neovim accepts at most 50 keys in one mapping (`:help limits`),
+and kvim uses the same value (D-022). `PENDING_KEYS_MAX` in `kvim-settings` and
+`SEQUENCE_KEYS_MAX` in `kvim-keymap` hold this one value, and a constant
+assertion in `kvim-input` keeps them equal.
 
 A pending key sequence has no timeout, so this table holds none. The sequence
 waits for the next key until `Esc`, `Ctrl-C`, a mismatch, a completed command, or
@@ -175,9 +181,10 @@ declarations. The public `kvim-syntax` and `kvim-lsp` APIs do not accept
 | Sidebar double-click interval | 500 ms |
 
 `MouseSettings::scroll_rows` and `MouseSettings::double_click_interval` are raw
-until `EditorSettings::realize` runs. The scroll distance must be from 1 through
-100 rows. The double-click interval must be greater than zero and at most two
-seconds. These bounds limit pointer work and keep activation deterministic.
+until `EditorSettings::realize` runs. Each value must be greater than zero.
+Neither has a maximum, because Neovim accepts each value of `mousescroll` and
+`mousetime` (D-022). The defaults are the Neovim defaults of these two options.
+A scroll stops at the end of the buffer, so a large distance does no more work.
 
 ## Notifications
 

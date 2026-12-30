@@ -13,6 +13,7 @@ enum HostCommand {
     Sessions,
     Send,
     EditorId,
+    LongLabels,
 }
 
 impl fmt::Display for HostCommand {
@@ -28,6 +29,7 @@ impl CommandMetadata for HostCommand {
             Self::Sessions => "host-sessions",
             Self::Send => "chat-send",
             Self::EditorId => "move-down",
+            Self::LongLabels => "host-long-labels",
         }
     }
 
@@ -37,13 +39,17 @@ impl CommandMetadata for HostCommand {
             Self::Sessions => "Open sessions",
             Self::Send => "Send message",
             Self::EditorId => "Host command sharing an editor identifier",
+            Self::LongLabels => "Command with long labels",
         }
     }
 }
 
 impl WorktreeHostCommand for HostCommand {
     fn owner_label(&self) -> &str {
-        "Keel"
+        match self {
+            Self::LongLabels => "An owner label above thirty-two bytes",
+            Self::Leave | Self::Sessions | Self::Send | Self::EditorId => "Keel",
+        }
     }
 
     fn group_label(&self) -> &str {
@@ -51,6 +57,7 @@ impl WorktreeHostCommand for HostCommand {
             Self::Leave | Self::Sessions => "workspace",
             Self::Send => "chat",
             Self::EditorId => "workspace",
+            Self::LongLabels => "A group label above thirty-two bytes",
         }
     }
 }
@@ -162,8 +169,8 @@ fn editor_projection_preserves_normal_insert_prompt_and_sidebar_contexts() {
         assert_eq!(context.focus.text_fallback, source.text_fallback);
         let idle = Resolver::new(Arc::clone(&registry), 4, Duration::ZERO).idle_which_key(&context);
         assert!(
-            idle.len() <= BINDINGS_MAX,
-            "the validated registry bounds every hint list"
+            idle.len() <= registry.len(),
+            "one hint list names no more keys than the registry holds bindings"
         );
     }
 }
@@ -198,7 +205,6 @@ fn which_key_publishes_owner_groups_continuations_and_interruptions() {
         .unwrap();
     assert_eq!(sessions.owner_label(), "Keel");
     assert_eq!(sessions.group_label(), "workspace");
-    assert!(hints.len() <= BINDINGS_MAX);
 
     let interruptions = view.interruptions();
     assert_eq!(interruptions.len(), 1);
@@ -246,7 +252,7 @@ fn composition_rejects_collisions_deterministically() {
 }
 
 #[test]
-fn host_collection_and_input_bounds_fail_before_composition() {
+fn host_sequence_bounds_fail_before_composition() {
     assert_eq!(
         WorktreeHostBinding::new(WorktreeHostBindingLayer::Global, &[], HostCommand::Leave,),
         Err(WorktreeHostBindingError::EmptySequence)
@@ -256,19 +262,17 @@ fn host_collection_and_input_bounds_fail_before_composition() {
         WorktreeHostBinding::new(WorktreeHostBindingLayer::Global, &long, HostCommand::Leave,),
         Err(WorktreeHostBindingError::SequenceTooLong { .. })
     ));
-    let manifest = BindingProfile::Embedded.manifest().unwrap();
-    let binding = WorktreeHostBinding::new(
-        WorktreeHostBindingLayer::Global,
-        &[key('x')],
-        HostCommand::Leave,
-    )
-    .unwrap();
-    let oversized = vec![binding; WORKTREE_HOST_BINDINGS_MAX + 1];
-    assert!(matches!(
-        WorktreeBindingModel::compose(&manifest, &oversized),
-        Err(WorktreeBindingCompositionError::TooManyHostBindings { .. })
-    ));
-    assert!(usize::from(PENDING_KEYS_MAX) <= usize::from(SEQUENCE_KEYS_MAX));
+    // One Neovim mapping holds 50 keys, and a host binding holds as many.
+    assert_eq!(PENDING_KEYS_MAX, SEQUENCE_KEYS_MAX);
+    let longest = vec![key('x'); usize::from(PENDING_KEYS_MAX)];
+    assert!(
+        WorktreeHostBinding::new(
+            WorktreeHostBindingLayer::Global,
+            &longest,
+            HostCommand::Leave
+        )
+        .is_ok()
+    );
 }
 
 #[test]
@@ -648,18 +652,34 @@ fn override_bounds_fail_before_composition() {
         ),
         Err(WorktreeBindingOverrideError::EmptySequence)
     );
+    let long = vec![key('x'); usize::from(PENDING_KEYS_MAX) + 1];
+    assert!(matches!(
+        WorktreeBindingOverride::<HostCommand>::new(
+            WorktreeMergedScope::Host(WorktreeHostScope::CHAT),
+            &long,
+            WorktreeAddressedCommand::Host(HostCommand::Send),
+        ),
+        Err(WorktreeBindingOverrideError::SequenceTooLong { keys: 51 })
+    ));
+}
+
+#[test]
+fn an_override_list_above_the_former_bound_reaches_the_override_checks() {
+    // The former bound was 128 overrides. A longer list is no longer refused
+    // for its length: the first override meets the usual check of its target.
     let override_value = WorktreeBindingOverride::new(
         WorktreeMergedScope::Host(WorktreeHostScope::CHAT),
         &[key('x')],
         WorktreeAddressedCommand::Host(HostCommand::Send),
     )
     .unwrap();
-    let oversized = vec![override_value; WORKTREE_BINDING_OVERRIDES_MAX + 1];
+    let overrides = vec![override_value; 129];
     let manifest = BindingProfile::Embedded.manifest().unwrap();
-    assert!(matches!(
-        WorktreeBindingModel::<HostCommand>::compose_with_overrides(&manifest, &[], &oversized),
-        Err(WorktreeBindingCompositionError::TooManyOverrides { .. })
-    ));
+    assert_eq!(
+        WorktreeBindingModel::<HostCommand>::compose_with_overrides(&manifest, &[], &overrides)
+            .err(),
+        Some(WorktreeBindingCompositionError::OverrideTargetNotFound)
+    );
 }
 
 /// The host scopes of one modal host surface.
@@ -667,7 +687,7 @@ fn override_bounds_fail_before_composition() {
 /// The names belong to the host. Kvim reads the index alone, so the mapping is
 /// the only place that carries the meaning.
 fn modal_scope(index: usize) -> WorktreeHostScope {
-    WorktreeHostScope::new(index).expect("the test stays inside the published bound")
+    WorktreeHostScope::new(index)
 }
 
 #[test]
@@ -883,52 +903,62 @@ fn which_key_keeps_its_owner_and_group_labels_in_a_host_scope() {
 }
 
 #[test]
-fn the_host_binding_ceiling_admits_a_complete_modal_surface() {
-    // One host table for each published host scope, filled to the total bound.
+fn a_host_table_set_above_the_former_bounds_composes() {
+    // The former bounds were 1,024 host bindings in 16 host scopes, and 4,096
+    // projected bindings. A declared table is as long as its source.
     let manifest = BindingProfile::Embedded.manifest().unwrap();
-    let mut host = Vec::with_capacity(WORKTREE_HOST_BINDINGS_MAX);
-    for index in 0..WORKTREE_HOST_BINDINGS_MAX {
-        let scope = modal_scope(index % WORKTREE_HOST_SCOPES_MAX);
-        let letter =
-            char::from(b'a' + u8::try_from(index / WORKTREE_HOST_SCOPES_MAX).unwrap() % 26);
-        let digit =
-            char::from(b'0' + u8::try_from(index / (WORKTREE_HOST_SCOPES_MAX * 26)).unwrap());
+    let scopes = 64_usize;
+    let count = 4_160_usize;
+    let mut host = Vec::with_capacity(count);
+    for index in 0..count {
+        let scope = modal_scope(index % scopes);
+        let slot = u32::try_from(index / scopes).unwrap();
+        let first = char::from_u32(0x4e00 + slot).expect("the value is a CJK character");
         host.push(
             WorktreeHostBinding::new(
                 WorktreeHostBindingLayer::Focused(WorktreeBindingFocus::Host(scope)),
-                &[key(digit), key(letter)],
+                &[key(first), key('a')],
                 HostCommand::Sessions,
             )
             .unwrap(),
         );
     }
-    assert_eq!(host.len(), WORKTREE_HOST_BINDINGS_MAX);
-    assert!(WorktreeBindingModel::compose(&manifest, &host).is_ok());
 
-    host.push(
-        WorktreeHostBinding::new(
-            WorktreeHostBindingLayer::Focused(WorktreeBindingFocus::Host(modal_scope(0))),
-            &[key('z'), key('z')],
-            HostCommand::Send,
-        )
-        .unwrap(),
+    let model = WorktreeBindingModel::compose(&manifest, &host).expect("the tables compose");
+
+    assert_eq!(model.registry().len(), manifest.entries().len() + count);
+    let last = modal_scope(scopes - 1);
+    assert_eq!(last.index(), 63);
+    assert!(
+        model
+            .registry()
+            .bound_command(
+                WorktreeMergedScope::Host(last),
+                &[key('\u{4e00}'), key('a')]
+            )
+            .is_some()
     );
-    assert!(matches!(
-        WorktreeBindingModel::compose(&manifest, &host),
-        Err(WorktreeBindingCompositionError::TooManyHostBindings { .. })
-    ));
 }
 
 #[test]
-fn a_host_scope_index_stays_inside_its_published_bound() {
+fn a_host_label_has_no_length_bound() {
+    let manifest = BindingProfile::Embedded.manifest().unwrap();
+    let binding = WorktreeHostBinding::new(
+        WorktreeHostBindingLayer::Focused(WorktreeBindingFocus::Host(WorktreeHostScope::CHAT)),
+        &[key('x')],
+        HostCommand::LongLabels,
+    )
+    .expect("a label of 33 bytes was refused before");
+    assert!(HostCommand::LongLabels.owner_label().len() > 32);
+    assert!(HostCommand::LongLabels.group_label().len() > 32);
+    assert!(WorktreeBindingModel::compose(&manifest, &[binding]).is_ok());
+}
+
+#[test]
+fn each_host_scope_index_is_valid() {
     assert_eq!(WorktreeHostScope::CHAT.index(), 0);
-    assert!(WorktreeHostScope::new(WORKTREE_HOST_SCOPES_MAX - 1).is_ok());
-    assert_eq!(
-        WorktreeHostScope::new(WORKTREE_HOST_SCOPES_MAX),
-        Err(WorktreeHostScopeError::IndexOutOfRange {
-            index: WORKTREE_HOST_SCOPES_MAX,
-        })
-    );
+    assert_eq!(WorktreeHostScope::new(16).index(), 16);
+    assert_eq!(WorktreeHostScope::new(usize::MAX).index(), usize::MAX);
 }
 
 #[test]

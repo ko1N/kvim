@@ -1,7 +1,9 @@
 use kvim_input::{Key, KeyCode};
 use ratatui::layout::{Position, Rect, Size};
 
-use super::{breadcrumb, float_area};
+use kvim_ui::WHICH_KEY_TEXT_CHARS_MAX;
+
+use super::{breadcrumb, clipped_breadcrumb, clipped_label, float_area};
 
 /// One editor window that starts at the top left corner.
 const WINDOW: Rect = Rect {
@@ -33,6 +35,33 @@ fn the_breadcrumb_joins_the_pressed_keys_in_their_help_form() {
         "",
         "an overlay without a pending key shows no breadcrumb"
     );
+}
+
+#[test]
+fn the_longest_pending_sequence_keeps_its_last_keys_in_the_overlay() {
+    let mut pending = vec![Key::plain(KeyCode::Char('a')); 49];
+    pending.push(Key::plain(KeyCode::Char('z')));
+    assert_eq!(pending.len(), usize::from(kvim_settings::PENDING_KEYS_MAX));
+    assert!(breadcrumb(&pending).chars().count() > WHICH_KEY_TEXT_CHARS_MAX);
+
+    let clipped = clipped_breadcrumb(&pending);
+
+    assert_eq!(clipped.chars().count(), WHICH_KEY_TEXT_CHARS_MAX);
+    assert!(clipped.starts_with('…'), "one mark shows the missing keys");
+    assert!(clipped.ends_with("a » z"), "the last keys stay visible");
+    assert_eq!(clipped_breadcrumb(&pending[..2]), "a » a");
+}
+
+#[test]
+fn a_long_command_label_keeps_its_start_in_the_overlay() {
+    let fits = "é".repeat(WHICH_KEY_TEXT_CHARS_MAX);
+    assert_eq!(clipped_label(fits.clone()), fits);
+
+    let clipped = clipped_label("é".repeat(WHICH_KEY_TEXT_CHARS_MAX + 1));
+
+    assert_eq!(clipped.chars().count(), WHICH_KEY_TEXT_CHARS_MAX);
+    assert!(clipped.starts_with("éé"));
+    assert!(clipped.ends_with('…'), "one mark shows the missing text");
 }
 
 #[test]

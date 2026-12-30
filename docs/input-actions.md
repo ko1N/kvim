@@ -58,7 +58,8 @@ coalesce only when they are consecutive and immediately ready. Two drags merge
 only when they hold the same button, so one gesture never reports a position
 under another button. A press and a release bound a gesture and never merge, so
 a drag never merges across the anchor it is measured from. A returned event
-includes at most 32 raw events. The source retains one first nonmatching event, so it
+includes at most 255 raw events, because the tick count of a wheel event is one
+byte. No other bound exists, and a scroll stops at the end of the buffer. The source retains one first nonmatching event, so it
 never changes event order.
 
 `MemoryEditor` and `WorktreeEditor` expose the same terminal-neutral text
@@ -732,7 +733,7 @@ drops the operator. Neovim accepts such a count, so `d99999j` deletes there and
 changes nothing in kvim.
 
 The resolver classifies each pending sequence as a complete match, a valid
-prefix, a cancel, or no match. A pending sequence holds at most four keys.
+prefix, a cancel, or no match. A pending sequence holds at most 50 keys, as one Neovim mapping does.
 
 A pending sequence has no deadline. It waits for the next key for as long as the
 user needs. The registry already rejects a sequence that is both a complete

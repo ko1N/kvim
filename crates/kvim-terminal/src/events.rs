@@ -18,8 +18,8 @@ use super::TerminalError;
 use crate::key::{KeyRejection, escape_prefixed, normalize_key_event};
 
 pub use kvim_keymap::{
-    CellPosition, POINTER_EVENTS_COALESCE_MAX, PointerAction, PointerButton, PointerEvent,
-    PointerModifiers, PointerWheel, PointerWheelDirection, PointerWheelError,
+    CellPosition, PointerAction, PointerButton, PointerEvent, PointerModifiers, PointerWheel,
+    PointerWheelDirection, PointerWheelError,
 };
 
 fn normalize_mouse(event: MouseEvent) -> Result<PointerEvent, EventRejection> {
@@ -54,7 +54,7 @@ fn normalize_mouse(event: MouseEvent) -> Result<PointerEvent, EventRejection> {
 }
 
 fn pointer_wheel(direction: PointerWheelDirection) -> PointerWheel {
-    PointerWheel::new(direction, 1).expect("one tick is inside the published pointer bound")
+    PointerWheel::new(direction, 1).expect("one tick is not zero")
 }
 
 fn can_merge_pointer(left: PointerEvent, right: PointerEvent) -> bool {
@@ -68,7 +68,10 @@ fn can_merge_pointer(left: PointerEvent, right: PointerEvent) -> bool {
         (PointerAction::Wheel(left_wheel), PointerAction::Wheel(right_wheel)) => {
             left.modifiers() == right.modifiers()
                 && left_wheel.direction() == right_wheel.direction()
-                && right_wheel.ticks() <= POINTER_EVENTS_COALESCE_MAX - left_wheel.ticks()
+                && left_wheel
+                    .ticks()
+                    .checked_add(right_wheel.ticks())
+                    .is_some()
         }
         _ => false,
     }
@@ -89,7 +92,7 @@ fn merge_pointer(left: &mut PointerEvent, right: PointerEvent) {
                 left_wheel.direction(),
                 left_wheel.ticks() + right_wheel.ticks(),
             )
-            .expect("can_merge_pointer keeps the wheel inside its published bound");
+            .expect("can_merge_pointer keeps the sum inside the tick type");
             *left = PointerEvent::new(
                 right.position(),
                 left.modifiers(),
@@ -241,14 +244,17 @@ where
     }
 
     async fn coalesce_pointer(&mut self, mut pointer: PointerEvent) -> PointerEvent {
-        let mut events_coalesced = 1;
-        while events_coalesced < POINTER_EVENTS_COALESCE_MAX
+        // The count of merged events has the type of the wheel tick count, a
+        // `u8`. That type is the only bound: one returned event holds at most
+        // 255 raw events, so a stream that is always ready still returns.
+        let mut events_coalesced = 1_u8;
+        while events_coalesced < u8::MAX
             && match pointer.action() {
                 // A motion and a drag keep one position, so the loop counter is
                 // their only bound. Wheel ticks accumulate, so they stop at the
-                // tick count that `PointerWheel` still accepts.
+                // end of the tick type.
                 PointerAction::Motion | PointerAction::Drag(_) => true,
-                PointerAction::Wheel(wheel) => wheel.ticks() < POINTER_EVENTS_COALESCE_MAX,
+                PointerAction::Wheel(wheel) => wheel.ticks() < u8::MAX,
                 PointerAction::Press(_) | PointerAction::Release(_) => false,
             }
         {

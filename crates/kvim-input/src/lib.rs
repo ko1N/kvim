@@ -77,7 +77,6 @@ pub use kvim_keymap::{
 pub use mode::{BindingScope, InputContext, Mode, PromptKind, TreePrompt};
 pub use path_expansion::{PathExpansionError, escape_path, expand_path};
 pub use profile::{
-    BINDING_MANIFEST_ENTRIES_MAX, BINDING_OVERRIDES_MAX, BINDING_REPLACEMENTS_MAX,
     BindingInterruptionPolicy, BindingManifest, BindingManifestEntry, BindingOverride,
     BindingProfile, BindingProfileError, BindingReplacement, BindingReplacementError,
 };

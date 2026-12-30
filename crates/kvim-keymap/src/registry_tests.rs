@@ -1,7 +1,7 @@
 use std::fmt;
 
-use super::{BINDINGS_MAX, Registry, RegistryError};
-use crate::binding::{Binding, CommandMetadata, CommandOwner, SCOPES_MAX, Scope};
+use super::{Registry, RegistryError};
+use crate::binding::{Binding, CommandMetadata, CommandOwner, Scope};
 use crate::key::{Key, KeyCode};
 use crate::sequence::SEQUENCE_KEYS_MAX;
 
@@ -39,7 +39,7 @@ impl CommandMetadata for Action {
     }
 }
 
-/// Text that breaks both metadata bounds.
+/// Text that is longer than any column of a help overlay.
 const LONG_TEXT: &str = "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789";
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -61,7 +61,7 @@ impl Scope for Table {
     const COUNT: usize = 2;
 }
 
-/// A scope type that declares more tables than a registry accepts.
+/// A scope type that declares far more tables than any fixed mask holds.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct WideTable;
 
@@ -72,7 +72,7 @@ impl fmt::Display for WideTable {
 }
 
 impl Scope for WideTable {
-    const COUNT: usize = SCOPES_MAX + 1;
+    const COUNT: usize = 4_096;
 }
 
 /// A scope type that declares fewer tables than its values need.
@@ -196,7 +196,7 @@ fn a_strict_prefix_pair_is_rejected() {
 }
 
 #[test]
-fn every_bound_returns_its_own_error() {
+fn every_sequence_bound_returns_its_own_error() {
     let empty = registry(&[Binding::surface(Table::Global, &[], Action::First)])
         .expect_err("a binding holds at least one key");
     assert!(matches!(empty, RegistryError::EmptySequence { .. }));
@@ -225,23 +225,48 @@ fn every_bound_returns_its_own_error() {
         limit,
         RegistryError::SequenceLimitOutOfRange { .. }
     ));
+}
 
-    let scopes =
+#[test]
+fn the_sequence_ceiling_is_the_neovim_mapping_length() {
+    assert_eq!(SEQUENCE_KEYS_MAX, 50);
+    let longest = vec![ch('a'); usize::from(SEQUENCE_KEYS_MAX)];
+    let built = Registry::from_bindings(
+        &[Binding::surface(Table::Global, &longest, Action::First)],
+        SEQUENCE_KEYS_MAX,
+    )
+    .expect("a binding of 50 keys fits the ceiling");
+    assert_eq!(built.len(), 1);
+
+    let above = vec![ch('a'); usize::from(SEQUENCE_KEYS_MAX) + 1];
+    let error = Registry::from_bindings(
+        &[Binding::surface(Table::Global, &above, Action::First)],
+        SEQUENCE_KEYS_MAX,
+    )
+    .expect_err("a binding of 51 keys names its length");
+    assert!(matches!(
+        error,
+        RegistryError::SequenceTooLong {
+            keys: 51,
+            keys_max: 50,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_scope_count_and_a_command_text_have_no_bound() {
+    let wide =
         Registry::from_bindings(&[Binding::surface(WideTable, &[ch('a')], Action::First)], 4)
-            .expect_err("a scope type declares at most SCOPES_MAX tables");
-    assert!(matches!(scopes, RegistryError::TooManyScopes { .. }));
+            .expect("the scope type alone states its count");
+    assert_eq!(wide.len(), 1);
 
-    let identifier = registry(&[Binding::surface(Table::Global, &[ch('a')], Action::LongId)])
-        .expect_err("a command identifier stays short");
-    assert!(matches!(identifier, RegistryError::CommandIdTooLong { .. }));
-
-    let label = registry(&[Binding::surface(
-        Table::Global,
-        &[ch('a')],
-        Action::LongLabel,
-    )])
-    .expect_err("a command label stays short");
-    assert!(matches!(label, RegistryError::CommandLabelTooLong { .. }));
+    let built = registry(&[
+        Binding::surface(Table::Global, &[ch('a')], Action::LongId),
+        Binding::surface(Table::Global, &[ch('b')], Action::LongLabel),
+    ])
+    .expect("a long identifier and a long label are valid");
+    assert_eq!(built.len(), 2);
 }
 
 #[test]
@@ -265,22 +290,17 @@ fn a_scope_type_that_under_declares_its_count_is_rejected() {
 }
 
 #[test]
-fn the_binding_count_stays_inside_its_bound() {
-    let mut bindings = Vec::with_capacity(BINDINGS_MAX + 1);
-    for index in 0..=BINDINGS_MAX {
-        // The sequences repeat, because the count check runs first.
-        bindings.push(Binding::surface(
-            Table::Global,
-            &[ch(char::from(
-                b'a' + u8::try_from(index % 26).expect("the value is below 26"),
-            ))],
-            Action::First,
-        ));
+fn a_table_above_the_former_binding_bound_builds() {
+    // The former bound was 4,096 bindings. Neovim has no mapping count limit.
+    let mut bindings = Vec::with_capacity(4_097);
+    for index in 0..4_097_u32 {
+        let first = char::from_u32(0x4e00 + index).expect("the value is a CJK character");
+        bindings.push(Binding::surface(Table::Global, &[ch(first)], Action::First));
     }
 
-    let error = registry(&bindings).expect_err("the registry rejects the burst");
+    let built = registry(&bindings).expect("the table is as long as its source");
 
-    assert!(matches!(error, RegistryError::TooManyBindings { .. }));
+    assert_eq!(built.len(), 4_097);
 }
 
 #[test]

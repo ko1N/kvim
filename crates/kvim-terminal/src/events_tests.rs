@@ -247,16 +247,15 @@ async fn the_source_coalesces_immediately_ready_consecutive_wheel_events() {
 }
 
 #[test]
-fn pointer_wheel_rejects_invalid_tick_counts() {
+fn pointer_wheel_rejects_only_a_zero_tick_count() {
     assert_eq!(
         PointerWheel::new(PointerWheelDirection::Up, 0),
         Err(PointerWheelError::ZeroTicks)
     );
+    // The tick type is the only upper bound.
     assert_eq!(
-        PointerWheel::new(PointerWheelDirection::Up, POINTER_EVENTS_COALESCE_MAX + 1,),
-        Err(PointerWheelError::TooManyTicks {
-            ticks: POINTER_EVENTS_COALESCE_MAX + 1,
-        })
+        PointerWheel::new(PointerWheelDirection::Up, u8::MAX).map(PointerWheel::ticks),
+        Ok(u8::MAX)
     );
 }
 
@@ -497,9 +496,9 @@ async fn the_source_keeps_the_first_nonmatching_event_pending() {
 }
 
 #[tokio::test]
-async fn the_source_stops_wheel_coalescing_at_the_published_bound() {
-    let mut events = Vec::with_capacity(usize::from(POINTER_EVENTS_COALESCE_MAX) + 1);
-    for _ in 0..=POINTER_EVENTS_COALESCE_MAX {
+async fn the_source_stops_wheel_coalescing_at_the_end_of_the_tick_type() {
+    let mut events = Vec::with_capacity(usize::from(u8::MAX) + 1);
+    for _ in 0..=u8::MAX {
         events.push(mouse(MouseEventKind::ScrollUp, 0, 0, KeyModifiers::NONE));
     }
     let mut source = source(events);
@@ -509,8 +508,8 @@ async fn the_source_stops_wheel_coalescing_at_the_published_bound() {
         Some(Ok(TerminalEvent::Pointer(event)))
             if event.action()
                 == PointerAction::Wheel(
-                    PointerWheel::new(PointerWheelDirection::Up, POINTER_EVENTS_COALESCE_MAX)
-                        .expect("the published coalescing bound is valid"),
+                    PointerWheel::new(PointerWheelDirection::Up, u8::MAX)
+                        .expect("the count is not zero"),
                 )
     ));
     assert!(matches!(
@@ -519,15 +518,16 @@ async fn the_source_stops_wheel_coalescing_at_the_published_bound() {
             if event.action()
                 == PointerAction::Wheel(
                     PointerWheel::new(PointerWheelDirection::Up, 1)
-                        .expect("one tick is within the coalescing bound"),
+                        .expect("the count is not zero"),
                 )
     ));
 }
 
 #[tokio::test]
-async fn sustained_wheel_input_stays_bounded_and_preserves_following_input() {
-    let mut events = Vec::with_capacity(98);
-    events.extend((0..96).map(|_| mouse(MouseEventKind::ScrollDown, 4, 2, KeyModifiers::NONE)));
+async fn sustained_wheel_input_loses_no_tick_and_preserves_following_input() {
+    let ticks = 3 * usize::from(u8::MAX);
+    let mut events = Vec::with_capacity(ticks + 2);
+    events.extend((0..ticks).map(|_| mouse(MouseEventKind::ScrollDown, 4, 2, KeyModifiers::NONE)));
     events.push(mouse(
         MouseEventKind::Up(MouseButton::Left),
         5,
@@ -546,11 +546,8 @@ async fn sustained_wheel_input_stays_bounded_and_preserves_following_input() {
             Some(Ok(TerminalEvent::Pointer(event)))
                 if event.action()
                     == PointerAction::Wheel(
-                        PointerWheel::new(
-                            PointerWheelDirection::Down,
-                            POINTER_EVENTS_COALESCE_MAX,
-                        )
-                        .expect("the published coalescing bound is valid"),
+                        PointerWheel::new(PointerWheelDirection::Down, u8::MAX)
+                            .expect("the count is not zero"),
                     )
         ));
     }

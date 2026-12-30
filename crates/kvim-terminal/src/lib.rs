@@ -37,9 +37,8 @@ use std::io;
 use thiserror::Error;
 
 pub use events::{
-    CellPosition, EventRejection, EventSource, POINTER_EVENTS_COALESCE_MAX, PointerAction,
-    PointerButton, PointerEvent, PointerModifiers, PointerWheel, PointerWheelDirection,
-    PointerWheelError, TerminalEvent,
+    CellPosition, EventRejection, EventSource, PointerAction, PointerButton, PointerEvent,
+    PointerModifiers, PointerWheel, PointerWheelDirection, PointerWheelError, TerminalEvent,
 };
 pub use job::{JobControlSource, JobSignal, request_stop, stop_can_end, stop_process};
 pub use key::{KeyRejection, UnsupportedModifier, normalize_key_event};

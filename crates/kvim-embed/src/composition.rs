@@ -7,39 +7,17 @@ use std::fmt;
 use std::sync::Arc;
 
 use kvim_input::{
-    BINDING_MANIFEST_ENTRIES_MAX, BindingManifest, BindingScope, Command, CommandGroup,
-    ContextGeneration, DispatchContext, InputContextSnapshot, Key, Mode, SemanticPhases,
-    TextFallback,
+    BindingManifest, BindingScope, Command, CommandGroup, ContextGeneration, DispatchContext,
+    InputContextSnapshot, Key, Mode, SemanticPhases, TextFallback,
 };
 use kvim_keymap::{
-    BINDINGS_MAX, Binding, BoundCommand, CommandMetadata, CommandOwner, Registry, RegistryError,
-    SCOPES_MAX, Scope, UnboundInput,
+    Binding, BoundCommand, CommandMetadata, CommandOwner, Registry, RegistryError, Scope,
+    UnboundInput,
 };
 use kvim_settings::PENDING_KEYS_MAX;
 use thiserror::Error;
 
 use crate::worktree::WorktreeBindingContext;
-
-/// The maximum number of host bindings accepted by one merged model.
-///
-/// A host that contributes one leader group needs a few entries. A host that
-/// owns a complete modal surface of its own contributes one table for each of
-/// its modes, so the bound covers that shape as well. The effective ceiling
-/// stays [`BINDINGS_MAX`] over the projected bindings, which
-/// [`WorktreeBindingCompositionError::TooManyProjectedBindings`] reports.
-pub const WORKTREE_HOST_BINDINGS_MAX: usize = 1024;
-/// The maximum number of host scopes that one merged model holds.
-///
-/// The merged registry holds one table for each kvim context, one for
-/// host-global first refusal, and one for each host scope. The sum stays inside
-/// `SCOPES_MAX`.
-pub const WORKTREE_HOST_SCOPES_MAX: usize = 16;
-/// The maximum number of explicit conflict overrides accepted by one model.
-pub const WORKTREE_BINDING_OVERRIDES_MAX: usize = 128;
-/// The maximum length of a published which-key owner label.
-pub const WORKTREE_OWNER_LABEL_BYTES_MAX: usize = 32;
-/// The maximum length of a published which-key group label.
-pub const WORKTREE_GROUP_LABEL_BYTES_MAX: usize = 32;
 
 const EDITOR_HOST_SCOPES: [BindingScope; 5] = [
     BindingScope::Mode(Mode::Normal),
@@ -51,9 +29,14 @@ const EDITOR_HOST_SCOPES: [BindingScope; 5] = [
 
 /// Metadata required from an opaque host command.
 pub trait WorktreeHostCommand: CommandMetadata {
-    /// Returns the bounded owner label shown by which-key.
+    /// Returns the owner label shown by which-key.
+    ///
+    /// The label has no length bound. The host draws it and clips it at the
+    /// column of its own overlay.
     fn owner_label(&self) -> &str;
-    /// Returns the bounded semantic group shown by which-key.
+    /// Returns the semantic group shown by which-key.
+    ///
+    /// The label has no length bound, as the owner label.
     fn group_label(&self) -> &str;
 }
 
@@ -67,9 +50,8 @@ pub trait WorktreeHostCommand: CommandMetadata {
 /// ```
 /// use kvim_embed::WorktreeHostScope;
 ///
-/// let insert = WorktreeHostScope::new(1)?;
+/// let insert = WorktreeHostScope::new(1);
 /// assert_ne!(insert, WorktreeHostScope::CHAT);
-/// # Ok::<(), kvim_embed::WorktreeHostScopeError>(())
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct WorktreeHostScope(usize);
@@ -80,15 +62,12 @@ impl WorktreeHostScope {
 
     /// Names one host scope by its index.
     ///
-    /// # Errors
-    ///
-    /// Returns [`WorktreeHostScopeError`] for an index at or above
-    /// [`WORKTREE_HOST_SCOPES_MAX`].
-    pub const fn new(index: usize) -> Result<Self, WorktreeHostScopeError> {
-        if index >= WORKTREE_HOST_SCOPES_MAX {
-            return Err(WorktreeHostScopeError::IndexOutOfRange { index });
-        }
-        Ok(Self(index))
+    /// Each index is valid. A host declares as many tables as it needs, and
+    /// the merged registry keeps one table for each scope that a binding
+    /// names. No mask of a fixed width holds the scopes.
+    #[must_use]
+    pub const fn new(index: usize) -> Self {
+        Self(index)
     }
 
     /// Returns the index of the scope.
@@ -103,17 +82,6 @@ impl fmt::Display for WorktreeHostScope {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "Host {}", self.0)
     }
-}
-
-/// Why one host scope index was rejected.
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
-pub enum WorktreeHostScopeError {
-    /// The index reaches or exceeds the published bound.
-    #[error("the host scope index is {index}, but the maximum is {}", WORKTREE_HOST_SCOPES_MAX - 1)]
-    IndexOutOfRange {
-        /// Rejected index.
-        index: usize,
-    },
 }
 
 /// The focused host surface category used for binding projection.
@@ -138,7 +106,7 @@ pub enum WorktreeHostBindingLayer {
     Focused(WorktreeBindingFocus),
 }
 
-/// One bounded host binding contribution.
+/// One host binding contribution.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorktreeHostBinding<H: WorktreeHostCommand> {
     layer: WorktreeHostBindingLayer,
@@ -147,7 +115,7 @@ pub struct WorktreeHostBinding<H: WorktreeHostCommand> {
 }
 
 impl<H: WorktreeHostCommand> WorktreeHostBinding<H> {
-    /// Creates one bounded host contribution.
+    /// Creates one host contribution.
     ///
     /// Editor leader and focused contributions participate only in Normal,
     /// Visual, and sidebar contexts. Insert, picker, prompt, confirmation,
@@ -158,7 +126,7 @@ impl<H: WorktreeHostCommand> WorktreeHostBinding<H> {
     /// # Errors
     ///
     /// Returns [`WorktreeHostBindingError`] before sequence allocation when the
-    /// sequence is invalid or a presentation label exceeds its byte bound.
+    /// sequence is empty or holds more keys than one Neovim mapping.
     pub fn new(
         layer: WorktreeHostBindingLayer,
         sequence: &[Key],
@@ -170,16 +138,6 @@ impl<H: WorktreeHostCommand> WorktreeHostBinding<H> {
         if sequence.len() > usize::from(PENDING_KEYS_MAX) {
             return Err(WorktreeHostBindingError::SequenceTooLong {
                 keys: sequence.len(),
-            });
-        }
-        if command.owner_label().len() > WORKTREE_OWNER_LABEL_BYTES_MAX {
-            return Err(WorktreeHostBindingError::OwnerLabelTooLong {
-                bytes: command.owner_label().len(),
-            });
-        }
-        if command.group_label().len() > WORKTREE_GROUP_LABEL_BYTES_MAX {
-            return Err(WorktreeHostBindingError::GroupLabelTooLong {
-                bytes: command.group_label().len(),
             });
         }
         Ok(Self {
@@ -201,22 +159,6 @@ pub enum WorktreeHostBindingError {
     SequenceTooLong {
         /// Rejected key count.
         keys: usize,
-    },
-    /// The owner label exceeded its public bound.
-    #[error(
-        "a host owner label holds {bytes} bytes, but the maximum is {WORKTREE_OWNER_LABEL_BYTES_MAX}"
-    )]
-    OwnerLabelTooLong {
-        /// Rejected byte count.
-        bytes: usize,
-    },
-    /// The group label exceeded its public bound.
-    #[error(
-        "a host group label holds {bytes} bytes, but the maximum is {WORKTREE_GROUP_LABEL_BYTES_MAX}"
-    )]
-    GroupLabelTooLong {
-        /// Rejected byte count.
-        bytes: usize,
     },
 }
 
@@ -275,7 +217,7 @@ impl<H: WorktreeHostCommand> WorktreeMergedCommand<H> {
         }
     }
 
-    /// Returns the bounded owner label for a which-key row.
+    /// Returns the owner label for a which-key row.
     #[must_use]
     pub fn owner_label(&self) -> &str {
         match self {
@@ -284,7 +226,7 @@ impl<H: WorktreeHostCommand> WorktreeMergedCommand<H> {
         }
     }
 
-    /// Returns the bounded semantic group for a which-key row.
+    /// Returns the semantic group for a which-key row.
     #[must_use]
     pub fn group_label(&self) -> &str {
         match self {
@@ -321,13 +263,11 @@ impl fmt::Display for WorktreeMergedScope {
 }
 
 impl Scope for WorktreeMergedScope {
-    const COUNT: usize = BindingScope::COUNT + WORKTREE_HOST_SCOPES_MAX + 1;
+    /// The host names its tables by an index of type `usize`, so the type
+    /// states no smaller count. The registry keeps one table for each scope
+    /// that a binding names, and it holds no mask over this count.
+    const COUNT: usize = usize::MAX;
 }
-
-// The registry holds one table for each scope, so the merged tables must stay
-// inside the published scope bound. Raising `WORKTREE_HOST_SCOPES_MAX` past the
-// remaining room therefore fails the build instead of one composition.
-const _: () = assert!(WorktreeMergedScope::COUNT <= SCOPES_MAX);
 
 /// An explicit winner for one effective binding conflict.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -469,53 +409,20 @@ impl<H: WorktreeHostCommand> WorktreeBindingModel<H> {
     ///
     /// # Errors
     ///
-    /// Returns [`WorktreeBindingCompositionError`] for bounds, invalid
-    /// overrides, uncovered conflicts, or final registry validation.
+    /// Returns [`WorktreeBindingCompositionError`] for invalid overrides,
+    /// uncovered conflicts, or final registry validation.
     pub fn compose_with_overrides(
         manifest: &BindingManifest,
         host: &[WorktreeHostBinding<H>],
         overrides: &[WorktreeBindingOverride<H>],
     ) -> Result<Self, WorktreeBindingCompositionError<H>> {
-        if host.len() > WORKTREE_HOST_BINDINGS_MAX {
-            return Err(WorktreeBindingCompositionError::TooManyHostBindings {
-                bindings: host.len(),
-            });
-        }
-        if overrides.len() > WORKTREE_BINDING_OVERRIDES_MAX {
-            return Err(WorktreeBindingCompositionError::TooManyOverrides {
-                overrides: overrides.len(),
-            });
-        }
-        debug_assert!(
-            manifest.entries().len() <= BINDING_MANIFEST_ENTRIES_MAX,
-            "BindingManifest validates its publication bound"
-        );
-        for binding in host {
-            if binding.command.owner_label().len() > WORKTREE_OWNER_LABEL_BYTES_MAX {
-                return Err(WorktreeBindingCompositionError::OwnerLabelTooLong {
-                    command: binding.command,
-                });
-            }
-            if binding.command.group_label().len() > WORKTREE_GROUP_LABEL_BYTES_MAX {
-                return Err(WorktreeBindingCompositionError::GroupLabelTooLong {
-                    command: binding.command,
-                });
-            }
-        }
-
-        let projected_host = host.iter().try_fold(0usize, |total, binding| {
-            total
-                .checked_add(projected_scope_count(binding.layer))
-                .filter(|count| *count <= BINDINGS_MAX)
-                .ok_or(WorktreeBindingCompositionError::TooManyProjectedBindings)
-        })?;
-        let capacity = manifest
-            .entries()
-            .len()
-            .checked_add(projected_host)
-            .filter(|count| *count <= BINDINGS_MAX)
-            .ok_or(WorktreeBindingCompositionError::TooManyProjectedBindings)?;
-        let mut bindings = Vec::with_capacity(capacity);
+        // The lists have no length bound, as a Neovim mapping table has none:
+        // each is as long as its source in the host.
+        let projected_host: usize = host
+            .iter()
+            .map(|binding| projected_scope_count(binding.layer))
+            .sum();
+        let mut bindings = Vec::with_capacity(manifest.entries().len() + projected_host);
 
         for entry in manifest.entries() {
             bindings.push(Binding::surface(
@@ -657,37 +564,6 @@ pub enum WorktreeBindingContextError {
 /// Why host and kvim binding composition failed.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum WorktreeBindingCompositionError<H> {
-    /// The host contribution slice exceeded its public bound.
-    #[error(
-        "the host supplied {bindings} bindings, but the maximum is {WORKTREE_HOST_BINDINGS_MAX}"
-    )]
-    TooManyHostBindings {
-        /// Rejected binding count.
-        bindings: usize,
-    },
-    /// The override slice exceeded its public bound.
-    #[error(
-        "the host supplied {overrides} overrides, but the maximum is {WORKTREE_BINDING_OVERRIDES_MAX}"
-    )]
-    TooManyOverrides {
-        /// Rejected override count.
-        overrides: usize,
-    },
-    /// A host command changed its owner label after binding construction.
-    #[error("the owner label of `{command}` exceeds {WORKTREE_OWNER_LABEL_BYTES_MAX} bytes")]
-    OwnerLabelTooLong {
-        /// Command carrying the label.
-        command: H,
-    },
-    /// A host command changed its group label after binding construction.
-    #[error("the group label of `{command}` exceeds {WORKTREE_GROUP_LABEL_BYTES_MAX} bytes")]
-    GroupLabelTooLong {
-        /// Command carrying the label.
-        command: H,
-    },
-    /// Focus projection would exceed the generic registry bound.
-    #[error("the projected merged registry exceeds its binding bound")]
-    TooManyProjectedBindings,
     /// An override does not identify a projected binding.
     #[error("a binding override does not identify an existing projected binding")]
     OverrideTargetNotFound,

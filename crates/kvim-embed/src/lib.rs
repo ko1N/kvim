@@ -35,12 +35,10 @@ pub use dialog::{
 
 #[cfg(feature = "worktree")]
 pub use composition::{
-    WORKTREE_BINDING_OVERRIDES_MAX, WORKTREE_GROUP_LABEL_BYTES_MAX, WORKTREE_HOST_BINDINGS_MAX,
-    WORKTREE_HOST_SCOPES_MAX, WORKTREE_OWNER_LABEL_BYTES_MAX, WorktreeAddressedCommand,
-    WorktreeBindingCompositionError, WorktreeBindingConflictKind, WorktreeBindingContextError,
-    WorktreeBindingFocus, WorktreeBindingModel, WorktreeBindingOverride,
-    WorktreeBindingOverrideError, WorktreeHostBinding, WorktreeHostBindingError,
-    WorktreeHostBindingLayer, WorktreeHostCommand, WorktreeHostScope, WorktreeHostScopeError,
+    WorktreeAddressedCommand, WorktreeBindingCompositionError, WorktreeBindingConflictKind,
+    WorktreeBindingContextError, WorktreeBindingFocus, WorktreeBindingModel,
+    WorktreeBindingOverride, WorktreeBindingOverrideError, WorktreeHostBinding,
+    WorktreeHostBindingError, WorktreeHostBindingLayer, WorktreeHostCommand, WorktreeHostScope,
     WorktreeMergedCommand, WorktreeMergedScope,
 };
 
@@ -86,8 +84,8 @@ use kvim_core::{BufferBytesMax, LoadError, TextBuffer};
 use kvim_editor::{CommandOutcome, EditContext, EditingState, Registers, Viewport, WindowState};
 use kvim_input::{Command, Mode, is_register_name};
 pub use kvim_keymap::{
-    CellPosition, POINTER_EVENTS_COALESCE_MAX, PointerAction, PointerButton, PointerEvent,
-    PointerModifiers, PointerWheel, PointerWheelDirection, PointerWheelError,
+    CellPosition, PointerAction, PointerButton, PointerEvent, PointerModifiers, PointerWheel,
+    PointerWheelDirection, PointerWheelError,
 };
 use kvim_settings::{EditorSettings, SettingsError};
 use ratatui::buffer::Buffer;

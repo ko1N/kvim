@@ -2,8 +2,7 @@ use std::num::NonZeroU8;
 use std::time::Duration;
 
 use super::{
-    COUNT_MAX, EditorSettings, FILE_BYTES_MAX, IndentSettings, IndentWidth,
-    MOUSE_DOUBLE_CLICK_INTERVAL_MAX, MOUSE_SCROLL_ROWS_MAX, NOTIFICATION_ROWS_MAX,
+    COUNT_MAX, EditorSettings, FILE_BYTES_MAX, IndentSettings, IndentWidth, NOTIFICATION_ROWS_MAX,
     PENDING_KEYS_MAX, RECOVERY_BYTES_MAX, SettingsError, ShiftWidth, SplitRatio,
 };
 
@@ -88,13 +87,6 @@ fn settings_realization_rejects_invalid_public_numeric_bounds() {
             ..EditorSettings::default()
         },
         EditorSettings {
-            mouse: super::MouseSettings {
-                scroll_rows: MOUSE_SCROLL_ROWS_MAX + 1,
-                ..super::MouseSettings::default()
-            },
-            ..EditorSettings::default()
-        },
-        EditorSettings {
             notifications: super::NotificationSettings {
                 rows_max: NOTIFICATION_ROWS_MAX + 1,
                 ..super::NotificationSettings::default()
@@ -161,50 +153,65 @@ fn settings_realization_rejects_zero_timing_bounds() {
 }
 
 #[test]
-fn settings_realization_rejects_invalid_mouse_scroll_bounds() {
-    for scroll_rows in [0, MOUSE_SCROLL_ROWS_MAX + 1] {
-        let settings = EditorSettings {
-            mouse: super::MouseSettings {
-                scroll_rows,
-                ..super::MouseSettings::default()
-            },
-            ..EditorSettings::default()
-        };
-        assert!(matches!(
-            settings.realize(),
-            Err(SettingsError::InvalidBound {
-                field: "mouse.scroll_rows",
-                ..
-            } | SettingsError::ZeroBound {
-                field: "mouse.scroll_rows"
-            })
-        ));
-    }
+fn settings_realization_rejects_only_zero_mouse_values() {
+    let zero_rows = EditorSettings {
+        mouse: super::MouseSettings {
+            scroll_rows: 0,
+            ..super::MouseSettings::default()
+        },
+        ..EditorSettings::default()
+    };
+    assert_eq!(
+        zero_rows.realize(),
+        Err(SettingsError::ZeroBound {
+            field: "mouse.scroll_rows"
+        })
+    );
+    let zero_interval = EditorSettings {
+        mouse: super::MouseSettings {
+            double_click_interval: Duration::ZERO,
+            ..super::MouseSettings::default()
+        },
+        ..EditorSettings::default()
+    };
+    assert_eq!(
+        zero_interval.realize(),
+        Err(SettingsError::ZeroDuration {
+            field: "mouse.double_click_interval"
+        })
+    );
+    // Neovim accepts each value of `mousescroll` and `mousetime`, so kvim
+    // holds no maximum for either setting.
+    let largest = EditorSettings {
+        mouse: super::MouseSettings {
+            scroll_rows: u16::MAX,
+            double_click_interval: Duration::MAX,
+        },
+        ..EditorSettings::default()
+    };
+    assert_eq!(largest.realize(), Ok(largest));
 }
 
 #[test]
-fn settings_realization_rejects_invalid_double_click_intervals() {
-    for double_click_interval in [
-        Duration::ZERO,
-        MOUSE_DOUBLE_CLICK_INTERVAL_MAX + Duration::from_millis(1),
-    ] {
-        let settings = EditorSettings {
-            mouse: super::MouseSettings {
-                double_click_interval,
-                ..super::MouseSettings::default()
-            },
-            ..EditorSettings::default()
-        };
-        assert!(matches!(
-            settings.realize(),
-            Err(SettingsError::ZeroDuration {
-                field: "mouse.double_click_interval"
-            } | SettingsError::InvalidDuration {
-                field: "mouse.double_click_interval",
-                ..
-            })
-        ));
-    }
+fn the_pending_key_maximum_is_the_neovim_mapping_length() {
+    assert_eq!(PENDING_KEYS_MAX, 50);
+    let settings = EditorSettings::default();
+    assert_eq!(settings.input.pending_keys_max, PENDING_KEYS_MAX);
+    let above = EditorSettings {
+        input: super::InputSettings {
+            pending_keys_max: PENDING_KEYS_MAX + 1,
+            ..super::InputSettings::default()
+        },
+        ..EditorSettings::default()
+    };
+    assert_eq!(
+        above.realize(),
+        Err(SettingsError::InvalidBound {
+            field: "input.pending_keys_max",
+            max: 50,
+            actual: 51,
+        })
+    );
 }
 
 #[test]

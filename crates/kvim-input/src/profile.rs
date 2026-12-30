@@ -1,4 +1,4 @@
-//! Bounded semantic binding profiles for embedded hosts.
+//! Semantic binding profiles for embedded hosts.
 //!
 //! A host consumes this manifest instead of parsing the standalone table. The
 //! profile changes physical bindings only. It never changes which semantic
@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use kvim_keymap::{BINDINGS_MAX, Key, KeySequence, SequenceError, TextFallback, UnboundInput};
+use kvim_keymap::{Key, KeySequence, SequenceError, TextFallback, UnboundInput};
 use kvim_settings::PENDING_KEYS_MAX;
 use thiserror::Error;
 
@@ -15,18 +15,6 @@ use super::mode::BindingScope;
 use super::registry::{
     Binding, Registry, RegistryError, add_embedded_secondary_bindings, is_embedded_host_navigation,
 };
-
-/// The maximum number of binding entries in one published manifest.
-///
-/// This equals the generic registry capacity. A realized registry validates this
-/// limit before this crate publishes its entries.
-pub const BINDING_MANIFEST_ENTRIES_MAX: usize = BINDINGS_MAX;
-
-/// The maximum number of binding overrides in one profile realization.
-pub const BINDING_OVERRIDES_MAX: usize = 128;
-
-/// The maximum number of replacement bindings in one override list.
-pub const BINDING_REPLACEMENTS_MAX: usize = 64;
 
 /// The policy for a static key prefix while a host resolver has higher scopes.
 ///
@@ -188,14 +176,6 @@ pub enum BindingReplacementError {
 /// A rejected binding-profile realization.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum BindingProfileError {
-    /// The override list exceeds its published bound.
-    #[error("the profile holds {overrides} overrides, but the maximum is {BINDING_OVERRIDES_MAX}")]
-    TooManyOverrides { overrides: usize },
-    /// The replacement list exceeds its published bound.
-    #[error(
-        "the profile holds {replacements} replacements, but the maximum is {BINDING_REPLACEMENTS_MAX}"
-    )]
-    TooManyReplacements { replacements: usize },
     /// One command has contradictory override declarations.
     #[error("the profile has contradictory overrides for {command}")]
     ContradictoryOverride { command: Command },
@@ -228,7 +208,10 @@ impl BindingProfile {
         self.with_overrides(&[])
     }
 
-    /// Realizes this profile with bounded semantic binding overrides.
+    /// Realizes this profile with semantic binding overrides.
+    ///
+    /// The override list has no length bound, as a Neovim mapping table has
+    /// none: the list is as long as its source.
     ///
     /// Disabling a command removes only its physical mappings. Replacing a
     /// command removes its profile mappings before it adds all replacements.
@@ -251,7 +234,7 @@ impl BindingProfile {
         self.manifest_with_overrides(&[])
     }
 
-    /// Publishes the semantic binding manifest after bounded overrides apply.
+    /// Publishes the semantic binding manifest after the overrides apply.
     pub fn manifest_with_overrides(
         self,
         overrides: &[BindingOverride],
@@ -261,7 +244,7 @@ impl BindingProfile {
 }
 
 fn manifest_from_registry(registry: Registry) -> Result<BindingManifest, BindingProfileError> {
-    let mut entries = Vec::with_capacity(BINDING_MANIFEST_ENTRIES_MAX);
+    let mut entries = Vec::with_capacity(registry.shared().len());
     for scope in BindingScope::ALL {
         for (sequence, command) in registry.bindings(scope) {
             entries.push(BindingManifestEntry {
@@ -276,10 +259,6 @@ fn manifest_from_registry(registry: Registry) -> Result<BindingManifest, Binding
             });
         }
     }
-    debug_assert!(
-        entries.len() <= BINDING_MANIFEST_ENTRIES_MAX,
-        "the validated generic registry limits the manifest entry count"
-    );
     Ok(BindingManifest(entries))
 }
 
@@ -288,18 +267,6 @@ fn realize_profile(
     defaults: &[Binding],
     overrides: &[BindingOverride],
 ) -> Result<Registry, BindingProfileError> {
-    if overrides.len() > BINDING_OVERRIDES_MAX {
-        return Err(BindingProfileError::TooManyOverrides {
-            overrides: overrides.len(),
-        });
-    }
-    let replacements = overrides
-        .iter()
-        .filter(|item| matches!(item, BindingOverride::Replace(_)))
-        .count();
-    if replacements > BINDING_REPLACEMENTS_MAX {
-        return Err(BindingProfileError::TooManyReplacements { replacements });
-    }
     let kinds = override_kinds(overrides)?;
     for (command, kind) in kinds {
         match kind {

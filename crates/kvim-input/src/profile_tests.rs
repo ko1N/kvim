@@ -165,25 +165,45 @@ fn replacement_construction_rejects_unbounded_sequences_before_copying() {
 }
 
 #[test]
-fn overrides_reject_lists_above_the_published_bounds() {
-    let overrides = vec![BindingOverride::Disable(Command::Undo); BINDING_OVERRIDES_MAX + 1];
-    assert!(matches!(
-        BindingProfile::Standalone.with_overrides(&overrides),
-        Err(BindingProfileError::TooManyOverrides { overrides }) if overrides == BINDING_OVERRIDES_MAX + 1
-    ));
+fn an_override_list_above_the_former_bounds_realizes() {
+    // The former bounds were 128 overrides and 64 replacements. A declared
+    // list is as long as its source, as a Neovim mapping table is.
+    let disabled = vec![BindingOverride::Disable(Command::Undo); 129];
+    let registry = BindingProfile::Standalone
+        .with_overrides(&disabled)
+        .expect("a repeated declaration is valid");
+    assert_eq!(registry.command(Mode::Normal, &[ch('u')]), None);
 
-    let replacements = vec![
-        BindingOverride::Replace(replacement(
-            BindingScope::Mode(Mode::Normal),
-            &[ch('z'), ch('x')],
-            Command::Undo,
-        ));
-        BINDING_REPLACEMENTS_MAX + 1
-    ];
-    assert!(matches!(
-        BindingProfile::Standalone.with_overrides(&replacements),
-        Err(BindingProfileError::TooManyReplacements { replacements }) if replacements == BINDING_REPLACEMENTS_MAX + 1
-    ));
+    let replacements: Vec<BindingOverride> = (0..65_u32)
+        .map(|index| {
+            let key = char::from_u32(0x4e00 + index).expect("the value is a CJK character");
+            BindingOverride::Replace(replacement(
+                BindingScope::Mode(Mode::Normal),
+                &[ch(key)],
+                Command::Undo,
+            ))
+        })
+        .collect();
+    let registry = BindingProfile::Standalone
+        .with_overrides(&replacements)
+        .expect("65 replacements of one command are valid");
+    assert_eq!(registry.command(Mode::Normal, &[ch('u')]), None);
+    for index in [0_u32, 64] {
+        let key = char::from_u32(0x4e00 + index).expect("the value is a CJK character");
+        assert_eq!(
+            registry.command(Mode::Normal, &[ch(key)]),
+            Some(Command::Undo)
+        );
+    }
+}
+
+#[test]
+fn a_replacement_holds_the_neovim_mapping_length() {
+    let keys = vec![ch('a'); usize::from(PENDING_KEYS_MAX)];
+    assert_eq!(keys.len(), 50);
+    assert!(
+        BindingReplacement::new(BindingScope::Mode(Mode::Normal), &keys, Command::Undo).is_ok()
+    );
 }
 
 #[test]

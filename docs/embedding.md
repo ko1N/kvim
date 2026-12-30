@@ -257,7 +257,7 @@ scope before registry validation. Duplicate sequences and unreachable prefixes
 therefore fail with typed errors, independent of registration order.
 
 A host names its own tables. `WorktreeHostScope` is one opaque host table
-index, bounded by `WORKTREE_HOST_SCOPES_MAX`, and `WorktreeMergedScope::Host`
+index, and `WorktreeMergedScope::Host`
 carries it exactly as `WorktreeMergedScope::Editor` carries one kvim context.
 A host surface that holds several modes therefore contributes one table for
 each mode, and one sequence means one thing in each of them: two host modes
@@ -272,18 +272,22 @@ The host-global scope receives first refusal through the existing
 but no editor group. Editor focus includes host leader and focused
 contributions only in Normal, Visual, and sidebar contexts. Insert, picker, prompt, confirmation,
 register-selection, and operator-pending contexts retain kvim input ownership.
-The model publishes bounded owner
-and semantic group labels for each command. Hosts use the existing `Resolver`
+The model publishes owner
+and semantic group labels for each command. A label has no length bound: the
+host draws it and clips it at the column of its own overlay. Hosts use the existing `Resolver`
 or `WorkspaceComposer` for dispatch, pending continuations, interruption hints,
 and one which-key model; no facade resolver runs in parallel.
 
-`WORKTREE_HOST_BINDINGS_MAX` bounds the host contributions of one model. It
-admits a host that owns a complete modal surface, not only a host that
-contributes one leader group. The effective ceiling stays the projected binding
-bound of the registry, which composition reports with its own typed error.
+The binding tables have no count bound (D-022). Neovim has no limit on the
+number of mappings, and a declared table is as long as its source in the host.
+This holds for the host bindings of one model, for its host tables, for its
+conflict overrides, for the overrides of a `BindingProfile`, and for the
+merged registry. One bound remains: a key sequence holds at most 50 keys, the
+length of one Neovim mapping (`:help limits`). `PENDING_KEYS_MAX` and
+`kvim_keymap::SEQUENCE_KEYS_MAX` both hold this value.
 
 Composition rejects duplicate and strict-prefix conflicts by default. An
-explicit bounded override identifies the effective scope, physical sequence,
+explicit override identifies the effective scope, physical sequence,
 and addressed host or editor command that wins. Composition rejects stale,
 nonexistent, ambiguous, uncovered, or contradictory overrides. It never uses
 registration order. Host and editor identities remain distinct when their

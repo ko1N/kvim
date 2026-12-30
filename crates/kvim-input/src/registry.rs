@@ -8,11 +8,22 @@
 
 use std::sync::Arc;
 
-use kvim_keymap::{Key, KeyCode, KeySequence, Registry as KeymapRegistry, WhichKeyHint};
+use kvim_keymap::{
+    Key, KeyCode, KeySequence, Registry as KeymapRegistry, SEQUENCE_KEYS_MAX, WhichKeyHint,
+};
 use kvim_settings::PENDING_KEYS_MAX;
 
 use super::command::{Command, CommandGroup};
 use super::mode::{BindingScope, Mode};
+
+// The two constants hold one value, the mapping length of Neovim (D-022).
+// `kvim-settings` depends on no other crate, so it cannot name the constant of
+// `kvim-keymap`. This crate is the lowest one that reads both, so a difference
+// fails the build here.
+const _: () = assert!(
+    PENDING_KEYS_MAX == SEQUENCE_KEYS_MAX,
+    "the pending-key maximum of the settings must equal the sequence ceiling of the keymap"
+);
 
 /// One mapping from a key sequence to a semantic command.
 pub type Binding = kvim_keymap::Binding<Command, BindingScope>;

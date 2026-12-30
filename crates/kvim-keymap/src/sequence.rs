@@ -9,10 +9,11 @@ use crate::key::Key;
 
 /// The largest sequence length that any registry accepts.
 ///
-/// A pending sequence lives in one interface instance, and a host chooses its
-/// own shorter limit. This ceiling keeps that choice finite, so no host can ask
-/// a registry to store a sequence that a pending buffer could never hold.
-pub const SEQUENCE_KEYS_MAX: u8 = 8;
+/// Anchor (D-022): one Neovim mapping holds at most 50 keys (`:help limits`).
+/// A pending sequence lives in one interface instance, and a host can choose a
+/// shorter limit of its own. `kvim_settings::PENDING_KEYS_MAX` holds the same
+/// value, and a constant assertion in `kvim-input` keeps the two equal.
+pub const SEQUENCE_KEYS_MAX: u8 = 50;
 
 /// A rejected key sequence.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]

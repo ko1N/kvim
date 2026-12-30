@@ -24,16 +24,17 @@ pub const RECOVERY_BYTES_MAX: u64 = FILE_BYTES_MAX;
 pub const COUNT_MAX: u32 = 9_999;
 
 /// The default maximum time between two sidebar clicks that activate one row.
+///
+/// Anchor (D-022): the default of the Neovim option `mousetime`, 500 ms. The
+/// setting has no maximum, because Neovim accepts each value.
 pub const MOUSE_DOUBLE_CLICK_INTERVAL_DEFAULT: Duration = Duration::from_millis(500);
 
-/// The largest supported sidebar double-click interval.
-pub const MOUSE_DOUBLE_CLICK_INTERVAL_MAX: Duration = Duration::from_secs(2);
-
 /// The default number of buffer rows that one pointer wheel tick scrolls.
+///
+/// Anchor (D-022): the default of the Neovim option `mousescroll`, `ver:3`.
+/// The setting has no maximum of its own. Its type ends it, and a scroll stops
+/// at the end of the buffer.
 pub const MOUSE_SCROLL_ROWS_DEFAULT: u16 = 3;
-
-/// The largest number of buffer rows that one pointer wheel tick scrolls.
-pub const MOUSE_SCROLL_ROWS_MAX: u16 = 100;
 
 /// The default width of the file-tree sidebar, in cells.
 ///
@@ -42,7 +43,11 @@ pub const MOUSE_SCROLL_ROWS_MAX: u16 = 100;
 pub const FILE_TREE_WIDTH_CELLS_DEFAULT: u16 = 40;
 
 /// The largest number of keys that one pending input sequence holds.
-pub const PENDING_KEYS_MAX: u8 = 4;
+///
+/// Anchor (D-022): one Neovim mapping holds at most 50 keys (`:help limits`).
+/// The value equals `kvim_keymap::SEQUENCE_KEYS_MAX`. This crate depends on no
+/// other crate, so a constant assertion in `kvim-input` holds the two equal.
+pub const PENDING_KEYS_MAX: u8 = 50;
 
 /// The default time between the first key of a sequence and the which-key
 /// overlay.
@@ -85,15 +90,6 @@ pub enum SettingsError {
         /// The supplied value.
         actual: u64,
     },
-    /// One duration exceeds its published maximum.
-    InvalidDuration {
-        /// The stable field name.
-        field: &'static str,
-        /// The inclusive maximum.
-        max: Duration,
-        /// The supplied value.
-        actual: Duration,
-    },
     /// One duration is zero.
     ZeroDuration {
         /// The stable field name.
@@ -113,10 +109,6 @@ impl fmt::Display for SettingsError {
             Self::InvalidBound { field, max, actual } => write!(
                 formatter,
                 "the editor setting {field} must not exceed {max}, got {actual}"
-            ),
-            Self::InvalidDuration { field, max, actual } => write!(
-                formatter,
-                "the editor setting {field} must not exceed {max:?}, got {actual:?}"
             ),
             Self::ZeroDuration { field } => {
                 write!(
@@ -301,8 +293,14 @@ pub struct DisplaySettings {
     /// Show the distance of every other line from the cursor line.
     pub relative_number: bool,
     /// The vertical scroll margin, in rows.
+    ///
+    /// The default is 2, as in the reference Neovim configuration (D-007). It
+    /// is no limit: a window that is too short for the margin centers the
+    /// cursor.
     pub scrolloff_rows: u16,
     /// The horizontal scroll margin, in cells.
+    ///
+    /// The default is 4, as in the reference Neovim configuration (D-007).
     pub sidescrolloff_cells: u16,
     /// The sign column rule.
     pub signcolumn: SignColumn,
@@ -330,6 +328,9 @@ pub struct IndentSettings {
     /// Insert spaces instead of one tab character.
     pub expand_tab: bool,
     /// The number of cells that one tab character occupies.
+    ///
+    /// The default is 4, as in the reference Neovim configuration (D-007). The
+    /// type states the range, 1 to 255, so the value has no other bound.
     pub tab_width: NonZeroU8,
     /// The number of cells that one shift operator moves.
     pub shift_width: ShiftWidth,
@@ -410,8 +411,14 @@ pub struct WindowSettings {
     /// The side that receives a new vertical split.
     pub vertical_split_placement: VerticalSplitPlacement,
     /// The width-to-height ratio that selects a vertical split.
+    ///
+    /// The default is 2.5, as in the reference Neovim configuration (D-007). It
+    /// is a layout value and no limit.
     pub adaptive_split_ratio: SplitRatio,
     /// The number of cells that one directional resize command moves.
+    ///
+    /// The default is 6, as in the reference Neovim configuration (D-007). It
+    /// is a layout value and no limit.
     pub resize_step_cells: u16,
     /// The smallest usable window width, in cells.
     ///
@@ -494,6 +501,8 @@ pub struct InputSettings {
     /// The largest count that the resolver accepts before one command.
     pub count_max: u32,
     /// The largest number of keys that one pending sequence holds.
+    ///
+    /// The realized value is 1 to [`PENDING_KEYS_MAX`].
     pub pending_keys_max: u8,
 }
 
@@ -556,7 +565,9 @@ impl Default for LanguageSettings {
     }
 }
 
-/// The bounds of pointer behavior.
+/// The values of pointer behavior.
+///
+/// Each value must be greater than zero. Neither has a maximum, as in Neovim.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MouseSettings {
     /// The number of buffer rows that one wheel tick scrolls.
@@ -601,7 +612,7 @@ pub struct EditorSettings {
     pub input: InputSettings,
     /// The language service policy.
     pub language: LanguageSettings,
-    /// The bounds of pointer behavior.
+    /// The values of pointer behavior.
     pub mouse: MouseSettings,
     /// The bounds and the timing of the notification overlay.
     pub notifications: NotificationSettings,
@@ -649,21 +660,10 @@ impl EditorSettings {
             u64::from(self.input.pending_keys_max),
             u64::from(PENDING_KEYS_MAX),
         )?;
-        validate_bound(
-            "mouse.scroll_rows",
-            u64::from(self.mouse.scroll_rows),
-            u64::from(MOUSE_SCROLL_ROWS_MAX),
-        )?;
+        validate_nonzero("mouse.scroll_rows", u64::from(self.mouse.scroll_rows))?;
         if self.mouse.double_click_interval.is_zero() {
             return Err(SettingsError::ZeroDuration {
                 field: "mouse.double_click_interval",
-            });
-        }
-        if self.mouse.double_click_interval > MOUSE_DOUBLE_CLICK_INTERVAL_MAX {
-            return Err(SettingsError::InvalidDuration {
-                field: "mouse.double_click_interval",
-                max: MOUSE_DOUBLE_CLICK_INTERVAL_MAX,
-                actual: self.mouse.double_click_interval,
             });
         }
         validate_bound(

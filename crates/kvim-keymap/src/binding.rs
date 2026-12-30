@@ -4,29 +4,12 @@ use std::fmt;
 
 use crate::key::Key;
 
-/// The longest stable command identifier that a registry accepts.
-///
-/// A configuration file names a command by this identifier, so the value stays
-/// short enough for one readable line.
-pub const COMMAND_ID_BYTES_MAX: usize = 64;
-
-/// The longest command help label that a registry accepts.
-///
-/// A which-key overlay shows one label for each row, so the bound keeps every
-/// row inside a narrow terminal column.
-pub const COMMAND_LABEL_BYTES_MAX: usize = 96;
-
-/// The largest number of scopes that a registry accepts.
-///
-/// One scope owns one binding table. A host declares its scopes, and this bound
-/// keeps the declared set finite.
-pub const SCOPES_MAX: usize = 32;
-
 /// The identity and the help metadata of one command.
 ///
 /// A registry stays generic over the command type. It reads only the stable
-/// identifier and the short help label, and it checks both against
-/// [`COMMAND_ID_BYTES_MAX`] and [`COMMAND_LABEL_BYTES_MAX`].
+/// identifier and the short help label. Neither text has a length bound: a
+/// declared table is as long as its source, and a presentation layer clips a
+/// label at its own column.
 ///
 /// ```
 /// use std::fmt;
@@ -68,8 +51,9 @@ pub trait CommandMetadata: Copy + Eq + Ord + fmt::Debug + fmt::Display {
 ///
 /// Exactly one scope owns keyboard input at a time, so one key sequence may
 /// appear in several scopes with different commands. The implementor declares
-/// how many scopes it holds, and a registry checks that count against
-/// [`SCOPES_MAX`].
+/// how many scopes it holds. The type alone bounds that count: a registry keeps
+/// one table for each scope that a binding names, and it holds no index or bit
+/// mask of a fixed width over the scopes.
 ///
 /// ```
 /// use std::fmt;

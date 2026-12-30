@@ -2,9 +2,6 @@
 
 use thiserror::Error;
 
-/// The maximum number of pointer events that an adapter may coalesce.
-pub const POINTER_EVENTS_COALESCE_MAX: u8 = 32;
-
 /// A terminal or rendered-surface cell position.
 ///
 /// This position is distinct from a source-text character or byte position.
@@ -105,17 +102,12 @@ pub enum PointerWheelError {
     /// The wheel action carries no raw tick.
     #[error("the pointer wheel action must contain at least one tick")]
     ZeroTicks,
-    /// The wheel action exceeds the published coalescing bound.
-    #[error(
-        "the pointer wheel action has {ticks} ticks, above the maximum of {POINTER_EVENTS_COALESCE_MAX}"
-    )]
-    TooManyTicks {
-        /// The rejected tick count.
-        ticks: u8,
-    },
 }
 
-/// A bounded coalesced wheel action.
+/// A coalesced wheel action.
+///
+/// The tick count is a `u8`, so its type is its only bound. A consumer scrolls
+/// to the end of its content at most, so a large count does no more work.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct PointerWheel {
     direction: PointerWheelDirection,
@@ -123,22 +115,17 @@ pub struct PointerWheel {
 }
 
 impl PointerWheel {
-    /// Creates a wheel action with a bounded nonzero tick count.
+    /// Creates a wheel action with a nonzero tick count.
     ///
     /// # Errors
     ///
-    /// Returns [`PointerWheelError::ZeroTicks`] when `ticks` is zero. Returns
-    /// [`PointerWheelError::TooManyTicks`] when `ticks` exceeds
-    /// [`POINTER_EVENTS_COALESCE_MAX`].
+    /// Returns [`PointerWheelError::ZeroTicks`] when `ticks` is zero.
     pub const fn new(
         direction: PointerWheelDirection,
         ticks: u8,
     ) -> Result<Self, PointerWheelError> {
         if ticks == 0 {
             return Err(PointerWheelError::ZeroTicks);
-        }
-        if ticks > POINTER_EVENTS_COALESCE_MAX {
-            return Err(PointerWheelError::TooManyTicks { ticks });
         }
         Ok(Self { direction, ticks })
     }

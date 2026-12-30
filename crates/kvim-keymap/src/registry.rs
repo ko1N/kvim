@@ -10,19 +10,10 @@ use std::ops::Bound;
 
 use thiserror::Error;
 
-use crate::binding::{
-    Binding, BoundCommand, COMMAND_ID_BYTES_MAX, COMMAND_LABEL_BYTES_MAX, CommandMetadata,
-    SCOPES_MAX, Scope,
-};
+use crate::binding::{Binding, BoundCommand, CommandMetadata, Scope};
 use crate::hint::WhichKeyHint;
 use crate::key::Key;
 use crate::sequence::{KeySequence, SEQUENCE_KEYS_MAX, SequenceError};
-
-/// The largest number of bindings that one registry accepts.
-///
-/// A host and every surface contribute to one registry. The bound keeps the
-/// composed table finite, so validation and help generation stay finite too.
-pub const BINDINGS_MAX: usize = 4096;
 
 /// A rejected registry construction.
 ///
@@ -38,12 +29,6 @@ pub enum RegistryError<C, S> {
         /// The rejected limit.
         keys_max: u8,
     },
-    /// The scope type declared more tables than a registry accepts.
-    #[error("the scope type declares {scopes} tables, but the maximum is {SCOPES_MAX}")]
-    TooManyScopes {
-        /// The declared scope count.
-        scopes: usize,
-    },
     /// The bindings held more scopes than the scope type declares.
     #[error("the bindings hold {scopes} scopes, but the scope type declares {declared}")]
     UndeclaredScopes {
@@ -51,32 +36,6 @@ pub enum RegistryError<C, S> {
         scopes: usize,
         /// The scope count that the type declares.
         declared: usize,
-    },
-    /// The contribution list held more bindings than a registry accepts.
-    #[error("the bindings hold {bindings} entries, but the maximum is {BINDINGS_MAX}")]
-    TooManyBindings {
-        /// The number of supplied bindings.
-        bindings: usize,
-    },
-    /// A command identifier was longer than a registry accepts.
-    #[error(
-        "the identifier of `{command}` holds {bytes} bytes, but the maximum is {COMMAND_ID_BYTES_MAX}"
-    )]
-    CommandIdTooLong {
-        /// The command that carries the identifier.
-        command: C,
-        /// The length of the identifier in bytes.
-        bytes: usize,
-    },
-    /// A command label was longer than a registry accepts.
-    #[error(
-        "the label of `{command}` holds {bytes} bytes, but the maximum is {COMMAND_LABEL_BYTES_MAX}"
-    )]
-    CommandLabelTooLong {
-        /// The command that carries the label.
-        command: C,
-        /// The length of the label in bytes.
-        bytes: usize,
     },
     /// A binding held no key.
     #[error("the {scope} binding for `{command}` holds no key")]
@@ -196,14 +155,16 @@ where
     /// Builds the registry from a contribution list and validates it.
     ///
     /// `keys_max` is the pending-sequence limit of the host. It must lie
-    /// between one key and [`SEQUENCE_KEYS_MAX`].
+    /// between one key and [`SEQUENCE_KEYS_MAX`]. The number of bindings, the
+    /// number of scopes, and the command texts have no bound, as a Neovim
+    /// mapping table has none: the list is as long as its source.
     ///
     /// # Errors
     ///
-    /// Returns [`RegistryError`] for a limit outside the accepted range, a
-    /// scope or binding count above its bound, command metadata above its
-    /// bound, an empty sequence, a sequence longer than `keys_max`, a duplicate
-    /// sequence inside one scope, or a strict prefix pair inside one scope.
+    /// Returns [`RegistryError`] for a limit outside the accepted range, more
+    /// used scopes than the scope type declares, an empty sequence, a sequence
+    /// longer than `keys_max`, a duplicate sequence inside one scope, or a
+    /// strict prefix pair inside one scope.
     pub fn from_bindings(
         bindings: &[Binding<C, S>],
         keys_max: u8,
@@ -211,17 +172,8 @@ where
         if keys_max == 0 || keys_max > SEQUENCE_KEYS_MAX {
             return Err(RegistryError::SequenceLimitOutOfRange { keys_max });
         }
-        if S::COUNT > SCOPES_MAX {
-            return Err(RegistryError::TooManyScopes { scopes: S::COUNT });
-        }
-        if bindings.len() > BINDINGS_MAX {
-            return Err(RegistryError::TooManyBindings {
-                bindings: bindings.len(),
-            });
-        }
         let mut by_scope: BTreeMap<S, BTreeMap<KeySequence, BoundCommand<C>>> = BTreeMap::new();
         for binding in bindings {
-            check_command_metadata(binding.command)?;
             let keys = KeySequence::new(&binding.keys, keys_max).map_err(|error| match error {
                 SequenceError::Empty => RegistryError::EmptySequence {
                     scope: binding.scope,
@@ -483,28 +435,6 @@ where
     pub fn is_empty(&self) -> bool {
         self.by_scope.values().all(BTreeMap::is_empty)
     }
-}
-
-/// Rejects command metadata above its byte bound.
-fn check_command_metadata<C, S>(command: C) -> Result<(), RegistryError<C, S>>
-where
-    C: CommandMetadata,
-{
-    let id_bytes = command.id().len();
-    if id_bytes > COMMAND_ID_BYTES_MAX {
-        return Err(RegistryError::CommandIdTooLong {
-            command,
-            bytes: id_bytes,
-        });
-    }
-    let label_bytes = command.label().len();
-    if label_bytes > COMMAND_LABEL_BYTES_MAX {
-        return Err(RegistryError::CommandLabelTooLong {
-            command,
-            bytes: label_bytes,
-        });
-    }
-    Ok(())
 }
 
 /// Rejects a strict prefix pair inside one scope table.

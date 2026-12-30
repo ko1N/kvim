@@ -28,8 +28,8 @@ use kvim_input::{Key, WhichKeyRow};
 use kvim_language::DiagnosticSeverity;
 use kvim_settings::FileTreeIcons;
 use kvim_ui::{
-    WhichKeyFooter, WhichKeyIcon, WhichKeyLegendEntry, WhichKeyMarker, WhichKeyOverlay,
-    WhichKeyOverlayRow, WhichKeyStyles,
+    WHICH_KEY_TEXT_CHARS_MAX, WhichKeyFooter, WhichKeyIcon, WhichKeyLegendEntry, WhichKeyMarker,
+    WhichKeyOverlay, WhichKeyOverlayRow, WhichKeyStyles,
 };
 
 use super::cells::{text_cells, wrap_cells};
@@ -204,10 +204,9 @@ pub(super) struct WhichKeyView<'a> {
 /// key-label rule of the workspace, so a breadcrumb key and a hint key can
 /// never disagree. An empty sequence writes an empty text.
 ///
-/// The result is bounded without a bound of its own: the settings reject a
-/// pending-key limit above `PENDING_KEYS_MAX`, and the resolver holds no more
-/// keys than that limit, so the text stays far inside the text bound of the
-/// widget.
+/// A sequence holds up to `PENDING_KEYS_MAX` keys, the mapping length of
+/// Neovim, so the text can pass the text bound of the widget.
+/// [`clipped_breadcrumb`] shortens it for the overlay.
 fn breadcrumb(pending: &[Key]) -> String {
     let mut text = String::new();
     for key in pending {
@@ -244,7 +243,7 @@ pub(super) fn render_which_key(
         .map(|row| {
             (
                 row.key_label().to_string(),
-                row.target.to_string(),
+                clipped_label(row.target.to_string()),
                 (icons == FileTreeIcons::Shown).then(|| Icon::of_group(row.group)),
             )
         })
@@ -275,7 +274,7 @@ pub(super) fn render_which_key(
         legend_key: theme.style(ThemeRole::WhichKeyLegendKey),
         legend_action: theme.style(ThemeRole::WhichKeyLegendAction),
     };
-    let breadcrumb = breadcrumb(view.pending);
+    let breadcrumb = clipped_breadcrumb(view.pending);
     let footer = WhichKeyFooter {
         breadcrumb: &breadcrumb,
         legend: &WHICH_KEY_LEGEND,
@@ -289,7 +288,7 @@ pub(super) fn render_which_key(
     let Ok(overlay) = WhichKeyOverlay::new(footer, &hints, marker, styles) else {
         debug_assert!(
             false,
-            "the registry bounds every command label, so one level of hints stays inside the overlay bounds"
+            "the adapter clips every text, so one level of hints stays inside the overlay bounds"
         );
         return;
     };
@@ -299,6 +298,41 @@ pub(super) fn render_which_key(
             "the body band of one frame names cells of the cell buffer of that frame"
         );
     }
+}
+
+/// The mark that stands for the removed part of one clipped overlay text.
+const WHICH_KEY_CLIP_MARK: char = '…';
+
+/// Returns the breadcrumb in a form that the overlay accepts.
+///
+/// The widget refuses a text above [`WHICH_KEY_TEXT_CHARS_MAX`]. A long
+/// sequence keeps its last keys, because they name the place where the reader
+/// is, and one mark at the start shows that keys are missing.
+fn clipped_breadcrumb(pending: &[Key]) -> String {
+    let text = breadcrumb(pending);
+    let chars = text.chars().count();
+    if chars <= WHICH_KEY_TEXT_CHARS_MAX {
+        return text;
+    }
+    let skipped = chars - (WHICH_KEY_TEXT_CHARS_MAX - 1);
+    let mut clipped = String::from(WHICH_KEY_CLIP_MARK);
+    clipped.extend(text.chars().skip(skipped));
+    clipped
+}
+
+/// Returns one command label in a form that the overlay accepts.
+///
+/// A command label has no length bound, and the widget refuses a text above
+/// [`WHICH_KEY_TEXT_CHARS_MAX`]. A long label keeps its start, and one mark at
+/// the end shows that text is missing.
+fn clipped_label(mut label: String) -> String {
+    if let Some((index, _)) = label.char_indices().nth(WHICH_KEY_TEXT_CHARS_MAX - 1)
+        && label[index..].chars().nth(1).is_some()
+    {
+        label.truncate(index);
+        label.push(WHICH_KEY_CLIP_MARK);
+    }
+    label
 }
 
 /// Returns the rectangle that one float of `desired` size occupies.
