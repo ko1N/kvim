@@ -291,6 +291,8 @@ Target workflow: agent-orchestration
   `language_state.rs`, `language_wait.rs`, `tree_change.rs`, and `question.rs` stay
   separate files, because a join is no verbatim move of one file. `session_tests.rs`
   keeps 37 tests of the root: modes, which-key, windows, deadlines, and operators.
+  Three structural checks read `session.rs` by name. They now read `session/analysis.rs`
+  and `session/confirm.rs`, and the module scan of `driver_tests.rs` reads each directory.
 
 - [x] Slice 19: Correct the file watcher and change detection
   Goal: A recreated directory is watched. A new file is not reported as deleted. Ignore rules match by path component. The check for a changed file also finds a replaced file with an equal size and modification time, for example after a copy over an open file that `Ctrl-C` released.
