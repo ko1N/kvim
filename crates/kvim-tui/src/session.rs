@@ -55,12 +55,11 @@ use kvim_input::{
     PromptKind, Registry, Resolution, Resolver, StepBack, TreePrompt, WhichKeyRow, expand_path,
 };
 use kvim_language::{
-    Analysis, AnalysisError, AnalysisInput, BufferSyntax, Diagnostic, DiagnosticSet,
-    DiagnosticSeverity, DocumentPosition, FormatEdits, FormattedDocument, FormatterFailure,
-    FormatterRequest, HighlightSpan, LanguageAdapter, LanguageEvent, LanguageFormatter,
-    LanguageOutcome, LanguageRegistry, LanguageRequestId, LanguageServerId, LspError, Publication,
-    ServerReport, SyntaxHighlighter, SyntaxTree, buffer_position, content_changes,
-    document_position,
+    Analysis, AnalysisError, AnalysisInput, BufferSyntax, DiagnosticSet, DocumentPosition,
+    FormatEdits, FormattedDocument, FormatterFailure, FormatterRequest, HighlightSpan,
+    LanguageAdapter, LanguageEvent, LanguageFormatter, LanguageOutcome, LanguageRegistry,
+    LanguageRequestId, LanguageServerId, LspError, Publication, ServerReport, SyntaxHighlighter,
+    SyntaxTree, buffer_position, content_changes, document_position,
 };
 use kvim_path::{FileLocation, WORKTREE_PATH_BYTES_MAX, WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{ProcessOutput, ProcessRequest, WatchBatch, WatchCoverage, watch_limit_setting};
@@ -71,9 +70,9 @@ use kvim_terminal::{
 };
 use kvim_ui::{
     BorderId, Cell, CloseOutcome, Dialog, DialogChoice, DialogKey, DialogPointerAction,
-    DialogPointerButton, DialogPointerEvent, DialogStyles, Direction, HitTarget, LayoutChange,
-    ListItem, ListViewport, Orientation, OverlayInput, PointerOverlay, RegionKind, SidebarSide,
-    WindowId, contains_cell, hit_test,
+    DialogPointerButton, DialogPointerEvent, DialogStyles, HitTarget, LayoutChange, ListItem,
+    ListViewport, Orientation, OverlayInput, PointerOverlay, RegionKind, SidebarSide, WindowId,
+    contains_cell, hit_test,
 };
 use kvim_workspace::{
     Acceptance, BUFFERS_MAX, BufferId, BufferPathUpdate, Buffers, Candidate, DurableOutcome,
@@ -106,7 +105,6 @@ use super::file_sidebar::{
     FileSidebarOperationOutcome, FileSidebarOutcome,
 };
 use super::finding_moves::Replaced;
-use super::findings::FindingIndex;
 use super::jumps::{JumpDirection, JumpEntry, JumpStep};
 use super::language::{
     AcceptedQuery, AfterSave, Answer, DiagnosticJump, Float, FormatOnSave, LanguageNotice,
@@ -178,28 +176,6 @@ fn dialog_pointer_event(pointer: PointerEvent) -> DialogPointerEvent {
     }
 }
 
-/// The name of the buffer analysis in the editor log.
-///
-/// A job name holds no buffer name and no path, so every repeat of one outcome
-/// carries the same text and collapses into one entry. See
-/// `docs/responsiveness.md`.
-pub(super) const JOB_ANALYSIS: &str = "analysis";
-
-/// The name of the path-completion walk in the editor log.
-pub(super) const JOB_WALK: &str = "walk";
-
-/// The name of the external formatter in the editor log.
-const JOB_FORMATTER: &str = "formatter";
-
-/// The outcome of one result that a newer buffer version displaced.
-///
-/// Every job that a buffer version gates names this same outcome, so a reader
-/// searches one text for every obsolete result.
-pub(super) const JOB_OBSOLETE: &str = "rejected: the buffer changed";
-
-/// The outcome of one analysis that the bounded worker service refused.
-pub(super) const JOB_REFUSED: &str = "refused: the worker service accepted no job";
-
 /// The report that the message line shows while one host probe runs.
 ///
 /// The probe reads the executable search path for every declared program, so
@@ -207,43 +183,6 @@ pub(super) const JOB_REFUSED: &str = "refused: the worker service accepted no jo
 /// message names that wait, and the editor stays fully usable during it. See
 /// `docs/architecture.md`.
 const HOST_REPORT_RUNNING: &str = "the host report is running; its buffer opens when it answers";
-
-/// Whether the visible state changed and the terminal needs a new frame.
-///
-/// kvim renders only after a visible state change. It runs no unconditional
-/// frame loop. See `docs/responsiveness.md`.
-///
-/// Every publication path of the session marks its answer `#[must_use]`. A
-/// dropped [`Redraw::Needed`] leaves a changed message, marker, or overlay off
-/// the screen until an unrelated event paints the next frame, so the compiler
-/// refuses the drop instead.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Redraw {
-    /// The visible state changed.
-    Needed,
-    /// The visible state is unchanged.
-    Skipped,
-}
-
-impl Redraw {
-    /// Returns [`Redraw::Needed`] when either side needs a new frame.
-    #[must_use]
-    pub const fn or(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Skipped, Self::Skipped) => Self::Skipped,
-            _ => Self::Needed,
-        }
-    }
-}
-
-/// Whether the editor keeps reading terminal events.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RunState {
-    /// The editor keeps running.
-    Running,
-    /// The editor closed its last window and shuts down.
-    Finished,
-}
 
 /// Whether one typed command protects unsaved changes or discards them.
 ///
@@ -827,56 +766,6 @@ impl ClipboardActivity {
     }
 }
 
-/// The reason that one file request produced no result.
-///
-/// The event loop maps every runtime failure onto one of these values, so the
-/// session never reads an error message text.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FileRequestFailure {
-    /// The bounded runtime held no free permit or result slot.
-    Saturated,
-    /// A newer request or the shutdown cancelled this request.
-    Cancelled,
-    /// The operation passed its deadline.
-    Timeout,
-}
-
-impl FileRequestFailure {
-    /// Returns the message that the message line shows.
-    const fn message(self) -> &'static str {
-        match self {
-            Self::Saturated => "the editor is busy; try the file operation again",
-            Self::Cancelled => "the file operation was cancelled",
-            Self::Timeout => "the file operation passed its deadline",
-        }
-    }
-}
-
-/// The reason that one host probe produced no report.
-///
-/// The event loop maps every runtime failure onto one of these values, so the
-/// session never reads an error message text.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum HostProbeFailure {
-    /// The bounded runtime held no free permit or result slot.
-    Saturated,
-    /// A newer request or the shutdown cancelled this probe.
-    Cancelled,
-    /// The probe passed its deadline.
-    Timeout,
-}
-
-impl HostProbeFailure {
-    /// Returns the message that the message line shows.
-    const fn message(self) -> &'static str {
-        match self {
-            Self::Saturated => "the editor is busy; run the host report again",
-            Self::Cancelled => "the host report was cancelled",
-            Self::Timeout => "the host report passed its deadline",
-        }
-    }
-}
-
 /// The text that one analysis job describes.
 ///
 /// The two kinds share one worker slot, one highlighter, and one publication
@@ -1036,31 +925,6 @@ fn replaces_an_entry(operation: &FileOperation) -> bool {
         operation,
         FileOperation::Rename { .. } | FileOperation::Transfer { .. }
     )
-}
-
-/// Returns the cursor shape that one editor mode asks for.
-///
-/// Insert mode asks for a vertical bar, and every other mode asks for a block.
-/// The host decides whether to apply the request. See `docs/windows.md`.
-const fn cursor_shape(mode: Mode) -> CursorShape {
-    match mode {
-        Mode::Insert => CursorShape::Bar,
-        Mode::Normal | Mode::Visual | Mode::VisualLine | Mode::VisualBlock => CursorShape::Block,
-    }
-}
-
-/// Returns the direction that one focus command names.
-///
-/// Only a focus command can reach the outer edge of this editor, so the window
-/// commands that resize, split, and close name no direction here.
-const fn focus_direction(command: Command) -> Option<Direction> {
-    match command {
-        Command::FocusWindowLeft => Some(Direction::Left),
-        Command::FocusWindowDown => Some(Direction::Down),
-        Command::FocusWindowUp => Some(Direction::Up),
-        Command::FocusWindowRight => Some(Direction::Right),
-        _ => None,
-    }
 }
 
 /// One message-line entry.
@@ -1467,231 +1331,6 @@ pub(super) enum ConfirmationRequest {
 #[derive(Clone, Debug)]
 pub(super) struct ActiveSearch {
     pub(super) query: SearchQuery,
-}
-
-/// Everything that one frame reads.
-///
-/// Semantic formatter availability and format-on-save state.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum EditorFormatterStatus {
-    /// No formatter serves the active buffer.
-    Unavailable,
-    /// A formatter serves the buffer, but format-on-save is disabled.
-    AvailableDisabled,
-    /// A formatter serves the buffer and format-on-save is enabled.
-    AvailableEnabled,
-}
-
-/// Bounded counts of diagnostics for the active buffer.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct EditorDiagnosticSummary {
-    pub errors: u16,
-    pub warnings: u16,
-    pub information: u16,
-    pub hints: u16,
-}
-
-/// Semantic editor facts shared by facade publication and statusline rendering.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct EditorStatus<'a> {
-    pub instance: EditorInstanceId,
-    pub mode: Mode,
-    pub path: Option<&'a WorktreeRelativePath>,
-    /// The absolute path of a file outside the root, which `path` cannot name.
-    pub outside: Option<&'a Path>,
-    pub modified: bool,
-    pub cursor: Cursor,
-    pub access: EditorAccess,
-    pub diagnostics: EditorDiagnosticSummary,
-    /// Whether the statusline names findings that describe an older text.
-    pub older_findings: bool,
-    pub formatter: EditorFormatterStatus,
-}
-
-impl EditorStatus<'_> {
-    pub(super) const fn format_on_save(self) -> Option<FormatOnSave> {
-        match self.formatter {
-            EditorFormatterStatus::Unavailable => None,
-            EditorFormatterStatus::AvailableDisabled => Some(FormatOnSave::Disabled),
-            EditorFormatterStatus::AvailableEnabled => Some(FormatOnSave::Enabled),
-        }
-    }
-}
-
-pub(super) fn diagnostic_summary<'a>(
-    diagnostics: impl IntoIterator<Item = &'a Diagnostic>,
-) -> EditorDiagnosticSummary {
-    let mut summary = EditorDiagnosticSummary::default();
-    for diagnostic in diagnostics {
-        let count = match diagnostic.severity {
-            DiagnosticSeverity::Error => &mut summary.errors,
-            DiagnosticSeverity::Warning => &mut summary.warnings,
-            DiagnosticSeverity::Information => &mut summary.information,
-            DiagnosticSeverity::Hint => &mut summary.hints,
-        };
-        *count = count.saturating_add(1);
-    }
-    summary
-}
-
-/// The visible state of one frame.
-///
-/// The borrow set keeps rendering a pure function of visible state: a renderer
-/// cannot change the session through this value.
-pub(super) struct Visible<'a> {
-    pub(super) instance: EditorInstanceId,
-    pub(super) access: EditorAccess,
-    pub(super) area: Rect,
-    pub(super) presentation: EditorPresentation,
-    pub(super) theme: Theme,
-    pub(super) settings: &'a EditorSettings,
-    pub(super) windows: &'a Windows,
-    /// The file-tree sidebar, which paints its own region.
-    pub(super) tree: &'a TreeSidebar,
-    /// The open picker, which covers every other region.
-    pub(super) picker: Option<&'a PickerState>,
-    /// Every loaded buffer, because each window shows its own buffer.
-    pub(super) buffers: &'a Buffers,
-    /// The buffer that the editing state and the active search belong to.
-    pub(super) active: BufferId,
-    pub(super) analysis: &'a BTreeMap<BufferId, BufferAnalysis>,
-    /// The language adapters of this build, which decide whether a buffer
-    /// reports a format-on-save state.
-    pub(super) languages: LanguageRegistry,
-    /// The published diagnostics and the language-service state.
-    pub(super) language: &'a LanguageState,
-    /// The findings of an older text that the active buffer shows.
-    older_findings: Option<OlderFindings>,
-    pub(super) source_change_emphasis: Option<&'a SourceChangeEmphasis>,
-    pub(super) source_presentation: Option<&'a SourcePresentation>,
-    pub(super) editing: &'a EditingState,
-    pub(super) search: Option<&'a ActiveSearch>,
-    pub(super) prompt: Option<&'a PromptLine>,
-    /// The open confirmation, which owns input above all underlying state.
-    pub(super) confirmation: Option<&'a OpenQuestion>,
-    pub(super) message: Option<&'a Message>,
-    pub(super) float: Option<&'a Float>,
-    /// The open which-key overlay, with the hints and the keys that reached
-    /// them.
-    pub(super) which_key: Option<WhichKeyView<'a>>,
-    /// The notification board that the bottom-right overlay paints.
-    pub(super) notifications: &'a NotificationBoard,
-}
-
-impl Visible<'_> {
-    /// Returns the highlight spans of one buffer.
-    ///
-    /// An empty list renders plain text, which every unsupported, cancelled, or
-    /// rejected analysis must also do.
-    pub(super) fn highlights(&self, buffer: BufferId) -> &[HighlightSpan] {
-        self.analysis
-            .get(&buffer)
-            .map_or(&[][..], BufferAnalysis::highlights)
-    }
-
-    /// Returns the diagnostics of one buffer, in ascending position order.
-    #[cfg(test)]
-    pub(super) fn diagnostics(&self, buffer: BufferId) -> Vec<&Diagnostic> {
-        self.language.diagnostics(buffer)
-    }
-
-    /// Returns the indexed findings of one buffer.
-    ///
-    /// No finding renders no decoration and no sign, which every buffer without
-    /// a language server also does.
-    pub(super) fn findings(&self, buffer: BufferId) -> &FindingIndex {
-        self.language.findings(buffer)
-    }
-
-    /// Returns the semantic facts that status publication and rendering share.
-    pub(super) fn status(&self) -> EditorStatus<'_> {
-        editor_status(EditorStatusContext {
-            active: self.active,
-            buffers: self.buffers,
-            windows: self.windows,
-            mode: self.editing.mode(),
-            settings: self.settings,
-            languages: self.languages,
-            language: self.language,
-            older_findings: self.older_findings,
-            instance: self.instance,
-            access: self.access,
-        })
-    }
-}
-
-struct EditorStatusContext<'a> {
-    active: BufferId,
-    buffers: &'a Buffers,
-    windows: &'a Windows,
-    mode: Mode,
-    settings: &'a EditorSettings,
-    languages: LanguageRegistry,
-    language: &'a LanguageState,
-    older_findings: Option<OlderFindings>,
-    instance: EditorInstanceId,
-    access: EditorAccess,
-}
-
-fn editor_status(context: EditorStatusContext<'_>) -> EditorStatus<'_> {
-    let EditorStatusContext {
-        active,
-        buffers,
-        windows,
-        mode,
-        settings,
-        languages,
-        language,
-        older_findings,
-        instance,
-        access,
-    } = context;
-    let Some(buffer) = buffers.get(active) else {
-        unreachable!("the session always keeps the active buffer loaded");
-    };
-    let cursor = windows
-        .state(windows.focused_window())
-        .map_or(Cursor::ORIGIN, WindowState::cursor);
-    let diagnostics = language.findings(active).summary();
-    // A formatting server holds no document of a file outside the root.
-    let outside = buffer
-        .target()
-        .is_some_and(|target| target.contained().is_none());
-    let formats = match formatter(languages, buffer.path()) {
-        None => false,
-        Some(LanguageFormatter::Server(_)) => !outside,
-        Some(LanguageFormatter::External(_)) => true,
-    };
-    let formatter = if !formats {
-        EditorFormatterStatus::Unavailable
-    } else {
-        let default = FormatOnSave::from_setting(settings.files.format_on_save);
-        match language.format_on_save(active, default) {
-            FormatOnSave::Disabled => EditorFormatterStatus::AvailableDisabled,
-            FormatOnSave::Enabled => EditorFormatterStatus::AvailableEnabled,
-        }
-    };
-    EditorStatus {
-        instance,
-        mode,
-        path: buffer.target().and_then(FileTarget::relative_path),
-        outside: buffer
-            .target()
-            .filter(|target| target.contained().is_none())
-            .map(FileTarget::as_path),
-        modified: buffer.text().is_modified(),
-        cursor,
-        access,
-        diagnostics,
-        // The report can arrive before the next transition.
-        older_findings: older_findings.is_some_and(|older| {
-            older.names(active) && language.report_owed(active, buffer.text().revision())
-        }),
-        formatter,
-    }
 }
 
 /// The workspace walk that completes the path argument of one command line.
@@ -10684,14 +10323,6 @@ const FILE_OPERATION_RUNNING_NOTE: &str = "one file operation is already running
 /// The reason that the save report of a failed formatter run names.
 const FORMATTER_FAILED_NOTE: &str = "the formatter failed, so the file holds unformatted content";
 
-/// Returns the last name of one path, as a notice shows a file.
-fn file_name_of(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
-}
-
 /// The reason that the save report of a stopped format names.
 const FORMATTER_STOPPED_NOTE: &str =
     "the format was stopped, so the file holds unformatted content";
@@ -10873,7 +10504,6 @@ const HOVER_TITLE: &str = " Hover ";
 const DIAGNOSTIC_TITLE: &str = " Diagnostics ";
 
 mod files;
-pub use files::FileReach;
 mod held_input;
 mod language_state;
 mod language_wait;
@@ -10883,14 +10513,15 @@ mod recovery_question;
 #[cfg(test)]
 mod test_support;
 mod tree_change;
+mod types;
 mod waiting;
 
-use language_wait::{OlderFindings, PositionQuestion};
-
+pub use files::FileReach;
 pub(crate) use held_input::HELD_INPUTS_MAX;
 #[cfg(test)]
 pub(crate) use held_input::{HELD_FILE_FULL_NOTE, HELD_INPUT_FULL_NOTE};
 use held_input::{HeldInput, InputHold};
+use language_wait::{OlderFindings, PositionQuestion};
 use question::{Answers, QuestionFace, QuestionInput};
 use recovery::Recovery;
 pub use recovery::{
@@ -10899,6 +10530,16 @@ pub use recovery::{
 };
 pub(crate) use recovery::{RecoveryLane, RecoverySubmissionFailure};
 pub(crate) use recovery_question::RecoveryQuestion;
+pub use types::{
+    EditorDiagnosticSummary, EditorFormatterStatus, EditorStatus, FileRequestFailure,
+    HostProbeFailure, Redraw, RunState,
+};
+use types::{
+    EditorStatusContext, JOB_FORMATTER, cursor_shape, editor_status, file_name_of, focus_direction,
+};
+pub(crate) use types::{
+    JOB_ANALYSIS, JOB_OBSOLETE, JOB_REFUSED, JOB_WALK, Visible, diagnostic_summary,
+};
 
 #[cfg(test)]
 #[path = "session_tests.rs"]
