@@ -792,8 +792,8 @@ cursor after the whole seed, and `opened_at` places it where the host names.
 The line names no prompt kind, no prefix, and no completion. kvim's own prompt
 is that line plus its kind and its candidate list, so the command line, the
 search prompt, the picker query, and the four file-tree prompts all edit
-through the published rules. `crates/kvim-tui/src/session.rs` holds no second
-cursor arithmetic.
+through the published rules. `crates/kvim-tui/src/session/prompt.rs` holds no
+second cursor arithmetic.
 
 [`input-actions.md`](input-actions.md) owns the rules and the bounds.
 `crates/kvim-input/examples/edited_line.rs` holds one complete line model of a

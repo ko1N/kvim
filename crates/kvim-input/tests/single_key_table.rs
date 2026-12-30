@@ -37,7 +37,12 @@ const SHARED_ADAPTER: &str = "kvim-input/src/resolver.rs";
 ///
 /// It converts terminal-neutral keys to the generic dialog vocabulary. It owns
 /// no pending sequence and maps no key to an editor command.
-const DIALOG_ADAPTER: &str = "kvim-tui/src/session.rs";
+const DIALOG_ADAPTER: &str = "kvim-tui/src/session/confirm.rs";
+
+/// The owner of the session, which held the dialog adapter before the split
+/// into files. It compares a key with the stop key and with the step back of
+/// the which-key overlay, and it maps no key to an editor command.
+const SESSION_OWNER: &str = "kvim-tui/src/session.rs";
 
 /// One production source file with its workspace-relative name.
 struct Source {
@@ -89,9 +94,9 @@ fn collect(directory: &Path, prefix: &str, sources: &mut Vec<Source>) {
             collect(&path, &format!("{prefix}/{name}"), sources);
             continue;
         }
-        // A `*_tests.rs` file holds test code only, and the harness compiles it
-        // behind `#[cfg(test)]`.
-        if !name.ends_with(".rs") || name.ends_with("_tests.rs") {
+        // A `*_tests.rs` file and a `test_support.rs` file hold test code only,
+        // and the harness compiles them behind `#[cfg(test)]`.
+        if !name.ends_with(".rs") || name.ends_with("_tests.rs") || name == "test_support.rs" {
             continue;
         }
         let text = fs::read_to_string(&path)
@@ -310,6 +315,7 @@ fn only_the_kvim_preset_names_a_key_code() {
         if source.name == BINDING_TABLE
             || source.name == SHARED_ADAPTER
             || source.name == DIALOG_ADAPTER
+            || source.name == SESSION_OWNER
         {
             continue;
         }

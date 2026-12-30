@@ -354,29 +354,39 @@ fn source_directory() -> PathBuf {
 
 /// Returns every production module of this crate except the driver itself.
 ///
-/// A `tests.rs` or `*_tests.rs` sibling holds test code, so it names a
-/// submission or a terminal owner to drive one. The driver is the module under
-/// test, so it owns both.
+/// A `tests.rs`, `*_tests.rs`, or `test_support.rs` file holds test code, so
+/// it names a submission or a terminal owner to drive one. The driver is the
+/// module under test, so it owns both.
 fn production_modules() -> Vec<PathBuf> {
     let mut modules = Vec::new();
-    for entry in
-        std::fs::read_dir(source_directory()).expect("the crate holds its own source directory")
-    {
+    collect_modules(&source_directory(), &mut modules);
+    modules
+}
+
+/// Reads the production modules of one directory and of each directory below.
+fn collect_modules(directory: &Path, modules: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(directory).expect("the crate holds its own source directory") {
         let path = entry
             .expect("the source directory lists its entries")
             .path();
+        if path.is_dir() {
+            collect_modules(&path, modules);
+            continue;
+        }
         if path.extension().is_none_or(|extension| extension != "rs") {
             continue;
         }
         let skip = path.file_name().is_some_and(|name| {
             let name = name.to_string_lossy();
-            name == "driver.rs" || name == "tests.rs" || name.ends_with("_tests.rs")
+            name == "driver.rs"
+                || name == "tests.rs"
+                || name == "test_support.rs"
+                || name.ends_with("_tests.rs")
         });
         if !skip {
             modules.push(path);
         }
     }
-    modules
 }
 
 /// Creates one editor over one temporary workspace.
@@ -952,13 +962,13 @@ fn no_module_of_this_crate_owns_the_terminal() {
 
 #[test]
 fn the_session_builds_the_analysis_request_and_never_runs_it() {
-    // `session.rs` owns the inert `AnalysisRequest` value and calls the
+    // `session/analysis.rs` owns the inert `AnalysisRequest` value and calls the
     // adapter once, inside `AnalysisRequest::run`. The worker service is the
     // only caller of that method, and the check above proves that the driver
     // owns every submission. The terminal event loop of the `kvim` binary
     // therefore names no syntax value at all, and its own guard proves that.
-    let owner = std::fs::read_to_string(source_directory().join("session.rs"))
-        .expect("the session module is readable text");
+    let owner = std::fs::read_to_string(source_directory().join("session/analysis.rs"))
+        .expect("the analysis module of the session is readable text");
     assert_eq!(
         owner.matches(".analyze(").count(),
         1,
