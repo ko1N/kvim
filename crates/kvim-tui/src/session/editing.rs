@@ -1,0 +1,452 @@
+//! The text edits of the session: one edit transaction on a buffer, the typed
+//! text of Insert mode, the indent, the comment toggle, and the cursor of the
+//! focused window.
+//!
+//! Every change of a text passes `edit_buffer`, which also moves the findings
+//! and the positions of each window. See `docs/text-model.md`.
+
+use std::mem;
+use std::num::{NonZeroU8, NonZeroU32};
+
+use kvim_core::{LineIndex, TextBuffer};
+use kvim_editor::{
+    AutoIndent, CommandOutcome, Cursor, EditContext, EditingState, MoveDirection, Selection,
+    WindowState, selection_move_indent_line,
+};
+use kvim_input::{Command, Mode, PromptEdit};
+use kvim_ui::{DialogKey, WindowId};
+use kvim_workspace::{BufferId, FileBuffer, FileTarget};
+
+use super::Session;
+use super::messages::MessageLevel;
+use super::types::Redraw;
+use crate::embed::{EditorAccess, Refusal};
+use crate::finding_moves::Replaced;
+
+impl Session {
+    /// Routes one command to the open question or the open prompt line.
+    ///
+    /// [`PromptEdit::of_command`] owns the prompt mapping. An open dialog
+    /// consumes every command that reached this boundary.
+    pub(super) fn route_to_open_line(&mut self, command: Command) -> Option<Redraw> {
+        if self.confirmation.is_some() {
+            return Some(self.drive_confirmation_key(DialogKey::Unsupported));
+        }
+        // An open picker owns its own chords above the query line, so only the
+        // prompt commands reach the line itself.
+        let edit = PromptEdit::of_command(command)?;
+        self.prompt.as_ref()?;
+        Some(self.apply_prompt(edit))
+    }
+
+    /// Applies one command to the buffer of the focused window.
+    ///
+    /// A deferred paste reaches the same entry point after its system clipboard
+    /// read resolved, so both paths run the identical transition.
+    pub(super) fn apply_editing_command(
+        &mut self,
+        command: Command,
+        count: Option<NonZeroU32>,
+        register: Option<char>,
+    ) -> Redraw {
+        let auto = self.auto_indent(command);
+        let outcome = self.edit(|editing, context, window| {
+            editing.apply_indented_with_register(context, window, command, count, auto, register)
+        });
+        self.sync_context();
+        self.report(outcome)
+    }
+
+    /// Points the session at the buffer of the focused window.
+    ///
+    /// A focus change, a split, and a close all move the focus. The session
+    /// follows one active buffer, so it must follow that move. Otherwise a key
+    /// would change a buffer that the focused window does not show.
+    ///
+    /// The move changes no cursor. Every window owns its cursor, its selection
+    /// anchor, and its viewport, so a return to a window resumes exactly where
+    /// it was. See `docs/windows.md`.
+    pub(super) fn follow_focused_window(&mut self) {
+        let window = self.windows.focused_window();
+        let Some(buffer) = self.windows.buffer(window) else {
+            debug_assert!(false, "the focused window is always a leaf of the tree");
+            return;
+        };
+        if self.active == buffer {
+            return;
+        }
+        // A waiting operator belongs to the buffer that its key named.
+        self.resolver.abort_operator();
+        self.leave_edited_buffer();
+        self.active = buffer;
+        self.recent.touch(buffer);
+        self.debug_assert_recent_loaded();
+        self.source_change_emphasis = None;
+        self.source_change_generation.invalidate();
+        let path = self
+            .buffers
+            .get(buffer)
+            .and_then(FileBuffer::target)
+            .map(FileTarget::location);
+        self.events.note_active_file(path);
+
+        // The search belongs to the previous buffer.
+        self.search = None;
+        // The key context follows the reset mode in the same step, so the shown
+        // mode and the key resolution always agree.
+        self.sync_context();
+    }
+
+    /// Returns the selection that the focused window shows.
+    ///
+    /// The mode is global and belongs to the focused window, so no other window
+    /// holds a selection.
+    #[must_use]
+    pub fn selection(&self) -> Option<Selection> {
+        let state = self.windows.state(self.windows.focused_window())?;
+        self.editing.selection(self.buffer(), &state)
+    }
+
+    /// Returns the cursor of the focused window.
+    #[must_use]
+    pub fn cursor(&self) -> Cursor {
+        let Some(state) = self.windows.state(self.windows.focused_window()) else {
+            debug_assert!(false, "the focused window is always a leaf of the tree");
+            return Cursor::ORIGIN;
+        };
+        state.cursor()
+    }
+
+    /// Places the cursor of the focused window at a line and a column.
+    ///
+    /// The command line `:<number>` and a language-service jump both reach this
+    /// entry point. The caller reconciles the viewports afterwards.
+    pub(super) fn place_cursor(&mut self, line: usize, column: usize) {
+        let Some(active) = self.buffers.get(self.active) else {
+            debug_assert!(false, "the session always keeps the active buffer loaded");
+            return;
+        };
+        let window = self.windows.focused_window();
+        let Some(state) = self.windows.state_mut(window) else {
+            debug_assert!(false, "the focused window is always a leaf of the tree");
+            return;
+        };
+        self.editing.move_to(active.text(), state, line, column);
+    }
+
+    /// Returns the automatic indent that one command uses for a new line.
+    ///
+    /// Only `o`, `O`, a Visual selection move, and a repeat of one of them read
+    /// the value. The session asks the accepted analysis of the current buffer
+    /// version, and falls back to the previous-line rule when no result
+    /// answers. The editor never waits for a parse result. See
+    /// `docs/language-services.md`.
+    fn auto_indent(&self, command: Command) -> AutoIndent {
+        // `.` opens its line with the indent of the command that it repeats.
+        let command = match command {
+            Command::RepeatChange => self.editing.repeated_command().unwrap_or(command),
+            _ => command,
+        };
+        let buffer = self.buffer();
+        let cursor_line = self.cursor().line();
+        // The moved block lands behind one line, so it takes the indent of a new
+        // line at the end of that line. Only the editor knows which line that
+        // is, because the line follows from the selection and the direction.
+        if let Some(direction) = MoveDirection::of_command(command) {
+            let landing = self
+                .selection()
+                .and_then(|selection| selection_move_indent_line(buffer, selection, direction));
+            let Some(line) = landing else {
+                return AutoIndent::PreviousLine;
+            };
+            return self.indent_level_after(line);
+        }
+        let byte = match command {
+            // The new line opens after the text of the cursor line.
+            Command::OpenLineBelow => return self.indent_level_after(cursor_line),
+            // The new line opens before the text of the cursor line.
+            Command::OpenLineAbove => buffer.char_to_byte(buffer.line_start(cursor_line)).get(),
+            // Every other command ignores the value.
+            _ => return AutoIndent::PreviousLine,
+        };
+        self.indent_level(byte)
+    }
+
+    /// Returns the syntax indent for a new line behind the text of one line.
+    fn indent_level_after(&self, line: LineIndex) -> AutoIndent {
+        let buffer = self.buffer();
+        let end = buffer.line_len_chars(line);
+        let Ok(column) = buffer.source_column(line, end) else {
+            return AutoIndent::PreviousLine;
+        };
+        self.indent_level(
+            buffer
+                .char_to_byte(buffer.column_to_char(line, column))
+                .get(),
+        )
+    }
+
+    /// Returns the syntax indent for a new line at one byte offset.
+    fn indent_level(&self, byte: usize) -> AutoIndent {
+        let revision = self.buffer().revision();
+        self.analysis
+            .get(&self.active)
+            .and_then(|entry| entry.syntax.indent_level(revision, byte))
+            .map_or(AutoIndent::PreviousLine, |level| {
+                AutoIndent::Levels(level.get())
+            })
+    }
+
+    /// Toggles the line comment of the cursor line or of the selection.
+    ///
+    /// Only a language adapter knows the comment token of a path, so the
+    /// session reads it here and hands it to the editor. A buffer without an
+    /// adapter, or a language without a line token, stays unchanged and the
+    /// message line reports the reason.
+    pub(super) fn toggle_comment(&mut self) -> Redraw {
+        let comment = self
+            .active_buffer()
+            .path()
+            .and_then(|path| self.languages.adapter(path).ok())
+            .and_then(|adapter| adapter.comment().line_token());
+        let outcome =
+            self.edit(|editing, context, window| editing.toggle_comment(context, window, comment));
+        self.sync_context();
+        if outcome == CommandOutcome::Unhandled {
+            self.set_message(NO_COMMENT_TOKEN_NOTE, MessageLevel::Warning);
+            return Redraw::Needed;
+        }
+        self.report(outcome)
+    }
+
+    /// Returns the number of cells that one indent level takes in the active
+    /// buffer.
+    ///
+    /// Only a language adapter knows the width of its language, so the session
+    /// reads it here and hands it to the editor, exactly as it does for the
+    /// comment token. A buffer that no adapter serves answers `None`, so the
+    /// settings width applies. `EditorSettings` owns the resolution order. See
+    /// `docs/settings.md`.
+    fn language_indent_width(&self, buffer: BufferId) -> Option<NonZeroU8> {
+        self.buffers
+            .get(buffer)
+            .and_then(FileBuffer::path)
+            .and_then(|path| self.languages.adapter(path).ok())
+            .map(|adapter| adapter.indent_rule().width)
+    }
+
+    /// Runs one change against the buffer, the registers, and the focused
+    /// viewport.
+    ///
+    /// The viewport travels out of the window tree and back in one place, so no
+    /// caller can lose a scroll position.
+    pub(super) fn edit<F>(&mut self, change: F) -> CommandOutcome
+    where
+        F: FnOnce(
+            &mut EditingState,
+            &mut EditContext<'_>,
+            &mut WindowState,
+        ) -> kvim_editor::CommandResult,
+    {
+        let window = self.windows.focused_window();
+        let Some(mut state) = self.windows.state(window) else {
+            debug_assert!(false, "the focused window is always a leaf of the tree");
+            return CommandOutcome::Unhandled;
+        };
+        let mut editing = mem::take(&mut self.editing);
+        let outcome = self.edit_buffer(self.active, Some(window), &mut editing, &mut state, change);
+        self.editing = editing;
+        outcome
+    }
+
+    /// Runs one change against a named buffer and one view of it.
+    ///
+    /// The buffer can be hidden, so the caller holds the editing state and the
+    /// view. `owner` names the window that receives that view. Without an owner
+    /// the view is discarded.
+    pub(super) fn edit_buffer<F>(
+        &mut self,
+        buffer: BufferId,
+        owner: Option<WindowId>,
+        editing: &mut EditingState,
+        state: &mut WindowState,
+        change: F,
+    ) -> CommandOutcome
+    where
+        F: FnOnce(
+            &mut EditingState,
+            &mut EditContext<'_>,
+            &mut WindowState,
+        ) -> kvim_editor::CommandResult,
+    {
+        let language_indent_width = self.language_indent_width(buffer);
+        let Some(file) = self.buffers.get_mut(buffer) else {
+            debug_assert!(false, "the caller names a loaded buffer");
+            return CommandOutcome::Unhandled;
+        };
+        // The tree move reads the text as it was before the change, so the
+        // snapshot must exist before the command runs. It shares the rope, so
+        // it costs no text memory.
+        let before = file.text().snapshot();
+        let mut context = EditContext {
+            buffer: file.text_mut(),
+            settings: &self.settings,
+            search: self.search.as_ref().map(|search| &search.query),
+            language_indent_width,
+            registers: &mut self.registers,
+        };
+        let result = change(editing, &mut context, state);
+        let outcome = result.outcome();
+        let applied = result.transaction();
+        // Every text change passes one access gate before it reaches this
+        // point, so a view-only editor produces no transaction at all. See
+        // `docs/embedding.md`.
+        debug_assert!(
+            self.access == EditorAccess::ReadWrite || applied.is_none(),
+            "view-only access refuses every text change before the buffer sees it"
+        );
+        let after = context.buffer.revision();
+        self.advance_syntax(buffer, &before, after, applied);
+        self.synchronize_language(buffer, &before, after, applied);
+        if let Some(slot) = owner.and_then(|window| self.windows.state_mut(window)) {
+            *slot = *state;
+        }
+        if after != before.revision() {
+            if buffer == self.active {
+                self.source_change_emphasis = None;
+                self.source_change_generation.invalidate();
+                if self.source_presentation_is_active() {
+                    self.source_presentation = None;
+                }
+            }
+            self.move_findings(buffer, &before);
+            self.text_changed(buffer, owner);
+            self.queue_recovery_checkpoint(buffer);
+        }
+        outcome
+    }
+
+    /// Moves the findings of one buffer over the change that it just took.
+    ///
+    /// A transaction, an undo, and a redo all name the ranges that they
+    /// replaced, so the findings follow each one. The cost follows the number
+    /// of findings and of replaced ranges, and not the size of the text.
+    fn move_findings(&mut self, buffer: BufferId, before: &TextBuffer) {
+        if self.language.findings(buffer).is_empty() {
+            return;
+        }
+        let Some(file) = self.buffers.get(buffer) else {
+            debug_assert!(false, "the caller names a loaded buffer");
+            return;
+        };
+        let text = file.text();
+        let Some(crossed) = text.history_move() else {
+            return;
+        };
+        if text.version().get() != before.version().get() + 1 {
+            // The buffer names the ranges of its last change alone.
+            debug_assert!(false, "one command changes the text of a buffer once");
+            return;
+        }
+        self.language
+            .follow_edit(buffer, &Replaced::by_last_change(before, text), crossed);
+    }
+
+    /// Inserts one typed character while Insert mode is active.
+    ///
+    /// The shared resolver routes every printable key of the Insert scope to
+    /// this text owner, so the session compares no key.
+    pub(super) fn insert_typed(&mut self, value: char) -> Redraw {
+        let mut text = [0_u8; 4];
+        self.insert_owned_text(value.encode_utf8(&mut text))
+    }
+
+    /// Inserts one run of literal text while Insert mode is active.
+    ///
+    /// One typed key, one bounded paste, and one host-supplied literal all
+    /// reach this owner, so all three follow the identical rule.
+    pub(super) fn insert_owned_text(&mut self, text: &str) -> Redraw {
+        if text.is_empty() {
+            return Redraw::Skipped;
+        }
+        // Literal text names no target, so it never completes an operator.
+        self.resolver.abort_operator();
+        // An open dialog owns pasted text but does not treat it as an answer.
+        if self.confirmation.is_some() {
+            return Redraw::Skipped;
+        }
+        if let Some(prompt) = self.prompt.as_mut() {
+            let change = prompt.paste(text);
+            return self.line_changed(change);
+        }
+        if self.access == EditorAccess::ViewOnly {
+            return self.refuse(Refusal::ViewOnly);
+        }
+        if self.editing.mode() != Mode::Insert {
+            return Redraw::Skipped;
+        }
+        let text = text.to_owned();
+        let outcome =
+            self.edit(|editing, context, window| editing.insert_text(context, window, &text));
+        self.report(outcome)
+    }
+
+    /// Opens a line break at the cursor.
+    ///
+    /// The `editor` module owns every text rule, so the break reaches its entry
+    /// point. The break opens at the cursor, so the syntax indent answers for
+    /// that byte offset.
+    pub(super) fn insert_line_break(&mut self) -> Redraw {
+        let buffer = self.buffer();
+        let byte = buffer.char_to_byte(self.cursor().position(buffer)).get();
+        let auto = self.indent_level(byte);
+        let outcome = self.edit(|editing, context, window| {
+            editing.insert_line_break_indented(context, window, auto)
+        });
+        self.report(outcome)
+    }
+
+    /// Removes the character before the cursor.
+    pub(super) fn delete_character_before(&mut self) -> Redraw {
+        let outcome =
+            self.edit(|editing, context, window| editing.delete_backward(context, window));
+        self.report(outcome)
+    }
+
+    /// Removes the word before the cursor.
+    ///
+    /// The delete also removes the blanks between the cursor and that word, so
+    /// `Ctrl-W` matches Vim, readline, and every terminal shell.
+    pub(super) fn delete_word_before(&mut self) -> Redraw {
+        let outcome =
+            self.edit(|editing, context, window| editing.delete_word_backward(context, window));
+        self.report(outcome)
+    }
+
+    /// Inserts one indent step.
+    ///
+    /// The indent settings decide between one tab character and the spaces of
+    /// one indent level. `EditorSettings` resolves that width against the
+    /// language of the buffer, so the tab key steps by the same width as the
+    /// automatic indent and the `<` and `>` commands. See `docs/settings.md`.
+    pub(super) fn insert_indent(&mut self) -> Redraw {
+        let indent = self.settings.indent;
+        let text = if indent.expand_tab {
+            let columns = indent.indent_columns(self.language_indent_width(self.active));
+            " ".repeat(usize::from(columns.get()))
+        } else {
+            "\t".to_owned()
+        };
+        let outcome =
+            self.edit(|editing, context, window| editing.insert_text(context, window, &text));
+        self.report(outcome)
+    }
+}
+
+/// The message that a comment toggle without a line-comment token shows.
+pub(super) const NO_COMMENT_TOKEN_NOTE: &str =
+    "no language adapter provides a line-comment token for this buffer";
+
+#[cfg(test)]
+#[path = "editing_tests.rs"]
+mod tests;
