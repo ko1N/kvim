@@ -888,12 +888,7 @@ fn draw_row_icon(
 /// The mark reports the state of the entry, and of every entry below a
 /// directory. A sidebar that holds no cell for the mark paints none, so a very
 /// narrow sidebar still shows its labels. See `docs/git.md`.
-pub(super) fn draw_git_mark(
-    canvas: &mut SidebarCanvas<'_>,
-    git: FileRowGit,
-    theme: Theme,
-    style: Style,
-) {
+fn draw_git_mark(canvas: &mut SidebarCanvas<'_>, git: FileRowGit, theme: Theme, style: Style) {
     let Some(offset) = canvas.width_cells().checked_sub(GIT_MARK_CELLS) else {
         return;
     };

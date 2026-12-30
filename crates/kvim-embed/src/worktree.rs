@@ -4567,7 +4567,6 @@ fn convert_file_sidebar_row(row: TuiFileRow) -> FileSidebarRow {
         | TuiIconRole::CommandWindow
         | TuiIconRole::CommandBuffer
         | TuiIconRole::CommandTree
-        | TuiIconRole::CommandReview
         | TuiIconRole::CommandOther => {
             unreachable!("file-tree rows cannot carry command icon roles")
         }

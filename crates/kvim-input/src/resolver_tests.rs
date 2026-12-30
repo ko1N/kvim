@@ -472,7 +472,6 @@ fn the_which_key_overlay_appears_after_the_delay_and_lists_next_keys() {
             ("c".to_owned(), "Toggle format-on-save".to_owned()),
             ("e".to_owned(), "Show diagnostic".to_owned()),
             ("f".to_owned(), "+3 commands".to_owned()),
-            ("g".to_owned(), "Show worktree changes".to_owned()),
             ("k".to_owned(), "Show hover".to_owned()),
             ("o".to_owned(), "Open buffer picker".to_owned()),
             ("q".to_owned(), "Close window".to_owned()),
@@ -604,8 +603,8 @@ fn the_sidebar_scope_resolves_its_own_keys() {
         "the leader belongs to the leader in the sidebar as well"
     );
     assert_eq!(
-        feed(&mut resolver, &[ch('g'), ch('g')]),
-        command(Command::OpenReview),
+        feed(&mut resolver, &[ch('f'), ch('f')]),
+        command(Command::OpenFilePicker),
         "a leader sequence reaches its command from the sidebar"
     );
     assert_eq!(

@@ -12,8 +12,7 @@ readonly CONSUMERS=(
     kvim-editor kvim-syntax kvim-lsp kvim-language-headless kvim-ui kvim-embed-memory
     kvim-embed-worktree kvim-embed-host-composition
     kvim-embed-mixed-presentation kvim-embed-unified-host
-    kvim-embed-host-sidebar kvim-embed-review-supplied
-    kvim-embed-review-worktree
+    kvim-embed-host-sidebar
 )
 readonly FIXTURE_FILES=(Cargo.toml src/main.rs)
 

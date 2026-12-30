@@ -135,22 +135,6 @@ semantic_commands! {
     PromptCompleteNext => ("prompt-complete-next", "Next completion candidate"),
     PromptCompletePrevious => ("prompt-complete-previous", "Previous completion candidate"),
 
-    // The review of one captured diff.
-    OpenReview => ("open-review", "Show worktree changes"),
-    CloseReview => ("close-review", "Close review"),
-    ToggleReviewView => ("toggle-review-view", "Toggle inline view"),
-    NextHunk => ("next-hunk", "Next hunk"),
-    PreviousHunk => ("previous-hunk", "Previous hunk"),
-    NextUnreadHunk => ("next-unread-hunk", "Next unread hunk"),
-    PreviousUnreadHunk => ("previous-unread-hunk", "Previous unread hunk"),
-    NextChangedFile => ("next-changed-file", "First hunk of next file"),
-    PreviousChangedFile => ("previous-changed-file", "First hunk of previous file"),
-    MarkHunkRead => ("mark-hunk-read", "Mark hunk read"),
-    RefreshReview => ("refresh-review", "Refresh review"),
-    NextReviewSection => ("next-review-section", "Next review section"),
-    PreviousReviewSection => ("previous-review-section", "Previous review section"),
-    OpenHunkFile => ("open-hunk-file", "Open hunk file"),
-
     // Operators, registers, and repeat.
     SelectRegister => ("select-register", "Select register"),
     DeleteOverMotion => ("delete-over-motion", "Delete over motion"),
@@ -364,21 +348,7 @@ impl Command {
             | Self::TreeRename
             | Self::TreePasteEntries => CommandAuthority::Workspace,
 
-            Self::OpenReview
-            | Self::CloseReview
-            | Self::ToggleReviewView
-            | Self::NextHunk
-            | Self::PreviousHunk
-            | Self::NextUnreadHunk
-            | Self::PreviousUnreadHunk
-            | Self::NextChangedFile
-            | Self::PreviousChangedFile
-            | Self::MarkHunkRead
-            | Self::RefreshReview
-            | Self::NextReviewSection
-            | Self::PreviousReviewSection
-            | Self::OpenHunkFile
-            | Self::EnterVisual
+            Self::EnterVisual
             | Self::EnterVisualLine
             | Self::EnterVisualBlock
             | Self::OpenCommandLine
@@ -533,8 +503,6 @@ pub enum CommandGroup {
     Buffer,
     /// A command that acts on the file tree.
     Tree,
-    /// The review of one captured diff.
-    Review,
     /// Every other command, such as a motion, a text change, or a mode switch.
     #[default]
     Other,
@@ -630,21 +598,6 @@ impl Command {
             | Self::TreePasteEntries
             | Self::TreeToggleHidden
             | Self::TreeSearch => CommandGroup::Tree,
-
-            Self::OpenReview
-            | Self::CloseReview
-            | Self::ToggleReviewView
-            | Self::NextHunk
-            | Self::PreviousHunk
-            | Self::NextUnreadHunk
-            | Self::PreviousUnreadHunk
-            | Self::NextChangedFile
-            | Self::PreviousChangedFile
-            | Self::MarkHunkRead
-            | Self::RefreshReview
-            | Self::NextReviewSection
-            | Self::PreviousReviewSection
-            | Self::OpenHunkFile => CommandGroup::Review,
 
             Self::CountDigitOne
             | Self::CountDigitTwo

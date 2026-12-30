@@ -76,20 +76,18 @@ use kvim_ui::{
     WindowId, contains_cell, hit_test,
 };
 use kvim_workspace::{
-    Acceptance, BUFFERS_MAX, BufferId, BufferPathUpdate, Buffers, Candidate, DiffComparison,
-    DiffTarget, DurableOutcome, EntryKind, ExternalChange, FileBuffer, FileIdentity, FileOperation,
-    FilePath, FileRequest, FileResult, FileTarget, FileTree, GitStatusFailure, GitStatusRead,
-    GitStatusRequest, MutationError, MutationOutcome, NamedEntry, OpenError, OpenRequest,
-    OpenedFile, Overwrite, PICKER_QUERY_CHARS_MAX, PickerKind, PickerRequest, PickerResult,
-    PickerSlot, PreviewKey, RELOAD_TARGETS_MAX, RecoveryLookup, ReloadOutcome, ReloadRequest,
-    ReloadTarget, ReloadTrigger, ReloadedBuffer, SCRATCH_BUFFER_NAME, SaveApplyOutcome,
-    SaveAsRequest, SaveError, SaveIntent, SaveRequest, SavedBuffer, TREE_SEARCH_CHARS_MAX,
-    TakenDestination, TransferMode, WorkspaceRequest, WorkspaceResult, WorktreeDiffFailure,
-    WorktreeDiffRead, WorktreeDiffRequest, WriteNotice, render_content,
+    Acceptance, BUFFERS_MAX, BufferId, BufferPathUpdate, Buffers, Candidate, DurableOutcome,
+    EntryKind, ExternalChange, FileBuffer, FileIdentity, FileOperation, FilePath, FileRequest,
+    FileResult, FileTarget, FileTree, GitStatusFailure, GitStatusRead, GitStatusRequest,
+    MutationError, MutationOutcome, NamedEntry, OpenError, OpenRequest, OpenedFile, Overwrite,
+    PICKER_QUERY_CHARS_MAX, PickerKind, PickerRequest, PickerResult, PickerSlot, PreviewKey,
+    RELOAD_TARGETS_MAX, RecoveryLookup, ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger,
+    ReloadedBuffer, SCRATCH_BUFFER_NAME, SaveApplyOutcome, SaveAsRequest, SaveError, SaveIntent,
+    SaveRequest, SavedBuffer, TREE_SEARCH_CHARS_MAX, TakenDestination, TransferMode,
+    WorkspaceRequest, WorkspaceResult, WriteNotice, render_content,
 };
 
 use super::buffer_view::text_surface_geometry;
-use super::changes::ChangeSection;
 use super::chrome::shell_areas;
 use super::clipboard::{ClipboardAccess, ClipboardStep, SessionClipboard, register_value};
 use super::completion::{
@@ -120,7 +118,6 @@ use super::overlay::WhichKeyView;
 use super::picker::{PickerFailure, PickerState, RIPGREP_MISSING_NOTE, picker_areas};
 use super::pointer::source_at_cell;
 use super::recent_buffers::RecentBuffers;
-use super::review::{ReviewOutcome, ReviewSurface};
 use super::source_change_emphasis::{
     SourceChangeEmphasis, SourceChangeEmphasisRefusal, SourceChangeGeneration,
 };
@@ -1528,8 +1525,6 @@ pub(super) struct Visible<'a> {
     pub(super) tree: &'a TreeSidebar,
     /// The open picker, which covers every other region.
     pub(super) picker: Option<&'a PickerState>,
-    /// The open review, which draws the body instead of the window tree.
-    pub(super) review: Option<&'a ReviewSurface>,
     /// Every loaded buffer, because each window shows its own buffer.
     pub(super) buffers: &'a Buffers,
     /// The buffer that the editing state and the active search belong to.
@@ -1581,16 +1576,6 @@ impl Visible<'_> {
     /// a language server also does.
     pub(super) fn findings(&self, buffer: BufferId) -> &FindingIndex {
         self.language.findings(buffer)
-    }
-
-    /// Returns the format-on-save state that the focused window shows.
-    ///
-    /// The state belongs to one buffer, so a focus change to a window over
-    /// another buffer reports the state of that other buffer. A buffer that no
-    /// formatter can format reports no state, because the state would promise
-    /// an action that no save can perform.
-    pub(super) fn focused_format_on_save(&self) -> Option<FormatOnSave> {
-        self.status().format_on_save()
     }
 
     /// Returns the semantic facts that status publication and rendering share.
@@ -1930,17 +1915,6 @@ pub struct Session {
     /// The picker owns its own prompt, so it lives exactly as long as that
     /// prompt. See `docs/files.md`.
     picker: Option<PickerState>,
-    /// The review of one captured diff.
-    ///
-    /// The value survives a close, so a reader that jumps into a file and
-    /// returns keeps every read mark and the cursor. See `docs/diff-view.md`.
-    review: Option<ReviewSurface>,
-    /// Reports whether the review owns the frame and the keys.
-    review_open: bool,
-    /// The diff captures that the bounded process service must run.
-    diff_outbox: VecDeque<(ChangeSection, WorktreeDiffRequest)>,
-    /// Reports whether the editor already named a refused diff capture.
-    diff_reported: bool,
     /// Reports whether the editor already named the missing `rg` command.
     ///
     /// A missing command is a normal state, so the editor reports it once and
@@ -2158,10 +2132,6 @@ impl Session {
             tree_region: None,
             host_file_sidebar_viewport: None,
             picker: None,
-            review: None,
-            review_open: false,
-            diff_outbox: VecDeque::new(),
-            diff_reported: false,
             ripgrep_reported: false,
             git_reported: false,
             watch_reported: false,
@@ -3634,7 +3604,6 @@ impl Session {
             windows: &self.windows,
             tree: &self.tree,
             picker: self.picker.as_ref(),
-            review: self.review.as_ref().filter(|_| self.review_open),
             buffers: &self.buffers,
             active: self.active,
             analysis: &self.analysis,
@@ -3703,9 +3672,6 @@ impl Session {
         }
         self.windows
             .set_terminal(shell_areas(area, self.presentation).body);
-        if let Some(review) = self.review.as_mut() {
-            review.set_height_rows(review_body_rows(area, self.presentation));
-        }
         Redraw::Needed
     }
 
@@ -4367,14 +4333,6 @@ impl Session {
         // they do for one resolved key. See `docs/input-actions.md`.
         if let Some(redraw) = self.route_to_open_line(command) {
             return redraw;
-        }
-        // The open review owns every key while it stays open, so a review key
-        // never reaches a buffer. See `docs/diff-view.md`.
-        if self.review_open {
-            return self.apply_review_command(command, count);
-        }
-        if command == Command::OpenReview {
-            return self.open_review();
         }
         let cleared = self.clear_message();
         // An open picker owns every key, so a picker key never reaches the
@@ -5340,9 +5298,7 @@ impl Session {
 
     /// Returns the scope that owns the keys while no prompt is open.
     fn input_scope(&self) -> BindingScope {
-        if self.review_open {
-            BindingScope::Review
-        } else if self.picker.is_some() {
+        if self.picker.is_some() {
             BindingScope::Picker
         } else if self.sidebar_has_focus() {
             BindingScope::Sidebar
@@ -6729,8 +6685,7 @@ impl Session {
     /// Reports whether the window and the buffer that asked still hold the
     /// focus, over the same text.
     fn still_asks(&self, origin: Origin) -> bool {
-        !self.review_open
-            && self.picker.is_none()
+        self.picker.is_none()
             && !self.sidebar_has_focus()
             && self.windows.focused_window() == origin.window
             && self.windows.buffer(origin.window) == Some(origin.buffer)
@@ -7413,160 +7368,6 @@ impl Session {
         self.tree.take_request()
     }
 
-    /// Opens the review of the two halves of the worktree.
-    ///
-    /// The session captures both halves through the bounded process service, so
-    /// the review opens at once and fills as the captures resolve. A review
-    /// that a reader closed earlier keeps its read marks, and the captures
-    /// reload into it. See `docs/diff-view.md`.
-    fn open_review(&mut self) -> Redraw {
-        self.review_open = true;
-        if let Some(review) = self.review.as_mut() {
-            review.set_height_rows(review_body_rows(self.area, self.presentation));
-        }
-        self.request_diff_captures();
-        self.sync_context();
-        Redraw::Needed
-    }
-
-    /// Leaves the review and gives the frame back to the window tree.
-    ///
-    /// The window tree, every viewport, and every buffer stay exactly as they
-    /// were, because the review drew over them and changed none of them. The
-    /// surface itself survives, so a later review keeps the read marks.
-    fn close_review(&mut self) -> Redraw {
-        self.review_open = false;
-        self.sync_context();
-        Redraw::Needed
-    }
-
-    /// Captures the worktree again while the review stays open.
-    ///
-    /// The captures carry the read marks and the selection forward, because a
-    /// reload relocates both onto the later candidate. A hunk that the change
-    /// did not touch therefore stays read.
-    ///
-    /// The call queues nothing while the review holds captures that have not
-    /// resolved, so a burst of changes never grows the outbox.
-    fn refresh_review(&mut self) -> Redraw {
-        if !self.review_open || !self.diff_outbox.is_empty() {
-            return Redraw::Skipped;
-        }
-        self.request_diff_captures();
-        Redraw::Skipped
-    }
-
-    /// Queues the two captures that the review shows.
-    fn request_diff_captures(&mut self) {
-        let root = Arc::clone(&self.root);
-        for (section, comparison) in [
-            (ChangeSection::Staged, DiffComparison::HeadToIndex),
-            (ChangeSection::Unstaged, DiffComparison::IndexToWorktree),
-        ] {
-            self.diff_outbox.push_back((
-                section,
-                WorktreeDiffRequest::new(Arc::clone(&root), comparison, DiffTarget::Worktree),
-            ));
-        }
-    }
-
-    /// Applies one review command to the open review.
-    fn apply_review_command(&mut self, command: Command, count: Option<NonZeroU32>) -> Redraw {
-        if command == Command::RefreshReview {
-            // The reader asked, so the capture runs even while one waits.
-            self.diff_outbox.clear();
-            self.request_diff_captures();
-            return Redraw::Needed;
-        }
-        let Some(review) = self.review.as_mut() else {
-            // The captures have not resolved yet, so the review holds nothing
-            // to walk. Leaving it still works, because the session owns that.
-            return if command == Command::CloseReview {
-                self.close_review()
-            } else {
-                Redraw::Skipped
-            };
-        };
-        match review.apply(command, count) {
-            ReviewOutcome::Unchanged | ReviewOutcome::Unhandled => Redraw::Skipped,
-            ReviewOutcome::Changed => Redraw::Needed,
-            ReviewOutcome::Close => self.close_review(),
-            ReviewOutcome::OpenFile { path, line } => {
-                let closed = self.close_review();
-                // The jump records itself, so `Ctrl-O` returns to where the
-                // reader stood before the review opened the file.
-                self.record_jump();
-                // The file opens in the focused editor window. A reader who
-                // opened the review from the file tree left the keys there, so
-                // the jump moves them to the window that shows the file.
-                let window = self.windows.focused_window();
-                self.windows.focus_region(window);
-                // The review names a one-based line and the document position
-                // counts from zero.
-                let position = DocumentPosition::new(line.saturating_sub(1), 0);
-                let target = self.root.as_path().join(path.as_path());
-                let opened = self.open_at(target, PendingPosition::Document(position));
-                self.sync_context();
-                opened.or(closed)
-            }
-        }
-    }
-
-    /// Takes the diff capture that the bounded process service must run.
-    ///
-    /// The session never runs `git` itself, so every capture leaves the session
-    /// as a request and returns as one candidate. See `docs/git.md`.
-    pub(super) fn take_diff_request(&mut self) -> Option<(ChangeSection, WorktreeDiffRequest)> {
-        self.diff_outbox.pop_front()
-    }
-
-    /// Applies one finished diff capture as one state transition.
-    ///
-    /// One capture takes more than one command, so a step that needs a further
-    /// command returns to the outbox instead of publishing. A refused capture
-    /// reaches the message line once and leaves a usable editor.
-    #[must_use]
-    pub(super) fn apply_diff_result(
-        &mut self,
-        section: ChangeSection,
-        result: Result<WorktreeDiffRead, WorktreeDiffFailure>,
-    ) -> Redraw {
-        let failure = match result {
-            Ok(WorktreeDiffRead::Pending(request)) => {
-                self.diff_outbox.push_back((section, *request));
-                return Redraw::Skipped;
-            }
-            Ok(WorktreeDiffRead::Published(candidate)) => {
-                match self.review.as_mut() {
-                    Some(review) => review.reload(section, *candidate),
-                    None => {
-                        let (staged, unstaged) = match section {
-                            ChangeSection::Staged => (Some(*candidate), None),
-                            ChangeSection::Unstaged => (None, Some(*candidate)),
-                        };
-                        self.review = Some(ReviewSurface::new(
-                            staged,
-                            unstaged,
-                            self.settings.diff,
-                            self.settings.windows.resize_step_cells,
-                            review_body_rows(self.area, self.presentation),
-                        ));
-                    }
-                }
-                return Redraw::Needed;
-            }
-            Err(failure) => failure,
-        };
-        // A repository without a commit publishes no staged half, which is a
-        // normal state and not a failure of the review.
-        if failure != WorktreeDiffFailure::BaseUnavailable && !self.diff_reported {
-            self.diff_reported = true;
-            self.set_message(DIFF_UNAVAILABLE_NOTE, MessageLevel::Warning);
-            return Redraw::Needed;
-        }
-        Redraw::Skipped
-    }
-
     /// Reports whether Git status is enabled for this session.
     ///
     /// This is an internal adapter seam for facades with explicit Git policy.
@@ -7698,10 +7499,6 @@ impl Session {
         self.tree.apply_watch(batch);
         self.reconcile_tree();
         self.start_watch_reload();
-        // An open review shows the worktree, so a change of that worktree
-        // captures it again. An agent that writes files therefore updates the
-        // diff without a key. See `docs/diff-view.md`.
-        self.refresh_review();
         self.report_watch_coverage(batch.coverage())
     }
 
@@ -10818,14 +10615,6 @@ const NEWEST_JUMP_NOTE: &str = "the jump list holds no newer position";
 /// bring the recorded position back.
 const UNLOADED_JUMP_NOTE: &str = "the jump target buffer is gone";
 
-/// Returns the number of rows that one region of the review shows.
-///
-/// The fixed presentation decides which chrome rows remain embedded, so the
-/// review uses the same body height as its painter and the window tree.
-fn review_body_rows(area: Rect, presentation: EditorPresentation) -> u16 {
-    shell_areas(area, presentation).body.height
-}
-
 /// Reports whether the sidebar owns one command.
 ///
 /// The sidebar table binds these commands, so a key that reaches one of them
@@ -10874,10 +10663,6 @@ const fn tree_owns(command: Command) -> bool {
             | Command::TreeToggleHidden
     )
 }
-
-/// The message that a refused diff capture writes once.
-const DIFF_UNAVAILABLE_NOTE: &str =
-    "the changes are unavailable: git refused the read of this worktree";
 
 const GIT_MISSING_NOTE: &str =
     "the `git` command is not available; the file tree shows no repository state";

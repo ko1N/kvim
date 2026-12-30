@@ -49,8 +49,8 @@ Keep the crate set below stable. Add a crate only when a new charter appears.
 | `kvim-settings` | The `EditorSettings` structure and its defaults. Depends on no other crate. |
 | `kvim-terminal` | Terminal lifecycle and conversion from crossterm events into terminal-neutral keys and pointer values owned by `kvim-keymap`. |
 | `kvim-tui` | Internal presentation implementation. It owns no terminal and no event loop. Its hidden adapter seam is not a supported host contract. |
-| `kvim-workspace` | Files, the bounded buffer collection and its aggregate modification predicate, recovery records for dirty file-backed buffers, tree state, Git capture, review data, workspace mutations, and pickers built on the domain-neutral selector of `kvim-ui`. It owns no host worktree list or focus policy. |
-| `kvim-embed` | The only supported high-level editor facade. It publishes the rendered `MemoryEditor`, optional `WorktreeEditor`, host-resolved binding composition, independent presentation and settled source-change emphasis ownership, semantic command/status/sidebar state, and standalone supplied or worktree-captured review. It owns facade lifecycle, outcomes, and bounded execution capacity. |
+| `kvim-workspace` | Files, the bounded buffer collection and its aggregate modification predicate, recovery records for dirty file-backed buffers, tree state, Git status reads, workspace mutations, and pickers built on the domain-neutral selector of `kvim-ui`. It owns no host worktree list or focus policy. |
+| `kvim-embed` | The only supported high-level editor facade. It publishes the rendered `MemoryEditor`, optional `WorktreeEditor`, host-resolved binding composition, independent presentation and settled source-change emphasis ownership, and semantic command/status/sidebar state. It owns facade lifecycle, outcomes, and bounded execution capacity. |
 | `kvim` | Raw mode, the alternate screen, standard input and output, terminal events, signals, panic restoration, cursor application, runtime startup, redraw scheduling, shutdown order, and the standalone application loop. |
 
 Crates communicate through narrow contracts. Generic terminal, runtime, window,
@@ -140,8 +140,8 @@ The dependency direction is one-way, and Cargo enforces it:
 | 2 | `kvim-ui` | `kvim-keymap`, `kvim-fuzzy` |
 | 3 | `kvim-editor` | `kvim-core`, `kvim-input`, `kvim-settings` |
 | 3 | `kvim-language` | `kvim-lsp`, `kvim-path`, `kvim-settings`; grammar and editor features can also enable `kvim-core`, `kvim-runtime`, and `kvim-syntax` |
-| 3 | `kvim-workspace` | `kvim-core`, `kvim-path`, `kvim-runtime`, `kvim-settings`, `kvim-ui` (the `review` partition uses only `kvim-path`) |
-| 4 | `kvim-tui` | `kvim-clipboard`, `kvim-core`, `kvim-editor`, `kvim-fuzzy`, `kvim-input`, `kvim-language`, `kvim-path`, `kvim-runtime`, `kvim-settings`, `kvim-terminal`, `kvim-ui`, `kvim-workspace` (the `review` partition uses only neutral input, path, settings, UI, and workspace review partitions) |
+| 3 | `kvim-workspace` | `kvim-core`, `kvim-path`, `kvim-runtime`, `kvim-settings`, `kvim-ui` |
+| 4 | `kvim-tui` | `kvim-clipboard`, `kvim-core`, `kvim-editor`, `kvim-fuzzy`, `kvim-input`, `kvim-language`, `kvim-path`, `kvim-runtime`, `kvim-settings`, `kvim-terminal`, `kvim-ui`, `kvim-workspace` |
 | 5 | `kvim-embed` | `kvim-core`, `kvim-editor`, `kvim-input`, `kvim-keymap`, `kvim-language`, `kvim-lsp`, `kvim-path`, `kvim-runtime`, `kvim-settings`, `kvim-tui`, `kvim-ui`, `kvim-workspace` |
 | 6 | `kvim` | `kvim-embed`, `kvim-path`, `kvim-settings`, `kvim-terminal` |
 
@@ -744,9 +744,9 @@ Every supported surface in this section carries rustdoc, one owning document,
 and the dedicated example of its feature. The supported set includes generic
 `kvim-ui` composition, dialog, and sidebar components. It also includes prompt
 editing, candidate menus, editing mode, semantic commands, worktree status,
-worktree sidebar publications, host-owned search and page motion, the rendered
-worktree facade, and `ReviewSurface`. It does not include private `kvim-tui`
-adapter payloads or a multi-surface composer adapter for `WorktreeEditor`.
+worktree sidebar publications, host-owned search and page motion, and the
+rendered worktree facade. It does not include private `kvim-tui` adapter
+payloads or a multi-surface composer adapter for `WorktreeEditor`.
 `crates/kvim/tests/repository_policy.rs` proves that last link, so the same
 rule governs all of them.
 
@@ -762,7 +762,7 @@ consumers prove each supported package in isolation. The exact matrix is:
 | `kvim-language` | editor services with grammar-free service profiles and headless diagnostics | no grammar, `grammar-rust`, `all-grammars` |
 | `kvim-ui` | no optional production features | default |
 | `kvim-syntax` | no grammar | no grammar, `grammar-rust`, `all-grammars` |
-| `kvim-embed` | in-memory editor and worktree source-presentation facade | default, no-default, `review`, `worktree`, `grammar-rust`, `all-grammars` |
+| `kvim-embed` | in-memory editor and worktree source-presentation facade | default, no-default, `worktree`, `grammar-rust`, `all-grammars` |
 | `kvim-tui` | internal editor with no grammar | empty partition, default no-grammar editor, no-default + `grammar-rust`, no-default + `all-grammars` |
 
 `kvim-tui` has a valid empty partition under `--no-default-features`. The
@@ -799,7 +799,7 @@ gate on macOS and on Linux.
 | Flake formatting | `nix develop -c nixfmt --check flake.nix` | `flake.nix` holds the standard Nix format. |
 | Shell scripts | `nix develop -c bash -c 'shellcheck scripts/*.sh'` | Every repository script passes ShellCheck. |
 | Syntax isolation | `cargo check -p kvim-syntax --no-default-features [--features …]` | The syntax package builds with no grammar, with one grammar, and with every grammar. |
-| External consumers | `scripts/check-external-consumer.sh` | Independent workspaces compile each supported package through revision-pinned Git dependencies. Facade fixtures cover memory and worktree lifecycles, host-resolved composition, mixed ownership, unified host chrome, host sidebar, supplied review, worktree review, and the grammar matrix. Development and minimum supported Rust version toolchains run the same matrix. |
+| External consumers | `scripts/check-external-consumer.sh` | Independent workspaces compile each supported package through revision-pinned Git dependencies. Facade fixtures cover memory and worktree lifecycles, host-resolved composition, mixed ownership, unified host chrome, host sidebar, and the grammar matrix. Development and minimum supported Rust version toolchains run the same matrix. |
 
 The external-consumer script uses the checked-out repository's `origin` and the
 selected Git revision by default. It does not print the repository URL. Pass
@@ -813,45 +813,12 @@ temporary Git repository because Cargo Git dependencies cannot read uncommitted
 files.
 
 Each directory under `fixtures/consumer/` is an independent workspace. Most
-fixtures import one supported package. The eight `kvim-embed` fixtures may also
+fixtures import one supported package. The six `kvim-embed` fixtures may also
 import supported companion packages and ratatui. No facade fixture imports
-`kvim-tui`, `kvim-runtime`, `kvim-language`, or `kvim-workspace`. The
-supplied-review fixture enables only `review`. Its dependency-isolation gate
-rejects service, terminal, language, and grammar packages.
+`kvim-tui`, `kvim-runtime`, `kvim-language`, or `kvim-workspace`.
 
 The dependency gate reads the layer table of this document, so the policy and
 architecture cannot disagree. A new charter row changes both at once.
-
-## Host And Review Surface
-
-The supplied-review boundary uses explicit pure-review feature partitions in
-`kvim-workspace` and `kvim-tui`. The workspace partition owns diff values,
-alignment, anchors, relocation, and review state. The presentation partition
-owns the single review model and painter. The normal editor build enables both
-partitions and its integrated review adapts the same model and painter.
-`kvim-embed --no-default-features --features review` disables both crates'
-service partitions. Its normal dependency closure therefore contains no
-`kvim-runtime`, `kvim-language`, `kvim-lsp`, `kvim-terminal`, Tokio, notify, or
-Tree-sitter package. These partitions are private implementation boundaries;
-`kvim-embed` remains the only supported high-level facade.
-
-The `review` feature adds `ReviewSurface::from_candidates`. This constructor
-accepts bounded immutable facade values and performs no input or output. It
-reuses `blake3`, already present in the workspace, to derive deterministic
-private candidate authority from the bounded host identity. It reuses the
-private review model, anchor relocation, and painter used by integrated review.
-It does not construct an editor or call filesystem, Git, process, watcher,
-clipboard, language, or runtime APIs.
-
-The supplied-review dependency boundary is enforced with `cargo tree` over the
-exact review-only feature selection. Constructor-level source inspection is not
-dependency isolation.
-
-`ReviewSurface::for_worktree` performs bounded Git capture behind the
-`worktree` feature. It privately owns its executor, request publication gates,
-and paired staged and unstaged results. It publishes neither half until both
-resolve. Hosts own focus, comment persistence, and host-domain meaning for both
-review modes.
 
 ## State Ownership
 
@@ -959,17 +926,6 @@ imperative boundary.
     can write a file and which user runs the process, it clears `O_NONBLOCK`
     after an open, and on macOS it clones a copied file.
   - Cost: no new package. `cap-std` already depends on it.
-
-### Review Identity
-
-- `blake3`
-  - Replaces: a local content-digest implementation for immutable diff
-    revisions, side bytes, selected review lines, and capture fingerprints.
-  - May run: in bounded Git capture and pure review-anchor construction inside
-    `kvim-workspace`.
-  - Cost: compile time and one bounded hashing pass over captured bytes. A
-    mature cryptographic digest prevents ambiguous review identities and avoids
-    designing a security-sensitive hash locally.
 
 ### The Text Model
 
@@ -1253,11 +1209,8 @@ learn that it failed. See [`responsiveness.md`](responsiveness.md).
 - [`language-services.md`](language-services.md) owns the language adapter
   boundary, independent syntax, project-scoped LSP, position encoding, and the
   formatter.
-- [`git.md`](git.md) owns read-only Git status and diff capture, review anchors,
-  recorded entry states, and safe Git execution.
-- [`diff-view.md`](diff-view.md) owns the presentation of one captured diff: the
-  screen rows of one hunk, the two views, the changes panel, and the read state
-  of one review.
+- [`git.md`](git.md) owns read-only Git status reads, recorded entry states, and
+  safe Git execution.
 - [`clipboard.md`](clipboard.md) owns the system clipboard boundary, the
   register shape rule, and the platform commands.
 - [`settings.md`](settings.md) owns the `EditorSettings` structure and every

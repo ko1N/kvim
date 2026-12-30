@@ -16,11 +16,10 @@ fn collapsed_row(name: RowId, depth: usize) -> SidebarRow<RowId> {
     row(name, depth).with_collapsed(true)
 }
 
-/// Returns the representative two-directory tree that both present copies of
-/// the guide rule draw the same way, with no collapsed row.
+/// Returns the representative two-directory tree with no collapsed row.
 fn representative_tree() -> Vec<SidebarRow<RowId>> {
     vec![
-        row("Staged", 0), // 0: the section heading, the top level of changes.rs
+        row("Staged", 0), // 0: a section heading at the top level
         row("a", 1),      // 1: a directory
         row("a/x", 2),    // 2: a file inside it
         row("a/y", 2),    // 3: the last file inside it
@@ -30,11 +29,10 @@ fn representative_tree() -> Vec<SidebarRow<RowId>> {
 }
 
 #[test]
-fn the_shared_rule_reproduces_the_changes_panel_strings() {
-    // `crates/kvim-tui/src/changes.rs:92` draws these same six rows through
-    // its own `row_guides`, over `1..=depth`. This test traces that algorithm
-    // by hand and pins the result, so a change to the shared rule that moves
-    // a trunk or an elbow fails here first.
+fn the_shared_rule_draws_trunks_and_elbows_by_depth() {
+    // This test traces the rule by hand over the six rows and pins the
+    // result, so a change to the shared rule that moves a trunk or an elbow
+    // fails here first.
     let rows = representative_tree();
 
     assert_eq!(sidebar_guides(&rows, 0), "");

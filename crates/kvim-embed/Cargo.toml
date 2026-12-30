@@ -26,10 +26,6 @@ name = "source_presentation"
 required-features = ["worktree"]
 
 [[example]]
-name = "supplied_review"
-required-features = ["review"]
-
-[[example]]
 name = "unified_command_line"
 required-features = ["worktree"]
 
@@ -37,24 +33,12 @@ required-features = ["worktree"]
 name = "worktree_editor"
 required-features = ["worktree"]
 
-[[example]]
-name = "worktree_review"
-required-features = ["worktree"]
-
 [features]
 # The default facade is the in-memory editor. `worktree` adds optional service
 # orchestration but no language adapter. Each grammar feature implies worktree
 # and forwards exactly its named adapter; an empty registry remains supported.
 default = []
-review = [
-  "dep:kvim-path",
-  "dep:kvim-tui",
-  "dep:kvim-workspace",
-  "kvim-tui/review",
-  "kvim-workspace/review",
-]
 worktree = [
-  "review",
   "dep:kvim-language",
   "dep:kvim-lsp",
   "dep:kvim-path",
@@ -154,7 +138,6 @@ kvim-ui.workspace = true
 kvim-workspace = { workspace = true, optional = true, default-features = false }
 
 # Basics
-blake3.workspace = true
 thiserror.workspace = true
 
 # Runtime

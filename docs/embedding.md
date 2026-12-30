@@ -18,12 +18,9 @@ query is a pure borrowed predicate over the bounded buffer collection. It
 allocates nothing, performs no input or output, and publishes no path, text,
 buffer identity, or private implementation value. Host-resolved input,
 bounded binding publication, addressed cancellation, merged host registries,
-independent presentation ownership, semantic command/status/sidebar state, and
-standalone review are available through production facade APIs.
+independent presentation ownership, and semantic command/status/sidebar state
+are available through production facade APIs.
 `MemoryEditor` remains the default path.
-`ReviewSurface` is a separate rendered review surface behind the `review`
-feature. Supplied candidates require no editor or service runtime. The
-`worktree` feature adds bounded Git capture without constructing an editor.
 `MemoryEditor` owns one bounded `TextBuffer`, one modal `EditingState`,
 registers, one window, validated `EditorSettings`, and its accepted rectangle.
 It applies caller-resolved
@@ -269,7 +266,7 @@ The host-global scope receives first refusal through the existing
 but no editor group. Editor focus includes host leader and focused
 contributions only in Normal, Visual, and sidebar contexts. Insert, picker, prompt, confirmation,
 register-selection, and operator-pending contexts retain kvim input ownership.
-Review focus includes host and review groups. The model publishes bounded owner
+The model publishes bounded owner
 and semantic group labels for each command. Hosts use the existing `Resolver`
 or `WorkspaceComposer` for dispatch, pending continuations, interruption hints,
 and one which-key model; no facade resolver runs in parallel.
@@ -293,16 +290,15 @@ command. Missing, pending, editor-owned, or ambiguous escape bindings fail with
 a typed error. The picker scope therefore precedes the focused prompt scope.
 Ordinary editor contexts publish no overlay.
 
-A host may ultimately compose input routing for editor, review, chat, and other
+A host may ultimately compose input routing for editor, chat, and other
 surfaces. Kvim also supports the existing facade-resolved path in which kvim
 owns resolution and which-key presentation.
 
 `BindingProfile::Standalone` preserves the current preset.
-`BindingProfile::Embedded` disables review-entry bindings and host-navigation
-conflicts by semantic command identity, while keeping semantic commands
+`BindingProfile::Embedded` disables host-navigation conflicts by semantic
+command identity, while keeping semantic commands
 available. Binding overrides reject duplicate sequences and unreachable
-prefixes. `ReviewBindingProfile` configures standalone review independently from
-editor bindings.
+prefixes.
 
 `WorktreePresentation` independently selects command-line, statusline,
 which-key, file-sidebar, and recovery-question ownership. `standalone()` and the
@@ -404,41 +400,6 @@ Kvim publishes its tree separately and never accepts or merges host tree rows.
 `FileSidebarCommand::Select` selects a current selectable row identity. It
 returns `FileSidebarOutcome::NotSelected` without moving selection for a stale,
 absent, notice, or inert identity.
-
-### Standalone Review
-
-`ReviewSurface` is an additional standalone surface behind the `review`
-feature. It does not replace integrated review in `WorktreeEditor`.
-`ReviewSurface::from_candidates` accepts bounded immutable candidates and
-performs no input or output. `ReviewFile::new` constructs a complete file.
-`ReviewFile::with_truncation` preserves a supplied `DiffTruncation` value. A
-truncated file reports its bound in the panel and never becomes complete.
-The surface uses facade-owned commands, events, errors, and snapshots. Snapshot
-restoration relocates durable anchors without guessing. The host owns focus
-policy, file opening, comment persistence, and comment meaning. `ReviewConfig` selects `ReviewBindingProfile::Standalone` or
-`ReviewBindingProfile::HostResolved` independently from editor bindings. It can
-also supply bounded semantic review overrides. `ReviewSurface::bindings`
-publishes the realized review-only manifest for host arbitration. The facade
-accepts `ReviewInput` after arbitration. It does not resolve raw keys for
-`ReviewSurface`. The standalone profile keeps the traditional review table. The host-resolved profile leaves `Tab` and
-`Shift-Tab` unclaimed and publishes `]s` and `[s` for section navigation.
-
-`ReviewSurface::panel_snapshot` publishes one bounded
-`ReviewPanelSnapshot` from the same private panel model and geometry that Kvim
-paints. It includes section headings, all model rows, row identities, semantic
-row state, selection, focus, viewport facts, and visible row placements. The
-snapshot is current only until the next successful review state change or
-redraw event.
-
-`ReviewSurface::for_worktree` adds bounded Git capture behind the `worktree`
-feature. The surface privately owns capture dispatch, readiness, application,
-cancellation, and consuming shutdown. One `dispatch` call submits every queued
-half or follow-up step. The host then alternates `ready`, `apply`, and `dispatch`
-until it receives `CaptureFinished` or `CaptureFailed`. Shutdown accepts a wait
-timeout. Dropping the surface cancels capture and stops its private executor as
-a best-effort safety net. The surface publishes staged and unstaged candidates
-as one pair. Both paths share private review state, relocation, and painting
-with integrated review.
 
 The facade also owns one optional source-change emphasis independently from source presentation
 and diagnostics. It names one contained path and a bounded, nonempty ordered list of one-based
@@ -973,9 +934,7 @@ The lifecycle reads no terminal, clock, filesystem, process, or network state.
 - `FocusBoundary(Direction)`,
 - `CloseRequested`.
 
-Review uses separate typed `ReviewEvent` variants. The host decides the effect
-of every editor and review event. Kvim assigns no host meaning to a review
-comment.
+The host decides the effect of every editor event.
 
 `RedrawRequested` and `ActiveFileChanged` are coalesced latches. Each one
 reports current state instead of a history, so a burst consumes no queue slot
@@ -1032,7 +991,6 @@ A successful durable side effect has one mandatory event:
 |---|---|
 | Save | `FileWritten` |
 | Create, delete, rename, copy, or move | `WorkspaceChanged` |
-| Review comment submission | `CommentSubmitted` |
 
 The driver reserves one bounded outbox slot before it accepts an operation with
 a side effect. If no slot is available, it returns `Saturated` before starting
@@ -1194,10 +1152,9 @@ Cargo features let consumers disable unused languages and grammars.
 
 Public crates support revision-pinned Cargo Git dependencies without a shared
 parent workspace. Each supported package has an independent fixture under
-`fixtures/consumer/`. Eight facade fixtures drive complete memory and worktree
+`fixtures/consumer/`. Six facade fixtures drive complete memory and worktree
 editor lifecycles. They also prove host-resolved composition, mixed ownership,
-unified command/status/which-key, host-owned sidebar, supplied review, and
-worktree-captured review. The external-consumer script derives remote mode from
+unified command/status/which-key, and host-owned sidebar. The external-consumer script derives remote mode from
 the checked-out repository's `origin` and never
 prints that URL. Pass `--repository-url` to select another repository. Run
 `scripts/check-external-consumer.sh --local-source` to verify uncommitted local
@@ -1241,10 +1198,8 @@ The required examples are:
 - `crates/kvim-embed/examples/merged_leader.rs`
 - `crates/kvim-embed/examples/source_change_emphasis.rs`
 - `crates/kvim-embed/examples/source_presentation.rs`
-- `crates/kvim-embed/examples/supplied_review.rs`
 - `crates/kvim-embed/examples/unified_command_line.rs`
 - `crates/kvim-embed/examples/worktree_editor.rs`
-- `crates/kvim-embed/examples/worktree_review.rs`
 - `crates/kvim-ui/examples/composer.rs`
 - `crates/kvim-ui/examples/confirmation_dialog.rs`
 - `crates/kvim-ui/examples/line_input.rs`
@@ -1255,7 +1210,6 @@ The required examples are:
 - `crates/kvim-ui/examples/chrome_band.rs`
 - `crates/kvim-ui/examples/which_key.rs`
 - `crates/kvim-tui/examples/completion_menu.rs`
-- `crates/kvim-tui/examples/worktree_diff_review.rs`
 
 Each example demonstrates one feature and its minimum setup. Supporting public
 types use their owning feature example. Internal helpers do not require another
@@ -1266,8 +1220,8 @@ language example uses an injected in-memory launcher. It runs two exact
 revisions through one warm grammar-free project. A UI example renders into a
 test buffer, or prints the state that it drives when the feature
 paints no cell. The in-memory editor example uses no temporary worktree.
-Worktree editor, composition, chrome, sidebar, source-change emphasis, source-presentation, and review examples use temporary
-worktrees.
+Worktree editor, composition, chrome, sidebar, source-change emphasis, and
+source-presentation examples use temporary worktrees.
 
 No example requires a user-installed server, network access, terminal ownership,
 or this repository as input.

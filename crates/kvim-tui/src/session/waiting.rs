@@ -241,7 +241,7 @@ impl Session {
     /// Reports whether `Ctrl-C` stops work that the user does not wait for.
     ///
     /// While input does not wait, `Ctrl-C` in Insert, Visual, a prompt, a
-    /// picker, the review, or a pending key sequence keeps its binding alone.
+    /// picker, or a pending key sequence keeps its binding alone.
     fn stops_background_work(&self, holds: bool) -> bool {
         holds
             || matches!(

@@ -12,7 +12,6 @@ enum HostCommand {
     Leave,
     Sessions,
     Send,
-    ReviewComment,
     EditorId,
 }
 
@@ -28,7 +27,6 @@ impl CommandMetadata for HostCommand {
             Self::Leave => "host-leave",
             Self::Sessions => "host-sessions",
             Self::Send => "chat-send",
-            Self::ReviewComment => "review-comment",
             Self::EditorId => "move-down",
         }
     }
@@ -38,7 +36,6 @@ impl CommandMetadata for HostCommand {
             Self::Leave => "Leave the surface",
             Self::Sessions => "Open sessions",
             Self::Send => "Send message",
-            Self::ReviewComment => "Add review comment",
             Self::EditorId => "Host command sharing an editor identifier",
         }
     }
@@ -53,7 +50,6 @@ impl WorktreeHostCommand for HostCommand {
         match self {
             Self::Leave | Self::Sessions => "workspace",
             Self::Send => "chat",
-            Self::ReviewComment => "review",
             Self::EditorId => "workspace",
         }
     }
@@ -87,18 +83,6 @@ fn host_bindings() -> Vec<WorktreeHostBinding<HostCommand>> {
             WorktreeHostBindingLayer::Leader(WorktreeBindingFocus::Editor),
             &[key(' '), key('s')],
             HostCommand::Sessions,
-        )
-        .unwrap(),
-        WorktreeHostBinding::new(
-            WorktreeHostBindingLayer::Leader(WorktreeBindingFocus::Review),
-            &[key(' '), key('s')],
-            HostCommand::Sessions,
-        )
-        .unwrap(),
-        WorktreeHostBinding::new(
-            WorktreeHostBindingLayer::Focused(WorktreeBindingFocus::Review),
-            &[key('c')],
-            HostCommand::ReviewComment,
         )
         .unwrap(),
     ]
@@ -152,19 +136,6 @@ fn focus_projection_selects_host_and_only_the_relevant_surface_groups() {
             .commands()
             .iter()
             .any(|command| matches!(command, WorktreeMergedCommand::Editor { .. }))
-    }));
-
-    let review = WorktreeBindingModel::<HostCommand>::review_context(ContextGeneration::FIRST);
-    let idle = Resolver::new(Arc::clone(&registry), 4, Duration::ZERO).idle_which_key(&review);
-    assert!(idle.iter().any(|hint| {
-        hint.hint()
-            .commands()
-            .contains(&WorktreeMergedCommand::Host(HostCommand::ReviewComment))
-    }));
-    assert!(!idle.iter().any(|hint| {
-        hint.hint().commands().iter().any(|command| {
-            matches!(command, WorktreeMergedCommand::Editor { group, .. } if *group != CommandGroup::Review)
-        })
     }));
 }
 
@@ -600,7 +571,7 @@ fn one_winner_can_remove_multiple_conflicting_losers() {
     let extension = WorktreeHostBinding::new(
         WorktreeHostBindingLayer::Focused(WorktreeBindingFocus::Host(WorktreeHostScope::CHAT)),
         &[key('x'), key('y')],
-        HostCommand::ReviewComment,
+        HostCommand::Leave,
     )
     .unwrap();
     let selected = WorktreeBindingOverride::new(

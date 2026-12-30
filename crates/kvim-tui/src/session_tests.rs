@@ -46,7 +46,6 @@ use crate::language::Float;
 use crate::language::{LanguageRequest, LanguageRequestKind};
 use crate::log::LOG_ENTRIES_MAX;
 use crate::picker::{PickerState, picker_areas};
-use crate::review::ReviewSurface;
 use crate::session::recovery::{Change, RecoveryCheckpoint, RecoveryLane};
 use crate::session::{
     ConfirmationRequest, ConfirmedAction, FileRequestFailure, HELD_FILE_FULL_NOTE,
@@ -1946,17 +1945,6 @@ fn session(width: u16, height: u16) -> Session {
         Rect::new(0, 0, width, height),
         EditorSettings::default(),
         test_root(workspace_root()),
-    )
-}
-
-/// Creates a session with host-owned command and status rows.
-fn integrated_session(width: u16, height: u16) -> Session {
-    Session::new_with_registry_and_presentation(
-        Rect::new(0, 0, width, height),
-        EditorSettings::default(),
-        test_root(workspace_root()),
-        kvim_input::Registry::first_release(),
-        crate::embed::EditorPresentation::new(false, false, false, false),
     )
 }
 
@@ -7956,101 +7944,6 @@ fn the_black_hole_register_keeps_the_yanked_value() {
     // The yanked line survived the delete, so `p` pastes it again.
     type_keys(&mut session, "p");
     assert_eq!(session.buffer().to_string(), "beta\nalpha\n");
-}
-
-#[test]
-fn the_review_owns_the_keys_and_gives_the_layout_back_unchanged() {
-    let mut session = session(80, 24);
-    press(&mut session, 'i');
-    type_keys(&mut session, "alpha");
-    press_code(&mut session, KeyCode::Esc);
-
-    let before = session.buffer().to_string();
-    let scope = session.input_context().scope;
-
-    // `<leader>gg` opens the review, which then owns every key.
-    type_keys(&mut session, " gg");
-    assert_eq!(session.input_context().scope, BindingScope::Review);
-
-    // A buffer key reaches no buffer while the review stays open.
-    type_keys(&mut session, "dd");
-    assert_eq!(session.buffer().to_string(), before);
-
-    // `q` leaves the review and the editor is exactly as it was.
-    press(&mut session, 'q');
-    assert_eq!(session.input_context().scope, scope);
-    assert_eq!(session.buffer().to_string(), before);
-
-    // The buffer answers keys again.
-    type_keys(&mut session, "dd");
-    assert_ne!(session.buffer().to_string(), before);
-}
-
-#[test]
-fn integrated_review_uses_the_expanded_host_owned_body_height() {
-    let mut session = integrated_session(80, 10);
-    session.review = Some(ReviewSurface::new(
-        None,
-        None,
-        session.settings.diff,
-        session.settings.windows.resize_step_cells,
-        0,
-    ));
-    let _ = session.open_review();
-
-    let review = session
-        .visible()
-        .review
-        .expect("the integrated review is open");
-    assert_eq!(review.height_rows(), 8);
-
-    session
-        .set_area(Rect::new(0, 0, 80, 12))
-        .expect("the larger rectangle is valid");
-    assert_eq!(
-        session
-            .visible()
-            .review
-            .expect("resize keeps the integrated review open")
-            .height_rows(),
-        10,
-    );
-}
-
-#[test]
-fn the_review_asks_for_both_halves_of_the_worktree() {
-    let mut session = session(80, 24);
-    type_keys(&mut session, " gg");
-
-    // The session runs no `git` itself, so both captures leave it as requests.
-    let first = session
-        .take_diff_request()
-        .expect("the review asks for the staged half");
-    let second = session
-        .take_diff_request()
-        .expect("the review asks for the unstaged half");
-    assert_ne!(first.0, second.0, "the two requests name two sections");
-    assert!(
-        session.take_diff_request().is_none(),
-        "the review asks for two halves and no more"
-    );
-}
-
-#[test]
-fn a_jump_from_the_review_moves_the_keys_to_the_window() {
-    // A reader who opened the review from the file tree left the keys there.
-    // The jump must reach the file, not leave the keys on the sidebar.
-    let mut session = session(80, 24);
-    press_ctrl(&mut session, 'e');
-    assert_eq!(session.input_context().scope, BindingScope::Sidebar);
-
-    type_keys(&mut session, " gg");
-    assert_eq!(session.input_context().scope, BindingScope::Review);
-
-    // The review holds no capture yet, so the jump reaches no file and the
-    // review still gives the keys back to a buffer rather than the sidebar.
-    press(&mut session, 'q');
-    assert_eq!(session.input_context().scope, BindingScope::Sidebar);
 }
 
 /// The text of a buffer that holds nothing, as a new scratch buffer shows it.

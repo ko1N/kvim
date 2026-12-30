@@ -216,7 +216,7 @@ Target workflow: agent-orchestration
   Depends on: 12
   Parallel: yes - watch.rs, walk.rs, request.rs
 
-- [ ] Slice 20: Remove the diff view
+- [x] Slice 20: Remove the diff view
   Goal: The diff view, its keys, its Git capture, and its public interfaces are gone (D-030). It runs before slice 16c, because each later slice then changes less code.
   Acceptance: No code, test, fixture, example, feature, dependency, or document serves the view. The Git colors of the file tree stay. The findings WS-3, EMB-5, FLOW-9, TUI-13, TUI-19, and TUI-21 end with the view, or are fixed where their code stays.
   Verification: Tests of each changed crate, the feature matrix, and the external consumers.
@@ -401,13 +401,16 @@ Target workflow: agent-orchestration
   that raises `COUNT_MAX` to 999,999,999 must first calculate the size of the result, so
   that `999999999ix` refuses at once.
 - `.` does not repeat a Visual paste. Neovim does.
-- Order of the next plans: "Remove the remaining limits" comes directly after this plan,
+- Order of the next plans (D-031): this plan, then "Remove the remaining limits" with large
+  files, then follow mode with a design round that Fable leads. Maschine comes after
+  these three. "Remove the remaining limits" comes directly after this plan,
   because it brings the large files that the user asked for, with Sublime Text as the model
   (D-026). Compare Sublime Text and Neovim first: load with progress, colors, search, undo.
   Evaluate `syntect` first for the colors: the start in the middle of a file without the
   state of the lines before it, saved states for a later start, the pure Rust regex engine,
   the speed on long lines, the size of the syntax files, their licenses, and the rule that
-  decides between it and Tree-sitter. It can also cover languages without a grammar.
+  decides between it and Tree-sitter. It can also cover languages without a grammar. Both engines stay: Tree-sitter for
+  smaller files, `syntect` for large and streaming files (D-026).
 - Plan "Remove the remaining limits", after this plan (D-022): the design changes DC-3 to
   DC-13 in `limit-decisions.md` that no slice of this plan makes. They include files up to
   2 GiB, lists that load more rows while the user scrolls, and recovery and undo files that

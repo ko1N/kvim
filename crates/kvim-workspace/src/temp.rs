@@ -196,38 +196,6 @@ impl TempRepository {
     /// development shell and the build sandbox both provide `git`, so either
     /// outcome is a defect of the test or of the environment that runs it.
     pub fn git(&self, args: &[&str]) {
-        let _ = self.answer(args);
-    }
-
-    /// Returns the full object identifier of the current `HEAD` commit.
-    ///
-    /// A review base is one full commit object identifier, so a test that
-    /// captures one worktree diff needs the exact value that Git wrote.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the repository holds no commit, because every caller records
-    /// one first.
-    #[must_use]
-    pub fn head(&self) -> String {
-        String::from_utf8(self.answer(&["rev-parse", "HEAD"]))
-            .expect("git writes one hexadecimal identifier")
-            .trim()
-            .to_owned()
-    }
-
-    /// Adds `source` as the submodule `name`, with its own submodules.
-    ///
-    /// Only this setup command allows the local transport.
-    pub fn add_submodule(&self, source: &TempRepository, name: &str) {
-        let source = source.path().to_str().expect("the fixture path is text");
-        let allow = ["-c", "protocol.file.allow=always", "submodule"];
-        self.git(&[&allow[..], &["add", source, name]].concat());
-        self.git(&[&allow[..], &["update", "--init", "--recursive"]].concat());
-    }
-
-    /// Runs one `git` command and returns its standard output.
-    fn answer(&self, args: &[&str]) -> Vec<u8> {
         let output = Command::new(GIT_PROGRAM)
             .args(TEST_AUTHOR)
             .args(args)
@@ -242,7 +210,16 @@ impl TempRepository {
             "the git command {args:?} failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        output.stdout
+    }
+
+    /// Adds `source` as the submodule `name`, with its own submodules.
+    ///
+    /// Only this setup command allows the local transport.
+    pub fn add_submodule(&self, source: &TempRepository, name: &str) {
+        let source = source.path().to_str().expect("the fixture path is text");
+        let allow = ["-c", "protocol.file.allow=always", "submodule"];
+        self.git(&[&allow[..], &["add", source, name]].concat());
+        self.git(&[&allow[..], &["update", "--init", "--recursive"]].concat());
     }
 
     /// Records every current file of the working tree in one commit.

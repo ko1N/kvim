@@ -352,8 +352,8 @@ impl GitExecutionPolicy {
     /// caller that needs another bound sets it on the returned request.
     ///
     /// The command turns no filter driver off, so it must read no content of
-    /// the working tree. The status read and the diff capture of this crate
-    /// list the drivers first. See `docs/git.md`.
+    /// the working tree. The status read of this crate lists the drivers first.
+    /// See `docs/git.md`.
     #[must_use]
     pub fn command(&self, arguments: &[&str]) -> ProcessRequest {
         self.command_without_filters(arguments, &FilterDrivers::default())
@@ -696,9 +696,9 @@ impl GitStatusRequest {
                 policy,
                 stage: GitStatusStage::Submodules(snapshot, walk),
             }),
-            SubmoduleStep::Finished(readings) => {
-                for (path, reading) in readings {
-                    snapshot.insert_submodule(&path, reading.state);
+            SubmoduleStep::Finished(states) => {
+                for (path, state) in states {
+                    snapshot.insert_submodule(&path, state);
                 }
                 GitStatusRead::Published(*snapshot)
             }

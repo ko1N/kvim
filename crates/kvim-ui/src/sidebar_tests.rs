@@ -855,8 +855,8 @@ fn a_parent_motion_climbs_past_an_inert_parent_to_the_nearest_selectable_ancesto
         .expect("three rows stay inside every bound");
     sidebar.select(&2);
 
-    // The diff view's changes panel marks a directory row inert, so the
-    // climb must reach past it instead of refusing the motion outright.
+    // A host can mark a directory row inert, so the climb must reach past it
+    // instead of refusing the motion outright.
     assert_eq!(
         sidebar.reduce(&SidebarInput::Move(ListMotion::Parent)),
         Some(SidebarEvent::SelectionChanged { row: 0 }),

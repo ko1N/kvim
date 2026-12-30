@@ -4,7 +4,7 @@
 //! reads each populated submodule with the same protection as the repository
 //! itself: its own configuration listing, its own filter overrides, and the
 //! same execution policy. It reads nested submodules in the same way. The status
-//! read and the diff capture share it. See `docs/git.md`.
+//! read uses it. See `docs/git.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -12,11 +12,9 @@ use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
-use blake3::Hasher;
 use kvim_path::{ResolvedTargetState, WorktreeDirectoryPath, WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{PROCESS_INPUT_BYTES_MAX, PROCESS_OUTPUT_BYTES_MAX, ProcessRequest};
 
-use crate::diff::{DIGEST_BYTES, absorb};
 use crate::git::{GIT_PREFIX_OUTPUT_BYTES_MAX, GitExecutionPolicy, TrackedEntries};
 use crate::git_filter::{ATTRIBUTE_ARGUMENTS, FilterDrivers, write_paths};
 
@@ -67,16 +65,8 @@ pub(crate) enum SubmoduleState {
     Changed,
 }
 
-/// The result of the walk for one submodule of the repository.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct SubmoduleReading {
-    pub(crate) state: SubmoduleState,
-    /// Covers every path and every status record that the read saw.
-    pub(crate) digest: [u8; DIGEST_BYTES],
-}
-
-/// The readings of every populated submodule, by the path below the root.
-pub(crate) type SubmoduleReadings = BTreeMap<PathBuf, SubmoduleReading>;
+/// The state of every populated submodule, by the path below the root.
+pub(crate) type SubmoduleStates = BTreeMap<PathBuf, SubmoduleState>;
 
 /// The next step of one walk.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -84,7 +74,7 @@ pub(crate) enum SubmoduleStep {
     /// The walk needs one further command.
     Running(Box<SubmoduleWalk>),
     /// Every submodule has a reading.
-    Finished(SubmoduleReadings),
+    Finished(SubmoduleStates),
 }
 
 /// The command that the read of one repository runs next.
@@ -115,14 +105,14 @@ pub(crate) struct SubmoduleWalk {
     waiting: Vec<WorktreeRelativePath>,
     /// The submodule of the repository that the walk reads now.
     top: WorktreeRelativePath,
-    /// The reading of `top`, which every repository below it extends.
-    reading: SubmoduleReading,
+    /// The state of `top`, which every repository below it can raise.
+    state: SubmoduleState,
     /// The nested submodules of `top` that wait for their read.
     nested: Vec<WorktreeRelativePath>,
     /// The repository that the next command reads.
     current: WorktreeRelativePath,
     stage: Stage,
-    finished: SubmoduleReadings,
+    finished: SubmoduleStates,
 }
 
 /// Whether the directory of one submodule holds a repository to read.
@@ -161,24 +151,6 @@ fn population(root: &WorktreeRoot, path: &WorktreeRelativePath) -> Population {
     }
 }
 
-/// The reading of a submodule before any command ran.
-const UNREAD: SubmoduleReading = SubmoduleReading {
-    state: SubmoduleState::Clean,
-    digest: [0; DIGEST_BYTES],
-};
-
-impl SubmoduleReading {
-    fn record(&mut self, state: SubmoduleState, path: &WorktreeRelativePath, evidence: &[u8]) {
-        self.state = self.state.max(state);
-        let mut hasher = Hasher::new();
-        hasher.update(&self.digest);
-        absorb(&mut hasher, path.as_path().as_os_str().as_bytes());
-        hasher.update(&[state as u8]);
-        absorb(&mut hasher, evidence);
-        self.digest = *hasher.finalize().as_bytes();
-    }
-}
-
 impl SubmoduleWalk {
     /// Starts the walk over the submodules of one repository.
     ///
@@ -194,22 +166,20 @@ impl SubmoduleWalk {
     fn next_top(
         root: &WorktreeRoot,
         mut waiting: Vec<WorktreeRelativePath>,
-        mut finished: SubmoduleReadings,
+        mut finished: SubmoduleStates,
     ) -> SubmoduleStep {
         while let Some(top) = waiting.pop() {
             match population(root, &top) {
                 Population::Empty => {}
                 Population::Unreadable => {
-                    let mut reading = UNREAD;
-                    reading.record(SubmoduleState::Unconfirmed, &top, &[]);
-                    finished.insert(top.as_path().to_path_buf(), reading);
+                    finished.insert(top.as_path().to_path_buf(), SubmoduleState::Unconfirmed);
                 }
                 Population::Populated => {
                     return SubmoduleStep::Running(Box::new(Self {
                         waiting,
                         current: top.clone(),
                         top,
-                        reading: UNREAD,
+                        state: SubmoduleState::Clean,
                         nested: Vec::new(),
                         stage: Stage::Place,
                         finished,
@@ -265,7 +235,7 @@ impl SubmoduleWalk {
     /// Takes the answer of the current command, or `None` for a failed read.
     pub(crate) fn publish(mut self, root: &WorktreeRoot, answer: Option<&[u8]>) -> SubmoduleStep {
         let Some(stdout) = answer else {
-            return self.leave(root, SubmoduleState::Unconfirmed, &[]);
+            return self.leave(root, SubmoduleState::Unconfirmed);
         };
         self.stage = match std::mem::replace(&mut self.stage, Stage::Place) {
             Stage::Place => {
@@ -275,7 +245,7 @@ impl SubmoduleWalk {
                 let top = stdout.strip_suffix(b"\n").unwrap_or(stdout);
                 let expected = root.as_path().join(self.current.as_path());
                 if OsStr::from_bytes(top) != expected.as_os_str() {
-                    return self.leave(root, SubmoduleState::Unconfirmed, &[]);
+                    return self.leave(root, SubmoduleState::Unconfirmed);
                 }
                 Stage::Drivers
             }
@@ -289,7 +259,7 @@ impl SubmoduleWalk {
                 } else if input_bytes <= PROCESS_INPUT_BYTES_MAX {
                     Stage::Attributes(drivers, tracked)
                 } else {
-                    return self.leave(root, SubmoduleState::Unconfirmed, &[]);
+                    return self.leave(root, SubmoduleState::Unconfirmed);
                 }
             }
             Stage::Attributes(drivers, _) => {
@@ -302,7 +272,7 @@ impl SubmoduleWalk {
             }
             Stage::Status(_, filtered) => {
                 let state = status_state(stdout, &filtered);
-                return self.leave(root, state, stdout);
+                return self.leave(root, state);
             }
         };
         SubmoduleStep::Running(Box::new(self))
@@ -313,14 +283,13 @@ impl SubmoduleWalk {
         for relative in submodules {
             let joined = self.current.as_path().join(relative.as_path());
             let Ok(path) = WorktreeRelativePath::new(joined) else {
-                self.reading
-                    .record(SubmoduleState::Unconfirmed, &self.current, &[]);
+                self.state = self.state.max(SubmoduleState::Unconfirmed);
                 continue;
             };
             match population(root, &path) {
                 Population::Empty => {}
                 Population::Unreadable => {
-                    self.reading.record(SubmoduleState::Unconfirmed, &path, &[]);
+                    self.state = self.state.max(SubmoduleState::Unconfirmed);
                 }
                 Population::Populated => self.nested.push(path),
             }
@@ -328,20 +297,15 @@ impl SubmoduleWalk {
     }
 
     /// Records the current repository and moves to the next one.
-    fn leave(
-        mut self,
-        root: &WorktreeRoot,
-        state: SubmoduleState,
-        evidence: &[u8],
-    ) -> SubmoduleStep {
-        self.reading.record(state, &self.current, evidence);
+    fn leave(mut self, root: &WorktreeRoot, state: SubmoduleState) -> SubmoduleStep {
+        self.state = self.state.max(state);
         if let Some(next) = self.nested.pop() {
             self.current = next;
             self.stage = Stage::Place;
             return SubmoduleStep::Running(Box::new(self));
         }
         self.finished
-            .insert(self.top.as_path().to_path_buf(), self.reading);
+            .insert(self.top.as_path().to_path_buf(), self.state);
         Self::next_top(root, self.waiting, self.finished)
     }
 }

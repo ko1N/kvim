@@ -615,7 +615,6 @@ impl Session {
             && self.run == RunState::Running
             && self.prompt.is_none()
             && self.picker.is_none()
-            && !self.review_open
             && !self.sidebar_has_focus()
             && self.editing.mode() == Mode::Normal
             && self.resolver.snapshot().phases.is_idle()

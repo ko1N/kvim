@@ -12,31 +12,8 @@ use std::num::NonZeroU16;
 use kvim_ui::fade_foreground;
 use ratatui::style::{Color, Modifier, Style};
 
-#[cfg(feature = "editor")]
 pub(crate) use super::file_sidebar::FileRowGit;
-#[cfg(feature = "editor")]
 use kvim_language::{MarkupRole, SyntaxRole};
-
-/// The Git state used by pure review painting.
-#[cfg(not(feature = "editor"))]
-/// The source-control state used by review painting.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum FileRowGit {
-    /// Ignored by source control.
-    Ignored,
-    /// Not checked: the file uses a filter, or kvim cannot check the submodule.
-    NotChecked,
-    /// Not tracked by source control.
-    Untracked,
-    /// Changed in the index only.
-    Staged,
-    /// Changed in the worktree only.
-    Modified,
-    /// Changed in both the index and worktree.
-    StagedAndModified,
-    /// Holds an unresolved conflict.
-    Conflicted,
-}
 
 /// The editor background.
 const BASE: Color = Color::Rgb(0x11, 0x13, 0x17);
@@ -84,11 +61,8 @@ const DIALOG_FOOTER_BACKGROUND: Color = Color::Rgb(0x1e, 0x22, 0x2b);
 /// The color of an error message.
 const ERROR: Color = Color::Rgb(0xdb, 0x4b, 0x4b);
 
-/// The band behind one added diff line.
-const DIFF_ADDED_BACKGROUND: Color = Color::Rgb(0x1b, 0x2b, 0x25);
-
-/// The band behind one removed diff line.
-const DIFF_REMOVED_BACKGROUND: Color = Color::Rgb(0x2d, 0x1c, 0x20);
+/// The band behind one changed line that a host emphasizes.
+const SOURCE_CHANGE_BACKGROUND: Color = Color::Rgb(0x1b, 0x2b, 0x25);
 
 /// The color of a warning message.
 const WARNING: Color = Color::Rgb(0xe0, 0xaf, 0x68);
@@ -100,35 +74,27 @@ const INFO: Color = Color::Rgb(0x0d, 0xb9, 0xd7);
 const HINT: Color = Color::Rgb(0x1a, 0xbc, 0x9c);
 
 /// The color of an attribute, a macro, and a preprocessor directive.
-#[cfg(feature = "editor")]
 const SYNTAX_ATTRIBUTE: Color = Color::Rgb(0x7d, 0xcf, 0xff);
 
 /// The color of a comment.
-#[cfg(feature = "editor")]
 const SYNTAX_COMMENT: Color = Color::Rgb(0x56, 0x5f, 0x89);
 
 /// The color of a constructor and of a statement.
-#[cfg(feature = "editor")]
 const SYNTAX_CONSTRUCTOR: Color = Color::Rgb(0xbb, 0x9a, 0xf7);
 
 /// The color of a delimiter and of an operator.
-#[cfg(feature = "editor")]
 const SYNTAX_OPERATOR: Color = Color::Rgb(0x89, 0xdd, 0xff);
 
 /// The color of a keyword.
-#[cfg(feature = "editor")]
 const SYNTAX_KEYWORD: Color = Color::Rgb(0x9d, 0x7c, 0xd8);
 
 /// The color of a property.
-#[cfg(feature = "editor")]
 const SYNTAX_PROPERTY: Color = Color::Rgb(0x73, 0xda, 0xca);
 
 /// The color of a string literal.
-#[cfg(feature = "editor")]
 const SYNTAX_STRING: Color = Color::Rgb(0x9e, 0xce, 0x6a);
 
 /// The color of a type name.
-#[cfg(feature = "editor")]
 const SYNTAX_TYPE: Color = Color::Rgb(0x2a, 0xc3, 0xde);
 
 /// The meaning of one icon.
@@ -170,8 +136,6 @@ pub enum IconRole {
     CommandBuffer,
     /// A command that acts on the file tree.
     CommandTree,
-    /// The icon of one review command.
-    CommandReview,
     /// Every other command.
     CommandOther,
 }
@@ -291,22 +255,6 @@ pub enum ThemeRole {
     /// sidebar row of its own without a package that `docs/architecture.md`
     /// keeps out of the supported set.
     TreeGit(FileRowGit),
-    /// One unchanged line of a diff, which both sides hold.
-    DiffContext,
-    /// One line that the new side added.
-    DiffAdded,
-    /// One line that the old side lost.
-    DiffRemoved,
-    /// One column that draws no line, opposite a removal or an addition.
-    DiffGap,
-    /// The line number beside one diff line.
-    DiffLineNumber,
-    /// The header of one changed file or one hunk.
-    DiffHeader,
-    /// The tab that owns its strip.
-    TabActive,
-    /// One tab that another tab owns the strip over.
-    TabInactive,
     /// An error message.
     Error,
     /// A warning message.
@@ -318,20 +266,18 @@ pub enum ThemeRole {
     /// One icon of the file tree or of the which-key overlay.
     Icon(IconRole),
     /// One markup role of one server answer.
-    #[cfg(feature = "editor")]
     Markup(MarkupRole),
     /// One glyph that the float draws for a markup document, such as a
     /// thematic break or the marker of a list item.
     MarkupStructure,
     /// One syntax role of a language adapter.
-    #[cfg(feature = "editor")]
     Syntax(SyntaxRole),
 }
 
 /// The one style lookup of the editor.
 ///
 /// The default `editor` feature publishes this internal palette through the
-/// normal lower-level API. Pure review hosts use it only through `kvim-embed`.
+/// normal lower-level API.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Theme {
     base: Color,
@@ -392,7 +338,7 @@ impl Theme {
             ThemeRole::Cursor => Style::new().add_modifier(Modifier::REVERSED),
             ThemeRole::Selection => Style::new().bg(SELECTION_BACKGROUND),
             ThemeRole::SearchMatch => Style::new().fg(TEXT).bg(SEARCH_BACKGROUND),
-            ThemeRole::SourceChangeEmphasis => Style::new().bg(DIFF_ADDED_BACKGROUND),
+            ThemeRole::SourceChangeEmphasis => Style::new().bg(SOURCE_CHANGE_BACKGROUND),
             ThemeRole::SourcePresentation => Style::new().fg(TEXT).bg(SELECTION_BACKGROUND),
             ThemeRole::SourcePresentationPanel => Style::new().fg(TEXT).bg(SURFACE),
             ThemeRole::CurrentSearchMatch => {
@@ -517,37 +463,18 @@ impl Theme {
                 Style::new().fg(TEXT_MUTED)
             }
             ThemeRole::TreeGit(FileRowGit::Conflicted) => Style::new().fg(ERROR),
-            // A diff paints the change and not the syntax, so a context line
-            // keeps the ordinary text color and the two changed sides take the
-            // colors that every reviewer already reads as added and removed.
-            ThemeRole::DiffContext => Style::new().fg(TEXT).bg(self.base),
-            ThemeRole::DiffAdded => Style::new().fg(HINT).bg(DIFF_ADDED_BACKGROUND),
-            ThemeRole::DiffRemoved => Style::new().fg(ERROR).bg(DIFF_REMOVED_BACKGROUND),
-            // A gap holds no line at all, so it draws as a quiet band instead
-            // of an empty row that reads like unchanged text.
-            ThemeRole::DiffGap => Style::new().fg(NON_TEXT).bg(SURFACE),
-            ThemeRole::DiffLineNumber => Style::new().fg(TEXT_MUTED).bg(self.base),
-            ThemeRole::DiffHeader => Style::new().fg(TITLE).bg(SURFACE),
-            // The active tab takes the background of the body below it, so the
-            // tab connects to its own content and the bar stays above them
-            // both. A band lighter than the bar reads washed out instead,
-            // because the bar and the text then sit at the same weight.
-            ThemeRole::TabActive => Style::new().fg(TEXT).bg(self.base),
-            ThemeRole::TabInactive => Style::new().fg(TEXT_MUTED).bg(self.surface),
             // An icon decorates the row below it, so it carries a foreground
             // color only and keeps the row background and the selection.
             ThemeRole::Icon(role) => Style::new().fg(icon_color(role)),
             // A markup role decorates the surface band of the float, so it
             // carries a foreground color and a modifier only. A background of
             // its own would cut a hole into that band. See `docs/windows.md`.
-            #[cfg(feature = "editor")]
             ThemeRole::Markup(role) => markup_style(role),
             ThemeRole::MarkupStructure => Style::new().fg(NON_TEXT),
             ThemeRole::Error => Style::new().fg(ERROR),
             ThemeRole::Warning => Style::new().fg(WARNING),
             ThemeRole::Info => Style::new().fg(INFO),
             ThemeRole::Hint => Style::new().fg(HINT),
-            #[cfg(feature = "editor")]
             ThemeRole::Syntax(syntax) => syntax_style(syntax),
         }
     }
@@ -560,7 +487,6 @@ impl Theme {
 ///
 /// The role vocabulary is non-exhaustive, so a role that a later release of
 /// `kvim-syntax` adds paints as plain text until this theme names it.
-#[cfg(feature = "editor")]
 fn syntax_style(role: SyntaxRole) -> Style {
     let style = Style::new();
     match role {
@@ -589,7 +515,6 @@ fn syntax_style(role: SyntaxRole) -> Style {
 /// carries the italic one, and the link role carries the underline, so a reader
 /// separates them without a color of their own. A code span takes the color of
 /// a string literal, because both hold source text. See `docs/windows.md`.
-#[cfg(feature = "editor")]
 fn markup_style(role: MarkupRole) -> Style {
     let style = Style::new();
     match role {
@@ -623,11 +548,10 @@ const fn icon_color(role: IconRole) -> Color {
         IconRole::CommandWindow => INFO,
         IconRole::CommandBuffer => TEXT,
         IconRole::CommandTree => TITLE,
-        IconRole::CommandReview => ACCENT_WARM,
         IconRole::CommandOther => HINT,
     }
 }
 
-#[cfg(all(test, feature = "editor"))]
+#[cfg(test)]
 #[path = "theme_tests.rs"]
 mod tests;

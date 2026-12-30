@@ -27,7 +27,7 @@ const SOURCE_DEPTH_MAX: usize = 8;
 ///
 /// `docs/embedding.md` owns this list. One feature has one example, and one
 /// combined example never replaces a feature example.
-const FEATURE_EXAMPLES: [(&str, &str); 27] = [
+const FEATURE_EXAMPLES: [(&str, &str); 25] = [
     (
         "crates/kvim-path/src/lib.rs",
         "crates/kvim-path/examples/confine_worktree_paths.rs",
@@ -113,10 +113,6 @@ const FEATURE_EXAMPLES: [(&str, &str); 27] = [
         "crates/kvim-embed/examples/merged_leader.rs",
     ),
     (
-        "crates/kvim-embed/src/review.rs",
-        "crates/kvim-embed/examples/supplied_review.rs",
-    ),
-    (
         "crates/kvim-tui/src/completion.rs",
         "crates/kvim-tui/examples/completion_menu.rs",
     ),
@@ -132,14 +128,10 @@ const FEATURE_EXAMPLES: [(&str, &str); 27] = [
         "crates/kvim-ui/src/band.rs",
         "crates/kvim-ui/examples/chrome_band.rs",
     ),
-    (
-        "crates/kvim-workspace/src/review.rs",
-        "crates/kvim-tui/examples/worktree_diff_review.rs",
-    ),
 ];
 
 /// Every required external facade consumer and its accepted kvim dependencies.
-const FACADE_CONSUMERS: [(&str, &[&str]); 8] = [
+const FACADE_CONSUMERS: [(&str, &[&str]); 6] = [
     (
         "kvim-embed-memory",
         &["kvim-embed", "kvim-input", "kvim-settings"],
@@ -161,8 +153,6 @@ const FACADE_CONSUMERS: [(&str, &[&str]); 8] = [
         &["kvim-embed", "kvim-input", "kvim-keymap"],
     ),
     ("kvim-embed-host-sidebar", &["kvim-embed"]),
-    ("kvim-embed-review-supplied", &["kvim-embed", "kvim-path"]),
-    ("kvim-embed-review-worktree", &["kvim-embed"]),
 ];
 
 /// Returns the complete set of example files that this repository publishes.

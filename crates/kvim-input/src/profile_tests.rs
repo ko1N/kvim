@@ -25,7 +25,7 @@ fn standalone_profile_matches_the_first_release_registry() {
 }
 
 #[test]
-fn embedded_profile_leaves_host_navigation_and_review_entry_unbound() {
+fn embedded_profile_leaves_host_navigation_unbound() {
     let registry = BindingProfile::Embedded
         .registry()
         .expect("the embedded profile is valid");
@@ -40,14 +40,6 @@ fn embedded_profile_leaves_host_navigation_and_review_entry_unbound() {
         assert_eq!(
             registry.command(scope, &[Key::plain(KeyCode::BackTab)]),
             None
-        );
-    }
-    for scope in BindingScope::ALL {
-        assert!(
-            registry
-                .bindings(scope)
-                .all(|(_, command)| command != Command::OpenReview),
-            "OpenReview remains bound in {scope}",
         );
     }
 }
@@ -84,26 +76,18 @@ fn embedded_profile_adds_conflict_free_secondary_bindings() {
         registry.command(Mode::Normal, &[ch('['), ch('j')]),
         Some(Command::JumpBack)
     );
-    assert_eq!(
-        registry.command(BindingScope::Review, &[ch(']'), ch('s')]),
-        Some(Command::NextReviewSection)
-    );
-    assert_eq!(
-        registry.command(BindingScope::Review, &[ch('['), ch('s')]),
-        Some(Command::PreviousReviewSection)
-    );
 }
 
 #[test]
 fn enable_restores_embedded_defaults_by_command_identity() {
     let registry = BindingProfile::Embedded
-        .with_overrides(&[BindingOverride::Enable(Command::OpenReview)])
+        .with_overrides(&[BindingOverride::Enable(Command::JumpForward)])
         .expect("the override is valid");
     assert_eq!(
-        registry.command(Mode::Normal, &[ch(' '), ch('g'), ch('g')]),
-        Some(Command::OpenReview)
+        registry.command(Mode::Normal, &[Key::plain(KeyCode::Tab)]),
+        Some(Command::JumpForward)
     );
-    assert!(Command::ALL.contains(&Command::OpenReview));
+    assert_eq!(registry.command(Mode::Normal, &[ch(']'), ch('j')]), None);
 }
 
 #[test]
@@ -182,7 +166,7 @@ fn replacement_construction_rejects_unbounded_sequences_before_copying() {
 
 #[test]
 fn overrides_reject_lists_above_the_published_bounds() {
-    let overrides = vec![BindingOverride::Disable(Command::OpenReview); BINDING_OVERRIDES_MAX + 1];
+    let overrides = vec![BindingOverride::Disable(Command::Undo); BINDING_OVERRIDES_MAX + 1];
     assert!(matches!(
         BindingProfile::Standalone.with_overrides(&overrides),
         Err(BindingProfileError::TooManyOverrides { overrides }) if overrides == BINDING_OVERRIDES_MAX + 1
@@ -218,124 +202,17 @@ fn manifest_publishes_scope_semantics_and_command_metadata() {
         indent.interruption_policy(),
         BindingInterruptionPolicy::PrecedingScopeMayInterruptPrefix
     );
-    assert!(
-        !manifest
-            .entries()
-            .iter()
-            .any(|entry| entry.command() == Command::OpenReview)
-    );
-}
-
-#[test]
-fn review_profiles_separate_section_tabs_from_secondary_bindings() {
-    let standalone = ReviewBindingProfile::Standalone
-        .registry()
-        .expect("the standalone review profile is valid");
-    assert_eq!(
-        standalone.command(BindingScope::Review, &[Key::plain(KeyCode::Tab)]),
-        Some(Command::NextReviewSection)
-    );
-    assert_eq!(
-        standalone.command(BindingScope::Review, &[ch(']'), ch('s')]),
-        None
-    );
-
-    let host = ReviewBindingProfile::HostResolved
-        .registry()
-        .expect("the host-resolved review profile is valid");
-    assert_eq!(
-        host.command(BindingScope::Review, &[Key::plain(KeyCode::Tab)]),
-        None
-    );
-    assert_eq!(
-        host.command(BindingScope::Review, &[Key::plain(KeyCode::BackTab)]),
-        None
-    );
-    assert_eq!(
-        host.command(BindingScope::Review, &[ch(']'), ch('s')]),
-        Some(Command::NextReviewSection)
-    );
-    assert_eq!(
-        host.command(BindingScope::Review, &[ch('['), ch('s')]),
-        Some(Command::PreviousReviewSection)
-    );
-    assert!(
-        host.bindings(BindingScope::Mode(Mode::Normal))
-            .next()
-            .is_none()
-    );
-}
-
-#[test]
-fn review_overrides_reject_commands_outside_review_domain() {
-    for override_ in [
-        BindingOverride::Enable(Command::OpenReview),
-        BindingOverride::Disable(Command::Undo),
-        BindingOverride::Replace(replacement(BindingScope::Review, &[ch('x')], Command::Undo)),
-    ] {
-        assert!(matches!(
-            ReviewBindingProfile::Standalone.with_overrides(&[override_]),
-            Err(BindingProfileError::InconsistentCommand { .. })
-        ));
-    }
-}
-
-#[test]
-fn review_profiles_use_shared_overrides_conflicts_and_manifest_metadata() {
-    let custom = replacement(BindingScope::Review, &[ch('x')], Command::NextHunk);
-    let registry = ReviewBindingProfile::HostResolved
-        .with_overrides(&[BindingOverride::Replace(custom)])
-        .expect("the review replacement is valid");
-    assert_eq!(
-        registry.command(BindingScope::Review, &[ch('x')]),
-        Some(Command::NextHunk)
-    );
-    assert!(matches!(
-        ReviewBindingProfile::Standalone.with_overrides(&[BindingOverride::Replace(replacement(
-            BindingScope::Mode(Mode::Normal),
-            &[ch('x')],
-            Command::NextHunk,
-        ))]),
-        Err(BindingProfileError::InconsistentScope { .. })
-    ));
-    assert!(matches!(
-        ReviewBindingProfile::Standalone.with_overrides(&[BindingOverride::Replace(replacement(
-            BindingScope::Review,
-            &[ch('j')],
-            Command::NextHunk,
-        ))]),
-        Err(BindingProfileError::Registry(
-            RegistryError::DuplicateSequence { .. }
-        ))
-    ));
-
-    let manifest = ReviewBindingProfile::HostResolved
-        .manifest()
-        .expect("the review manifest is valid");
-    assert!(
-        manifest
-            .entries()
-            .iter()
-            .all(|entry| entry.scope() == BindingScope::Review)
-    );
-    let section = manifest
-        .entries()
-        .iter()
-        .find(|entry| entry.command() == Command::NextReviewSection)
-        .expect("the secondary section binding is published");
-    assert_eq!(section.group(), Command::NextReviewSection.group());
-    assert_eq!(section.description(), Command::NextReviewSection.label());
 }
 
 #[test]
 fn manifest_applies_semantic_overrides() {
     let manifest = BindingProfile::Standalone
-        .manifest_with_overrides(&[BindingOverride::Disable(Command::OpenReview)])
+        .manifest_with_overrides(&[BindingOverride::Disable(Command::Undo)])
         .expect("the override is valid");
     assert!(
         manifest
             .entries()
             .iter()
-            .all(|entry| entry.command() != Command::OpenReview)
+            .all(|entry| entry.command() != Command::Undo)
     );
 }

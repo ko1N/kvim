@@ -3,7 +3,7 @@
 ## Ownership
 
 `kvim-workspace` owns generic files, buffers, saving, the file tree, workspace
-mutations, pickers, Git capture, and review data. It owns no host worktree list,
+mutations, pickers, and Git status reads. It owns no host worktree list,
 workspace shell, focus policy, or command policy. `kvim-core` owns buffer text. See
 [`text-model.md`](text-model.md).
 
@@ -123,7 +123,7 @@ of a named pipe without a peer waits without an end. Each open of such a path
 therefore passes `O_NONBLOCK`, checks the kind on the open descriptor, and then
 clears the flag, so a later read waits for its data as usual. One function of
 `kvim-workspace` owns this rule. It serves the load, the reload, the preview,
-the ignore files, the review, the tree copy, the in-place save, and the state
+the ignore files, the tree copy, the in-place save, and the state
 files. A directory, a named pipe, a socket, and a device give a typed refusal.
 An open that waits for a network drive is not part of this rule.
 
@@ -884,7 +884,7 @@ ordered cleanup successors through the existing bounded shutdown path.
 The editor asks about one record at a time, and only for the buffer of the
 focused window (D-005). Another buffer asks when it gets the focus. The question
 opens after the file is on screen. It waits while another dialog, a prompt, a
-picker, the review, or the file tree holds the keys. It also waits outside
+picker, or the file tree holds the keys. It also waits outside
 Normal mode, inside a key sequence, and while held input waits (D-017).
 
 The dialog holds the choices Restore (`r`), Discard (`d`), and Later (`l`).
@@ -927,7 +927,7 @@ key and no pointer event answers. A resize needs a new frame first. The `kvim`
 binary passes each key that already waits in the terminal to the editor before
 the first frame of a question, so a key that the user typed before the question
 decides nothing. The open question ignores that key. The question draws above
-each other layer, also above the picker and the review.
+each other layer, also above the picker.
 
 The number of rows follows from the text and the window size, so it is no limit.
 

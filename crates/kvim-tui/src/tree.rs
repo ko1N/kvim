@@ -43,8 +43,7 @@ use kvim_workspace::{
 use super::buffer_view::{RegionFocus, ScrollbarView, paint_scrollbar};
 use super::file_sidebar::{
     FILE_SIDEBAR_ROWS_MAX, FileRow, FileRowGit, FileRowIdentity, FileRowKind, FileRowNoticeKind,
-    FileSidebarInput, FileSidebarOutcome, LabelMatch, draw_file_row, draw_git_mark,
-    label_offset_cells,
+    FileSidebarInput, FileSidebarOutcome, LabelMatch, draw_file_row, label_offset_cells,
 };
 use super::icons::{directory_icon, row_icon};
 use super::theme::{Theme, ThemeRole};
@@ -117,20 +116,6 @@ pub const GENERATED_NAMES: [&str; 5] = [".direnv", ".git", "__pycache__", "node_
 /// The column stays blank on every row without a Git state, so one mark never
 /// moves a name.
 pub(super) const GIT_MARK_CELLS: u16 = 1;
-
-/// Returns the mark of one recorded Git state.
-///
-/// The glyphs are presentation data beside the icon table, as the reference
-/// configuration paints them: a filled shape for a change that the reader owns,
-/// an outlined shape for an entry that the repository does not track yet, and a
-/// checked box for an entry that the ignore rules name. [`FileRowGit::glyph`]
-/// of `file_sidebar.rs` holds the one table, so the standalone tree and a host
-/// that draws kvim's own marks can never disagree about one state.
-#[allow(dead_code)]
-#[cfg(test)]
-pub(super) const fn git_mark(status: GitStatus) -> &'static str {
-    host_git_state(status).glyph()
-}
 
 /// What one sidebar row shows, beyond the name that it holds.
 ///
@@ -1700,21 +1685,6 @@ pub(super) fn paint_span(canvas: &mut SidebarCanvas<'_>, start: usize, cells: us
         return;
     }
     canvas.style_span(0, start, cells, style);
-}
-
-/// Paints the Git mark of one row at the right edge of the sidebar.
-///
-/// The changes panel of the review records a [`GitStatus`], so this call
-/// converts once and hands the drawing to the one published painter of a Git
-/// mark. See `docs/git.md`.
-#[allow(dead_code)]
-pub(super) fn render_git_mark(
-    canvas: &mut SidebarCanvas<'_>,
-    status: GitStatus,
-    theme: Theme,
-    style: Style,
-) {
-    draw_git_mark(canvas, host_git_state(status), theme, style);
 }
 
 /// Renders the header row of the sidebar.

@@ -10,7 +10,6 @@ use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::{Position, Rect};
 
 use kvim_core::TextBuffer;
-use kvim_editor::Cursor;
 use kvim_input::{Mode, PromptKind};
 use kvim_ui::{DialogStyles, RegionKind};
 
@@ -19,7 +18,6 @@ use super::chrome::{Findings, StatuslineParts, render_message, render_statusline
 use super::completion::draw_completion_menu_viewport;
 use super::overlay::{render_float, render_notifications, render_which_key};
 use super::picker::render_picker;
-use super::review::draw_review;
 use super::session::Visible;
 use super::source_presentation::{SourcePresentationView, render_panel, source_area};
 use super::theme::ThemeRole;
@@ -77,34 +75,6 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
     let bands = shell_areas(view.area, view.presentation);
     let theme = view.theme;
     target.set_style(view.area, theme.style(ThemeRole::Text));
-
-    // The open review draws the body instead of the window tree. It changes no
-    // window, no viewport, and no buffer, so leaving it restores the layout by
-    // drawing that tree again. See `docs/diff-view.md`.
-    if let Some(review) = view.review {
-        draw_review(
-            target,
-            bands.body,
-            theme,
-            view.settings.diff,
-            &view.tree.root_label(),
-            review,
-        );
-        // The review draws no candidate list, because the early return here
-        // runs before the list draws, so the statusline always shows its
-        // parts in this branch.
-        render_statusline(
-            target,
-            bands.statusline,
-            theme,
-            view.editing.mode(),
-            Cursor::ORIGIN,
-            view.focused_format_on_save(),
-            Findings::Current,
-            StatuslineParts::Shown,
-        );
-        return render_message(target, bands.message, theme, view.prompt, view.message);
-    }
 
     // A region is focused only while it holds the input focus, so a focused
     // sidebar leaves every editor window unfocused. See `docs/windows.md`.

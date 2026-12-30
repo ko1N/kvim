@@ -886,67 +886,6 @@ fn a_cancel_of_an_idle_editor_still_publishes_a_new_generation() {
 }
 
 #[test]
-fn the_editor_events_hold_no_review_fact() {
-    // The match is exhaustive, so a review fact inside `EditorEvent` fails to
-    // compile here. A review surface publishes its own typed `ReviewEvent`
-    // values instead. See `docs/embedding.md`.
-    let names: Vec<&str> = vec![
-        EditorEvent::ActiveFileChanged { path: None },
-        EditorEvent::FileWritten {
-            path: FileLocation::Contained(relative("main.rs")),
-        },
-        EditorEvent::WorkspaceChanged {
-            operation: FileOperation::Delete {
-                paths: vec![relative("main.rs")],
-            },
-        },
-        EditorEvent::SaveReconciliationRequired {
-            path: FileLocation::Contained(relative("main.rs")),
-        },
-        EditorEvent::WorkspaceReconciliationRequired {
-            operation: FileOperation::Delete {
-                paths: vec![relative("main.rs")],
-            },
-        },
-        EditorEvent::FileActivated {
-            path: relative("main.rs"),
-        },
-        EditorEvent::RedrawRequested,
-        EditorEvent::FocusBoundary(crate::Direction::Left),
-        EditorEvent::CloseRequested,
-    ]
-    .into_iter()
-    .map(|event| match event {
-        EditorEvent::ActiveFileChanged { .. } => "active-file-changed",
-        EditorEvent::FileWritten { .. } => "file-written",
-        EditorEvent::WorkspaceChanged { .. } => "workspace-changed",
-        EditorEvent::SaveReconciliationRequired { .. } => "save-reconciliation-required",
-        EditorEvent::WorkspaceReconciliationRequired { .. } => "workspace-reconciliation-required",
-        EditorEvent::RecoveryCandidate { .. } => "recovery-candidate",
-        EditorEvent::RecoveryDecided { .. } => "recovery-decided",
-        EditorEvent::FileActivated { .. } => "file-activated",
-        EditorEvent::RedrawRequested => "redraw-requested",
-        EditorEvent::FocusBoundary(_) => "focus-boundary",
-        EditorEvent::CloseRequested => "close-requested",
-    })
-    .collect();
-    assert_eq!(
-        names,
-        vec![
-            "active-file-changed",
-            "file-written",
-            "workspace-changed",
-            "save-reconciliation-required",
-            "workspace-reconciliation-required",
-            "file-activated",
-            "redraw-requested",
-            "focus-boundary",
-            "close-requested",
-        ]
-    );
-}
-
-#[test]
 fn every_published_event_carries_its_instance_identity() {
     let directory = TempDir::new("embed-identity");
     directory.file("main.rs", "one\n");

@@ -6,26 +6,21 @@ rust-version.workspace = true
 version.workspace = true
 
 [features]
-# The default partition is the complete editor presentation. Pure supplied
-# review consumers disable defaults and select `review` alone.
+# The default partition is the complete editor presentation.
 default = ["editor"]
-review = [
-  "dep:kvim-core",
-  "dep:kvim-input",
-  "dep:kvim-path",
-  "dep:kvim-settings",
-  "dep:kvim-ui",
-  "dep:kvim-workspace",
-]
 editor = [
-  "review",
   "dep:kvim-clipboard",
   "dep:kvim-core",
   "dep:kvim-editor",
   "dep:kvim-fuzzy",
+  "dep:kvim-input",
   "dep:kvim-language",
+  "dep:kvim-path",
   "dep:kvim-runtime",
+  "dep:kvim-settings",
   "dep:kvim-terminal",
+  "dep:kvim-ui",
+  "dep:kvim-workspace",
   "dep:tokio",
   "dep:tokio-util",
   "kvim-workspace/services",

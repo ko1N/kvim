@@ -7,10 +7,6 @@ use kvim_runtime::{
 };
 
 use super::*;
-use crate::diff::{
-    BaseRevision, DiffComparison, DiffContent, DiffRevision, DiffTarget, WorktreeDiff,
-};
-use crate::diff_capture::{WorktreeDiffRead, WorktreeDiffRequest};
 use crate::git::{GitStatus, GitStatusRead, GitStatusRequest, GitStatusSnapshot};
 use crate::temp::{TempDir, TempRepository, isolate_from_host};
 
@@ -62,37 +58,8 @@ fn status(repository: &TempRepository) -> (GitStatusSnapshot, usize) {
     })
 }
 
-fn capture(repository: &TempRepository, comparison: DiffComparison) -> WorktreeDiff {
-    let mut request = WorktreeDiffRequest::new(open(repository), comparison, DiffTarget::Worktree);
-    block_on(async move {
-        loop {
-            let output = run(request.command()).await;
-            match request.publish(&output).expect("the repository captures") {
-                WorktreeDiffRead::Pending(next) => request = *next,
-                WorktreeDiffRead::Published(diff) => return *diff,
-            }
-        }
-    })
-}
-
 fn relative(path: &str) -> WorktreeRelativePath {
     WorktreeRelativePath::new(path).expect("the fixture path is contained")
-}
-
-/// What one review row shows for a submodule.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Row {
-    Absent,
-    Listed,
-    NotChecked,
-}
-
-fn row(diff: &WorktreeDiff, name: &str) -> Row {
-    match diff.file(&relative(name)).map(|file| file.content()) {
-        None => Row::Absent,
-        Some(DiffContent::NotChecked) => Row::NotChecked,
-        Some(_) => Row::Listed,
-    }
 }
 
 /// A library that holds one file, one filtered file, and its own submodule.
@@ -120,48 +87,31 @@ fn each_submodule_reports_what_its_own_read_proves() {
     let (_leaf, library) = library();
     let repository = TempRepository::new("submodule-states");
     let outside = TempDir::new("submodule-outside");
-    let cases: [(&str, Option<GitStatus>, Row); 18] = [
-        ("clean", None, Row::Absent),
-        ("tracked", Some(GitStatus::Modified), Row::Listed),
-        ("staged", Some(GitStatus::Modified), Row::Listed),
-        ("removed", Some(GitStatus::Modified), Row::Listed),
-        ("untracked", Some(GitStatus::Modified), Row::Listed),
-        ("ignored", None, Row::Absent),
-        ("deep-tracked", Some(GitStatus::Modified), Row::Listed),
-        ("deep-untracked", Some(GitStatus::Modified), Row::Listed),
-        ("filtered-quiet", Some(GitStatus::NotChecked), Row::Absent),
-        ("filtered", Some(GitStatus::NotChecked), Row::NotChecked),
-        (
-            "filtered-and-changed",
-            Some(GitStatus::Modified),
-            Row::Listed,
-        ),
-        (
-            "deep-filtered",
-            Some(GitStatus::NotChecked),
-            Row::NotChecked,
-        ),
-        ("pointer", Some(GitStatus::StagedAndModified), Row::Listed),
-        ("unpopulated", None, Row::Absent),
-        (
-            "no-repository",
-            Some(GitStatus::NotChecked),
-            Row::NotChecked,
-        ),
-        (
-            "broken-gitfile",
-            Some(GitStatus::NotChecked),
-            Row::NotChecked,
-        ),
-        ("elsewhere", Some(GitStatus::NotChecked), Row::NotChecked),
+    let cases: [(&str, Option<GitStatus>); 18] = [
+        ("clean", None),
+        ("tracked", Some(GitStatus::Modified)),
+        ("staged", Some(GitStatus::Modified)),
+        ("removed", Some(GitStatus::Modified)),
+        ("untracked", Some(GitStatus::Modified)),
+        ("ignored", None),
+        ("deep-tracked", Some(GitStatus::Modified)),
+        ("deep-untracked", Some(GitStatus::Modified)),
+        ("filtered-quiet", Some(GitStatus::NotChecked)),
+        ("filtered", Some(GitStatus::NotChecked)),
+        ("filtered-and-changed", Some(GitStatus::Modified)),
+        ("deep-filtered", Some(GitStatus::NotChecked)),
+        ("pointer", Some(GitStatus::StagedAndModified)),
+        ("unpopulated", None),
+        ("no-repository", Some(GitStatus::NotChecked)),
+        ("broken-gitfile", Some(GitStatus::NotChecked)),
+        ("elsewhere", Some(GitStatus::NotChecked)),
         // The outer read reports the change of the entry kind itself.
-        ("linked", Some(GitStatus::Modified), Row::Listed),
+        ("linked", Some(GitStatus::Modified)),
     ];
-    for (name, ..) in cases {
+    for (name, _) in cases {
         repository.add_submodule(&library, name);
     }
     repository.commit("add the submodules");
-    let base = BaseRevision::new(&repository.head()).expect("git writes one identifier");
 
     repository.file("tracked/inner.txt", "two\n");
     repository.file("staged/inner.txt", "two\n");
@@ -207,13 +157,9 @@ fn each_submodule_reports_what_its_own_read_proves() {
         .expect("the link is new");
 
     let (snapshot, _) = status(&repository);
-    let since_base = capture(&repository, DiffComparison::CommitToWorktree(base));
-    let unstaged = capture(&repository, DiffComparison::IndexToWorktree);
 
-    for (name, expected, reviewed) in cases {
+    for (name, expected) in cases {
         assert_eq!(snapshot.state(&relative(name)), expected, "{name}");
-        assert_eq!(row(&since_base, name), reviewed, "since base: {name}");
-        assert_eq!(row(&unstaged, name), reviewed, "unstaged: {name}");
     }
 }
 
@@ -266,54 +212,6 @@ fn only_a_populated_submodule_adds_commands() {
     repository.commit("add the submodule");
     repository.git(&["submodule", "deinit", "--force", "vendor"]);
     assert_eq!(status(&repository).1, 4);
-}
-
-#[test]
-fn the_identity_of_a_candidate_follows_the_state_of_a_submodule() {
-    let (_leaf, library) = library();
-    let repository = TempRepository::new("submodule-identity");
-    repository.add_submodule(&library, "vendor");
-    repository.commit("add the submodule");
-    let base = BaseRevision::new(&repository.head()).expect("git writes one identifier");
-    let revision = || -> DiffRevision {
-        capture(&repository, DiffComparison::CommitToWorktree(base)).revision()
-    };
-
-    let clean = revision();
-    repository.file("vendor/deep/inner.txt", "two\n");
-    let nested = revision();
-    repository.file("vendor/new.txt", "new\n");
-    let more = revision();
-    // The row of a moved commit exists with and without a further change.
-    repository.git(&[
-        "-C",
-        "vendor",
-        "commit",
-        "--allow-empty",
-        "--message",
-        "move",
-    ]);
-    let moved_dirty = revision();
-    fs::remove_file(repository.join("vendor/new.txt")).expect("the file exists");
-    repository.file("vendor/deep/inner.txt", "one\n");
-    let moved = revision();
-    repository.git(&[
-        "-C",
-        "vendor",
-        "commit",
-        "--allow-empty",
-        "--message",
-        "again",
-    ]);
-    let moved_again = revision();
-
-    let distinct = [clean, nested, more, moved_dirty, moved, moved_again];
-    for (position, identity) in distinct.iter().enumerate() {
-        assert!(
-            !distinct[..position].contains(identity),
-            "state {position} shares an identity"
-        );
-    }
 }
 
 #[test]

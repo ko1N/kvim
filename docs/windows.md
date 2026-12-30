@@ -5,7 +5,7 @@
 `kvim-ui` owns generic split topology, sidebar state, the domain-neutral
 selector, deterministic geometry, domain-neutral ratatui presentation, and the
 workspace composer that joins them.
-`kvim-tui` owns editor and review presentation adapters, the standalone theme,
+`kvim-tui` owns editor presentation adapters, the standalone theme,
 and the editor log. One host owner owns visible state for each composed
 interface. See [`architecture.md`](architecture.md) and
 [`embedding.md`](embedding.md).
@@ -698,15 +698,12 @@ level. The scan allocates nothing beyond the returned string, so a host that
 calls `sidebar_guides` once for every drawn row, every frame, pays for that
 string alone.
 
-The file tree and the changes panel of the diff view drew this exact rule
-twice before `kvim-ui` published it. The two copies read alike but were not
-identical, because the file tree draws one header row above the workspace
-root. Its top-level rows sit below that header and carry no sibling that
-could ever close a guide, so the file tree prepends one blank guide of its
-own before the shared result. The changes panel has no such header, so its
-top-level rows take the shared result unchanged. `sidebar_guides` never adds
-the leading blank itself, because that blank is a fact of the file tree's own
-header, not a fact of the shared rule.
+The file tree draws one header row above the workspace root. Its top-level
+rows sit below that header and carry no sibling that could ever close a guide,
+so the file tree prepends one blank guide of its own before the shared result.
+A host tree without such a header takes the shared result unchanged.
+`sidebar_guides` never adds the leading blank itself, because that blank is a
+fact of the file tree's own header, not a fact of the shared rule.
 
 `kvim_tui::FileRow::guides` publishes that complete indent, the leading blank
 included. `crates/kvim-tui/src/tree.rs` builds every file tree row through one
@@ -733,11 +730,6 @@ to hide and stays inert for this host. The file tree therefore keeps one
 owner of the truth, and the sidebar's collapsed flag is not a forgotten
 wire; a later reader who adds `with_collapsed` to the file tree would hide a
 row twice, not once.
-
-The changes panel of the diff view carries no expansion set of its own. Its
-directory rows always show every file below them, so its rows never carry
-the collapsed flag either, and the question of an owner does not yet arise
-for that host.
 
 ### Sidebar Sections
 
@@ -788,11 +780,8 @@ the host chose. A host that wants a section toggle must give the name row a
 `Selectable` kind, so a motion or a direct `select` call can still reach it
 and reopen the section.
 
-The changes panel of the diff view is the first consumer:
-`ChangesRow::Directory` and `ChangesRow::File` each carry a `ChangeSection`,
-ready to become a `with_section` index for a host that wants to show the
-staged and the unstaged files together. That conversion is a further
-change. `kvim-ui` publishes the mechanism alone.
+No kvim surface uses sections yet. The `kvim-ui` sidebar example shows two
+sections. `kvim-ui` publishes the mechanism alone.
 
 ## Selector
 
@@ -1069,7 +1058,7 @@ character.
 The text of a row starts one cell inside the list, so a candidate stands above
 the text of the command line, which follows the `:` prefix. The selected row
 carries the selection color of a popup list, the same muted band that the file
-sidebar and the diff view use for their own selected row. The file picker
+sidebar uses for its own selected row. The file picker
 paints a different, filled accent band for its own selected row instead. See
 [`files.md`](files.md). The list is decoration: it changes no buffer text, no
 cursor position, and no line mapping.

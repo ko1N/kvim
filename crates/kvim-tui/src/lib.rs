@@ -32,10 +32,8 @@
 
 #[cfg(feature = "editor")]
 mod buffer_view;
-#[cfg(any(feature = "editor", feature = "review"))]
+#[cfg(feature = "editor")]
 mod cells;
-#[cfg(feature = "review")]
-mod changes;
 #[cfg(feature = "editor")]
 mod chrome;
 #[cfg(feature = "editor")]
@@ -44,8 +42,6 @@ mod clipboard;
 mod completion;
 #[cfg(feature = "editor")]
 mod diagnostics;
-#[cfg(feature = "review")]
-mod diff_view;
 #[cfg(feature = "editor")]
 mod driver;
 #[cfg(feature = "editor")]
@@ -78,15 +74,13 @@ mod pointer;
 mod recent_buffers;
 #[cfg(feature = "editor")]
 mod render;
-#[cfg(feature = "review")]
-mod review;
 #[cfg(feature = "editor")]
 mod session;
 #[cfg(feature = "editor")]
 mod source_change_emphasis;
 #[cfg(feature = "editor")]
 mod source_presentation;
-#[cfg(feature = "review")]
+#[cfg(feature = "editor")]
 mod theme;
 #[cfg(feature = "editor")]
 mod tree;
@@ -118,9 +112,6 @@ pub mod __private {
         FileSidebarClipboardOutcome, FileSidebarClipboardRefusal, FileSidebarInput,
         FileSidebarOperation, FileSidebarOperationOutcome, FileSidebarOutcome,
     };
-    pub use crate::review::{
-        ReviewFocus, ReviewModel, ReviewOutcome, ReviewPainter, ReviewRestore,
-    };
     pub use crate::session::{
         EditorDiagnosticSummary, EditorFormatterStatus, EditorStatus, FileReach, RecoveryDecision,
         RecoveryDecisionError, RecoveryIdentity, RecoveryOutcome, RecoveryRefused, RecoveryStatus,
@@ -138,19 +129,6 @@ pub mod __private {
     };
     pub use crate::{Direction, ListMotion, RegionFocus, draw_file_row};
     pub use kvim_terminal::TerminalEvent;
-}
-
-#[cfg(feature = "review")]
-#[doc(hidden)]
-pub mod __review {
-    //! Internal pure-review adapter seam for `kvim-embed`.
-
-    pub use crate::review::{
-        PanelPlacement, PanelRow, ReviewFocus, ReviewModel, ReviewOutcome, ReviewPainter,
-        ReviewPanelGitState, ReviewPanelRowId, ReviewPanelSection, ReviewPanelSectionKind,
-        ReviewPanelSnapshot, ReviewRestore,
-    };
-    pub use crate::theme::Theme;
 }
 
 #[cfg(feature = "editor")]

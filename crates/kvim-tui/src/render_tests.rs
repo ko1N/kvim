@@ -1294,11 +1294,11 @@ fn the_which_key_overlay_lists_one_level_of_next_keys() {
     // key column holds one cell and two columns of mappings fit.
     assert_eq!(
         row_of(&buffer, 10),
-        which_key_row(28, &[("/", "Toggle comment"), ("k", "Show hover")])
+        which_key_row(28, &[("/", "Toggle comment"), ("o", "Open buffer picker")])
     );
     assert_eq!(
         row_of(&buffer, 14),
-        which_key_row(28, &[("f", "+3 commands"), ("x", "Unload buffer")]),
+        which_key_row(28, &[("f", "+3 commands"), ("↵", "Split window")]),
         "a key that reaches several commands shows a group marker"
     );
     assert_eq!(
@@ -1432,7 +1432,7 @@ fn a_narrow_terminal_keeps_the_which_key_overlay_in_one_column() {
 
 #[test]
 fn the_which_key_overlay_bounds_its_height_and_reports_the_dropped_rows() {
-    // Forty cells hold one column of the leader level, so the twelve mappings
+    // Forty cells hold one column of the leader level, so the eleven mappings
     // need more rows than the body band grants.
     let mut session = session_without_icons(40, 20);
     press(&mut session, ' ');
@@ -1442,7 +1442,7 @@ fn the_which_key_overlay_bounds_its_height_and_reports_the_dropped_rows() {
     // two padding rows, the footer row, and six mappings.
     assert_eq!(
         row_of(&buffer, 17),
-        format!("    ␣{}+6 more {WHICH_KEY_LEGEND}", " ".repeat(10)),
+        format!("    ␣{}+5 more {WHICH_KEY_LEGEND}", " ".repeat(10)),
         "the footer row reports the mappings that no column holds, left of the legend"
     );
     assert_eq!(
@@ -1457,7 +1457,7 @@ fn the_which_key_overlay_bounds_its_height_and_reports_the_dropped_rows() {
     );
     assert_eq!(
         row_of(&buffer, 15),
-        format!("    g {WHICH_KEY_MARKER} Show worktree changes")
+        format!("    k {WHICH_KEY_MARKER} Show hover")
     );
 
     // A body band that cannot hold the footer and one mapping over its own half
@@ -1504,10 +1504,10 @@ fn the_which_key_overlay_shows_the_icon_of_the_command_group() {
     );
     // The icon sits inside the label column, between the marker and the text.
     let comment = format!("{code} Toggle comment");
-    let hover = format!("{code} Show hover");
+    let buffers = format!("{files} Open buffer picker");
     assert_eq!(
         row_of(&buffer, 14),
-        which_key_row(38, &[("/", &comment), ("k", &hover)]),
+        which_key_row(38, &[("/", &comment), ("o", &buffers)]),
         "the key opens the row, and the icon sits between the marker and the label"
     );
 }

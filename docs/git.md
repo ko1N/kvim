@@ -1,7 +1,7 @@
 # Git
 
-This document owns the Git dependency of kvim: status, immutable worktree diff
-capture, review anchors, and the process policy for every Git read.
+This document owns the Git dependency of kvim: the status read and the process
+policy for every Git read.
 
 ## Scope
 
@@ -73,7 +73,7 @@ A read that needs a missing object fails as a normal failure.
 ### No Submodule
 
 A submodule has its own configuration, so its filter drivers are not in the
-listing. Git therefore never enters one. Every status and diff command carries
+listing. Git therefore never enters one. Every status command carries
 `--ignore-submodules=dirty`, and Git compares only the commit of a submodule.
 
 Kvim reads each populated submodule itself (D-025), and also each nested one.
@@ -124,9 +124,8 @@ untracked files whatever the submodule configuration says. It also reads them
 whatever `submodule.<name>.ignore`, `diff.ignoreSubmodules`, or `.gitmodules`
 say about the submodule.
 
-Diff capture uses plumbing commands or explicit `--no-ext-diff --no-textconv`
-reads for exact bytes. Kvim classifies failures through typed outcomes, exit
-status, or stable Git codes. It never inspects error text.
+Kvim classifies failures through typed outcomes, exit status, or stable Git
+codes. It never inspects error text.
 
 ## The Status Read
 
@@ -181,213 +180,6 @@ entries.
 
 Git reports a directory outside a repository through its exit code. No branch of
 kvim reads the message text of `git`, of any other command, or of any error.
-
-## Worktree Diff Capture
-
-### The Compared Pair
-
-The caller supplies one `DiffComparison`, which names both states that the
-capture compares. Kvim discovers no review base and no pair.
-
-| Comparison | Compares | Section |
-|---|---|---|
-| `CommitToWorktree` | one commit against the working tree | every change, staged or not |
-| `CommitToIndex` | one commit against the index | the staged half |
-| `IndexToWorktree` | the index against the working tree | the unstaged half |
-| `CommitToCommit` | one commit against another commit | one finished range of work |
-
-Each case maps to one argument set. The staged half adds `--cached`. The
-unstaged half names no revision, because a bare diff already compares the index
-with the working tree. A commit pair names both commits in order.
-
-An untracked file exists in the working tree alone, so a comparison that ends
-elsewhere lists none and skips that read.
-
-A commit pair is reproducible from the repository alone, because neither side
-can change. A host that records a range of work therefore records two object
-identifiers and reads the same candidate again at any later time.
-
-The caller supplies one full `BaseRevision` Git commit object identifier for
-every commit that a comparison names. An unavailable object or an object that is
-not a commit returns `BaseUnavailable`. `IndexToWorktree` names no commit and
-proves none.
-
-`BaseRevision` accepts the two published object formats: 40 hexadecimal
-characters for SHA-1 and 64 for SHA-256. It accepts either letter case and keeps
-the lowercase form that Git writes. It accepts no abbreviation, because an
-abbreviated identifier can name more than one object, and a review base must
-stay one object for the life of the review.
-
-`DiffTarget` selects the complete worktree or one validated
-`WorktreeRelativePath`. One-path selection matches either side of a rename and
-returns the complete rename pair.
-
-A `CommitToWorktree` capture includes commits after the base, staged changes,
-unstaged changes, and untracked content. A clean worktree with commits after the
-base remains reviewable.
-
-### The Old Side
-
-One candidate records the state that it compared against as a `DiffOldSide`. A
-commit names itself. The index is no commit, so the unstaged half records the
-index digest that the capture read.
-
-A `ReviewAnchor` carries the same value. An anchor of the unstaged half
-therefore states that its old lines came from the index, instead of naming a
-commit that never held them. The identity stays true whenever the index and
-`HEAD` disagree, which is whenever work is staged.
-
-The candidate records exact source bytes, file kinds, modes, old and new sides,
-line mappings, truncation, and one `DiffRevision`. Added, deleted, modified,
-renamed, binary, symbolic-link, submodule, and unsupported sides remain distinct.
-Truncated data stays visibly truncated. Omitted content cannot receive a review
-comment.
-
-`DiffRevision` is a BLAKE3 digest of:
-
-- the old side, with one tag for a commit and one for the index,
-- current `HEAD`,
-- index authority,
-- sorted paths,
-- file kinds and modes,
-- exact published side bytes,
-- the identity of each submodule row.
-
-[`architecture.md`](architecture.md) records the BLAKE3 dependency.
-
-## Capture Consistency
-
-### Standalone Review Surface Capture
-
-`ReviewSurface::for_worktree` uses this bounded capture boundary and publishes
-no partial staged or unstaged pair. `ReviewSurface::from_candidates` bypasses
-Git and accepts immutable candidates only. Both remain neutral: comments
-contain bounded anchors and bodies, and the host owns persistence. No Git
-operation gains host session, task, agent, or thread meaning.
-
-Capture reads one authority fingerprint before and after collection. The
-fingerprint covers the base commit, current `HEAD`, the index, status records,
-and each selected worktree file identity and content digest.
-
-The collected candidate derives the same authority projection from its paths,
-modes, and side-byte digests. The initial fingerprint, candidate projection, and
-final fingerprint must match before publication. This three-way comparison also
-rejects an A-to-B-to-A change during capture.
-
-A changed fingerprint retries within an explicit attempt bound. Exhaustion
-returns `ChangedDuringCapture`. Kvim never publishes a mixed candidate. Capture
-also has explicit source-byte, process-output, file, hunk, line, deadline, and
-cancellation bounds. Every limit returns a typed outcome and reports
-truncation where partial display is safe.
-
-## The Capture Read
-
-One capture runs the same command sequence three times. The first pass reads the
-authority, the second pass collects the candidate that the capture may publish,
-and the third pass reads the authority again. Every pass builds one complete
-candidate and derives one projection from it, so the three values compare
-directly and the content digest of one selected worktree file is the digest of
-the exact side bytes that the candidate publishes. The collection therefore sits
-between two independent reads, which is the only arrangement that rejects a
-change that returns to its first value.
-
-The final authority of a refused attempt becomes the initial authority of the
-next one, because it names the state that the retry starts from.
-
-One pass runs up to eight commands, all under the execution policy above and all
-with a fixed locale, so every marker of the patch format stays the same on every
-host. A comparison that reads the worktree also reads
-[each populated submodule](#no-submodule) before the patch read:
-
-| Command | Answer |
-|---|---|
-| `rev-parse --verify --quiet HEAD` | The commit of `HEAD`. Git separates an unborn branch from every other refusal by its exit code, so the capture reads no message text. |
-| `ls-files --stage -z` | The index authority. The staged listing names every stage of every entry, so an unresolved merge changes it exactly as a staged change does. |
-| `config --list -z` | The filter drivers that the commands below turn off. |
-| `status --porcelain=v2 -z --ignored=no --untracked-files=all` | The status records of the fingerprint. |
-| `ls-files --others --exclude-standard -z` | Every untracked file. The listing writes paths against the working directory, so the capture needs no repository prefix. |
-| `diff --raw -z --relative <base>` | The paths, modes, and kinds of every changed file. NUL separation keeps every name one field. |
-| `check-attr -z --stdin filter` | The changed files that use a filter. It runs only for a comparison with the worktree, while one driver converts content. |
-| `diff --patch --unified=3 --relative <base>` | The exact lines of every changed file. |
-
-Both diff reads carry `--no-ext-diff`, `--no-textconv`, `--find-renames`,
-`--ignore-submodules=dirty`, and `--submodule=short`, so their file order is one
-order and the capture joins them by that order. The host setting
-`diff.submodule` therefore changes nothing.
-A Git blob holds no kind, so Git publishes a type
-change as one removal section and one creation section while the raw listing
-names one record. A listing that does not account for every section publishes
-nothing, because the capture must never attach the lines of one file to another.
-
-Git lists a submodule only when its commit changed. The guarded read adds one
-row for each other submodule of a comparison with the worktree:
-
-| Result | Row |
-|---|---|
-| changed | a submodule row, as `--ignore-submodules=none` publishes it |
-| unconfirmed | the content is `NotChecked` |
-| filtered or clean | none, as for a file of the repository that Git reports as unchanged |
-
-A submodule row holds no line. Its `SubmoduleIdentity` is a digest of the commit
-lines of the patch and of what the guarded read found: the state, the path, and
-the status records of each repository. The identity of the candidate therefore
-changes when the state of a submodule changes. A change inside one file that was
-already changed does not change it, because the row stays the same.
-
-One further rule follows from rename detection: both diff reads always cover the
-complete worktree root, even for a one-path target. Rename detection inside one
-pathspec would split the pair that a one-path target must publish whole. The
-publication filters the parsed records instead, so a one-path capture still
-names only its own file and its own rename partner.
-
-Git publishes no patch for an untracked file. The capture reads the exact source
-bytes of such a file through the confined worktree root and publishes them as one
-run of added lines. The published mode comes from the entry itself, never from
-the target of a link.
-
-A comparison with the worktree publishes no line of a changed file that uses a
-filter. Its content is `NotChecked`, because Git compared it without the filter
-(D-013). A removal keeps its lines, because it compares no worktree content. A
-comparison of two stored states, such as the staged half, converts nothing and
-keeps its lines. An untracked file publishes its own bytes.
-
-An unborn `HEAD` is a state of the authority, not a refusal. A caller-supplied
-base that the repository still holds stays reviewable against it.
-
-## Review Anchors And Events
-
-A `ReviewAnchor` names:
-
-- the base revision and candidate revision,
-- the worktree-relative path,
-- the old or new file side,
-- hunk identity and line range,
-- a digest of the selected lines,
-- bounded surrounding context.
-
-Before comment submission, Kvim captures the target authority again. The active
-candidate path, mode, side-byte digest, and revision must match that authority.
-A changed candidate returns a typed stale-location outcome and emits no event.
-
-A successful submission emits one bounded `ReviewEvent::CommentSubmitted` with
-the durable anchor and bounded body. The event assigns no host meaning to the
-comment. A full event queue returns `Saturated` before submission and drops no
-comment silently.
-
-A pure relocation API compares an anchor with a later candidate. It returns
-`Exact`, `Relocated`, `Missing`, or `Ambiguous`. It never guesses among matches.
-
-`ReviewState` holds one candidate, one cursor over its published hunks, one
-optional anchor, and the bounded event queue. A reload replaces the complete
-candidate and relocates the selection through that API. A missing or an
-ambiguous outcome clears the selection, because the review guesses no place.
-
-The search compares the selected-line digest of every window of the anchored
-side, and then the recorded context outward from the selection. A later
-candidate that publishes a shorter context still matches, and a disagreement
-inside the shared part never does. The search itself is bounded. An exhausted
-bound returns `Ambiguous`, because the part that the search did not compare can
-still hold another match.
 
 ## The Recorded State
 
@@ -517,15 +309,6 @@ marks of the last successful read.
 | Records of one snapshot | `GIT_STATUS_ENTRIES_MAX` | 4096 | A larger set of changes leaves the remaining entries unmarked, and the marks are decoration. |
 | Deadline of one status command | `GIT_STATUS_DEADLINE` | 5 s | One status read of a large repository finishes far below this value. |
 | Levels of one path walk | `GIT_PATH_DEPTH_MAX` | 64 | The search for the repository, the roll-up, and the inherited lookup each stop here, so no malformed path costs unbounded time. |
-| Attempts of one capture | `DIFF_CAPTURE_ATTEMPTS_MAX` | 3 | A repository that changes through three attempts is under active work, and a fourth read would cost more without a better chance. |
-| Deadline of one capture command | `DIFF_CAPTURE_DEADLINE` | 15 s | One diff of a large repository finishes far below this value. |
-| Output of one capture command | `DIFF_PROCESS_OUTPUT_BYTES_MAX` | 8 MiB | The bound covers one process. It is separate from the source bound below. |
-| Output of one short answer | `DIFF_ANSWER_OUTPUT_BYTES_MAX` | 8 KiB | One object identifier or one type name stays far below this value. |
-| Source bytes of one untracked file | `DIFF_SOURCE_BYTES_MAX` | 1 MiB | A larger file publishes no line and reports truncation, so the reader always sees that content is missing. |
-| Binary detection window | `DIFF_BINARY_SCAN_BYTES` | 8000 | Git inspects the same window, so a tracked file and an untracked file take the same answer. |
-| Bytes of one comment | `REVIEW_COMMENT_BYTES_MAX` | 8 KiB | One review comment is prose about one selection, so a larger body names another concern. |
-| Context lines of one anchor | `REVIEW_CONTEXT_LINES_MAX` | 8 | The context proves the identity of a moved selection. A larger window costs more bytes for every stored anchor and relocates no better. |
-| Queued review events | `REVIEW_EVENTS_MAX` | 64 | The host drains the queue after every reduction, so this many comments between two drains is far above the rate of one reader. |
 
 The parser is pure and defensive. It drops a record that names no known type, a
 record with too few fields, a record whose path holds a root component or a

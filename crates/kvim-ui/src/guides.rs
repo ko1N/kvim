@@ -1,9 +1,8 @@
 //! The shared indent guide rule for a tree drawn as sidebar rows.
 //!
-//! Kvim drew this rule twice before this module: once for the file tree and
-//! once for the changes panel of the diff view. Both copies held the same
-//! trunk, elbow, and blank constants and the same scan. [`sidebar_guides`] is
-//! the one rule that both hosts take from now on. See `docs/windows.md`.
+//! A tree draws one trunk, elbow, or blank for each depth of each row.
+//! [`sidebar_guides`] is the one rule that every host takes, so two trees never
+//! disagree about their guides. See `docs/windows.md`.
 //!
 //! The module is pure. It reads no clock, no filesystem, and no terminal. A
 //! host calls [`sidebar_guides`] once for every drawn row, every frame, so

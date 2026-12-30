@@ -233,6 +233,9 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   said: "His however requires custom syntax highlighting (there's a crate we can use for
   large / partial files that's based on sublimed regexws)". The crate is probably
   `syntect`; the design confirms it with the user.
+- Amendment (2026-12-27, user): kvim keeps both engines. Tree-sitter colors the smaller
+  files, and `syntect` colors the large files and the files that still load. The design
+  names the rule that picks the engine.
 - Owning architecture section: [Text Model](text-model.md)
 
 **D-027 - kvim opens and saves every file that the user names**
@@ -321,6 +324,17 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   Git history.
 - Owning architecture section: [Git](git.md)
 
+**D-031 - The order of the work after the audit fixes**
+- Status: Accepted
+- Decision: The audit fixes come first, then the plan for large files, then follow mode.
+  The Maschine integration waits until these three are done.
+- Alternatives considered: Start the Maschine integration before follow mode.
+- Rationale: On 2026-12-27 the user said: "i'd be happy to get 1-3 done and then we can
+  think about maschine again."
+- Consequences/constraints: Follow mode gets its own plan. Fable leads its design round,
+  and the user approves the design before the implementation.
+- Owning architecture section: none; the plans own the order.
+
 **D-025 - kvim reads each submodule with the same protection**
 - Status: Accepted
 - Decision: kvim reads each submodule with its own guarded Git read, so an uncommitted
@@ -406,6 +420,8 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   for example the 4 MiB file limit. These changes get their own plan after the audit fixes.
   Until then the present value stays, and a comment marks it as temporary. No new value
   without an anchor enters the code. The user chose "Own plan afterwards".
+- Amendment (2026-12-27, user): A limit without an anchor goes away. Fable decides each
+  limit and each design question. The user rules only on high-level product questions.
 - Owning architecture section: none; the constants and the tables in `docs/` state the
   anchors.
 

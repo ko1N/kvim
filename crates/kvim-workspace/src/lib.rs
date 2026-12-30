@@ -12,20 +12,10 @@
 //! reads or writes visible editor state. See `docs/files.md` and
 //! `docs/responsiveness.md`.
 //!
-//! # Service example
-//!
-//! The `services` feature provides the complete file-request workflow. Run
-//! `cargo run -p kvim-tui --example worktree_diff_review` for a maintained
-//! service-backed example.
-
-mod align;
 #[cfg(feature = "services")]
 mod buffer;
 #[cfg(feature = "services")]
 mod clipboard;
-mod diff;
-#[cfg(feature = "services")]
-mod diff_capture;
 #[cfg(feature = "services")]
 mod durable;
 #[cfg(feature = "services")]
@@ -50,7 +40,6 @@ mod picker_request;
 mod recovery;
 #[cfg(feature = "services")]
 mod request;
-mod review;
 #[cfg(feature = "services")]
 mod ripgrep;
 #[cfg(feature = "services")]
@@ -67,7 +56,6 @@ pub mod temp;
 #[cfg(all(test, feature = "services"))]
 mod tests;
 
-pub use align::{AlignedRow, align_hunk};
 #[cfg(feature = "services")]
 pub use buffer::{
     BUFFERS_MAX, BufferId, Buffers, ExternalChange, FileBuffer, SCRATCH_BUFFER_NAME,
@@ -75,25 +63,6 @@ pub use buffer::{
 };
 #[cfg(feature = "services")]
 pub use clipboard::{FILE_CLIPBOARD_PATHS_MAX, FileClipboard};
-pub use diff::{
-    AmbiguityReason, AnchorContext, AnchorContextError, AnchorLocation, BaseRevision,
-    BaseRevisionError, CandidateAuthority, CommentBody, CommentBodyError, DIFF_FILE_HUNKS_MAX,
-    DIFF_FILES_MAX, DIFF_HUNK_LINES_MAX, DIFF_LINE_BYTES_MAX, DIFF_LINE_NUMBER_MAX, DIGEST_BYTES,
-    DiffChange, DiffComparison, DiffContent, DiffLimit, DiffLine, DiffLineText, DiffLineTextError,
-    DiffOldSide, DiffRevision, DiffSide, DiffTarget, DiffTruncation, FILE_MODE_DIGITS, FileDiff,
-    FileDiffError, FileMode, FileModeError, FileSide, HeadAuthority, Hunk, HunkError, HunkId,
-    IndexAuthority, LineEnding, LineNumberError, LineOrigin, LineRangeError, NewLine, NewLineRange,
-    OldLine, OldLineRange, RELOCATION_WINDOWS_MAX, REVIEW_COMMENT_BYTES_MAX,
-    REVIEW_CONTEXT_LINES_MAX, Relocation, ReviewAnchor, ReviewAnchorError, SHA1_HEX_CHARS,
-    SHA256_HEX_CHARS, SelectionDigest, SubmoduleIdentity, TextDiff, TextDiffError, UnsupportedMode,
-    WorktreeDiff, WorktreeDiffError, relocate,
-};
-#[cfg(feature = "services")]
-pub use diff_capture::{
-    AuthorityProjection, DIFF_ANSWER_OUTPUT_BYTES_MAX, DIFF_BINARY_SCAN_BYTES,
-    DIFF_CAPTURE_ATTEMPTS_MAX, DIFF_CAPTURE_DEADLINE, DIFF_PROCESS_OUTPUT_BYTES_MAX,
-    DIFF_SOURCE_BYTES_MAX, WorktreeDiffFailure, WorktreeDiffRead, WorktreeDiffRequest,
-};
 #[cfg(feature = "services")]
 pub use durable::{
     DurableOutcome, INDETERMINATE_PATHS_MAX, Indeterminate, IndeterminateLimitError,
@@ -145,10 +114,6 @@ pub use request::{
     FilePath, FileRequest, FileResult, OpenRequest, OpenedFile, OpenedRecovery, RELOAD_TARGETS_MAX,
     RecoveryLookup, ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger, ReloadedBuffer,
     SaveAsRequest, SaveRequest, SavedBuffer,
-};
-pub use review::{
-    HunkStep, REVIEW_EVENTS_MAX, ReviewCursor, ReviewEvent, ReviewRow, ReviewSelectError,
-    ReviewState, StaleLocation, SubmitCommentError, TargetAuthority,
 };
 #[cfg(feature = "services")]
 pub use ripgrep::{

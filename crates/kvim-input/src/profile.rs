@@ -14,7 +14,6 @@ use super::command::{Command, CommandGroup};
 use super::mode::BindingScope;
 use super::registry::{
     Binding, Registry, RegistryError, add_embedded_secondary_bindings, is_embedded_host_navigation,
-    is_review_tab_navigation,
 };
 
 /// The maximum number of binding entries in one published manifest.
@@ -123,15 +122,6 @@ pub enum BindingProfile {
     Embedded,
 }
 
-/// The binding preset for an independently configured review surface.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ReviewBindingProfile {
-    /// Keeps the first-release review keys, including `Tab` and `Shift-Tab`.
-    Standalone,
-    /// Leaves section tabs to the host and publishes `]s` and `[s` instead.
-    HostResolved,
-}
-
 /// A semantic command binding override.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BindingOverride {
@@ -209,20 +199,6 @@ pub enum BindingProfileError {
     /// One command has contradictory override declarations.
     #[error("the profile has contradictory overrides for {command}")]
     ContradictoryOverride { command: Command },
-    /// One review override names a command outside the review domain.
-    #[error("the review profile does not accept command {command}")]
-    InconsistentCommand {
-        /// The rejected non-review command.
-        command: Command,
-    },
-    /// One review replacement names a scope outside the review.
-    #[error("the review profile requires {expected}, but a replacement names {actual}")]
-    InconsistentScope {
-        /// The only accepted replacement scope.
-        expected: BindingScope,
-        /// The rejected replacement scope.
-        actual: BindingScope,
-    },
     /// The realized key registry violates a sequence or scope invariant.
     #[error(transparent)]
     Registry(#[from] RegistryError),
@@ -235,57 +211,6 @@ enum OverrideKind {
     Replace,
 }
 
-impl ReviewBindingProfile {
-    /// Builds the review-only registry with no caller overrides.
-    ///
-    /// ```
-    /// use kvim_input::{BindingScope, Command, Key, KeyCode, ReviewBindingProfile};
-    ///
-    /// let registry = ReviewBindingProfile::HostResolved.registry()?;
-    /// assert_eq!(registry.command(BindingScope::Review, &[Key::plain(KeyCode::Tab)]), None);
-    /// assert_eq!(
-    ///     registry.command(BindingScope::Review, &[Key::plain(KeyCode::Char(']')), Key::plain(KeyCode::Char('s'))]),
-    ///     Some(Command::NextReviewSection),
-    /// );
-    /// # Ok::<(), kvim_input::BindingProfileError>(())
-    /// ```
-    pub fn registry(self) -> Result<Registry, BindingProfileError> {
-        self.with_overrides(&[])
-    }
-
-    /// Realizes the review-only profile with bounded semantic overrides.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for conflicting, oversized, non-review, duplicate, or
-    /// unreachable replacement mappings.
-    pub fn with_overrides(
-        self,
-        overrides: &[BindingOverride],
-    ) -> Result<Registry, BindingProfileError> {
-        let defaults = review_bindings();
-        realize_profile(
-            review_profile_bindings(self, &defaults),
-            &defaults,
-            overrides,
-            Some(BindingScope::Review),
-        )
-    }
-
-    /// Publishes this review-only profile through the shared manifest format.
-    pub fn manifest(self) -> Result<BindingManifest, BindingProfileError> {
-        self.manifest_with_overrides(&[])
-    }
-
-    /// Publishes this review-only profile after bounded overrides apply.
-    pub fn manifest_with_overrides(
-        self,
-        overrides: &[BindingOverride],
-    ) -> Result<BindingManifest, BindingProfileError> {
-        manifest_from_registry(self.with_overrides(overrides)?)
-    }
-}
-
 impl BindingProfile {
     /// Builds the profile registry with no caller overrides.
     ///
@@ -294,10 +219,10 @@ impl BindingProfile {
     ///
     /// let profile = BindingProfile::Embedded.registry().expect("the built-in profile is valid");
     /// assert_eq!(
-    ///     profile.command(Mode::Normal, &[Key::plain(KeyCode::Char(' ')), Key::plain(KeyCode::Char('g')), Key::plain(KeyCode::Char('g'))]),
+    ///     profile.command(Mode::Normal, &[Key::plain(KeyCode::Tab)]),
     ///     None,
     /// );
-    /// assert_eq!(Command::OpenReview.id(), "open-review");
+    /// assert_eq!(Command::JumpBack.id(), "jump-back");
     /// ```
     pub fn registry(self) -> Result<Registry, BindingProfileError> {
         self.with_overrides(&[])
@@ -318,12 +243,7 @@ impl BindingProfile {
         overrides: &[BindingOverride],
     ) -> Result<Registry, BindingProfileError> {
         let defaults = Registry::first_release_bindings();
-        realize_profile(
-            profile_bindings(self, &defaults),
-            &defaults,
-            overrides,
-            None,
-        )
+        realize_profile(profile_bindings(self, &defaults), &defaults, overrides)
     }
 
     /// Publishes the semantic binding manifest for this profile.
@@ -367,7 +287,6 @@ fn realize_profile(
     mut bindings: Vec<Binding>,
     defaults: &[Binding],
     overrides: &[BindingOverride],
-    required_scope: Option<BindingScope>,
 ) -> Result<Registry, BindingProfileError> {
     if overrides.len() > BINDING_OVERRIDES_MAX {
         return Err(BindingProfileError::TooManyOverrides {
@@ -381,30 +300,6 @@ fn realize_profile(
     if replacements > BINDING_REPLACEMENTS_MAX {
         return Err(BindingProfileError::TooManyReplacements { replacements });
     }
-    if let Some(scope) = required_scope {
-        for override_ in overrides {
-            let (command, actual_scope) = match override_ {
-                BindingOverride::Enable(command) | BindingOverride::Disable(command) => {
-                    (*command, None)
-                }
-                BindingOverride::Replace(replacement) => {
-                    (replacement.command, Some(replacement.scope))
-                }
-            };
-            if !defaults.iter().any(|binding| binding.command == command) {
-                return Err(BindingProfileError::InconsistentCommand { command });
-            }
-            if let Some(actual) = actual_scope
-                && actual != scope
-            {
-                return Err(BindingProfileError::InconsistentScope {
-                    expected: scope,
-                    actual,
-                });
-            }
-        }
-    }
-
     let kinds = override_kinds(overrides)?;
     for (command, kind) in kinds {
         match kind {
@@ -457,33 +352,10 @@ fn override_kinds(
     Ok(kinds)
 }
 
-fn review_bindings() -> Vec<Binding> {
-    Registry::first_release_bindings()
-        .into_iter()
-        .filter(|binding| binding.scope == BindingScope::Review)
-        .collect()
-}
-
-fn review_profile_bindings(
-    profile: ReviewBindingProfile,
-    first_release: &[Binding],
-) -> Vec<Binding> {
-    let mut bindings = first_release.to_vec();
-    if matches!(profile, ReviewBindingProfile::HostResolved) {
-        bindings.retain(|binding| !is_review_tab_navigation(&binding.keys));
-        add_embedded_secondary_bindings(&mut bindings);
-        bindings.retain(|binding| binding.scope == BindingScope::Review);
-    }
-    bindings
-}
-
 fn profile_bindings(profile: BindingProfile, first_release: &[Binding]) -> Vec<Binding> {
     let mut bindings = first_release.to_vec();
     if matches!(profile, BindingProfile::Embedded) {
-        bindings.retain(|binding| {
-            binding.command != Command::OpenReview
-                && !is_embedded_host_navigation(binding.scope, &binding.keys)
-        });
+        bindings.retain(|binding| !is_embedded_host_navigation(binding.scope, &binding.keys));
         add_embedded_secondary_bindings(&mut bindings);
     }
     bindings

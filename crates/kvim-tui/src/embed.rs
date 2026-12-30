@@ -287,9 +287,7 @@ impl Reduction {
 /// One fact or one request of an editor instance.
 ///
 /// The host decides the effect of every event. kvim assigns no host meaning to
-/// a written file or to a changed workspace. A review surface publishes its own
-/// typed `ReviewEvent` values, which stay separate from this enumeration. See
-/// `docs/embedding.md`.
+/// a written file or to a changed workspace. See `docs/embedding.md`.
 ///
 /// # Examples
 ///

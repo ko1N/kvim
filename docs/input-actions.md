@@ -550,7 +550,7 @@ and any help output derive their text from these labels.
 focused-context, and kvim manifest bindings into one validated generic
 registry. Host-global receives first refusal through `DispatchContext`.
 Chat focus excludes editor groups. Editor focus includes host and active editor
-groups. Review focus includes host and review groups.
+groups.
 
 Every opaque host command publishes bounded owner and semantic group labels.
 The same registry supplies dispatch, idle hints, pending continuations, and
@@ -1119,7 +1119,7 @@ for each wait.
 - While input waits, `Ctrl-C` ends the wait in every mode.
 - While input does not wait, the key ends background work only in Normal mode or
   in the file-tree sidebar, with no pending key and no pending count. In Insert,
-  Visual, a prompt, a picker, the review, or a pending sequence, the key keeps
+  Visual, a prompt, a picker, or a pending sequence, the key keeps
   its binding alone.
 - A visible question takes the key, and it answers with the safe choice.
 - While nothing waits, the key keeps its binding.
@@ -1444,20 +1444,9 @@ key of its own.
 
 A command that the sidebar does not own falls through to the owner that the
 session picks next. A modal surface that reads its own answer, such as the
-picker or the review, takes every key while it stays open and passes no leader
-sequence.
+picker, takes every key while it stays open and passes no leader sequence.
 
-### The Review
-
-The current `<leader>gg` binding opens the integrated review in standalone kvim.
-The review owns every key while it stays open, and it binds no key that changes
-a buffer. It uses the motions that the buffer and sidebar already publish.
-`Ctrl-H` and `Ctrl-L` move focus between its two regions.
-[`diff-view.md`](diff-view.md) owns its keys, views, and live-update rules.
-
-The standalone binding profile keeps this review entry. The embedded profile
-removes every binding that reaches `Command::OpenReview`, including `Space g g`,
-while semantic review execution remains available.
+### Binding Profiles
 
 `kvim_input::BindingProfile` publishes the bounded semantic manifest that a
 host consumes instead of parsing the standalone table. Each entry carries the
@@ -1473,26 +1462,12 @@ remains a semantic API and does not claim a physical binding.
 The standalone profile preserves the first-release table. The embedded profile
 leaves `Tab` and `Shift-Tab` unclaimed in Normal, Visual, and sidebar scopes,
 while Insert and prompt scopes retain indentation and completion. It adds `]j`
-and `[j` for forward and backward jumps, `]s` and `[s` for review sections, and
-`]a` and `[a` for the source annotations that only a host installs.
+and `[j` for forward and backward jumps, and `]a` and `[a` for the source annotations that only a host installs.
 Bounded semantic overrides disable every physical binding of one command,
 explicitly restore its first-release bindings, or replace all of its profile
 bindings with validated mappings. An override set rejects conflicting enable,
 disable, and replacement declarations for one command. It also rejects
 duplicate sequences, oversized sequences, and prefix pairs before dispatch.
-
-`kvim_input::ReviewBindingProfile` now configures a standalone review separately
-from editor bindings. `Standalone` keeps all first-release review keys, including
-`Tab` and `Shift-Tab`. `HostResolved` leaves those two keys unclaimed and
-publishes `]s` and `[s` for next and previous review sections. Both profiles use
-the shared bounded manifest and semantic override validation. Review overrides
-must stay in `BindingScope::Review`.
-
-`ReviewConfig` selects this profile and accepts independent bounded overrides.
-`ReviewSurface::bindings` publishes the realized review-only manifest for host
-arbitration. The host submits the selected semantic `ReviewInput`; the review
-facade does not resolve raw keys. Disabling `Command::OpenReview` in an editor
-profile does not change an existing review surface or its semantic navigation.
 
 Merged host-global and focused-surface leader resolution uses
 `WorktreeBindingModel`, the generic registry, and the shared resolver.

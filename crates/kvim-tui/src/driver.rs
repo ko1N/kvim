@@ -40,10 +40,9 @@ use kvim_runtime::{
 };
 use kvim_workspace::{
     BUFFERS_MAX, FileResult, GitStatusFailure, GitStatusRead, PickerResult, PickerSlot,
-    WorkspaceResult, WorktreeDiffFailure, WorktreeDiffRead,
+    WorkspaceResult,
 };
 
-use super::changes::ChangeSection;
 use super::clipboard::{command_failure, refused_submission};
 use super::embed::EditorInstanceId;
 use super::language::{LANGUAGE_OUTBOX_MAX, Refusal, send_request};
@@ -716,17 +715,43 @@ const COMPLETION_SLOT: RequestSlot = RequestSlot::new(9);
 /// one runs, so one slot holds every host report. See `docs/architecture.md`.
 const DIAGNOSTICS_SLOT: RequestSlot = RequestSlot::new(10);
 
-/// The publication slot of the staged half of the review.
+/// The kind of work that owns one publication slot of the main lane.
 ///
-/// Each half holds its own slot, because one capture takes several commands and
-/// the two halves run at the same time. One shared slot would cancel the half
-/// that started first, and the review would then publish one half alone. A
-/// newer capture of the same half still cancels the one that it replaces. See
-/// `docs/git.md`.
-const DIFF_STAGED_SLOT: RequestSlot = RequestSlot::new(11);
+/// A failure names no result, so its slot alone decides which owner takes it.
+/// The match over this set is exhaustive: a new slot needs its own route, and no
+/// failure of another slot can end the pending file operation.
+#[derive(Clone, Copy, Debug)]
+enum SlotOwner {
+    File,
+    Analysis,
+    Workspace,
+    Picker(PickerSlot),
+    Clipboard,
+    Git,
+    Format,
+    Completion,
+    HostReport,
+}
 
-/// The publication slot of the unstaged half of the review.
-const DIFF_UNSTAGED_SLOT: RequestSlot = RequestSlot::new(12);
+impl SlotOwner {
+    /// Returns the owner of one slot, or `None` for a slot without a route.
+    const fn of(slot: RequestSlot) -> Option<Self> {
+        match slot {
+            FILE_SLOT => Some(Self::File),
+            ANALYSIS_SLOT => Some(Self::Analysis),
+            WORKSPACE_SLOT => Some(Self::Workspace),
+            PICKER_SLOT => Some(Self::Picker(PickerSlot::Candidates)),
+            PREVIEW_SLOT => Some(Self::Picker(PickerSlot::Preview)),
+            CLIPBOARD_SLOT => Some(Self::Clipboard),
+            GIT_SLOT => Some(Self::Git),
+            FORMAT_SLOT => Some(Self::Format),
+            COMPLETION_SLOT => Some(Self::Completion),
+            DIAGNOSTICS_SLOT => Some(Self::HostReport),
+            _ => None,
+        }
+    }
+}
+
 /// The picker requests that one loop iteration submits.
 ///
 /// One transition produces at most one candidate request and one preview
@@ -782,8 +807,6 @@ enum WorkResult {
     Clipboard(ProcessOutput),
     /// One Git status read of the workspace finished.
     Git(Result<GitStatusRead, GitStatusFailure>),
-    /// One diff capture of one review section finished.
-    Diff(ChangeSection, Result<WorktreeDiffRead, WorktreeDiffFailure>),
     /// One run of the external formatter of one buffer finished.
     Format(Result<Option<FormattedDocument>, FormatterFailure>),
     /// One host probe finished and produced the report as plain text.
@@ -802,7 +825,6 @@ impl WorkResult {
             Self::Completion(_) => "completion",
             Self::Clipboard(_) => "clipboard",
             Self::Git(_) => "git",
-            Self::Diff(..) => "diff",
             Self::Format(_) => "format",
             Self::HostReport(_) => "host report",
         }
@@ -989,7 +1011,6 @@ fn submit_background_work(
         .or(submit_completion_work(editor, spawner, gate))
         .or(submit_clipboard_work(editor, spawner, gate))
         .or(submit_git_work(editor, spawner, gate))
-        .or(submit_diff_work(editor, spawner, gate))
         .or(submit_format_work(editor, spawner, gate))
         .or(submit_host_work(editor, spawner, gate))
 }
@@ -1039,34 +1060,6 @@ fn submit_git_work(
     });
     if submitted.is_err() {
         return editor.apply_git_result(Err(GitStatusFailure::Unavailable));
-    }
-    Redraw::Skipped
-}
-
-/// Hands the queued diff capture to the bounded process service.
-///
-/// The review never runs `git` itself, so every capture leaves the session as a
-/// request. A refused submission returns as a typed failure, which leaves the
-/// review usable and the editor unchanged. See `docs/git.md`.
-fn submit_diff_work(
-    editor: &mut Session,
-    spawner: &Runtime<EditorWork>,
-    gate: &PublicationGate,
-) -> Redraw {
-    let Some((section, request)) = editor.take_diff_request() else {
-        return Redraw::Skipped;
-    };
-    let slot = match section {
-        ChangeSection::Staged => DIFF_STAGED_SLOT,
-        ChangeSection::Unstaged => DIFF_UNSTAGED_SLOT,
-    };
-    let handle = gate.begin(slot, &spawner.cancellation_root());
-    let command = request.command();
-    let submitted = spawner.submit_process(handle, command, move |output| {
-        EditorWork(WorkResult::Diff(section, request.publish(&output)))
-    });
-    if submitted.is_err() {
-        return editor.apply_diff_result(section, Err(WorktreeDiffFailure::Unavailable));
     }
     Redraw::Skipped
 }
@@ -1435,21 +1428,43 @@ fn complete(
         }
         return Redraw::Skipped;
     }
-    let analysis = event.request.slot() == ANALYSIS_SLOT;
-    let workspace = event.request.slot() == WORKSPACE_SLOT;
-    let clipboard = event.request.slot() == CLIPBOARD_SLOT;
-    let git = event.request.slot() == GIT_SLOT;
-    let format = event.request.slot() == FORMAT_SLOT;
-    let completion = event.request.slot() == COMPLETION_SLOT;
-    let host = event.request.slot() == DIAGNOSTICS_SLOT;
-    let picker = if event.request.slot() == PICKER_SLOT {
-        Some(PickerSlot::Candidates)
-    } else if event.request.slot() == PREVIEW_SLOT {
-        Some(PickerSlot::Preview)
-    } else {
-        None
-    };
-    let failure = |error: &RuntimeError| match error {
+    match event.result {
+        Ok(EditorWork(result)) => publish_result(editor, result),
+        Err(error) => match SlotOwner::of(event.request.slot()) {
+            Some(owner) => abandon(editor, owner, &error),
+            None => {
+                debug_assert!(false, "every slot of the main lane has one owner");
+                Redraw::Skipped
+            }
+        },
+    }
+}
+
+/// Applies the result of one finished job.
+fn publish_result(editor: &mut Session, result: WorkResult) -> Redraw {
+    match result {
+        WorkResult::Recovery(_) => {
+            debug_assert!(
+                false,
+                "recovery work publishes only through its dedicated lane"
+            );
+            Redraw::Skipped
+        }
+        WorkResult::File(result) => editor.apply_file_result(result),
+        WorkResult::Analysis(result) => editor.apply_analysis_result(result),
+        WorkResult::Workspace(result) => editor.apply_workspace_result(result),
+        WorkResult::Picker(result) => editor.apply_picker_result(result),
+        WorkResult::Completion(result) => editor.apply_completion_result(result),
+        WorkResult::Clipboard(output) => editor.apply_clipboard_result(Ok(output)),
+        WorkResult::Git(result) => editor.apply_git_result(result),
+        WorkResult::Format(result) => editor.apply_format_result(result),
+        WorkResult::HostReport(report) => editor.apply_host_report(&report),
+    }
+}
+
+/// Tells the owner of one slot that its job produced no result.
+fn abandon(editor: &mut Session, owner: SlotOwner, error: &RuntimeError) -> Redraw {
+    let failure = match error {
         RuntimeError::Timeout => FileRequestFailure::Timeout,
         RuntimeError::Cancelled
         | RuntimeError::WorkerFailure(_)
@@ -1458,65 +1473,38 @@ fn complete(
         | RuntimeError::ProcessWrite(_)
         | RuntimeError::OutputLimit { .. } => FileRequestFailure::Cancelled,
     };
-    match (picker, event.result) {
-        (_, Ok(EditorWork(WorkResult::Recovery(_)))) => {
-            debug_assert!(
-                false,
-                "recovery work publishes only through its dedicated lane"
-            );
-            Redraw::Skipped
-        }
-        (_, Ok(EditorWork(WorkResult::File(result)))) => editor.apply_file_result(result),
-        (_, Ok(EditorWork(WorkResult::Analysis(result)))) => editor.apply_analysis_result(result),
-        (_, Ok(EditorWork(WorkResult::Workspace(result)))) => editor.apply_workspace_result(result),
-        (_, Ok(EditorWork(WorkResult::Picker(result)))) => editor.apply_picker_result(result),
-        (_, Ok(EditorWork(WorkResult::Completion(result)))) => {
-            editor.apply_completion_result(result)
-        }
-        (_, Ok(EditorWork(WorkResult::Clipboard(output)))) => {
-            editor.apply_clipboard_result(Ok(output))
-        }
-        (_, Ok(EditorWork(WorkResult::Git(result)))) => editor.apply_git_result(result),
-        (_, Ok(EditorWork(WorkResult::Diff(section, result)))) => {
-            editor.apply_diff_result(section, result)
-        }
-        (_, Ok(EditorWork(WorkResult::Format(result)))) => editor.apply_format_result(result),
-        (_, Ok(EditorWork(WorkResult::HostReport(report)))) => editor.apply_host_report(&report),
-        (Some(slot), Err(error)) => editor.abandon_picker_request(slot, picker_failure(&error)),
+    match owner {
+        SlotOwner::File => editor.abandon_file_request(failure),
+        SlotOwner::Workspace => editor.abandon_workspace_request(failure),
+        SlotOwner::Picker(slot) => editor.abandon_picker_request(slot, picker_failure(error)),
         // A clipboard command that fails, times out, or is cancelled keeps the
         // unnamed register, so the yank or the paste still holds its value.
-        (None, Err(error)) if clipboard => {
-            editor.apply_clipboard_result(Err(command_failure(&error)))
-        }
+        SlotOwner::Clipboard => editor.apply_clipboard_result(Err(command_failure(error))),
         // An analysis that fails, times out, or is cancelled renders plain text
         // and reports nothing, because highlighting is decoration. The log
         // names the outcome instead.
-        (None, Err(error)) if analysis => {
-            editor.record_job(JOB_ANALYSIS, job_level(&error), job_outcome(&error));
+        SlotOwner::Analysis => {
+            editor.record_job(JOB_ANALYSIS, job_level(error), job_outcome(error));
             editor.abandon_analysis_request();
             Redraw::Skipped
         }
         // A status read that fails, times out, or is cancelled keeps the marks
         // of the last successful read, because they are decoration.
-        (None, Err(error)) if git => editor.apply_git_result(Err(git_failure(&error))),
+        SlotOwner::Git => editor.apply_git_result(Err(git_failure(error))),
         // A formatter that fails, times out, or is cancelled leaves the buffer
         // as the user typed it, and the save that waited for it still runs.
-        (None, Err(error)) if format => {
-            editor.apply_format_result(Err(FormatterFailure::of(&error)))
-        }
+        SlotOwner::Format => editor.apply_format_result(Err(FormatterFailure::of(error))),
         // The user asked for the host report, so a probe that fails, times out,
         // or is cancelled opens no buffer and reports the outcome.
-        (None, Err(error)) if host => editor.abandon_host_request(host_failure(&error)),
+        SlotOwner::HostReport => editor.abandon_host_request(host_failure(error)),
         // A walk that fails, times out, or is cancelled leaves the command line
         // without a path list. The user still types the path in full, so the
         // editor keeps nothing to clear and reports nothing. The log names the
         // outcome instead.
-        (None, Err(error)) if completion => {
-            editor.record_job(JOB_WALK, job_level(&error), job_outcome(&error));
+        SlotOwner::Completion => {
+            editor.record_job(JOB_WALK, job_level(error), job_outcome(error));
             Redraw::Skipped
         }
-        (None, Err(error)) if workspace => editor.abandon_workspace_request(failure(&error)),
-        (None, Err(error)) => editor.abandon_file_request(failure(&error)),
     }
 }
 

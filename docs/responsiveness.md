@@ -183,15 +183,6 @@ skips a directory that already carries a watch, so one burst costs bounded time.
 
 ## Request Identity And Publication
 
-### Standalone Review Publication
-
-The standalone review surface follows the same boundary. Its worktree
-constructor performs bounded capture off the host event loop. Its supplied-
-candidate constructor performs no I/O. Both use addressed request identity,
-cancellation, deadlines, publication gates, bounded events, and consuming
-shutdown. Review snapshots and comments remain facade-owned neutral values; the
-host owns comment persistence and surface focus.
-
 Each request carries editor instance identity and `BufferId` where applicable.
 Text-derived work also carries one `BufferRevision`, which combines the
 replacement generation and edit version. Analysis and syntax reuse, external
@@ -233,10 +224,9 @@ usable.
 Optional results can coalesce or return a typed saturated outcome. A mandatory
 event after a durable side effect must not be lost.
 
-An editor driver reserves bounded outbox capacity before it accepts a save,
-workspace mutation, or review-comment submission. Saturation refuses the
-operation before it starts. Accepted work follows `Reserved -> Running ->
-Committed -> Published`.
+An editor driver reserves bounded outbox capacity before it accepts a save or a
+workspace mutation. Saturation refuses the operation before it starts. Accepted
+work follows `Reserved -> Running -> Committed -> Published`.
 
 Cancellation can stop work before commit. A deadline can stop work only before
 commit begins. Starting the current blocking committing closure is its commit

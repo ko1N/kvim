@@ -31,8 +31,8 @@ pub const WORKTREE_HOST_BINDINGS_MAX: usize = 1024;
 /// The maximum number of host scopes that one merged model holds.
 ///
 /// The merged registry holds one table for each kvim context, one for
-/// host-global first refusal, one for review, and one for each host scope. The
-/// sum stays inside `SCOPES_MAX`.
+/// host-global first refusal, and one for each host scope. The sum stays inside
+/// `SCOPES_MAX`.
 pub const WORKTREE_HOST_SCOPES_MAX: usize = 16;
 /// The maximum number of explicit conflict overrides accepted by one model.
 pub const WORKTREE_BINDING_OVERRIDES_MAX: usize = 128;
@@ -125,8 +125,6 @@ pub enum WorktreeBindingFocus {
     Host(WorktreeHostScope),
     /// A kvim editor surface.
     Editor,
-    /// A review surface.
-    Review,
 }
 
 /// Where one host binding participates in resolution.
@@ -310,8 +308,6 @@ pub enum WorktreeMergedScope {
     Host(WorktreeHostScope),
     /// One kvim editor context with valid host contributions projected into it.
     Editor(BindingScope),
-    /// Review bindings from the host and kvim.
-    Review,
 }
 
 impl fmt::Display for WorktreeMergedScope {
@@ -320,13 +316,12 @@ impl fmt::Display for WorktreeMergedScope {
             Self::HostGlobal => formatter.write_str("Host Global"),
             Self::Host(scope) => write!(formatter, "{scope}"),
             Self::Editor(scope) => write!(formatter, "Editor {scope}"),
-            Self::Review => formatter.write_str("Review"),
         }
     }
 }
 
 impl Scope for WorktreeMergedScope {
-    const COUNT: usize = BindingScope::COUNT + WORKTREE_HOST_SCOPES_MAX + 2;
+    const COUNT: usize = BindingScope::COUNT + WORKTREE_HOST_SCOPES_MAX + 1;
 }
 
 // The registry holds one table for each scope, so the merged tables must stay
@@ -523,21 +518,12 @@ impl<H: WorktreeHostCommand> WorktreeBindingModel<H> {
         let mut bindings = Vec::with_capacity(capacity);
 
         for entry in manifest.entries() {
-            let scope = if entry.scope() == BindingScope::Review {
-                WorktreeMergedScope::Review
-            } else {
-                WorktreeMergedScope::Editor(entry.scope())
-            };
             bindings.push(Binding::surface(
-                scope,
+                WorktreeMergedScope::Editor(entry.scope()),
                 entry.sequence().keys(),
                 WorktreeMergedCommand::Editor {
                     command: entry.command(),
-                    group: if entry.scope() == BindingScope::Review {
-                        CommandGroup::Review
-                    } else {
-                        entry.group()
-                    },
+                    group: entry.group(),
                 },
             ));
         }
@@ -646,24 +632,6 @@ impl<H: WorktreeHostCommand> WorktreeBindingModel<H> {
                 text_fallback: focus.text_fallback,
                 unbound_input: focus.unbound_input,
                 generation: focus.generation,
-            },
-        }
-    }
-
-    /// Projects review focus into the merged resolver context.
-    #[must_use]
-    pub const fn review_context(
-        generation: ContextGeneration,
-    ) -> DispatchContext<WorktreeMergedScope> {
-        DispatchContext {
-            overlay: None,
-            global: Some(WorktreeMergedScope::HostGlobal),
-            focus: InputContextSnapshot {
-                scope: WorktreeMergedScope::Review,
-                phases: SemanticPhases::IDLE,
-                text_fallback: TextFallback::None,
-                unbound_input: UnboundInput::Ignored,
-                generation,
             },
         }
     }
@@ -884,10 +852,6 @@ fn for_each_projected_scope(
         | WorktreeHostBindingLayer::Focused(WorktreeBindingFocus::Host(scope)) => {
             apply(WorktreeMergedScope::Host(scope));
         }
-        WorktreeHostBindingLayer::Leader(WorktreeBindingFocus::Review)
-        | WorktreeHostBindingLayer::Focused(WorktreeBindingFocus::Review) => {
-            apply(WorktreeMergedScope::Review);
-        }
         WorktreeHostBindingLayer::Leader(WorktreeBindingFocus::Editor)
         | WorktreeHostBindingLayer::Focused(WorktreeBindingFocus::Editor) => {
             for scope in EDITOR_HOST_SCOPES {
@@ -904,7 +868,6 @@ const fn editor_group_label(group: CommandGroup) -> &'static str {
         CommandGroup::Window => "window",
         CommandGroup::Buffer => "buffer",
         CommandGroup::Tree => "tree",
-        CommandGroup::Review => "review",
         CommandGroup::Other => "editor",
     }
 }

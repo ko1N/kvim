@@ -99,7 +99,7 @@ expect "an enabled test seam fails" 1 "enables a test seam" \
 expect "a named rejection passes" 0 "kvim-lsp reaches none of the refused crates." \
     -- --reject kvim-lsp ratatui
 expect "a feature rejection passes" 0 "kvim-embed reaches none of the refused crates." \
-    -- --reject-features kvim-embed review ratatui
+    -- --reject-features kvim-embed worktree crossterm
 expect "a named rejection finds a crate" 1 "kvim-lsp reaches ratatui" \
     "STUB_ADD=*" "STUB_LINE=ratatui v0.29.0" -- --reject-default kvim-lsp ratatui
 expect "a named rejection reports a failed tree" 1 "$FAILED" \
