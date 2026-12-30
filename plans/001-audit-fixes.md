@@ -295,12 +295,17 @@ Target workflow: agent-orchestration
   Depends on: 18
   Parallel: no - session.rs
 
-- [ ] Slice 22: Correct the terminal lifecycle
+- [x] Slice 22: Correct the terminal lifecycle
   Goal: `Ctrl-Z` works. Skipped events never end the editor. A worker panic never leaves a broken screen.
   Acceptance: Every finding is fixed: WS-12, WS-13, WS-17, FLOW-18.
   Verification: Terminal tests, and a run in tmux and in one terminal with the kitty protocol.
   Depends on: 13
   Parallel: yes - kvim-terminal and the binary
+  Done in the commits 8a5f09f to 116519e. D-032 resolves the panic-hook note: an embedding
+  host (Maschine) needs the same rule. It reads `TerminalDamage`, calls the repair, and
+  draws again. The check of loaded files at a terminal focus event is not done. Slice 26
+  or a later session slice owns it. The closeout slice checks WS-13 in a terminal with the
+  kitty protocol, and runs the full kvim-terminal doctests and Clippy.
 
 - [ ] Slice 23: Correct scrolling, lists, and search case
   Goal: The rows in `docs/neovim-parity.md` hold.
@@ -309,19 +314,30 @@ Target workflow: agent-orchestration
   Depends on: 18
   Parallel: no - session.rs
 
-- [ ] Slice 24: Correct the embedded runtime
+- [x] Slice 24: Correct the embedded runtime
   Goal: One owner type holds the private runtime. No call panics in a host with several threads. The recovery drain has a natural end.
   Acceptance: Every finding is fixed: EMB-1, EMB-2, EMB-3, EMB-4, ARCH-10.
   Verification: The audit reproductions as tests, in a host with one thread and with several threads.
   Depends on: 6
   Parallel: yes - kvim-runtime and kvim-embed
+  Done in the commits 5435801 to 99df212. EMB-2 and the `ReviewSurface` and `ReviewDrain`
+  parts of EMB-1, EMB-3, and EMB-4 are void through slice 20. `audit-architecture.md` has
+  no label ARCH-10. The slice mapped it to the recovery drain and to the runtime fields
+  with `Option` and `expect`.
+  Follow-ups: the futures of `WorktreeEditor` become `Send` only after the clipboard state
+  drops `Rc` and `dyn SystemClipboard` gets a `Send` bound (kvim-tui, kvim-clipboard). The
+  recovery lane still passes `WORKER_DEADLINE_DEFAULT`. That belongs to the deadline
+  removal of D-023 in the limits slices.
 
-- [ ] Slice 25: Correct the embedded surfaces
+- [x] Slice 25: Correct the embedded surfaces
   Goal: No comment is lost on reload. Drawing, resize, and view settings are correct.
   Acceptance: Every finding is fixed: EMB-6, EMB-8, EMB-10, EMB-11, EMB-12, EMB-14, EMB-15, EMB-16, EMB-18.
   Verification: The audit reproductions as tests.
   Depends on: 24
   Parallel: no - same crates as 24
+  Done in the commits 33b224a to 22d9b1f. EMB-6 and EMB-14 are void through slice 20.
+  Closeout risk: a host that matches `WorktreeEvent` or `EditorCommandId` exhaustively
+  needs new arms. Build the consumer fixtures.
 
 - [ ] Slice 26: Improve messages
   Goal: A message that is too wide continues on more rows (D-016). The reason comes before a long path. An unknown command names the rejected text.
@@ -416,17 +432,28 @@ Target workflow: agent-orchestration
 
 - [ ] Slice 37: Update the dependencies
   Goal: Patches 1 to 4 are applied, adapted to the current code. D-011 holds.
-  Acceptance: The goal holds.
+  Acceptance: The goal holds. In `deny.toml`, the `ignore` list of `[advisories]` is empty,
+  the four extra `skip` entries are gone, and `wildcards` is `"deny"` again.
+  `advisories.yml` gets the daily job for the newest dependencies, after
+  `scripts/check-external-consumer.sh` has `--newest-dependencies` (patch 4). The header
+  pointer of `deny.toml` is corrected if the ledger gets a supply-chain section.
+  Findings of slice 38 for this slice: ratatui 0.30 (`lru` with RUSTSEC-2026-0002 and
+  RUSTSEC-2026-0253, `paste`, and the duplicates hashbrown 0.15, unicode-width 0.1,
+  rustix 0.38, linux-raw-sys 0.4), pulldown-cmark >= 0.13.6, rustix >= 1.1.6,
+  serde_json >= 1.0.157, tokio >= 1.53.3, the yanked pin-project-lite 0.2.17 and
+  serde 1.0.229, and `publish = false` for 12 crates.
   Verification: Workspace tests, Clippy, and `cargo deny check`.
   Depends on: 36
   Parallel: no - lock file
 
-- [ ] Slice 38: Add the supply-chain checks
+- [x] Slice 38: Add the supply-chain checks
   Goal: Patch 5 is applied: `deny.toml`, the CI job, the daily job, and pinned actions.
   Acceptance: The goal holds.
   Verification: Each of the four checks fails on a deliberate violation.
   Depends on: 37
   Parallel: no - lock file
+  Done ahead of slice 37 (f9cca0a). The verification was performed: each check fails on a
+  deliberate violation.
 
 - [ ] Slice 39: Closeout and cleanup
   Goal: The full diff, the docs, and the ledger agree. Throwaway tests are gone. No changed file holds an implicit state machine.
@@ -491,18 +518,11 @@ Target workflow: agent-orchestration
   usable" applies the row of `docs/neovim-parity.md`.
 - The dependency edge check does not fail for a workspace crate without a row in the
   layer table.
-- A close after `:wq` and a quit through `execute_addressed_command` send no
-  `CloseRequested` event to a host. The slice "Correct the embedded surfaces" repairs it.
 - The random session test does not paste a line break into a prompt. The slice "Protect
   prompts and questions" removes that exclusion.
 - Neovim moves the entries of the jump list with the text. kvim only clamps them.
 - Seeds 332 and 376 of the random session test fail an assertion of the prompt
   geometry (`chrome.rs`). The slice for prompts and questions fixes this.
-- An `Esc` byte that arrives in one read with the next key is an `Alt` chord for kvim, and
-  kvim drops it. Neovim runs `Esc` and then the key. Fast typing over a slow connection can
-  reach this. Find the cause in the terminal input, and correct it with the terminal slice.
-- A held host input cannot return `OpenCommandLine` or `FocusBoundary` to its caller. The
-  slice "Correct the embedded surfaces" delivers these requests as events after the replay.
 - Six tests in `editor::markup` need the Rust grammar, and they fail in
   `cargo test -p kvim-language` without a grammar. Select them with the feature
   `grammar-rust`, in the slice "Remove real time from the tests" or before.
@@ -510,16 +530,13 @@ Target workflow: agent-orchestration
   name that fits Fabrik and Maschine. Ask again before that plan starts, because the name
   is in the command, the crate names, and the state directories.
 - kvim has no focus events. Neovim checks the loaded files when its terminal gets the focus
-  again. Add the check in the slice for the terminal lifecycle. Until then, kvim checks a
+  again. Slice 22 did not add the check. Add it in slice 26 or a later session slice. Until then, kvim checks a
   file outside the workspace at a save, at `:e`, and at a change in the workspace.
 - The messages of an open and a save show the full path. Neovim shortens the home directory
   to `~`. Decide this in the slice for the messages.
 - The dialog and the completion list drop a control character in a file name, so
   `Delete a<tab>b` reads `Delete ab`. Use the notation of the prompt (`^I`) there too, in the
   slice for scrolling and lists.
-- The command catalog of `kvim-embed` has no identity for `:wq!`, `:x`, `:wa`, and `:wqa`. The
-  present bound of 16 entries has no anchor. Bound the catalog by the number of commands, and
-  add the four, in the slice "Correct the embedded surfaces".
 - The message of a partly written file names the only copy of the old text. The wrap of long
   messages (D-016) must show this path completely.
 - A save by a rename does not keep access lists and extended attributes. Neovim keeps them.
@@ -631,11 +648,8 @@ Target workflow: agent-orchestration
   lets kvim supply only the text of open files, the display, and the input. kvim depends
   only on the one library crate. A missing feature goes into Maschine. Confirm the rule
   with the user and record it in the ledger when the integration plan starts.
-- The panic hook in `crates/kvim-terminal/src/lifecycle.rs` restores the terminal for a panic
-  of each thread. A panic of a worker does not end kvim (`WorkerFailure`), so the editor then
-  runs on a restored terminal and its screen is wrong (by reading, no reproduction). The hook
-  must act only for the thread that owns the terminal. Repair it with the terminal findings.
-  Maschine as a library needs the same rule.
+- Maschine as an embedding host needs the terminal rule of D-032: read `TerminalDamage`,
+  call the repair, and draw again. Send it to the Maschine session.
 - The plan of Maschine for the library is approved: `plans/049-host-library.md`, D-493,
   commit `012dcf74` in the Maschine repository. Nothing is built yet. Read its sections "What
   kvim must do" and "maschine beside a host" before the kvim integration plan.
