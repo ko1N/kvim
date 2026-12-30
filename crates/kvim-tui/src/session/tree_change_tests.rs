@@ -13,7 +13,7 @@ use kvim_workspace::temp::TempDir;
 use kvim_workspace::{FileRequest, WorkspaceRequest};
 use tokio_util::sync::CancellationToken;
 
-use crate::session::tests::*;
+use crate::session::test_support::*;
 use crate::session::{
     FileRequestFailure, RunState, Session, UnconfirmedWrite, WAIT_NOTICE_DELAY, test_root,
 };

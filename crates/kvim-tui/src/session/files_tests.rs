@@ -19,7 +19,7 @@ use ratatui::layout::Rect;
 use super::*;
 use crate::__private::EditorEvent;
 use crate::language::PendingPosition;
-use crate::session::tests::*;
+use crate::session::test_support::*;
 use crate::session::{RecoveryDecision, RunState, UnconfirmedWrite};
 
 fn layout(label: &str) -> TempDir {

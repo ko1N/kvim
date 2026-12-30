@@ -10880,6 +10880,8 @@ mod language_wait;
 mod question;
 mod recovery;
 mod recovery_question;
+#[cfg(test)]
+mod test_support;
 mod tree_change;
 mod waiting;
 
