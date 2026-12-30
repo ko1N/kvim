@@ -531,10 +531,16 @@ the lines of the report and the exit status.
 ## External Change Detection
 
 kvim records the file identity when it loads a file and after every successful
-save. The file identity holds two values:
+save. The file identity holds three values:
 
 - the file size, in bytes,
-- the modification time that the platform reports.
+- the modification time that the platform reports,
+- the device and the file number that name the file on its host.
+
+Another file that takes the path has another file number. It therefore counts
+as changed, also with an equal size and an equal time. A copy that keeps the
+time, a move, and two unpacked files give such a pair. A save in place keeps the
+number, and the size and the time then show the change.
 
 One comparison of the recorded identity with the current identity answers both
 directions: the save reads it before it overwrites a file, and the reload reads
@@ -549,6 +555,10 @@ it before it replaces a buffer. The comparison has three typed results:
 
 kvim reads no file content for this comparison, so the check stays cheap for a
 large file.
+
+A buffer of a new file that is not saved yet recorded no file. While its path
+holds no file, a check finds it unchanged and reports nothing. Only a read that
+the user asks for, such as `:e!`, reports that no file is there.
 
 A save of a changed file is a typed conflict, not an error message string. `:w`
 asks before it overwrites the version on disk, and only `y` overwrites it. `:w!`
@@ -1293,6 +1303,21 @@ carries no watch of its own. The watcher closes that gap on the next burst. The
 coalescing task owns the registration, so it adds every later watch beside the
 event loop and the event loop performs no watch call.
 
+The task first forgets each watched directory that the burst removed or renamed,
+with every directory below it, and it ends their watches. A watch of Linux
+follows the directory and not its path: it ends with a removed directory, and it
+stays on a renamed one. A directory that returns at the same path, as after a
+branch switch, is therefore new to the walk and gets a watch again. On macOS the
+watch names the path, so a directory that returned keeps its watch.
+
+Linux reports a full event queue of the kernel as one event without a path.
+That report, and each full queue of the watcher itself, marks the burst as
+dropped. The lost event can be the removal of any directory, so the task then
+forgets every directory below the root and walks the workspace again.
+
+The task reads these changes from the platform events and not from the
+published burst, so the directory bound of one burst hides no directory.
+
 The task reads every directory that the burst names, and it walks each
 directory below them that the registration misses. It stops at a directory that
 the registration already holds, because that directory reports its own new
@@ -1738,6 +1763,12 @@ pattern subset: a comment line, an empty line, a negation with `!`, a
 directory-only pattern with a trailing `/`, an anchored pattern with a leading
 `/` or with an inner `/`, and the globs `?`, `*`, and `**`. The innermost ignore
 file decides first, and the last matching pattern of one file wins.
+
+A pattern matches by path component, as in Git. `?` and `*` stay inside one
+component. A component `**` names any number of directories, and none too:
+`**/build` names `build` and `src/build`, and not `src/rebuild`. A last
+component `**` names everything inside the directory before it. Two stars
+inside a component act as one star.
 
 The walk reads no global ignore file, no `.git/info/exclude`, and no Git
 configuration, because it starts no Git process.
