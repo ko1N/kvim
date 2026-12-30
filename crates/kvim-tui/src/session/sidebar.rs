@@ -571,7 +571,7 @@ impl Session {
     ///
     /// A registration that covers the whole workspace reports nothing. Every
     /// other registration names its cause, because the watch limit of the host
-    /// and the bound of the editor need two different actions. The editor stays
+    /// and the directory that no watch can name need two different actions. The editor stays
     /// fully usable in both cases, and the refresh command reads the workspace
     /// again by hand.
     ///
@@ -873,8 +873,8 @@ pub(super) const WATCH_REFRESH_ACTION: &str = "the file tree updates on a refres
 ///
 /// The note names the cause first, because the message line shows the start of
 /// a long report. The host refuses a watch at a limit that `setting` names, and
-/// the user raises that limit. A bound of the editor needs no setting, because
-/// the refresh command reads the workspace by hand.
+/// the user raises that limit. A directory whose path no watch can name needs
+/// no setting, because the refresh command reads the workspace by hand.
 ///
 /// A platform that publishes no name of its watch limit still reports the
 /// refusal and its cause. See `docs/files.md`.
@@ -889,7 +889,7 @@ pub(crate) fn watch_coverage_note(coverage: WatchCoverage, setting: Option<&str>
         causes.push(format!("the host refused {refused} workspace watches"));
     }
     if coverage.truncated {
-        causes.push("the workspace passes the watch bounds of the editor".to_owned());
+        causes.push("a workspace directory has a path that no watch can name".to_owned());
     }
     let action = match (coverage.at_limit, setting) {
         (true, Some(setting)) => format!("raise `{setting}`"),

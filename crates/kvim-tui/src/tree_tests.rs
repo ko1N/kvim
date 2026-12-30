@@ -3514,7 +3514,7 @@ fn a_workspace_watch_that_the_host_refused_reports_its_cause_once() {
 }
 
 #[test]
-fn a_workspace_watch_that_the_bounds_truncated_names_the_editor() {
+fn a_workspace_watch_that_skipped_a_directory_names_the_path() {
     let (_dir, mut session) = workspace();
 
     let truncated = coverage_batch(WatchCoverage {
@@ -3525,8 +3525,9 @@ fn a_workspace_watch_that_the_bounds_truncated_names_the_editor() {
     assert_eq!(session.apply_watch_batch(&truncated), Redraw::Needed);
     assert_eq!(
         message(&session),
-        "the workspace passes the watch bounds of the editor; the file tree updates on a refresh",
-        "a bound of the editor is no refusal of the host, so the report names another action"
+        "a workspace directory has a path that no watch can name; the file tree updates on a \
+         refresh",
+        "such a directory is no refusal of the host, so the report names another action"
     );
 }
 
@@ -3557,8 +3558,8 @@ fn the_report_of_a_refused_watch_names_the_setting_that_holds_the_limit() {
             },
             None
         ),
-        "the host refused 3 workspace watches and the workspace passes the watch bounds of the \
-         editor; the file tree updates on a refresh",
+        "the host refused 3 workspace watches and a workspace directory has a path that no watch \
+         can name; the file tree updates on a refresh",
         "one report names both causes"
     );
 }
@@ -3584,7 +3585,7 @@ fn a_created_file_reaches_the_editor_through_the_workspace_watcher() {
         // The registration runs after the start, so the first burst reports the
         // window that no watch covered. The write follows that burst, so every
         // watch of the workspace already stands.
-        let opening = tokio::time::timeout(WATCH_COALESCE_WINDOW * 20, watcher.recv())
+        let opening = tokio::time::timeout(WATCH_COALESCE_WINDOW * 80, watcher.recv())
             .await
             .expect("the registration finishes inside the bound")
             .expect("the task opens the stream with one burst");
@@ -3592,7 +3593,7 @@ fn a_created_file_reaches_the_editor_through_the_workspace_watcher() {
         fs::write(&created, "fn added() {}\n").expect("the temporary directory is writable");
         // The window of one burst plus a generous margin, so a slow host still
         // reports before the bound ends the wait.
-        let batch = tokio::time::timeout(WATCH_COALESCE_WINDOW * 20, watcher.recv()).await;
+        let batch = tokio::time::timeout(WATCH_COALESCE_WINDOW * 80, watcher.recv()).await;
         let batch = batch.expect("the watcher reports inside the bound");
         watcher.shutdown().await;
         batch

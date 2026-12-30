@@ -1281,42 +1281,32 @@ each applied change. One measured tree of 1112 directories costs 105 ms as one
 batch, and 71 s as one call for each directory.
 
 The filter of the same list also runs inside the platform callback, before every
-queue, so an ignored subtree costs no queue space and no later work. One list
+mark, so an ignored subtree costs no later work. One list
 answers the registration and the callback, so the two rules can never disagree
 about one directory.
 
-The walk is bounded. A directory that the process cannot read loses its subtree,
-and a platform that also refuses the watch of that directory loses its entries.
-Its parent still reports every change of the directory itself, so one refused
-directory never stops the watch. A symbolic link adds no watch, because the
-entry type names the link itself, so no link watches one tree twice and no link
-builds a cycle. The directory bound, the depth bound, and the bound of one
-directory read all keep the directories that the walk reached and report the
-part that carries no watch. A directory above the bound of one read loses the
-directories after that count, and it reports that loss as the same gap. That
-bound counts every entry, so it also stops a read of many plain files. The walk
-reads no entry type after the bound, so it reports a possible gap and not a
-certain one. A silent loss costs the user more than one extra manual refresh.
+The walk has no bound of its own (D-022). The watch limit of the host is the
+bound, and the Watch Coverage section below owns its report. A directory that
+the process cannot read loses its subtree, and a platform that also refuses the
+watch of that directory loses its entries. Its parent still reports every change
+of the directory itself, so one refused directory never stops the watch. A
+symbolic link adds no watch, because the entry type names the link itself, so no
+link watches one tree twice and no link builds a cycle. The walk therefore reads
+each directory once. Every path of the walk is a worktree path, so the path
+bound of that type ends a chain of directories. A directory whose path that type
+refuses carries no watch, and the walk reports it as a gap. The owner of the
+watch stops a walk at a shutdown (D-023).
 
-A watch covers one directory alone, so a directory that appears after the walk
-carries no watch of its own. The watcher closes that gap on the next burst. The
-coalescing task owns the registration, so it adds every later watch beside the
-event loop and the event loop performs no watch call.
-
-The task first forgets each watched directory that the burst removed or renamed,
-with every directory below it, and it ends their watches. A watch of Linux
-follows the directory and not its path: it ends with a removed directory, and it
-stays on a renamed one. A directory that returns at the same path, as after a
-branch switch, is therefore new to the walk and gets a watch again. On macOS the
-watch names the path, so a directory that returned keeps its watch.
 
 Linux reports a full event queue of the kernel as one event without a path.
-That report, and each full queue of the watcher itself, marks the burst as
-dropped. The lost event can be the removal of any directory, so the task then
-forgets every directory below the root and walks the workspace again.
+That report marks the burst as dropped. The lost event can be the removal of
+any directory, so the task then forgets every directory below the root and
+walks the workspace again.
 
-The task reads these changes from the platform events and not from the
-published burst, so the directory bound of one burst hides no directory.
+The platform callback holds no queue. It marks the directory of each event in
+one set, with one flag for a lost event, and it wakes the coalescing task. The
+set holds at most one mark for each watched directory, so a burst of any size
+loses no event inside kvim.
 
 The task reads every directory that the burst names, and it walks each
 directory below them that the registration misses. It stops at a directory that
@@ -1330,21 +1320,20 @@ already runs, so no change escapes both the read and the watch. The task also
 holds the set of watched directories, so a burst that names an unchanged
 directory adds no path, opens no batch, and rebuilds no event stream.
 
-The later registration obeys the same bounds as the walk at start. A batch adds
-nothing above the directory bound, and a walk reaches nothing below the depth
-bound. A tree above either bound keeps the watches that it already holds. The
+The later registration follows the same rules as the walk at start. The
 set also records a stable non-missing platform refusal, so one refused directory
 costs one attempt instead of one attempt for each burst. A skipped or disappeared
 directory stays outside the set. A later burst can retry it.
 
-Every queue is bounded. A full queue, a burst above the directory bound, and a
-failed platform read all drop events. A burst that lost events reports
-`Dropped`, and the sidebar then reads every expanded directory again instead of
-trusting an incomplete set. A drop therefore never leaves the tree stale, and no
-queue ever grows without a limit.
+The coalescing task publishes into one slot. A burst that arrives while the
+event loop still reads merges into the waiting burst, so no burst displaces
+another. Only a lost event of the platform, a failed platform read, and an
+event path that its root refuses mark a burst as `Dropped`. The sidebar then
+reads every expanded directory again instead of trusting an incomplete set, so
+a loss never leaves the tree stale.
 
-A platform callback failure enqueues one bounded wake value. This value publishes
-a `Dropped` burst even when no later filesystem event arrives.
+A platform callback failure sets the lost flag and wakes the task. The task then
+publishes a `Dropped` burst even when no later filesystem event arrives.
 
 `notify` receives only UTF-8 absolute paths on macOS and Linux. A non-UTF-8 root
 ends registration through the normal start failure. A non-UTF-8 descendant
@@ -1363,15 +1352,15 @@ workspace, and it names the state once, as a refused start already does.
 ### Watch Coverage
 
 One registration can cover a part of the workspace. The platform refuses one
-watch at the watch limit of the host. A bound of the walk stops at a very large
-tree, at a very deep tree, and at a very large directory. Both causes can leave
-a directory of the workspace without a watch, and both keep every other feature
-of the editor.
+watch at the watch limit of the host. The walk also leaves out a directory that
+no watch can name: its path passes the path bound, its name is not UTF-8, or it
+does not stay inside the worktree. Both causes leave a directory of the
+workspace without a watch, and both keep every other feature of the editor.
 
 Every burst carries that coverage. The value holds the number of refused
-directories and the cause of that refusal. It also holds whether a bound of the
-editor stopped the walk. A registration that covers the whole workspace names no
-gap, so a complete watch reports nothing.
+directories and the cause of that refusal. It also holds whether the walk left
+out a directory that no watch can name. A registration that covers the whole
+workspace names no gap, so a complete watch reports nothing.
 
 The burst that opens the stream carries the coverage of the first registration.
 The report therefore reaches the editor with the first published value, before
@@ -1384,8 +1373,9 @@ no gap. That directory holds no entry to watch, and its parent still reports the
 removal.
 
 The report names the cause, because the two causes need two different actions.
-The user raises the watch limit of the host. The bounds of the editor hold no
-setting of the host, so the refresh command reads the workspace by hand instead.
+The user raises the watch limit of the host. No setting gives a watch to a
+directory that no watch can name, so the refresh command reads the workspace by
+hand instead.
 
 The `runtime` module names the setting that holds the limit, because it is the
 one portable boundary of the watcher. Linux names that setting
@@ -1401,16 +1391,13 @@ the same loss and offer the same manual refresh.
 
 ### Watch Bounds
 
-| Bound | Constant | Value | Rationale |
+The watcher holds two fixed values. Every other bound of the watcher is the
+watch limit of the host, which the Watch Coverage section reports (D-022).
+
+| Value | Constant | Value | Anchor |
 |---|---|---|---|
-| Window of one burst | `WATCH_COALESCE_WINDOW` | 200 ms | One save writes a temporary file and renames it, so a shorter window would read one directory twice. A reader still sees a new file at once. |
-| Waiting platform events | `WATCH_EVENT_QUEUE_MAX` | 1024 | One burst of an ordinary change writes far fewer events. The bound absorbs a burst without holding the platform callback. |
-| Waiting bursts | `WATCH_BATCH_QUEUE_MAX` | 16 | The event loop reads one burst per window, so a queue of 16 covers a loop that is briefly busy. |
-| Directories of one burst | `WATCH_BATCH_DIRECTORIES_MAX` | 64 | The value matches `TREE_PENDING_READS_MAX`, so one burst never names more reads than the tree queues. |
-| Events of one burst | `WATCH_BURST_EVENTS_MAX` | 4096 | The bound ends one window even while a program writes without pause, so the consumer always receives its burst. |
-| Directories of one registration | `WATCH_DIRECTORIES_MAX` | 4096 | Linux counts one inotify watch against `fs.inotify.max_user_watches`, which is a limit of the user and not of the process. Every program of that user shares one budget, and hosts set it to 8192 on an older system and 524288 on a current one. The bound keeps the editor a considerate user of that budget. A larger value takes watches from the other programs of the same user. A normal workspace stays far below the bound. After the walk skips the ignored names, this repository registers 31 directories of 2345. One repository of 6828 directories registers 43. The bound is therefore a backstop for a very large monorepo, not a routine limit. A workspace above the bound keeps the watches that the walk placed, and the burst reports the gap. |
-| Depth of one registration | `WATCH_DEPTH_MAX` | 16 | The value matches `WALK_DEPTH_MAX` of the picker walk. A source tree below 16 levels holds no edited file. The bound also stops a generated path that nests far below any source tree. A deeper tree carries no watch below the bound, and the burst reports the gap. |
-| Entries of one registration read | `WATCH_DIRECTORY_SCAN_MAX` | 4096 | The value matches `TREE_DIRECTORY_SCAN_MAX`, so one very large directory costs the registration bounded time. A directory above the bound loses the entries after that count, and the burst reports the gap. The bound counts every entry, so the report names a possible gap and not a certain one. |
+| Window of one burst | `WATCH_COALESCE_WINDOW` | 50 ms | The default watcher debounce of nvim-tree, the file tree of the reference configuration (D-007). The value is a delay, not a limit. |
+| Waiting bursts | `WATCH_BATCH_QUEUE_MAX` | 1 | Structure: a new burst merges into the waiting burst, so one slot loses nothing. |
 
 ### Tree Bounds
 

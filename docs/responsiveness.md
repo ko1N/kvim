@@ -185,8 +185,9 @@ directory alone, so a directory that appeared after the last walk needs its own
 watch. The coalescing task reads every directory that the burst names, walks
 each new subtree, and adds the new watches in one batch. It performs that work
 beside the event loop, on a blocking thread, and the event loop performs no
-watch call. The read obeys the same bounds as the walk at start, and the task
-skips a directory that already carries a watch, so one burst costs bounded time.
+watch call. The read follows the same rules as the walk at start, and the task
+skips a directory that already carries a watch, so one burst reads only the
+directories that it names and the new subtrees below them.
 
 ## Request Identity And Publication
 
@@ -471,12 +472,13 @@ consuming operation, so no caller can submit after it. The coalescing task of
 the watcher owns the platform watcher, so the shutdown cancels that task and
 waits for it. The task drops the platform watcher as it ends, which ends the
 platform callback thread. The shutdown therefore returns only after no further
-event can reach any queue.
+event can reach the task.
 
 A shutdown during the registration waits for that registration. The blocking
 thread holds the platform watcher until it returns, so the task waits for that
-thread and then drops the watcher. The registration is bounded, so the wait is
-bounded as well.
+thread and then drops the watcher. The walk reads the cancellation before each
+directory, so the wait ends after the directory read that runs at that moment
+(D-023).
 
 A handover process is the exception of step 3. It hands its input to a process
 that stays alive, as a clipboard write does, so a shutdown does not cancel it,

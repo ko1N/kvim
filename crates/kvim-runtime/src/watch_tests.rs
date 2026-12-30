@@ -1,6 +1,6 @@
 use super::*;
 
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::Mutex;
 use tokio::time::timeout;
@@ -98,7 +98,7 @@ impl TempTree {
             &WorktreeDirectoryPath::Root,
             &IGNORED,
             registered,
-            WATCH_DIRECTORIES_MAX,
+            &CancellationToken::new(),
         )
     }
 
@@ -250,16 +250,51 @@ fn one_burst_of_many_events_names_each_directory_once() {
 }
 
 #[test]
-fn a_burst_above_the_directory_bound_reports_the_drop() {
+fn a_burst_names_every_directory_without_a_bound() {
+    // The removed bound was 64 directories. A burst above it dropped events.
     let mut batch = WatchBatch::default();
-    for index in 0..=WATCH_BATCH_DIRECTORIES_MAX {
+    for index in 0..200 {
         batch.push(&event(
             &format!("/work/dir{index}/file.rs"),
             WatchKind::Created,
         ));
     }
-    assert_eq!(batch.directories().len(), WATCH_BATCH_DIRECTORIES_MAX);
-    assert_eq!(batch.fidelity(), WatchFidelity::Dropped);
+    assert_eq!(batch.directories().len(), 200);
+    assert_eq!(batch.fidelity(), WatchFidelity::Complete);
+}
+
+#[test]
+fn a_new_burst_merges_into_the_waiting_burst() {
+    let published = Published::default();
+    let mut first = WatchBatch::default();
+    first.push(&event("/work/src/a.rs", WatchKind::Created));
+    let mut second = WatchBatch::default();
+    second.push(&event("/work/docs/b.md", WatchKind::Removed));
+    second.drop_events();
+    second.set_coverage(WatchCoverage {
+        refused: 2,
+        at_limit: true,
+        truncated: false,
+    });
+
+    published.publish(first);
+    published.publish(second);
+
+    let Ok(Some(merged)) = published.take() else {
+        panic!("the slot holds the merged burst");
+    };
+    assert_eq!(
+        merged.directories(),
+        [event_directory("/work/docs"), event_directory("/work/src")],
+        "the slot of one burst loses no directory"
+    );
+    assert_eq!(merged.fidelity(), WatchFidelity::Dropped);
+    assert_eq!(merged.coverage().refused, 2);
+    assert!(merged.coverage().at_limit);
+    assert!(
+        matches!(published.take(), Ok(None)),
+        "{WATCH_BATCH_QUEUE_MAX} burst waited"
+    );
 }
 
 #[test]
@@ -351,19 +386,25 @@ fn one_batch_drops_an_event_from_another_root() {
 }
 
 #[test]
-fn an_outside_raw_event_publishes_dropped_fidelity() {
+fn an_event_outside_the_root_marks_the_burst_as_lost() {
     let first = TempTree::new("raw-event-root");
     let second = TempTree::new("raw-event-other");
-    let batch = validate_events(
-        first.root(),
-        vec![RawWatchEvent::Event {
-            path: second.path.join("main.rs"),
-            kind: WatchKind::Created,
-        }],
-        WatchFidelity::Complete,
-        false,
+    let marks = WatchMarks::default();
+
+    mark_notify_result(
+        Ok(
+            notify::Event::new(EventKind::Create(notify::event::CreateKind::Any))
+                .add_path(second.path.join("main.rs")),
+        ),
+        &marks,
+        &first.root(),
+        &[],
     );
 
+    let change = marks.take();
+    assert!(change.changed.is_empty());
+    assert!(change.lost);
+    let batch = registered(&first).absorb(&change);
     assert!(batch.directories().is_empty());
     assert_eq!(batch.fidelity(), WatchFidelity::Dropped);
 }
@@ -391,20 +432,41 @@ fn a_contained_symlink_event_refreshes_its_lexical_parent() {
 }
 
 /// Returns the request of one burst that changed the listing of `directories`.
-fn changed(directories: &[&Path]) -> RegistrationChange {
+fn changed(tree: &TempTree, directories: &[&Path]) -> RegistrationChange {
+    let root = tree.root();
     RegistrationChange {
-        changed: directories.iter().map(|path| path.to_path_buf()).collect(),
+        changed: directories
+            .iter()
+            .map(|path| directory_path(&root, path).expect("the fixture lies below the root"))
+            .collect(),
+        touched: true,
         ..RegistrationChange::default()
     }
+}
+
+/// Returns the values of one registration with a watcher that reports nothing.
+fn pending(root: Arc<WorktreeRoot>) -> PendingRegistration {
+    let watcher = RecommendedWatcher::new(|_: notify::Result<notify::Event>| {}, Config::default())
+        .expect("the platform builds one watcher");
+    PendingRegistration {
+        watcher,
+        root,
+        ignored: &IGNORED,
+        marks: Arc::new(WatchMarks::default()),
+        cancellation: CancellationToken::new(),
+    }
+}
+
+/// Returns one platform event of `kind` for `path`.
+fn platform_event(kind: EventKind, path: PathBuf) -> notify::Result<notify::Event> {
+    Ok(notify::Event::new(kind).add_path(path))
 }
 
 /// Returns one registration over a tree, with a platform watcher that reports
 /// nothing.
 fn registered(tree: &TempTree) -> Registration {
-    let watcher = RecommendedWatcher::new(|_: notify::Result<notify::Event>| {}, Config::default())
-        .expect("the platform builds one watcher");
-    let (registration, coverage) = Registration::start(watcher, tree.root(), &IGNORED)
-        .expect("the platform watches a readable root");
+    let (registration, coverage) =
+        Registration::start(pending(tree.root())).expect("the platform watches a readable root");
     assert!(coverage.is_complete());
     registration
 }
@@ -417,64 +479,138 @@ fn relative(path: &str) -> WorktreeDirectoryPath {
 }
 
 #[test]
-fn a_lost_event_report_of_the_platform_enqueues_a_dropped_wake_event() {
+fn a_lost_event_report_of_the_platform_marks_the_burst_as_lost() {
+    let _platform_watcher = PLATFORM_WATCHER.blocking_lock();
     let tree = TempTree::new("rescan");
-    let (sender, mut receiver) = mpsc::channel(1);
-    let dropped = AtomicUsize::new(0);
+    let marks = WatchMarks::default();
 
     // Linux reports a full kernel queue as this event, without a path.
-    enqueue_notify_result(
+    mark_notify_result(
         Ok(notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)),
-        &sender,
+        &marks,
         &tree.root(),
         &IGNORED,
-        &dropped,
     );
 
-    let event = receiver
-        .try_recv()
-        .expect("the callback wakes the coalescer");
-    let events = vec![event];
-    let queue_dropped = dropped.swap(0, Ordering::Relaxed) > 0;
-    assert!(
-        RegistrationChange::of(&events, queue_dropped).lost,
-        "the registration walks the workspace again"
-    );
-    let batch = validate_events(tree.root(), events, WatchFidelity::Complete, queue_dropped);
+    let change = marks.take();
+    assert!(change.touched, "the callback wakes the coalescer");
+    assert!(change.lost, "the registration walks the workspace again");
+    let batch = registered(&tree).absorb(&change);
     assert_eq!(batch.fidelity(), WatchFidelity::Dropped);
+    assert!(!marks.take().touched, "the task took every mark");
 }
 
 #[test]
-fn a_burst_names_the_changed_directories_and_the_replaced_paths() {
-    let events = [
-        RawWatchEvent::Event {
-            path: PathBuf::from("/work/src/tui"),
-            kind: WatchKind::Removed,
-        },
-        RawWatchEvent::Event {
-            path: PathBuf::from("/work/docs/new"),
-            kind: WatchKind::Created,
-        },
-        RawWatchEvent::Event {
-            path: PathBuf::from("/work/lib/a.rs"),
-            kind: WatchKind::Modified,
-        },
-    ];
+fn the_marks_name_the_changed_directories_and_the_replaced_watched_ones() {
+    let tree = TempTree::new("marks");
+    let root = tree.root();
+    let marks = WatchMarks::default();
+    marks.set_watched(
+        [
+            WorktreeDirectoryPath::Root,
+            relative("src"),
+            relative("src/tui"),
+        ]
+        .into(),
+    );
+    let remove = EventKind::Remove(notify::event::RemoveKind::Any);
+    let create = EventKind::Create(notify::event::CreateKind::Any);
+    let modify = EventKind::Modify(ModifyKind::Any);
 
-    let change = RegistrationChange::of(&events, false);
+    mark_notify_result(
+        platform_event(modify, tree.path.join("lib/a.rs")),
+        &marks,
+        &root,
+        &IGNORED,
+    );
+    let content = marks.take();
+    assert!(
+        content.touched,
+        "a content change still publishes one burst"
+    );
+    assert!(
+        content.keeps_registration(),
+        "a content change names no directory"
+    );
+
+    mark_notify_result(
+        platform_event(remove, tree.path.join("src/tui")),
+        &marks,
+        &root,
+        &IGNORED,
+    );
+    mark_notify_result(
+        platform_event(remove, tree.path.join("src/main.rs")),
+        &marks,
+        &root,
+        &IGNORED,
+    );
+    mark_notify_result(
+        platform_event(create, tree.path.join("docs/new")),
+        &marks,
+        &root,
+        &IGNORED,
+    );
+    mark_notify_result(
+        platform_event(create, tree.path.join("target/x")),
+        &marks,
+        &root,
+        &IGNORED,
+    );
+    let change = marks.take();
 
     assert!(!change.lost);
     assert_eq!(
-        change.changed.iter().collect::<Vec<_>>(),
-        [Path::new("/work/docs"), Path::new("/work/src")],
-        "a content change names no directory"
+        change.changed,
+        [relative("docs"), relative("src")].into(),
+        "an ignored path marks nothing"
     );
     assert_eq!(
-        change.replaced.iter().collect::<Vec<_>>(),
-        [Path::new("/work/src/tui")],
-        "a created path replaced no watched directory"
+        change.replaced,
+        [relative("src/tui")].into(),
+        "a removed file and a created path replace no watched directory"
     );
-    assert!(RegistrationChange::of(&events[2..], false).is_empty());
+}
+
+#[test]
+fn many_events_of_one_window_leave_one_mark_for_each_directory() {
+    // The removed bounds were a queue of 1,024 events and 4,096 events for
+    // each burst. Events above them were dropped and forced a full rescan.
+    let tree = TempTree::new("mark-set");
+    let root = tree.root();
+    let marks = WatchMarks::default();
+    let create = EventKind::Create(notify::event::CreateKind::Any);
+
+    for index in 0..10_000 {
+        let path = tree.path.join(format!("d{}/f{index}", index % 3));
+        mark_notify_result(platform_event(create, path), &marks, &root, &IGNORED);
+    }
+
+    let change = marks.take();
+    assert!(!change.lost, "no event is dropped");
+    assert_eq!(change.changed.len(), 3);
+    assert!(change.replaced.is_empty());
+}
+
+#[test]
+fn a_removed_root_marks_the_burst_as_lost() {
+    let tree = TempTree::new("root-gone");
+    let marks = WatchMarks::default();
+    marks.set_watched([WorktreeDirectoryPath::Root].into());
+
+    mark_notify_result(
+        platform_event(
+            EventKind::Remove(notify::event::RemoveKind::Any),
+            tree.path.clone(),
+        ),
+        &marks,
+        &tree.root(),
+        &IGNORED,
+    );
+
+    let change = marks.take();
+    assert!(change.lost, "the directory above the root names no read");
+    assert!(change.changed.is_empty());
 }
 
 #[test]
@@ -488,8 +624,8 @@ fn a_removed_directory_leaves_the_registration_with_its_subtree() {
     assert_eq!(registration.directories.len(), 5);
 
     fs::remove_dir_all(&gone).expect("the directory is removable");
-    let mut change = changed(&[&tree.path.join("src")]);
-    change.replaced.insert(gone);
+    let mut change = changed(&tree, &[&tree.path.join("src")]);
+    change.replaced.insert(relative("src/tui"));
     let coverage = registration.follow(&change);
 
     assert!(coverage.is_complete());
@@ -594,30 +730,19 @@ async fn a_renamed_directory_reports_a_change_under_its_new_name() {
 }
 
 #[test]
-fn a_callback_error_enqueues_a_dropped_wake_event() {
+fn a_callback_error_marks_the_burst_as_lost() {
     let tree = TempTree::new("callback-error");
-    let (sender, mut receiver) = mpsc::channel(1);
-    let dropped = AtomicUsize::new(0);
+    let marks = WatchMarks::default();
 
-    enqueue_notify_result(
+    mark_notify_result(
         Err(notify::Error::new(ErrorKind::MaxFilesWatch)),
-        &sender,
+        &marks,
         &tree.root(),
         &IGNORED,
-        &dropped,
     );
 
-    assert_eq!(dropped.load(Ordering::Relaxed), 1);
-    let event = receiver
-        .try_recv()
-        .expect("the callback wakes the coalescer");
-    let batch = validate_events(
-        tree.root(),
-        vec![event],
-        WatchFidelity::Complete,
-        dropped.swap(0, Ordering::Relaxed) > 0,
-    );
-    assert_eq!(batch.fidelity(), WatchFidelity::Dropped);
+    let change = marks.take();
+    assert!(change.touched && change.lost);
 }
 
 #[test]
@@ -665,10 +790,8 @@ fn a_confinement_skipped_directory_remains_unregistered() {
     let outside = TempTree::new("registration-confinement-skip-outside");
     std::os::unix::fs::symlink(&outside.path, tree.path.join("escape"))
         .expect("the temporary directory supports links");
-    let watcher = RecommendedWatcher::new(|_: notify::Result<notify::Event>| {}, Config::default())
-        .expect("the platform builds one watcher");
     let (mut registration, _) =
-        Registration::start(watcher, tree.root(), &IGNORED).expect("the platform watches the root");
+        Registration::start(pending(tree.root())).expect("the platform watches the root");
     let escaped = WorktreeDirectoryPath::Relative(
         WorktreeRelativePath::new("escape").expect("the fixture path is valid"),
     );
@@ -694,11 +817,9 @@ fn a_non_utf8_descendant_is_reported_and_remains_retryable() {
         // Some macOS filesystems reject non-UTF-8 names before registration.
         return;
     }
-    let watcher = RecommendedWatcher::new(|_: notify::Result<notify::Event>| {}, Config::default())
-        .expect("the platform builds one watcher");
 
-    let (registration, coverage) = Registration::start(watcher, tree.root(), &IGNORED)
-        .expect("the UTF-8 root remains watchable");
+    let (registration, coverage) =
+        Registration::start(pending(tree.root())).expect("the UTF-8 root remains watchable");
 
     assert!(coverage.truncated);
     assert_eq!(
@@ -721,10 +842,8 @@ fn a_non_utf8_root_returns_the_typed_start_failure() {
         return;
     }
     let root = Arc::new(WorktreeRoot::open(&path).expect("the root capability opens"));
-    let watcher = RecommendedWatcher::new(|_: notify::Result<notify::Event>| {}, Config::default())
-        .expect("the platform builds one watcher");
 
-    let Err(error) = Registration::start(watcher, root, &IGNORED) else {
+    let Err(error) = Registration::start(pending(root)) else {
         panic!("notify receives no non-UTF-8 root path");
     };
 
@@ -741,20 +860,57 @@ fn a_root_that_carries_an_ignored_name_still_watches_itself() {
 }
 
 #[test]
-fn the_registration_stops_at_the_depth_bound() {
+fn the_registration_reaches_a_directory_below_the_former_depth_bound() {
+    // The removed bound was 16 levels. A deeper directory had no watch.
     let tree = TempTree::new("deep");
-    tree.dir(&chain(WATCH_DEPTH_MAX + 4));
+    tree.dir(&chain(40));
 
-    let watched = tree.watched();
-    let deepest = watched
-        .last()
-        .expect("the registration always watches the root");
-    assert_eq!(
-        deepest.split('/').count(),
-        WATCH_DEPTH_MAX,
-        "the deepest watched directory is `{deepest}`"
+    let walk = tree.walk(&BTreeSet::new());
+
+    assert_eq!(walk.directories.len(), 41, "the root and each of 40 levels");
+    assert!(!walk.truncated);
+}
+
+#[test]
+fn the_registration_reports_a_directory_that_the_path_bound_refuses() {
+    // 16 components of 255 bytes hold 4,095 bytes with their separators. The
+    // 17th passes `WORKTREE_PATH_BYTES_MAX`, which is the bound of the walk.
+    let tree = TempTree::new("path-bound");
+    let name = "n".repeat(255);
+    let root = tree.root();
+    let mut directory = root
+        .directory()
+        .open_dir(".")
+        .expect("the root directory opens");
+    for _ in 0..17 {
+        directory
+            .create_dir(&name)
+            .expect("one component fits the name bound");
+        directory = directory.open_dir(&name).expect("the new directory opens");
+    }
+
+    let walk = tree.walk(&BTreeSet::new());
+
+    assert_eq!(walk.directories.len(), 17, "the root and 16 levels");
+    assert!(walk.truncated, "the refused directory is a reported gap");
+}
+
+#[test]
+fn a_cancelled_walk_reads_no_directory() {
+    let tree = TempTree::new("cancelled-walk");
+    tree.dir("src/tui");
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+
+    let walk = unregistered_directories(
+        &tree.root(),
+        &WorktreeDirectoryPath::Root,
+        &IGNORED,
+        &BTreeSet::new(),
+        &cancellation,
     );
-    assert_eq!(watched.len(), WATCH_DEPTH_MAX + 1);
+
+    assert_eq!(walk.directories, [WorktreeDirectoryPath::Root]);
 }
 
 #[test]
@@ -801,10 +957,8 @@ fn a_repeated_addition_of_one_directory_changes_no_watch() {
     let _platform_watcher = PLATFORM_WATCHER.blocking_lock();
     let tree = TempTree::new("repeat");
     tree.dir("src");
-    let watcher = RecommendedWatcher::new(|_: notify::Result<notify::Event>| {}, Config::default())
-        .expect("the platform builds one watcher");
-    let (mut registration, coverage) = Registration::start(watcher, tree.root(), &IGNORED)
-        .expect("the platform watches a readable root");
+    let (mut registration, coverage) =
+        Registration::start(pending(tree.root())).expect("the platform watches a readable root");
     assert!(
         coverage.is_complete(),
         "the platform watches every directory of a small readable tree"
@@ -816,7 +970,7 @@ fn a_repeated_addition_of_one_directory_changes_no_watch() {
         "the root and `src` carry one watch each"
     );
 
-    let coverage = registration.follow(&changed(&[&tree.path]));
+    let coverage = registration.follow(&changed(&tree, &[&tree.path]));
 
     assert!(
         coverage.is_complete(),
@@ -833,16 +987,14 @@ fn overlapping_changed_directories_add_each_new_watch_once() {
     let _platform_watcher = PLATFORM_WATCHER.blocking_lock();
     let tree = TempTree::new("overlapping-additions");
     tree.dir("src");
-    let watcher = RecommendedWatcher::new(|_: notify::Result<notify::Event>| {}, Config::default())
-        .expect("the platform builds one watcher");
-    let (mut registration, coverage) = Registration::start(watcher, tree.root(), &IGNORED)
-        .expect("the platform watches a readable root");
+    let (mut registration, coverage) =
+        Registration::start(pending(tree.root())).expect("the platform watches a readable root");
     assert!(coverage.is_complete());
     let nested = tree.dir("src/new/inner");
     let new = nested.parent().expect("the nested directory has a parent");
     let src = new.parent().expect("the new directory has a parent");
 
-    let coverage = registration.follow(&changed(&[&src, &new]));
+    let coverage = registration.follow(&changed(&tree, &[&src, &new]));
 
     assert!(coverage.is_complete());
     assert_eq!(
@@ -1051,7 +1203,7 @@ fn the_start_places_no_watch_before_the_task_runs() {
     // The runtime polled no task yet, so the registration cannot have run.
     // A caller therefore reaches its first frame before the first watch.
     assert!(
-        watcher.batches.try_recv().is_err(),
+        matches!(watcher.published.take(), Ok(None)),
         "the start publishes no burst, because it places no watch"
     );
     drop(guard);
@@ -1092,7 +1244,7 @@ fn a_complete_walk_reports_no_gap() {
     let tree = TempTree::new("covered");
     tree.dir("src/tui");
     tree.dir("target/debug");
-    tree.dir(&chain(WATCH_DEPTH_MAX));
+    tree.dir(&chain(20));
 
     let walk = tree.walk(&BTreeSet::new());
 
@@ -1103,72 +1255,25 @@ fn a_complete_walk_reports_no_gap() {
 }
 
 #[test]
-fn a_walk_below_the_depth_bound_reports_the_gap() {
-    let tree = TempTree::new("deep-gap");
-    tree.dir(&chain(WATCH_DEPTH_MAX + 1));
-
-    let walk = tree.walk(&BTreeSet::new());
-
-    assert_eq!(
-        walk.directories.len(),
-        WATCH_DEPTH_MAX + 1,
-        "the walk keeps the root and every level down to the bound"
-    );
-    assert!(
-        walk.truncated,
-        "the depth bound left the deepest directory without a watch"
-    );
-}
-
-#[test]
-fn a_walk_above_the_directory_bound_reports_the_gap() {
-    let tree = TempTree::new("wide-gap");
-    tree.dir("one");
-    tree.dir("two");
-
-    let root = tree.root();
-    let walk = unregistered_directories(
-        &root,
-        &WorktreeDirectoryPath::Root,
-        &IGNORED,
-        &BTreeSet::new(),
-        2,
-    );
-
-    assert_eq!(walk.directories.len(), 2, "the walk stops at its limit");
-    assert!(
-        walk.truncated,
-        "the directory bound left one directory without a watch"
-    );
-}
-
-#[test]
-fn a_walk_of_a_directory_above_the_scan_bound_reports_the_gap() {
+fn a_walk_keeps_a_directory_behind_many_entries_of_one_listing() {
+    // The removed bound was 4,096 entries of one read. A directory after it
+    // had no watch.
     let tree = TempTree::new("wide-directory");
     let wide = tree.dir("wide");
-    for index in 0..WATCH_DIRECTORY_SCAN_MAX {
+    for index in 0..5000 {
         fs::write(wide.join(index.to_string()), "").expect("the temporary directory is writable");
     }
+    for index in 0..10 {
+        tree.dir(&format!("wide/d{index}"));
+    }
 
-    // One read returns every entry of a directory at exactly the bound, so
-    // that directory loses nothing and reports no gap.
-    assert!(
-        !tree.walk(&BTreeSet::new()).truncated,
-        "a directory of exactly the scan bound keeps every entry"
-    );
-
-    fs::write(wide.join(WATCH_DIRECTORY_SCAN_MAX.to_string()), "")
-        .expect("the temporary directory is writable");
     let walk = tree.walk(&BTreeSet::new());
 
-    assert!(
-        walk.truncated,
-        "the scan bound left the entries after the bound out of the walk"
-    );
+    assert!(!walk.truncated);
     assert_eq!(
         walk.directories.len(),
-        2,
-        "the walk keeps the root and the wide directory below it"
+        12,
+        "the root, `wide`, and 10 below it"
     );
 }
 
@@ -1176,10 +1281,8 @@ fn a_walk_of_a_directory_above_the_scan_bound_reports_the_gap() {
 fn a_directory_that_disappeared_before_the_batch_reports_no_gap() {
     let _platform_watcher = PLATFORM_WATCHER.blocking_lock();
     let tree = TempTree::new("disappeared");
-    let watcher = RecommendedWatcher::new(|_: notify::Result<notify::Event>| {}, Config::default())
-        .expect("the platform builds one watcher");
-    let (mut registration, coverage) = Registration::start(watcher, tree.root(), &IGNORED)
-        .expect("the platform watches a readable root");
+    let (mut registration, coverage) =
+        Registration::start(pending(tree.root())).expect("the platform watches a readable root");
     assert!(coverage.is_complete());
 
     // The walk found this directory, and another program removed it before
@@ -1245,39 +1348,6 @@ async fn the_opening_burst_of_a_complete_registration_reports_no_gap() {
     assert!(
         opening.coverage().is_complete(),
         "every directory of the workspace carries one watch"
-    );
-    watcher.shutdown().await;
-}
-
-#[tokio::test]
-async fn the_opening_burst_of_a_truncated_registration_reports_the_gap() {
-    let _platform_watcher = PLATFORM_WATCHER.lock().await;
-    let tree = TempTree::new("truncated-burst");
-    tree.dir(&chain(WATCH_DEPTH_MAX + 2));
-
-    let (mut watcher, opening) = opened(&tree.path).await;
-
-    assert!(
-        opening.coverage().truncated,
-        "the depth bound left a part of the workspace without a watch"
-    );
-    assert_eq!(
-        opening.coverage().refused,
-        0,
-        "the bound of this module is no refusal of the host"
-    );
-
-    // The registration reported its gap, and the watch of every covered
-    // directory still reports the changes of that directory.
-    tree.file("d0/main.rs", "\n");
-    let batch = timeout(EVENT_WAIT, watcher.recv())
-        .await
-        .expect("the platform reports the change of one watched file")
-        .expect("the coalescing task publishes the burst");
-    let directories = batch.directories();
-    assert!(
-        directories.contains(&tree.path.join("d0")),
-        "the burst names the covered d0 directory; got {directories:?}"
     );
     watcher.shutdown().await;
 }

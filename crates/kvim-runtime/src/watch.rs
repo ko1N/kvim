@@ -11,20 +11,26 @@
 //! collects events for [`WATCH_COALESCE_WINDOW`] before it publishes, so the
 //! terminal event loop reads one value for one burst.
 //!
-//! Every queue is bounded. A full queue drops events and reports the drop as
+//! No queue stands between the platform and the consumer. The platform
+//! callback marks the watched directory of each event in one set, so the set
+//! holds at most one mark for each watched directory. The coalescing task
+//! publishes into one slot, and a new burst merges into a burst that still
+//! waits there. Nothing is dropped at either place. The platform itself can
+//! still lose events, and the service reports that loss as
 //! [`WatchFidelity::Dropped`], so the consumer knows that its knowledge of the
 //! change is incomplete and can read the complete state again.
 //!
 //! The registration runs inside the coalescing task, not inside
 //! [`FileWatcher::start`], so the consumer draws its first frame before the
 //! first watch exists. No watch covers that window, so the first published
-//! burst reports [`WatchFidelity::Dropped`] as a full queue does.
+//! burst reports [`WatchFidelity::Dropped`] as a lost event does.
 //!
-//! One registration can leave a part of the workspace without a watch. The
-//! platform refuses a watch at a limit of the host, and a bound of this module
-//! stops the walk of a very large tree. Every burst therefore carries one
-//! [`WatchCoverage`], which names the gap and its cause, so the consumer keeps
-//! every feature and still knows what the watch does not cover.
+//! The service watches the complete workspace. Its only bound is the watch
+//! limit of the host (D-022). The platform refuses a watch at that limit, and a
+//! directory whose path the worktree path type refuses carries no watch. Every
+//! burst therefore carries one [`WatchCoverage`], which names the gap and its
+//! cause, so the consumer keeps every feature and still knows what the watch
+//! does not cover.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
@@ -33,15 +39,15 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use notify::event::{EventKind, ModifyKind};
 use notify::{Config, ErrorKind, RecommendedWatcher, RecursiveMode, Watcher};
 use thiserror::Error;
-use tokio::sync::mpsc;
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
 use kvim_path::{
@@ -52,32 +58,13 @@ use kvim_path::{
 /// The time that one burst collects events before the service publishes it.
 ///
 /// One logical change writes many platform events, and a build writes
-/// thousands. The window turns one burst into one published value. It stays
-/// short enough that a file the user creates appears at once, and long enough
-/// that a save of one editor, which writes a temporary file and renames it,
-/// never produces two reads of one directory.
-pub const WATCH_COALESCE_WINDOW: Duration = Duration::from_millis(200);
-
-/// The largest number of platform events that wait for the coalescing task.
-pub const WATCH_EVENT_QUEUE_MAX: usize = 1024;
-
-/// The largest number of coalesced bursts that wait for the event loop.
-pub const WATCH_BATCH_QUEUE_MAX: usize = 16;
-
-/// The largest number of directories that one burst names.
-pub const WATCH_BATCH_DIRECTORIES_MAX: usize = 64;
-
-/// The largest number of platform events that one burst inspects.
-pub const WATCH_BURST_EVENTS_MAX: usize = 4096;
-
-/// The largest number of directories that one registration watches.
-pub const WATCH_DIRECTORIES_MAX: usize = 4096;
-
-/// The largest depth below the root that one registration reaches.
-pub const WATCH_DEPTH_MAX: usize = 16;
-
-/// The largest number of entries that one registration reads of one directory.
-pub const WATCH_DIRECTORY_SCAN_MAX: usize = 4096;
+/// thousands. The window turns one burst into one published value.
+///
+/// Anchor (D-022): the value is the default `debounce_delay` of the file
+/// system watchers of nvim-tree, which is the file tree of the reference
+/// configuration (D-007). The value is a delay and not a limit: a longer burst
+/// publishes one value for each window, and no event is lost at its end.
+pub const WATCH_COALESCE_WINDOW: Duration = Duration::from_millis(50);
 
 /// What happened to one watched path.
 ///
@@ -121,11 +108,6 @@ pub struct WatchEvent {
     pub path: PathBuf,
     /// The effect of the change.
     pub kind: WatchKind,
-}
-
-enum RawWatchEvent {
-    Event { path: PathBuf, kind: WatchKind },
-    Dropped,
 }
 
 impl WatchEvent {
@@ -172,8 +154,8 @@ pub enum WatchFidelity {
     /// The burst holds every event that the window produced.
     #[default]
     Complete,
-    /// A bound dropped at least one event of the window, or no watch observed
-    /// the window at all.
+    /// The platform lost at least one event of the window, an event named a
+    /// path that its root refuses, or no watch observed the window at all.
     ///
     /// The named directories are incomplete, so a consumer that needs the
     /// complete state must read every directory that it holds.
@@ -208,9 +190,9 @@ pub const fn watch_limit_setting() -> Option<&'static str> {
 /// registration that ran before it.
 ///
 /// The two causes need two different actions. The host refuses a watch at a
-/// limit of the host, which the user raises. A bound of this module stops the
-/// walk of a very large tree, of a very deep tree, and of a very large
-/// directory, which the user cannot raise and reads by hand.
+/// limit of the host, which the user raises. A directory whose path the
+/// worktree path type refuses, or whose name `notify` cannot receive, carries
+/// no watch at all, so the user reads it by hand.
 ///
 /// # Examples
 ///
@@ -231,7 +213,12 @@ pub struct WatchCoverage {
     ///
     /// [`watch_limit_setting`] names the setting that holds that limit.
     pub at_limit: bool,
-    /// Whether a bound of this module stopped the walk of the workspace.
+    /// Whether the walk left out a directory that no watch can name.
+    ///
+    /// The worktree path type refuses a path above its byte bound or its
+    /// component bound, `notify` receives no name that is not UTF-8, and the
+    /// registration skips a directory that does not stay inside the worktree.
+    /// The walk itself has no bound of its own (D-022).
     pub truncated: bool,
 }
 
@@ -253,8 +240,7 @@ impl WatchCoverage {
 /// The coalesced filesystem changes of one window.
 ///
 /// The value is the whole result of one burst: the directories whose listing may
-/// have changed, whether any watched content changed, and whether a bound
-/// dropped an event.
+/// have changed, and whether the platform lost an event.
 ///
 /// # Examples
 ///
@@ -302,9 +288,8 @@ impl WatchBatch {
     ///
     /// A change that keeps the entries of its directory records the content
     /// change alone, so a write inside one file never asks for a directory read.
-    /// A burst above [`WATCH_BATCH_DIRECTORIES_MAX`] directories keeps the
-    /// directories that it already holds and reports
-    /// [`WatchFidelity::Dropped`].
+    /// A burst names watched directories only, so the number of watched
+    /// directories bounds it (D-022).
     pub fn push(&mut self, event: &WatchEvent) {
         match self.root.as_ref() {
             Some(root) if root != &event.root => {
@@ -326,14 +311,30 @@ impl WatchBatch {
         if self.directories.contains(directory) {
             return;
         }
-        if self.directories.len() >= WATCH_BATCH_DIRECTORIES_MAX {
-            self.fidelity = WatchFidelity::Dropped;
-            return;
-        }
         self.directories.insert(directory.to_path_buf());
     }
 
-    /// Records that a bound dropped at least one event of this burst.
+    /// Adds every directory and every gap of a later burst to this one.
+    ///
+    /// The published slot holds one burst. A burst that arrives while the
+    /// consumer still reads merges into the waiting one, so the consumer loses
+    /// no directory and no report of a lost event.
+    fn merge(&mut self, later: Self) {
+        debug_assert!(
+            self.root.is_none() || later.root.is_none() || self.root == later.root,
+            "one watcher publishes the bursts of one root"
+        );
+        if self.root.is_none() {
+            self.root = later.root;
+        }
+        self.directories.extend(later.directories);
+        if later.fidelity == WatchFidelity::Dropped {
+            self.fidelity = WatchFidelity::Dropped;
+        }
+        self.coverage.merge(later.coverage);
+    }
+
+    /// Records that this burst misses at least one event.
     pub const fn drop_events(&mut self) {
         self.fidelity = WatchFidelity::Dropped;
     }
@@ -396,41 +397,137 @@ const fn classify(kind: EventKind) -> Option<WatchKind> {
     }
 }
 
-fn enqueue_notify_result(
+/// The marks of the platform callback, and the wake signal of the coalescer.
+///
+/// The callback and the coalescing task share the value. The callback holds
+/// the lock for one set insertion and makes no system call under it, so it
+/// always returns at once. No queue exists, so no event waits and no event is
+/// dropped here.
+#[derive(Default)]
+struct WatchMarks {
+    state: Mutex<MarkState>,
+    /// Wakes the coalescing task. One stored permit is enough, because the
+    /// task reads every mark of the set at once.
+    wake: Notify,
+}
+
+/// The state under the lock of [`WatchMarks`].
+#[derive(Default)]
+struct MarkState {
+    /// Every directory that the registration covers, or adds at this moment.
+    ///
+    /// The callback reads the set to keep a removed file apart from a removed
+    /// watched directory, so [`RegistrationChange::replaced`] never holds more
+    /// entries than the registration holds directories.
+    watched: BTreeSet<WorktreeDirectoryPath>,
+    /// The marks since the coalescing task last took them.
+    change: RegistrationChange,
+}
+
+impl WatchMarks {
+    /// Locks the state. A panic under the lock leaves plain sets behind, which
+    /// stay valid, so the poison flag carries no information.
+    fn lock(&self) -> MutexGuard<'_, MarkState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Records that the platform lost at least one event, and wakes the task.
+    fn mark_lost(&self) {
+        let mut state = self.lock();
+        state.change.touched = true;
+        state.change.lost = true;
+        drop(state);
+        self.wake.notify_one();
+    }
+
+    /// Takes every mark and leaves the empty set behind.
+    fn take(&self) -> RegistrationChange {
+        std::mem::take(&mut self.lock().change)
+    }
+
+    /// Replaces the set of watched directories that the callback reads.
+    fn set_watched(&self, watched: BTreeSet<WorktreeDirectoryPath>) {
+        self.lock().watched = watched;
+    }
+
+    /// Adds the directories of one batch before the platform receives them.
+    ///
+    /// A directory can disappear directly after its watch call. The callback
+    /// must know the directory at that moment already, or it would read the
+    /// removal as the removal of a file.
+    fn extend_watched(&self, directories: &[WorktreeDirectoryPath]) {
+        self.lock().watched.extend(directories.iter().cloned());
+    }
+}
+
+impl MarkState {
+    /// Marks the directory of one changed path.
+    ///
+    /// A path whose directory lies outside the root, or whose directory the
+    /// worktree path type refuses, marks the burst as lost. The watched root
+    /// itself is such a path: the platform names it when the root disappears.
+    fn mark(&mut self, root: &WorktreeRoot, path: &Path, kind: WatchKind) {
+        self.change.touched = true;
+        if !kind.changes_listing() {
+            return;
+        }
+        let Some(parent) = path
+            .parent()
+            .and_then(|parent| directory_path(root, parent))
+        else {
+            self.change.lost = true;
+            return;
+        };
+        self.change.changed.insert(parent);
+        if kind == WatchKind::Created {
+            return;
+        }
+        if let Some(directory) = directory_path(root, path)
+            && self.watched.contains(&directory)
+        {
+            self.change.replaced.insert(directory);
+        }
+    }
+}
+
+/// Marks the directories of one platform event, inside the platform callback.
+///
+/// The call performs no filesystem work and no allocation above one path for
+/// each mark. It drops a path below an ignored name before any mark.
+fn mark_notify_result(
     result: notify::Result<notify::Event>,
-    events: &mpsc::Sender<RawWatchEvent>,
+    marks: &WatchMarks,
     root: &WorktreeRoot,
     ignored: &[&str],
-    dropped: &AtomicUsize,
 ) {
     let event = match result {
         Ok(event) => event,
         Err(_) => {
-            dropped.fetch_add(1, Ordering::Relaxed);
-            let _ = events.try_send(RawWatchEvent::Dropped);
+            marks.mark_lost();
             return;
         }
     };
     if event.need_rescan() {
         // The platform lost events and names no path. Linux reports a full
         // kernel queue this way, with a kind that carries no change.
-        dropped.fetch_add(1, Ordering::Relaxed);
-        let _ = events.try_send(RawWatchEvent::Dropped);
+        marks.mark_lost();
         return;
     }
     let Some(kind) = classify(event.kind) else {
         return;
     };
-    for path in event.paths {
-        if path.starts_with(root.as_path()) && is_ignored(root.as_path(), &path, ignored) {
+    let mut marked = false;
+    let mut state = marks.lock();
+    for path in &event.paths {
+        if path.starts_with(root.as_path()) && is_ignored(root.as_path(), path, ignored) {
             continue;
         }
-        if events
-            .try_send(RawWatchEvent::Event { path, kind })
-            .is_err()
-        {
-            dropped.fetch_add(1, Ordering::Relaxed);
-        }
+        state.mark(root, path, kind);
+        marked = true;
+    }
+    drop(state);
+    if marked {
+        marks.wake.notify_one();
     }
 }
 
@@ -452,19 +549,16 @@ pub fn is_ignored(root: &Path, path: &Path, ignored: &[&str]) -> bool {
     })
 }
 
-/// The directories of one walk, and whether a bound stopped that walk.
+/// The directories of one walk, and whether the walk left one out.
 struct WalkOutcome {
     /// Every kept directory that the walk reached, in the order that it read
     /// them.
     directories: Vec<WorktreeDirectoryPath>,
-    /// Whether a bound of this module left a kept directory out of the walk.
+    /// Whether the worktree path type refused the path of one directory.
     ///
-    /// The directory bound, the depth bound, and the scan bound of one
-    /// directory read all report here. [`WATCH_DIRECTORY_SCAN_MAX`] reports a
-    /// possible gap, not a certain one. It counts every entry, so it stops a
-    /// read of many plain files as well, and the walk cannot then know whether
-    /// a directory stands after the bound. The report stays conservative,
-    /// because a silent loss costs the user more than one manual refresh.
+    /// The path bound is the only bound of the walk, and it is the bound of
+    /// the host (`PATH_MAX`). Such a directory carries no watch, and the burst
+    /// reports the gap.
     truncated: bool,
 }
 
@@ -484,68 +578,41 @@ struct WalkOutcome {
 /// because the type comes from the directory read and names the link itself, so
 /// no link builds a cycle and no tree is watched twice.
 ///
-/// The walk returns at most `limit` directories, it reaches at most
-/// [`WATCH_DEPTH_MAX`] levels below the root, and it keeps at most
-/// [`WATCH_DIRECTORY_SCAN_MAX`] entries of one directory, so a very large tree
-/// costs bounded time.
-///
-/// The directory bound, the depth bound, and the scan bound all report
-/// [`WalkOutcome::truncated`] when they leave one kept directory out. The walk
-/// reads a directory at the depth bound to answer that question, and it stops
-/// that read at the first kept directory below the bound, so an exactly deep
-/// tree reports no gap of its own. The walk reads one entry past the scan bound
-/// for the same reason, so a directory of exactly that many entries reports no
-/// gap either.
-///
-/// A `start` outside `root` returns no directory. The platform names the
-/// watched root itself when that root disappears, and the burst then names the
-/// directory above the root, which no workspace watch covers.
+/// The walk has no count bound, no depth bound, and no bound for one directory
+/// read (D-022). It ends for three reasons of its structure. It enters no
+/// link, so it reads each directory of the tree once. Every path is a
+/// [`WorktreeRelativePath`], so the path bound of that type ends a chain of
+/// directories, and [`WalkOutcome::truncated`] reports the refused one. The
+/// owner of the watch stops the walk through `cancellation` (D-023), and a
+/// stopped walk returns the directories that it reached.
 fn unregistered_directories(
     root: &WorktreeRoot,
     start: &WorktreeDirectoryPath,
     ignored: &[&str],
     registered: &BTreeSet<WorktreeDirectoryPath>,
-    limit: usize,
+    cancellation: &CancellationToken,
 ) -> WalkOutcome {
     let mut outcome = WalkOutcome {
         directories: Vec::new(),
         truncated: false,
     };
-    let start_depth = start
-        .relative_path()
-        .map_or(0, |path| path.as_path().components().count());
-    if start_depth > WATCH_DEPTH_MAX || limit == 0 {
-        // A bound of this module stops the walk before it reads one directory.
-        outcome.truncated = true;
-        return outcome;
-    }
     if !registered.contains(start)
         && !is_ignored(root.as_path(), &start.display_path(root), ignored)
     {
         outcome.directories.push(start.clone());
     }
-    let mut queue: VecDeque<(WorktreeDirectoryPath, usize)> = VecDeque::new();
-    queue.push_back((start.clone(), start_depth));
-    while let Some((directory, depth)) = queue.pop_front() {
+    let mut queue: VecDeque<WorktreeDirectoryPath> = VecDeque::new();
+    queue.push_back(start.clone());
+    while let Some(directory) = queue.pop_front() {
+        if cancellation.is_cancelled() {
+            return outcome;
+        }
         let Ok(listing) = root.directory().read_dir(directory.capability_path()) else {
             // An unreadable directory reports no change of its own entries, and
             // its parent still reports every change of the directory itself.
             continue;
         };
-        // The count holds every entry that the read returned, so an unreadable
-        // entry costs the same bound as a readable one.
-        let mut scanned = 0_usize;
         for entry in listing {
-            if scanned >= WATCH_DIRECTORY_SCAN_MAX {
-                // The scan bound ends this read. A directory after the bound
-                // gets no watch of its own, and the walk reads no entry type
-                // after the bound, so it reports a possible gap and not a
-                // certain one. The user raises no bound of this module, so the
-                // gap needs the same manual refresh as the other two.
-                outcome.truncated = true;
-                break;
-            }
-            scanned = scanned.saturating_add(1);
             let Ok(entry) = entry else {
                 continue;
             };
@@ -565,18 +632,8 @@ fn unregistered_directories(
             if registered.contains(&path) {
                 continue;
             }
-            if depth >= WATCH_DEPTH_MAX {
-                // The depth bound stops the walk here, and this directory names
-                // the part of the tree that carries no watch.
-                outcome.truncated = true;
-                break;
-            }
-            if outcome.directories.len() >= limit {
-                outcome.truncated = true;
-                return outcome;
-            }
             outcome.directories.push(path.clone());
-            queue.push_back((path, depth.saturating_add(1)));
+            queue.push_back(path);
         }
     }
     outcome
@@ -629,59 +686,35 @@ fn refusal(error: &notify::Error) -> WatchCoverage {
 /// already, and a rebuilt stream would lose the events of its rebuild.
 const WATCH_FOLLOWS_PATH: bool = cfg!(target_os = "macos");
 
-/// What the events of one burst ask of the registration.
+/// What the events of one window ask of the registration and of the consumer.
 ///
-/// The value comes from the platform events themselves, before any bound of
-/// [`WatchBatch`], so a burst that names more directories than the consumer
-/// receives still places every watch.
+/// The platform callback fills the value, and the coalescing task takes it
+/// once for each window. Both sets hold watched directories only, so the
+/// number of watched directories bounds the value (D-022).
 #[derive(Debug, Default, Eq, PartialEq)]
 struct RegistrationChange {
     /// The directories whose listing may have changed.
-    changed: BTreeSet<PathBuf>,
-    /// The paths that were removed, renamed, or changed in an unnamed way.
+    changed: BTreeSet<WorktreeDirectoryPath>,
+    /// The watched directories that were removed, renamed, or changed in an
+    /// unnamed way.
     ///
-    /// A watched directory among them is gone, or it is another directory now.
-    replaced: BTreeSet<PathBuf>,
-    /// Whether the platform or a queue lost at least one event.
+    /// Such a directory is gone, or it is another directory now.
+    replaced: BTreeSet<WorktreeDirectoryPath>,
+    /// Whether the platform lost at least one event.
     ///
     /// The lost event can be the removal of any directory, so no watch of the
     /// registration can then be trusted.
     lost: bool,
+    /// Whether the window holds any event at all.
+    ///
+    /// A content change marks no directory, and the consumer still receives
+    /// its burst.
+    touched: bool,
 }
 
 impl RegistrationChange {
-    /// Reads the request of one burst from its platform events.
-    ///
-    /// One burst holds at most [`WATCH_BURST_EVENTS_MAX`] events, which bounds
-    /// both sets.
-    fn of(events: &[RawWatchEvent], queue_dropped: bool) -> Self {
-        let mut change = Self {
-            lost: queue_dropped,
-            ..Self::default()
-        };
-        for event in events {
-            match event {
-                RawWatchEvent::Dropped => change.lost = true,
-                RawWatchEvent::Event { path, kind } => {
-                    if !kind.changes_listing() {
-                        continue;
-                    }
-                    if let Some(parent) = path.parent()
-                        && !change.changed.contains(parent)
-                    {
-                        change.changed.insert(parent.to_path_buf());
-                    }
-                    if *kind != WatchKind::Created && !change.replaced.contains(path) {
-                        change.replaced.insert(path.clone());
-                    }
-                }
-            }
-        }
-        change
-    }
-
-    /// Reports whether the burst asks nothing of the registration.
-    fn is_empty(&self) -> bool {
+    /// Reports whether the window asks nothing of the registration.
+    fn keeps_registration(&self) -> bool {
         !self.lost && self.changed.is_empty()
     }
 }
@@ -698,13 +731,17 @@ struct PendingRegistration {
     root: Arc<WorktreeRoot>,
     /// The directory names that carry no watch and produce no event.
     ignored: &'static [&'static str],
+    /// The marks that the platform callback of `watcher` writes.
+    marks: Arc<WatchMarks>,
+    /// The owner of the watch stops a walk through this token (D-023).
+    cancellation: CancellationToken,
 }
 
 /// The platform watcher and the directories that its watches already cover.
 ///
 /// The coalescing task owns the value, so every watch call runs beside the
-/// terminal event loop and never on it. The platform callback holds no part of
-/// the value, so it needs no lock and always returns at once.
+/// terminal event loop and never on it. The platform callback reads a copy of
+/// the covered set through [`WatchMarks`], so it never waits for a watch call.
 struct Registration {
     /// The absolute workspace root of every watch.
     root: Arc<WorktreeRoot>,
@@ -717,6 +754,10 @@ struct Registration {
     directories: BTreeSet<WorktreeDirectoryPath>,
     /// The platform watcher. Dropping it ends its callback thread.
     watcher: RecommendedWatcher,
+    /// The marks of the platform callback, which read the covered set.
+    marks: Arc<WatchMarks>,
+    /// The owner of the watch stops a walk through this token (D-023).
+    cancellation: CancellationToken,
 }
 
 impl Registration {
@@ -734,29 +775,75 @@ impl Registration {
     /// batch. A refused directory below the root loses the events of that
     /// directory alone, and its parent still reports every change of the
     /// directory itself.
-    fn start(
-        watcher: RecommendedWatcher,
-        root: Arc<WorktreeRoot>,
-        ignored: &'static [&'static str],
-    ) -> Result<(Self, WatchCoverage), WatchError> {
+    fn start(pending: PendingRegistration) -> Result<(Self, WatchCoverage), WatchError> {
+        let PendingRegistration {
+            watcher,
+            root,
+            ignored,
+            marks,
+            cancellation,
+        } = pending;
         let walk = unregistered_directories(
             &root,
             &WorktreeDirectoryPath::Root,
             ignored,
             &BTreeSet::new(),
-            WATCH_DIRECTORIES_MAX,
+            &cancellation,
         );
         let mut registration = Self {
             root,
             ignored,
             directories: BTreeSet::new(),
             watcher,
+            marks,
+            cancellation,
         };
         let mut coverage = registration
             .apply(&BTreeSet::new(), &walk.directories)
             .map_err(WatchError::Start)?;
         coverage.truncated |= walk.truncated;
         Ok((registration, coverage))
+    }
+
+    /// Returns the burst of one window, after the watches follow its changes.
+    ///
+    /// The call places the watch of each new directory before it returns the
+    /// burst that names the parent of that directory. The consumer then reads
+    /// the parent while the new watch already runs, so no change escapes both
+    /// the read and the watch.
+    fn absorb(&mut self, change: &RegistrationChange) -> WatchBatch {
+        let mut batch = self.batch_of(change);
+        if !change.keeps_registration() {
+            batch.set_coverage(self.follow(change));
+        }
+        batch
+    }
+
+    /// Returns the burst that names every changed directory of one window.
+    ///
+    /// Each directory resolves against the root first. A directory that no
+    /// longer stays inside the worktree names no read, and the burst reports
+    /// the loss instead.
+    fn batch_of(&self, change: &RegistrationChange) -> WatchBatch {
+        let mut batch = WatchBatch::new(Arc::clone(&self.root));
+        if change.lost {
+            batch.drop_events();
+        }
+        for directory in &change.changed {
+            match self.root.resolve_directory(directory) {
+                Ok(_) => {}
+                // A removed directory still names its read, which reports the
+                // removal to the consumer.
+                Err(WorktreeConfinementError::Access { source })
+                    if source.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    batch.drop_events();
+                    continue;
+                }
+            }
+            batch.directories.insert(directory.display_path(&self.root));
+        }
+        batch
     }
 
     /// Makes the watches follow the directories that one burst changed.
@@ -773,10 +860,8 @@ impl Registration {
     /// directory below the root and walks the workspace again, because the
     /// lost event can be any removal.
     ///
-    /// The registration stays at or below [`WATCH_DIRECTORIES_MAX`]
-    /// directories, and the walk reaches at most [`WATCH_DEPTH_MAX`] levels
-    /// under the root. A tree above either bound keeps the watches that it
-    /// already holds and receives no further watch.
+    /// The registration has no bound of its own (D-022). The host refuses a
+    /// watch at its own limit, and the returned coverage names that refusal.
     ///
     /// A directory that disappeared between the burst and the batch produces no
     /// entry, because its read fails and its parent still reports its removal.
@@ -786,27 +871,21 @@ impl Registration {
     fn follow(&mut self, change: &RegistrationChange) -> WatchCoverage {
         let mut coverage = WatchCoverage::default();
         let released = self.forget(change);
-        let root_path = [self.root.as_path().to_path_buf()];
-        let changed: Vec<&PathBuf> = if change.lost {
-            root_path.iter().collect()
+        let changed: Vec<WorktreeDirectoryPath> = if change.lost {
+            vec![WorktreeDirectoryPath::Root]
         } else {
-            change.changed.iter().collect()
+            change.changed.iter().cloned().collect()
         };
         let mut additions: Vec<WorktreeDirectoryPath> = Vec::new();
         let mut known = self.directories.clone();
-        for directory in changed {
-            let Some(directory) = directory_path(&self.root, directory) else {
-                // The directory above the root, which no workspace watch
-                // covers. The platform names it when the root itself changes.
-                continue;
-            };
-            let limit = WATCH_DIRECTORIES_MAX.saturating_sub(known.len());
-            if limit == 0 {
-                coverage.truncated = true;
-                break;
-            }
-            let walk =
-                unregistered_directories(&self.root, &directory, self.ignored, &known, limit);
+        for directory in &changed {
+            let walk = unregistered_directories(
+                &self.root,
+                directory,
+                self.ignored,
+                &known,
+                &self.cancellation,
+            );
             coverage.truncated |= walk.truncated;
             for directory in walk.directories {
                 if known.insert(directory.clone()) {
@@ -828,13 +907,12 @@ impl Registration {
         };
         // A failed batch adds no directory to the set, so the next burst that
         // names the same parent tries again.
-        let Ok(refused) = self.apply(&release, &additions) else {
+        match self.apply(&release, &additions) {
+            Ok(refused) => coverage.merge(refused),
             // The platform refused the whole batch, so every directory of this
             // batch stays without a watch.
-            coverage.refused = coverage.refused.saturating_add(additions.len());
-            return coverage;
-        };
-        coverage.merge(refused);
+            Err(_) => coverage.refused = coverage.refused.saturating_add(additions.len()),
+        }
         coverage
     }
 
@@ -853,15 +931,11 @@ impl Registration {
             return released;
         }
         for path in &change.replaced {
-            let Some(WorktreeDirectoryPath::Relative(gone)) = directory_path(&self.root, path)
-            else {
+            let WorktreeDirectoryPath::Relative(gone) = path else {
                 continue;
             };
-            if !self
-                .directories
-                .contains(&WorktreeDirectoryPath::Relative(gone.clone()))
-            {
-                // A file, or a directory that an earlier path already released.
+            if !self.directories.contains(path) {
+                // A directory that an earlier path already released.
                 continue;
             }
             self.directories.retain(|directory| {
@@ -895,6 +969,19 @@ impl Registration {
     /// Returns the error of the root, because a root without a watch reports no
     /// change at all, and the error of the applied batch.
     fn apply(
+        &mut self,
+        release: &BTreeSet<WorktreeDirectoryPath>,
+        directories: &[WorktreeDirectoryPath],
+    ) -> Result<WatchCoverage, notify::Error> {
+        // The callback knows each directory before its watch exists, and it
+        // holds no lock while the platform call runs.
+        self.marks.extend_watched(directories);
+        let outcome = self.apply_batch(release, directories);
+        self.marks.set_watched(self.directories.clone());
+        outcome
+    }
+
+    fn apply_batch(
         &mut self,
         release: &BTreeSet<WorktreeDirectoryPath>,
         directories: &[WorktreeDirectoryPath],
@@ -985,7 +1072,7 @@ fn directory_path(root: &WorktreeRoot, path: &Path) -> Option<WorktreeDirectoryP
 
 /// Watches one directory tree and publishes coalesced bursts of its changes.
 ///
-/// The value owns the platform watcher, its callback thread, and one bounded
+/// The value owns the platform watcher, its callback thread, and one
 /// coalescing task. The task reads the tree once, to place its watches, and it
 /// reads every directory that one burst names, to place the watches of a
 /// directory that appeared after that walk. The service performs no other
@@ -1023,10 +1110,73 @@ fn directory_path(root: &WorktreeRoot, path: &Path) -> Option<WorktreeDirectoryP
 /// });
 /// ```
 pub struct FileWatcher {
-    batches: mpsc::Receiver<WatchBatch>,
+    published: Arc<Published>,
     cancellation: CancellationToken,
     /// The coalescing task, which owns the platform watcher and its watches.
     task: Option<JoinHandle<()>>,
+}
+
+/// The largest number of bursts that wait for the consumer.
+///
+/// Anchor (D-022): structure. A burst that arrives while one waits merges into
+/// it, because a burst is a set of directories with two flags. One slot
+/// therefore holds everything, and nothing is dropped at this bound.
+pub const WATCH_BATCH_QUEUE_MAX: usize = 1;
+
+/// The slot between the coalescing task and the consumer.
+#[derive(Default)]
+struct Published {
+    state: Mutex<PublishedState>,
+    /// Wakes the consumer after a burst or the end of the stream.
+    wake: Notify,
+}
+
+#[derive(Default)]
+struct PublishedState {
+    /// The [`WATCH_BATCH_QUEUE_MAX`] waiting burst.
+    waiting: Option<WatchBatch>,
+    /// Whether the coalescing task ended, so no further burst can arrive.
+    ended: bool,
+}
+
+impl Published {
+    fn lock(&self) -> MutexGuard<'_, PublishedState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Publishes one burst, merged into a burst that still waits.
+    fn publish(&self, batch: WatchBatch) {
+        let mut state = self.lock();
+        match state.waiting.as_mut() {
+            Some(waiting) => waiting.merge(batch),
+            None => state.waiting = Some(batch),
+        }
+        drop(state);
+        self.wake.notify_one();
+    }
+
+    /// Takes the waiting burst. `Err` reports the end of the stream.
+    fn take(&self) -> Result<Option<WatchBatch>, StreamEnded> {
+        let mut state = self.lock();
+        match state.waiting.take() {
+            Some(batch) => Ok(Some(batch)),
+            None if state.ended => Err(StreamEnded),
+            None => Ok(None),
+        }
+    }
+}
+
+/// The coalescing task ended and no burst waits.
+struct StreamEnded;
+
+/// Ends the published stream when the coalescing task ends, on every path.
+struct StreamEnd(Arc<Published>);
+
+impl Drop for StreamEnd {
+    fn drop(&mut self) {
+        self.0.lock().ended = true;
+        self.0.wake.notify_one();
+    }
 }
 
 impl Drop for FileWatcher {
@@ -1058,18 +1208,17 @@ impl FileWatcher {
     /// and a change inside the window reaches it through that read.
     ///
     /// That burst also carries the [`WatchCoverage`] of the registration. A
-    /// host that refuses a watch, and a workspace above the bounds of this
-    /// module, both leave a part of the tree without a watch. The consumer
-    /// reads the gap and its cause from the first published value, and it stays
-    /// fully usable in both cases.
+    /// host that refuses a watch leaves a part of the tree without a watch.
+    /// The consumer reads the gap and its cause from the first published
+    /// value, and it stays fully usable.
     ///
     /// `ignored` names the directory names that produce no event, such as a
     /// build output directory. The table limits the registration and the
     /// events. The platform reads no ignored subtree and holds no watch inside
     /// it. The task adds the watches of a directory that appears after the
     /// walk, so the table also limits every later registration. The filter runs
-    /// inside the platform callback as well, before any queue, so an ignored
-    /// subtree costs no queue space and no later work.
+    /// inside the platform callback as well, before any mark, so an ignored
+    /// subtree costs no later work.
     ///
     /// # Errors
     ///
@@ -1085,33 +1234,31 @@ impl FileWatcher {
         root: Arc<WorktreeRoot>,
         ignored: &'static [&'static str],
     ) -> Result<Self, WatchError> {
-        let (events, raw) = mpsc::channel(WATCH_EVENT_QUEUE_MAX);
-        let dropped = Arc::new(AtomicUsize::new(0));
+        let marks = Arc::new(WatchMarks::default());
         let callback_root = Arc::clone(&root);
-        let callback_dropped = Arc::clone(&dropped);
+        let callback_marks = Arc::clone(&marks);
         let watcher = RecommendedWatcher::new(
             move |result: notify::Result<notify::Event>| {
-                enqueue_notify_result(result, &events, &callback_root, ignored, &callback_dropped);
+                mark_notify_result(result, &callback_marks, &callback_root, ignored);
             },
             Config::default(),
         )
         .map_err(WatchError::Start)?;
 
-        let (publisher, batches) = mpsc::channel(WATCH_BATCH_QUEUE_MAX);
+        let published = Arc::new(Published::default());
         let cancellation = CancellationToken::new();
         let task = tokio::spawn(watch(
-            raw,
-            dropped,
-            publisher,
-            cancellation.clone(),
+            Arc::clone(&published),
             PendingRegistration {
                 watcher,
                 root,
                 ignored,
+                marks,
+                cancellation: cancellation.clone(),
             },
         ));
         Ok(Self {
-            batches,
+            published,
             cancellation,
             task: Some(task),
         })
@@ -1120,14 +1267,21 @@ impl FileWatcher {
     /// Waits for the next coalesced burst.
     ///
     /// The call is cancel safe, so the terminal event loop may use it inside its
-    /// own `select` beside the terminal event stream.
+    /// own `select` beside the terminal event stream. A burst stays in its slot
+    /// until this call returns it.
     ///
     /// Returns `None` after the coalescing task ended, which happens when the
     /// platform refused the registration and after a shutdown. No further burst
     /// can arrive, so a consumer that reads `None` while it runs must report
     /// that no watcher observes the workspace.
     pub async fn recv(&mut self) -> Option<WatchBatch> {
-        self.batches.recv().await
+        loop {
+            match self.published.take() {
+                Ok(Some(batch)) => return Some(batch),
+                Ok(None) => self.published.wake.notified().await,
+                Err(StreamEnded) => return None,
+            }
+        }
     }
 
     /// Stops the watch and waits for the coalescing task to finish.
@@ -1135,11 +1289,12 @@ impl FileWatcher {
     /// The operation consumes the value, so no caller can read after it. The
     /// coalescing task owns the platform watcher and drops it as it ends, which
     /// ends the platform callback thread. The call therefore returns only after
-    /// no further event can reach any queue.
+    /// no further event can reach the task.
     ///
-    /// A shutdown during the registration waits for that registration, because
-    /// the blocking thread holds the platform watcher until it returns. The
-    /// registration is bounded, so the wait is bounded as well.
+    /// A shutdown during a registration waits for the blocking thread, because
+    /// that thread holds the platform watcher until it returns. The walk reads
+    /// the cancellation before each directory, so it ends after the read that
+    /// runs at this moment (D-023).
     pub async fn shutdown(mut self) {
         self.cancellation.cancel();
         if let Some(task) = self.task.take() {
@@ -1167,29 +1322,23 @@ impl FileWatcher {
 /// burst carries the coverage of its own batch, so a later registration reports
 /// its gap as well.
 ///
-/// A registration that the platform refuses ends the task, which closes the
+/// A registration that the platform refuses ends the task, which ends the
 /// published stream. The consumer then reports that no watcher runs.
-async fn watch(
-    raw: mpsc::Receiver<RawWatchEvent>,
-    dropped: Arc<AtomicUsize>,
-    publisher: mpsc::Sender<WatchBatch>,
-    cancellation: CancellationToken,
-    pending: PendingRegistration,
-) {
-    let Some((registration, coverage)) = register(&cancellation, pending).await else {
-        // The registration dropped the platform watcher, which ends its
-        // callback thread. This task then drops the publisher, so the consumer
-        // reads the end of the stream after that thread ended.
+async fn watch(published: Arc<Published>, pending: PendingRegistration) {
+    // The guard drops after the registration, and so after the platform
+    // watcher. The consumer reads the end of the stream after the callback
+    // thread ended.
+    let _end = StreamEnd(Arc::clone(&published));
+    let marks = Arc::clone(&pending.marks);
+    let cancellation = pending.cancellation.clone();
+    let Some((registration, coverage)) = register(pending).await else {
         return;
     };
     let mut opening = WatchBatch::new(Arc::clone(&registration.root));
     opening.drop_events();
     opening.set_coverage(coverage);
-    if publisher.try_send(opening).is_err() {
-        // The queue is empty here, so only a gone consumer refuses the burst.
-        return;
-    }
-    coalesce(raw, dropped, publisher, cancellation, registration).await;
+    published.publish(opening);
+    coalesce(&marks, &published, &cancellation, registration).await;
 }
 
 /// Walks the workspace once and places the watch of every directory that stays.
@@ -1208,19 +1357,12 @@ async fn watch(
 /// The call waits for the blocking thread even after a cancellation, because
 /// that thread holds the platform watcher until it returns. A shutdown during
 /// the registration therefore still ends the callback thread.
-async fn register(
-    cancellation: &CancellationToken,
-    pending: PendingRegistration,
-) -> Option<(Registration, WatchCoverage)> {
-    let PendingRegistration {
-        watcher,
-        root,
-        ignored,
-    } = pending;
-    let started = tokio::task::spawn_blocking(move || Registration::start(watcher, root, ignored));
+async fn register(pending: PendingRegistration) -> Option<(Registration, WatchCoverage)> {
+    let cancellation = pending.cancellation.clone();
+    let started = tokio::task::spawn_blocking(move || Registration::start(pending));
     let Ok(outcome) = started.await else {
         // The blocking thread ended without a value, which drops the platform
-        // watcher, so no event can reach any queue.
+        // watcher, so no event can reach the marks.
         return None;
     };
     let (registration, coverage) = outcome.ok()?;
@@ -1232,121 +1374,53 @@ async fn register(
     Some((registration, coverage))
 }
 
-/// Collects the platform events of one window into one published burst.
+/// Publishes the marks of one window as one burst.
 ///
-/// The task owns every event between the platform callback and the consumer, so
-/// a consumer that cancels its wait loses no collected event.
+/// The first mark opens a window of [`WATCH_COALESCE_WINDOW`]. The window ends
+/// by its time alone, so a program that writes without pause produces one
+/// burst for each window and no bound of events is needed (D-022).
 ///
 /// The task also owns the registration, so it adds the watches of a directory
 /// that appeared after the start, and it ends the watches of a directory that
-/// is gone. It reads both from the platform events, not from the published
-/// burst, so a bound of that burst hides no directory. It adds them before it publishes the burst
-/// that named the parent of that directory. The consumer then reads the parent
-/// while the new watch already runs, so no change escapes both the read and the
-/// watch. The burst carries the coverage of that batch, so a later registration
-/// that the host refuses reaches the consumer as the first one does.
+/// is gone. It adds them before it publishes the burst that named the parent
+/// of that directory. The burst carries the coverage of that batch, so a later
+/// registration that the host refuses reaches the consumer as the first one
+/// does.
 async fn coalesce(
-    mut raw: mpsc::Receiver<RawWatchEvent>,
-    dropped: Arc<AtomicUsize>,
-    publisher: mpsc::Sender<WatchBatch>,
-    cancellation: CancellationToken,
+    marks: &WatchMarks,
+    published: &Published,
+    cancellation: &CancellationToken,
     mut registration: Registration,
 ) {
-    // A drop that a full publication queue caused belongs to the next burst,
-    // because the burst that it displaced never reached the consumer.
-    let mut carried = WatchFidelity::Complete;
     loop {
-        let first = tokio::select! {
-            event = raw.recv() => event,
+        tokio::select! {
+            () = marks.wake.notified() => {}
             () = cancellation.cancelled() => return,
-        };
-        let Some(first) = first else {
-            return;
-        };
-        let batch_fidelity = carried;
-        carried = WatchFidelity::Complete;
-        let mut events = Vec::with_capacity(WATCH_BURST_EVENTS_MAX);
-        events.push(first);
-
-        let deadline = Instant::now() + WATCH_COALESCE_WINDOW;
-        // The bound keeps one window finite even while a build writes without
-        // pause, so the consumer always receives its burst.
-        for _ in 1..WATCH_BURST_EVENTS_MAX {
-            let next = tokio::select! {
-                event = timeout_at(deadline, raw.recv()) => event,
-                () = cancellation.cancelled() => return,
-            };
-            match next {
-                Ok(Some(event)) => events.push(event),
-                // The window closed, or the platform watcher ended.
-                Ok(None) | Err(_) => break,
-            }
         }
-        let queue_dropped = dropped.swap(0, Ordering::Relaxed) > 0;
-        let change = RegistrationChange::of(&events, queue_dropped);
-        let event_root = Arc::clone(&registration.root);
-        let Ok(mut batch) = tokio::task::spawn_blocking(move || {
-            validate_events(event_root, events, batch_fidelity, queue_dropped)
+        tokio::select! {
+            () = sleep(WATCH_COALESCE_WINDOW) => {}
+            () = cancellation.cancelled() => return,
+        }
+        let change = marks.take();
+        if !change.touched {
+            // The wake belongs to a mark that the window before already took.
+            continue;
+        }
+        // The resolution, the walk, and the platform call all block, so they
+        // run on a blocking thread. The terminal event loop performs none.
+        let Ok((next, batch)) = tokio::task::spawn_blocking(move || {
+            let batch = registration.absorb(&change);
+            (registration, batch)
         })
         .await
         else {
+            // The blocking thread ended without a value, which drops the
+            // platform watcher, so no further event can reach this task.
             return;
         };
-
-        if !change.is_empty() {
-            // The walk and the platform call both block, so they run on a
-            // blocking thread. The terminal event loop performs neither.
-            let Ok((next, coverage)) = tokio::task::spawn_blocking(move || {
-                let coverage = registration.follow(&change);
-                (registration, coverage)
-            })
-            .await
-            else {
-                // The blocking thread ended without a value, which drops the
-                // platform watcher, so no further event can reach this task.
-                return;
-            };
-            registration = next;
-            batch.set_coverage(coverage);
-        }
-
-        if publisher.try_send(batch).is_err() {
-            // The consumer is behind, or gone. A displaced burst loses the
-            // directories that it named, so the next burst reports the loss.
-            carried = WatchFidelity::Dropped;
-            if publisher.is_closed() {
-                return;
-            }
-        }
+        registration = next;
+        published.publish(batch);
     }
-}
-
-fn validate_events(
-    root: Arc<WorktreeRoot>,
-    events: Vec<RawWatchEvent>,
-    fidelity: WatchFidelity,
-    queue_dropped: bool,
-) -> WatchBatch {
-    let mut batch = WatchBatch {
-        root: Some(Arc::clone(&root)),
-        fidelity,
-        ..WatchBatch::default()
-    };
-    for event in events {
-        match event {
-            RawWatchEvent::Event { path, kind } => {
-                match WatchEvent::new(Arc::clone(&root), path, kind) {
-                    Ok(event) => batch.push(&event),
-                    Err(_) => batch.drop_events(),
-                }
-            }
-            RawWatchEvent::Dropped => batch.drop_events(),
-        }
-    }
-    if queue_dropped {
-        batch.drop_events();
-    }
-    batch
 }
 
 #[cfg(test)]
