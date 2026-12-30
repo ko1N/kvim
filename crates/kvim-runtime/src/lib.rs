@@ -959,7 +959,7 @@ async fn run_worker_job<T, F>(
     deadline: Option<Duration>,
     commit: Commit,
     job: F,
-    _worker_permit: OwnedSemaphorePermit,
+    worker_permit: OwnedSemaphorePermit,
     result_slot: mpsc::OwnedPermit<RuntimeEvent<T>>,
     shutdown: CancellationToken,
 ) where
@@ -980,6 +980,9 @@ async fn run_worker_job<T, F>(
         }
     };
     if stopped {
+        // The closure never started, so the worker slot is free before the
+        // caller reads the result.
+        drop(worker_permit);
         result_slot.send(RuntimeEvent {
             request,
             kind: WorkKind::Worker,
@@ -1019,6 +1022,7 @@ async fn run_worker_job<T, F>(
                 () = stopped_by_caller(&request, &shutdown) => Some(RuntimeError::Cancelled),
                 () = expired(deadline) => Some(RuntimeError::Timeout),
                 result = &mut worker => {
+                    drop(worker_permit);
                     return publish_worker_result(result_slot, request, result);
                 },
             };
@@ -1037,15 +1041,24 @@ async fn run_worker_job<T, F>(
             }
         }
     };
+    // A delivered result frees its capacity: the caller that reads the result
+    // can submit the next job at once. The slot of a closure that ended is
+    // therefore free before the result is sent. An optional job that still
+    // runs holds its worker slot until its thread ends. An abandonment frees
+    // the slot at once. A shutdown waits for no job that commits nothing
+    // (D-023).
+    let held_permit = if worker.is_finished() {
+        drop(worker_permit);
+        None
+    } else {
+        Some(worker_permit)
+    };
     result_slot.send(RuntimeEvent {
         request,
         kind: WorkKind::Worker,
         result,
     });
-    // An optional job that still runs holds its worker slot until its thread
-    // ends. An abandonment frees the slot at once. A shutdown waits for no job
-    // that commits nothing (D-023).
-    if !worker.is_finished() {
+    if held_permit.is_some() {
         tokio::select! {
             biased;
             () = abandoned.cancelled() => {}
@@ -1097,7 +1110,7 @@ async fn run_process<T, F>(
     request: RequestHandle,
     process: ProcessRequest,
     map: F,
-    _process_permit: OwnedSemaphorePermit,
+    process_permit: OwnedSemaphorePermit,
     result_slot: mpsc::OwnedPermit<RuntimeEvent<T>>,
     shutdown: CancellationToken,
 ) where
@@ -1111,6 +1124,7 @@ async fn run_process<T, F>(
         ProcessPurpose::Handover => CancellationToken::new(),
     };
     if cancellation.is_cancelled() || shutdown.is_cancelled() {
+        drop(process_permit);
         result_slot.send(RuntimeEvent {
             request,
             kind: WorkKind::Process,
@@ -1130,7 +1144,9 @@ async fn run_process<T, F>(
         () = expired(deadline) => Err(RuntimeError::Timeout),
     };
     // Dropping the process future kills the child, because the command sets
-    // `kill_on_drop`.
+    // `kill_on_drop`. The process slot is free before the result is sent, so
+    // the caller that reads the result can submit the next command at once.
+    drop(process_permit);
     result_slot.send(RuntimeEvent {
         request,
         kind: WorkKind::Process,

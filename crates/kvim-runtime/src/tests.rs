@@ -817,3 +817,98 @@ async fn a_command_that_reads_to_the_end_of_its_input_gets_that_end() {
 
     assert_eq!(output.stdout, b"TEXT\n");
 }
+
+/// The number of rounds that look for a result that arrives before its
+/// capacity is free. The fault of EMB-1 showed in every round with several
+/// threads.
+const CAPACITY_ROUNDS: usize = 64;
+
+/// Reads one result, then submits the next job at once, with a capacity of one.
+async fn each_delivered_worker_result_frees_its_slot(committing: bool) {
+    let (runtime, mut events) = Runtime::<usize>::with_limits(RuntimeLimits::new(1, 1, 1).unwrap());
+    let gate = PublicationGate::default();
+    let root = runtime.cancellation_root();
+    for round in 0..CAPACITY_ROUNDS {
+        let request = gate.begin(RequestSlot::new(1), &root);
+        let submitted = if committing {
+            runtime.submit_committing_worker(request, None, move |_| round)
+        } else {
+            runtime.submit_worker(request, None, move |_| round)
+        };
+        assert!(
+            submitted.is_ok(),
+            "round {round}: the result of the round before was delivered, so its slot is free"
+        );
+        assert_eq!(events.recv().await.unwrap().result.unwrap(), round);
+    }
+    runtime.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delivered_worker_result_frees_its_slot_with_several_threads() {
+    each_delivered_worker_result_frees_its_slot(false).await;
+    each_delivered_worker_result_frees_its_slot(true).await;
+}
+
+#[tokio::test]
+async fn a_delivered_worker_result_frees_its_slot_with_one_thread() {
+    each_delivered_worker_result_frees_its_slot(false).await;
+    each_delivered_worker_result_frees_its_slot(true).await;
+}
+
+async fn each_delivered_process_result_frees_its_slot() {
+    let (runtime, mut events) = Runtime::<()>::with_limits(RuntimeLimits::new(1, 1, 1).unwrap());
+    let gate = PublicationGate::default();
+    let root = runtime.cancellation_root();
+    for round in 0..CAPACITY_ROUNDS {
+        let request = gate.begin(RequestSlot::new(1), &root);
+        assert!(
+            runtime
+                .submit_process(request, shell("exit 0"), |_| ())
+                .is_ok(),
+            "round {round}: the result of the round before was delivered, so its slot is free"
+        );
+        assert!(events.recv().await.unwrap().result.is_ok());
+    }
+    runtime.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delivered_process_result_frees_its_slot_with_several_threads() {
+    each_delivered_process_result_frees_its_slot().await;
+}
+
+#[tokio::test]
+async fn a_delivered_process_result_frees_its_slot_with_one_thread() {
+    each_delivered_process_result_frees_its_slot().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_job_that_still_runs_keeps_its_slot_after_its_result() {
+    let (runtime, mut events) = Runtime::<()>::with_limits(RuntimeLimits::new(8, 1, 1).unwrap());
+    let gate = PublicationGate::default();
+    let root = runtime.cancellation_root();
+    let (entered, started) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let request = gate.begin(RequestSlot::new(1), &root);
+    runtime
+        .submit_worker(request.clone(), None, move |_| {
+            entered.send(()).unwrap();
+            let _ = released.recv();
+        })
+        .unwrap();
+    started.recv().unwrap();
+    request.cancel();
+    assert!(matches!(
+        events.recv().await.unwrap().result,
+        Err(RuntimeError::Cancelled)
+    ));
+
+    // The thread of the cancelled job still runs, so its slot stays taken.
+    assert!(matches!(
+        runtime.submit_worker(gate.begin(RequestSlot::new(2), &root), None, |_| ()),
+        Err(SubmitError::Saturated(SaturatedResource::Workers))
+    ));
+    release.send(()).unwrap();
+    runtime.shutdown().await;
+}
