@@ -17,10 +17,11 @@ use kvim_workspace::{
     SaveIntent, TakenDestination, TransferMode, WorkspaceRequest, WorkspaceResult,
 };
 
+use super::Session;
+use super::close::UnsavedChanges;
 use super::confirm::{ConfirmationRequest, ConfirmedAction};
 use super::messages::MessageLevel;
 use super::types::{FileRequestFailure, Redraw, focus_direction};
-use super::{Session, UnsavedChanges};
 use crate::embed::{EditorEvent, InputRequest};
 use crate::file_sidebar::{
     FileRow, FileSidebarClipboardOperation, FileSidebarClipboardOutcome,

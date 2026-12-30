@@ -19,14 +19,14 @@ use kvim_input::{InputContext, Mode};
 use kvim_workspace::{BufferId, FileTarget, WriteEnd, WriteNotice};
 
 use super::clipboard_ops::ClipboardActivity;
+use super::close::QuitScope;
 use super::confirm::OpenQuestion;
 use super::file_ops::BlockingFile;
 use super::file_ops::reload::ReloadOrigin;
 use super::file_ops::save::{FormatBeforeSave, SaveAllRun, SaveGoal, SaveStep};
 use super::{
     AfterSave, ClipboardWork, ConfirmedAction, FileRequestFailure, InputRequest, Message,
-    MessageLevel, PendingFile, QuitScope, Redraw, Reduction, RunEnd, Session, UnsavedChanges,
-    WaitingWrite,
+    MessageLevel, PendingFile, Redraw, Reduction, RunEnd, Session, UnsavedChanges, WaitingWrite,
 };
 
 /// The wait after which the message line names what kvim waits for.

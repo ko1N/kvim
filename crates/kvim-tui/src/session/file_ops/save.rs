@@ -18,6 +18,8 @@ use crate::language::{
     AfterSave, FormatOnSave, LanguageQuery, LanguageRequest, NamedPath, Origin, OwnSave,
     PendingQuery, QueryPurpose, formatter,
 };
+use crate::session::Session;
+use crate::session::close::UnsavedChanges;
 use crate::session::command_line::PathSyntax;
 use crate::session::confirm::{Confirmation, ConfirmedAction, OpenQuestion};
 use crate::session::file_ops::{
@@ -26,7 +28,6 @@ use crate::session::file_ops::{
 use crate::session::messages::MessageLevel;
 use crate::session::types::{JOB_FORMATTER, JOB_OBSOLETE, Redraw, RunState};
 use crate::session::waiting::SaveWait;
-use crate::session::{Session, UnsavedChanges};
 
 /// The step that a waiting save starts with.
 #[derive(Clone, Debug, Eq, PartialEq)]

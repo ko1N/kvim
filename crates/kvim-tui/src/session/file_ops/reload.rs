@@ -14,14 +14,15 @@ use kvim_workspace::{
     ReloadedBuffer,
 };
 
+use crate::session::Session;
 use crate::session::analysis::BufferAnalysis;
+use crate::session::close::UnsavedChanges;
 use crate::session::confirm::ConfirmedAction;
 use crate::session::file_ops::save::NO_FILE_NAME_NOTE;
 use crate::session::file_ops::{BlockingFile, PendingFile};
 use crate::session::messages::MessageLevel;
 use crate::session::pointer::PointerDragState;
 use crate::session::types::Redraw;
-use crate::session::{Session, UnsavedChanges};
 
 /// Who asked for one reload check.
 ///
