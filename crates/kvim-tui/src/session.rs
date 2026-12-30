@@ -28,7 +28,6 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::mem;
 use std::num::NonZeroU16;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -46,7 +45,7 @@ use kvim_input::{
     PendingOperator, PromptEdit, PromptKind, Registry, Resolution, Resolver, StepBack, WhichKeyRow,
 };
 use kvim_language::{LanguageRegistry, SyntaxHighlighter, document_position};
-use kvim_path::{FileLocation, WorktreeRoot};
+use kvim_path::WorktreeRoot;
 use kvim_settings::EditorSettings;
 use kvim_terminal::{Key, KeyCode, PointerAction, PointerButton, TerminalEvent};
 use kvim_ui::{RegionKind, WindowId};
@@ -58,9 +57,8 @@ use super::buffer_view::text_surface_geometry;
 use super::chrome::shell_areas;
 use super::clipboard::{ClipboardAccess, SessionClipboard};
 use super::embed::{
-    CursorRequest, CursorShape, EditorAccess, EditorEvent, EditorInstanceId, EditorOutbox,
-    EditorPresentation, EventReservation, GeometryError, InputRequest, PublishedEvent, Reduction,
-    ReductionOutcome, Refusal, fits,
+    CursorRequest, CursorShape, EditorAccess, EditorInstanceId, EditorOutbox, EditorPresentation,
+    EventReservation, GeometryError, InputRequest, Reduction, ReductionOutcome, Refusal, fits,
 };
 use super::jumps::JumpDirection;
 use super::language::{AfterSave, DiagnosticJump, Float, LanguageRequest, LanguageState};
@@ -629,44 +627,6 @@ impl Session {
         cursor_shape(self.editing.mode())
     }
 
-    /// Takes the next fact or request that the host must read.
-    ///
-    /// The mandatory facts of the durable operations leave first, then the
-    /// active file, then the coalesced redraw request. See `docs/embedding.md`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::time::Duration;
-    ///
-    /// use ratatui::layout::Rect;
-    ///
-    /// use kvim_input::Command;
-    /// use kvim_settings::EditorSettings;
-    /// use kvim_tui::__private::{EditorEvent, Session};
-    ///
-    /// let root = std::sync::Arc::new(
-    ///     kvim_path::WorktreeRoot::open(
-    ///         std::env::current_dir().expect("the process holds a working directory"),
-    ///     )
-    ///     .expect("the working directory is a worktree"),
-    /// );
-    /// let mut session = Session::new(Rect::new(0, 0, 80, 24), EditorSettings::default(), root);
-    /// let reduction = session.apply_command(Command::SplitAdaptive, None, None, Duration::ZERO);
-    /// assert_eq!(reduction.instance, session.instance());
-    ///
-    /// let published = session.take_event().expect("the split needs one frame");
-    /// assert_eq!(published.instance, session.instance());
-    /// assert_eq!(published.event, EditorEvent::RedrawRequested);
-    /// ```
-    #[must_use]
-    pub fn take_event(&mut self) -> Option<PublishedEvent> {
-        self.publish_pending_recovery_events();
-        let event = self.events.take();
-        self.publish_pending_recovery_events();
-        event
-    }
-
     /// Returns the terminal rectangle that the session renders into.
     #[must_use]
     pub const fn area(&self) -> Rect {
@@ -990,87 +950,6 @@ impl Session {
         }
         let _ = self.resolver.cancel();
         self.finish_input(redraw, now)
-    }
-
-    /// Starts one input reduction.
-    fn begin_input(&mut self, now: Duration) {
-        self.advance_clock(now);
-        self.outcome = ReductionOutcome::Applied;
-    }
-
-    /// Settles the editor and reports what the input produced.
-    fn finish_input(&mut self, redraw: Redraw, now: Duration) -> Reduction {
-        let settled = self.settle(now).or(redraw);
-        self.note_redraw(settled);
-        self.finish_reduction()
-    }
-
-    /// Reports what the input produced.
-    fn finish_reduction(&mut self) -> Reduction {
-        Reduction {
-            instance: self.instance,
-            outcome: mem::replace(&mut self.outcome, ReductionOutcome::Applied),
-        }
-    }
-
-    /// Holds one host input and answers that it applies.
-    fn hold_reduction(&mut self, input: HeldInput) -> Reduction {
-        let _ = self.hold_input(input);
-        self.finish_reduction()
-    }
-
-    /// Latches the redraw request of one transition.
-    fn note_redraw(&mut self, redraw: Redraw) {
-        if redraw == Redraw::Needed {
-            self.events.request_redraw();
-        }
-    }
-
-    /// Refuses one durable change and reports the reason.
-    ///
-    /// The refusal reaches the host through the reduction and the message
-    /// line, so no durable change ever fails without a report. See
-    /// `docs/embedding.md`.
-    fn refuse(&mut self, refusal: Refusal) -> Redraw {
-        self.outcome = ReductionOutcome::Refused(refusal);
-        self.set_message(refusal.note(), MessageLevel::Warning);
-        Redraw::Needed
-    }
-
-    /// Records the one request that this input hands to the host.
-    fn note_request(&mut self, request: InputRequest) {
-        self.outcome = ReductionOutcome::Request(request);
-    }
-
-    /// Publishes the mandatory fact of one completed write.
-    fn publish_write(&mut self, slot: Option<EventReservation>, path: FileLocation) {
-        match slot {
-            Some(slot) => self.events.commit(slot, EditorEvent::FileWritten { path }),
-            None => debug_assert!(
-                false,
-                "every save reserves its slot before the write starts"
-            ),
-        }
-    }
-
-    /// Publishes the mandatory reconciliation request of one uncertain save.
-    fn publish_save_reconciliation(&mut self, slot: Option<EventReservation>, path: FileLocation) {
-        match slot {
-            Some(slot) => self
-                .events
-                .commit(slot, EditorEvent::SaveReconciliationRequired { path }),
-            None => debug_assert!(
-                false,
-                "every save reserves its slot before the write starts"
-            ),
-        }
-    }
-
-    /// Returns the slot of one operation that produced no durable change.
-    fn release_slot(&mut self, slot: Option<EventReservation>) {
-        if let Some(slot) = slot {
-            self.events.release(slot);
-        }
     }
 
     /// Returns whether an open of this session takes a recovery record name.
@@ -1752,6 +1631,7 @@ mod prompt;
 mod question;
 mod recovery;
 mod recovery_question;
+mod reduction;
 mod search;
 mod sidebar;
 mod source_view;
@@ -1771,8 +1651,6 @@ use confirm::{OpenQuestion, YesNo, dialog_key};
 pub use file_ops::open::FileReach;
 use file_ops::save::RunEnd;
 use file_ops::{PendingFile, Waiting, WaitingWrite};
-#[cfg(test)]
-pub(crate) use held_input::HELD_FILE_FULL_NOTE;
 pub(crate) use held_input::HELD_INPUTS_MAX;
 use held_input::{HeldInput, InputHold};
 use host_command::HostProbe;

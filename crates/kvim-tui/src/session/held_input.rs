@@ -288,3 +288,7 @@ impl Session {
         true
     }
 }
+
+#[cfg(test)]
+#[path = "held_input_tests.rs"]
+mod tests;

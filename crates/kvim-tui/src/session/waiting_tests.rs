@@ -964,3 +964,366 @@ fn the_report_promises_no_recovery_that_no_record_holds() {
         [format!("cannot confirm the save of {}", path.display())]
     );
 }
+
+#[test]
+fn an_open_during_a_background_check_runs_after_it() {
+    let (directory, mut session) = hold_session("wait-check-open");
+    let a = session.active();
+    let check = running_check(&mut session, &directory);
+
+    run_command(&mut session, "e b.txt");
+    type_an_edit(&mut session);
+    let _ = session.apply_file_result(check.run());
+    run_file_request(&mut session);
+    run_held(&mut session);
+
+    assert_eq!(session.buffer().to_string(), "xbeta\n");
+    assert_eq!(text_of(&session, a), "alpha\n");
+}
+
+#[test]
+fn a_reload_during_a_background_check_runs_after_it() {
+    let (directory, mut session) = hold_session("wait-check-reload");
+    type_an_edit(&mut session);
+    let check = running_check(&mut session, &directory);
+
+    run_command(&mut session, "e!");
+    type_keys(&mut session, "Ay");
+    press_code(&mut session, KeyCode::Esc);
+    let _ = session.apply_file_result(check.run());
+    run_file_request(&mut session);
+    run_held(&mut session);
+
+    assert_eq!(session.buffer().to_string(), "alphay\n");
+}
+
+#[test]
+fn an_open_during_a_plain_write_runs_after_it() {
+    let (directory, mut session) = hold_session("wait-write-open");
+    let write = running_write(&mut session);
+
+    run_command(&mut session, "e b.txt");
+    type_an_edit(&mut session);
+    let _ = session.apply_file_result(write.run());
+    run_file_request(&mut session);
+    run_held(&mut session);
+
+    assert_eq!(read(&directory, "a.txt"), "xalpha\n");
+    assert_eq!(session.buffer().to_string(), "xbeta\n");
+}
+
+#[test]
+fn a_write_quit_during_a_plain_write_runs_after_it() {
+    let (_directory, mut session) = hold_session("wait-write-quit");
+    let write = running_write(&mut session);
+
+    run_command(&mut session, "wq");
+    let _ = session.apply_file_result(write.run());
+    run_file_request(&mut session);
+
+    assert_eq!(session.run_state(), RunState::Finished);
+}
+
+#[test]
+fn a_plain_write_behind_a_check_runs_before_a_later_open() {
+    let (directory, mut session) = hold_session("wait-write-then-open");
+    type_an_edit(&mut session);
+    let check = running_check(&mut session, &directory);
+
+    run_command(&mut session, "w");
+    run_command(&mut session, "e b.txt");
+    let _ = session.apply_file_result(check.run());
+    run_file_request(&mut session);
+    assert_eq!(read(&directory, "a.txt"), "xalpha\n");
+    run_file_request(&mut session);
+
+    assert_eq!(session.buffer().to_string(), "beta\n");
+}
+
+#[test]
+fn a_failed_operation_still_starts_the_waiting_open() {
+    let (_directory, mut session) = hold_session("wait-failed");
+    let write = running_write(&mut session);
+
+    run_command(&mut session, "e b.txt");
+    drop(write);
+    let _ = session.abandon_file_request(FileRequestFailure::Timeout);
+    run_file_request(&mut session);
+
+    assert_eq!(session.buffer().to_string(), "beta\n");
+}
+
+#[test]
+fn a_write_of_all_buffers_finishes_before_the_waiting_open() {
+    let (directory, mut session, _a, b) = two_files("wait-write-all");
+    directory.write("c.txt", "gamma\n");
+    mark(&mut session, "A");
+    let _ = session.switch_to(b);
+    mark(&mut session, "B");
+
+    type_keys(&mut session, " wa");
+    run_command(&mut session, "e c.txt");
+    run_file_request(&mut session);
+    run_file_request(&mut session);
+    assert_eq!(read(&directory, "a.txt"), "Aalpha\n");
+    assert_eq!(read(&directory, "b.txt"), "Bbeta\n");
+    run_file_request(&mut session);
+
+    assert_eq!(session.buffer().to_string(), "gamma\n");
+}
+
+#[test]
+fn a_write_of_all_buffers_waits_for_a_running_write() {
+    let (directory, mut session, _a, b) = two_files("wait-all-behind-write");
+    mark(&mut session, "A");
+    let _ = session.switch_to(b);
+    mark(&mut session, "B");
+
+    run_command(&mut session, "w");
+    type_keys(&mut session, " wa");
+    run_file_request(&mut session);
+    run_file_request(&mut session);
+
+    assert_eq!(read(&directory, "a.txt"), "Aalpha\n");
+    assert_eq!(read(&directory, "b.txt"), "Bbeta\n");
+}
+
+#[test]
+fn a_write_quit_waits_for_the_format_of_an_earlier_write() {
+    let (directory, _path, mut session) = opened_file("wait-format", "a.json", "{}\n");
+
+    run_command(&mut session, "w");
+    refuse_language_requests(&mut session);
+    let first = session
+        .take_format_request()
+        .expect("the write formats first");
+    run_command(&mut session, "wq");
+    let _ = session.apply_format_result(first.publish(&clipboard_output("{ }\n")));
+    run_file_request(&mut session);
+    let second = session
+        .take_format_request()
+        .expect("the closing save formats after the write");
+    let _ = session.apply_format_result(second.publish(&clipboard_output("{  }\n")));
+    run_file_request(&mut session);
+
+    assert_eq!(session.run_state(), RunState::Finished);
+    assert_eq!(read(&directory, "a.json"), "{  }\n");
+}
+
+#[test]
+fn a_discarding_reload_waits_for_an_earlier_write() {
+    for format in BOTH_SAVES {
+        let mut file = saved_now("after-write-reload-bang", format);
+
+        run_command(&mut file.session, "e!");
+        press(&mut file.session, 'i');
+        press(&mut file.session, 'y');
+        settle_saves(&mut file.session);
+
+        assert_eq!(file.disk(), file.saved, "{format:?}");
+        let text = file.session.buffer().to_string();
+        assert_eq!(text.replacen('y', "", 1), file.saved, "{format:?}");
+    }
+}
+
+#[test]
+fn a_plain_reload_after_a_write_asks_nothing() {
+    for format in BOTH_SAVES {
+        let mut file = saved_now("after-write-reload", format);
+
+        run_command(&mut file.session, "e");
+        assert_eq!(question(&file.session), "", "{format:?}");
+        settle_saves(&mut file.session);
+
+        assert_eq!(question(&file.session), "", "{format:?}");
+        assert_eq!(file.disk(), file.saved, "{format:?}");
+        assert_eq!(file.session.buffer().to_string(), file.saved, "{format:?}");
+    }
+}
+
+#[test]
+fn a_quit_after_a_write_ends_the_editor_with_the_file_saved_now() {
+    for format in BOTH_SAVES {
+        for command in ["q", "qa"] {
+            let mut file = saved_now("after-write-quit", format);
+
+            run_command(&mut file.session, command);
+            settle_saves(&mut file.session);
+
+            assert_eq!(file.session.run_state(), RunState::Finished, "{format:?}");
+            assert_eq!(file.disk(), file.saved, "{format:?} {command}");
+        }
+    }
+}
+
+#[test]
+fn a_discarding_quit_after_a_write_keeps_the_write() {
+    for format in BOTH_SAVES {
+        for command in ["q!", "qa!"] {
+            let mut file = saved_now("after-write-quit-bang", format);
+
+            run_command(&mut file.session, command);
+            assert_eq!(file.session.run_state(), RunState::Running, "{format:?}");
+            settle_saves(&mut file.session);
+
+            assert_eq!(file.session.run_state(), RunState::Finished, "{format:?}");
+            assert_eq!(file.disk(), file.saved, "{format:?} {command}");
+        }
+    }
+}
+
+#[test]
+fn the_window_close_key_after_a_write_waits_for_it() {
+    for format in BOTH_SAVES {
+        let mut file = saved_now("after-write-close-key", format);
+
+        press_ctrl(&mut file.session, 'q');
+        settle_saves(&mut file.session);
+
+        assert_eq!(file.session.run_state(), RunState::Finished, "{format:?}");
+        assert_eq!(file.disk(), file.saved, "{format:?}");
+    }
+}
+
+#[test]
+fn an_unload_after_a_write_waits_for_it() {
+    for format in BOTH_SAVES {
+        let mut file = saved_now("after-write-unload", format);
+        let buffer = file.session.active();
+
+        type_keys(&mut file.session, " x");
+        settle_saves(&mut file.session);
+
+        assert!(file.session.buffers().get(buffer).is_none(), "{format:?}");
+        assert_eq!(file.disk(), file.saved, "{format:?}");
+    }
+}
+
+#[test]
+fn a_quit_behind_a_waiting_write_waits_for_it() {
+    let (directory, mut session) = hold_session("after-waiting-write");
+    type_an_edit(&mut session);
+    let check = running_check(&mut session, &directory);
+
+    run_command(&mut session, "w");
+    run_command(&mut session, "qa!");
+    assert_eq!(session.run_state(), RunState::Running);
+    let _ = session.apply_file_result(check.run());
+    settle_saves(&mut session);
+
+    assert_eq!(session.run_state(), RunState::Finished);
+    assert_eq!(read(&directory, "a.txt"), "xalpha\n");
+}
+
+/// A read-only file makes the save fail.
+#[test]
+fn a_quit_after_a_failed_write_follows_the_quit_rules() {
+    for (command, state) in [("q", RunState::Running), ("q!", RunState::Finished)] {
+        let (directory, mut session) = hold_session("after-failed-write");
+        type_an_edit(&mut session);
+        set_read_only(&directory, "a.txt");
+        run_command(&mut session, "w");
+
+        run_command(&mut session, command);
+        settle_saves(&mut session);
+
+        assert_eq!(session.run_state(), state, "{command}");
+        assert_eq!(read(&directory, "a.txt"), "alpha\n");
+        if state == RunState::Running {
+            assert_eq!(
+                message(&session),
+                "a.txt holds unsaved changes; save it with :w or discard it with :q!"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_waiting_close_of_a_window_that_is_gone_closes_nothing() {
+    let mut file = saved_now("after-write-gone-window", Save::Plain);
+    let _ = file
+        .session
+        .apply_command(Command::SplitAdaptive, None, None, NOW);
+    // The split waits for nothing, so the close names the new window.
+    press_ctrl(&mut file.session, 'q');
+    assert_eq!(file.session.windows.window_count(), 2, "the close waits");
+    let _ = file.session.windows.apply(Command::CloseWindow);
+    file.session.follow_focused_window();
+
+    settle_saves(&mut file.session);
+
+    assert_eq!(file.session.windows.window_count(), 1);
+    assert_eq!(file.session.run_state(), RunState::Running);
+}
+
+#[test]
+fn a_close_that_no_save_affects_runs_at_once() {
+    let mut file = saved_now("after-write-unaffected", Save::Plain);
+    let other = file.directory.write("b.txt", "beta\n");
+    let write = file.session.take_file_request().expect("one write runs");
+    let _ = file
+        .session
+        .apply_command(Command::SplitAdaptive, None, None, NOW);
+    let scratch = kvim_workspace::FileBuffer::scratch(&file.session.settings.files);
+    let scratch = file.session.buffers.insert(scratch).expect("one free slot");
+    let _ = file.session.switch_to(scratch);
+
+    press_ctrl(&mut file.session, 'q');
+
+    assert_eq!(file.session.windows.window_count(), 1);
+    drop((write, other));
+}
+
+#[test]
+fn an_open_after_a_write_keeps_the_write_in_every_order() {
+    for format_first in [true, false] {
+        let mut file = saved_now("after-write-open", Save::Formatted);
+        file.directory.write("b.txt", "beta\n");
+        refuse_language_requests(&mut file.session);
+        let format = file.session.take_format_request().expect("it formats");
+
+        run_command(&mut file.session, "e b.txt");
+        let output = clipboard_output("x{ }\n");
+        if format_first {
+            let _ = file.session.apply_format_result(format.publish(&output));
+            settle_saves(&mut file.session);
+        } else {
+            run_file_request(&mut file.session);
+            let _ = file.session.apply_format_result(format.publish(&output));
+            settle_saves(&mut file.session);
+        }
+
+        assert_eq!(file.disk(), file.saved, "{format_first}");
+        assert_eq!(file.session.buffer().to_string(), "beta\n");
+    }
+    let mut file = saved_now("after-write-open-plain", Save::Plain);
+    file.directory.write("b.txt", "beta\n");
+    run_command(&mut file.session, "e b.txt");
+    settle_saves(&mut file.session);
+    assert_eq!(file.disk(), file.saved);
+    assert_eq!(file.session.buffer().to_string(), "beta\n");
+}
+
+#[test]
+fn a_format_that_ends_during_another_write_still_saves() {
+    let (directory, _path, mut session) = opened_file("after-format-busy", "a.json", "{}\n");
+    let json = session.active();
+    let other = directory.write("b.txt", "beta\n");
+    let _ = open_file(&mut session, other);
+    type_an_edit(&mut session);
+    run_command(&mut session, "w");
+    let write = session.take_file_request().expect("the write of b runs");
+    let _ = session.switch_to(json);
+    type_an_edit(&mut session);
+    run_command(&mut session, "w");
+    refuse_language_requests(&mut session);
+    let format = session.take_format_request().expect("a formats first");
+
+    let output = clipboard_output("x{ }\n");
+    let _ = session.apply_format_result(format.publish(&output));
+    let _ = session.apply_file_result(write.run());
+    settle_saves(&mut session);
+
+    assert_eq!(read(&directory, "a.json"), "x{ }\n");
+    assert_eq!(read(&directory, "b.txt"), "xbeta\n");
+}

@@ -1361,3 +1361,7 @@ impl Session {
             .find(|identity| identity.buffer == self.active)
     }
 }
+
+#[cfg(test)]
+#[path = "recovery_tests.rs"]
+mod tests;
