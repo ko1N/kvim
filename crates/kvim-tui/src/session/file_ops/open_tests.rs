@@ -1,26 +1,24 @@
-//! Tests for the files outside the root, and for the border that refuses them.
-//!
-//! Each test holds one directory with the workspace `ws` and the directory
-//! `out` beside it.
-
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use kvim_input::Command;
-use kvim_path::FileLocation;
-#[cfg(feature = "grammar-rust")]
-use kvim_terminal::KeyCode;
-use kvim_workspace::FileRequest;
-use kvim_workspace::temp::TempDir;
 use ratatui::layout::Rect;
 
-use super::*;
+use kvim_input::{Command, Mode};
+use kvim_path::FileLocation;
+use kvim_terminal::{Key, KeyCode, TerminalEvent};
+use kvim_workspace::temp::TempDir;
+use kvim_workspace::{BUFFERS_MAX, FileRequest};
+
 use crate::__private::EditorEvent;
+use crate::clipboard::SessionClipboard;
 use crate::language::PendingPosition;
-use crate::session::test_support::*;
+use crate::session::messages::MessageLevel;
 use crate::session::{RecoveryDecision, RunState, UnconfirmedWrite};
+
+use super::*;
+use crate::session::test_support::*;
 
 fn layout(label: &str) -> TempDir {
     let base = TempDir::new(label);
@@ -511,4 +509,231 @@ fn a_formatter_of_an_outside_file_runs_in_the_directory_of_that_file() {
             .canonicalize()
             .expect("the directory exists")
     );
+}
+
+#[test]
+fn initial_open_replaces_the_pristine_construction_scratch() {
+    let directory = TempDir::new("session-initial-open");
+    let path = directory.write("message.txt", "edit me\n");
+    let mut session = file_session(&directory.path);
+    let scratch = session.active();
+
+    let _ = session.open_initial(WorktreeRelativePath::new("message.txt").unwrap());
+    run_file_request(&mut session);
+
+    assert_eq!(session.buffers().len(), 1);
+    assert!(session.buffers().get(scratch).is_none());
+    assert_eq!(session.active_buffer().path(), Some(path.as_path()));
+
+    let _ = session.apply_command(Command::SaveBufferAndClose, None, None, NOW);
+    run_file_request(&mut session);
+    assert_eq!(session.run_state(), RunState::Finished);
+}
+
+#[test]
+fn a_key_before_the_startup_file_loads_changes_that_file() {
+    let directory = TempDir::new("session-initial-open-early-key");
+    directory.write("message.txt", "edit me\n");
+    let mut session = file_session(&directory.path);
+
+    let _ = session.open_initial(WorktreeRelativePath::new("message.txt").unwrap());
+    type_keys(&mut session, "ix");
+    press_code(&mut session, KeyCode::Esc);
+    run_file_request(&mut session);
+    run_held(&mut session);
+
+    assert_eq!(session.buffers().len(), 1);
+    assert_eq!(session.buffer().to_string(), "xedit me\n");
+}
+
+#[test]
+fn failed_initial_open_retains_the_construction_scratch() {
+    let directory = TempDir::new("session-failed-initial-open");
+    directory.dir("docs");
+    let mut session = file_session(&directory.path);
+    let scratch = session.active();
+
+    let _ = session.open_initial(WorktreeRelativePath::new("docs").unwrap());
+    run_file_request(&mut session);
+
+    assert_eq!(session.buffers().len(), 1);
+    assert_eq!(session.active(), scratch);
+    assert_eq!(session.active_buffer().name(), "[Scratch]");
+}
+
+#[test]
+fn a_path_opens_one_buffer_and_ctrl_s_writes_it() {
+    let directory = TempDir::new("session-save");
+    let path = directory.write("main.rs", "fn main() {}\n");
+    let mut session = file_session(&directory.path);
+
+    session.open_path(path.clone());
+    run_file_request(&mut session);
+    assert_eq!(
+        session.buffers().len(),
+        2,
+        "the file joins the scratch buffer"
+    );
+    assert_eq!(session.buffer().to_string(), "fn main() {}\n");
+    assert_eq!(session.active_buffer().name(), "main.rs");
+    assert!(!session.buffer().is_modified());
+
+    press(&mut session, 'i');
+    type_keys(&mut session, "// note");
+    press_code(&mut session, KeyCode::Enter);
+    assert!(session.buffer().is_modified());
+
+    // `Ctrl-S` saves from every mode and forces no mode transition.
+    session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char('s'))), NOW);
+    assert_eq!(session.mode(), Mode::Insert);
+    run_file_request(&mut session);
+    assert_eq!(session.mode(), Mode::Insert);
+    press_code(&mut session, KeyCode::Esc);
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the file exists"),
+        "// note\nfn main() {}\n"
+    );
+    assert!(
+        !session.buffer().is_modified(),
+        "a successful save clears the dirty state"
+    );
+
+    // The saved buffer leaves the editor without a refusal.
+    press(&mut session, ':');
+    type_keys(&mut session, "q");
+    press_code(&mut session, KeyCode::Enter);
+    assert_eq!(session.run_state(), RunState::Finished);
+}
+
+#[test]
+fn a_path_outside_the_explicit_worktree_starts_no_file_operation() {
+    let directory = TempDir::new("session-confined-root");
+    let outside = TempDir::new("session-confined-outside");
+    let path = outside.write("main.rs", "outside\n");
+    let mut session = file_session(&directory.path);
+
+    session.open_path(path);
+
+    assert!(session.take_file_request().is_none());
+    assert_eq!(session.buffers().len(), 1);
+    assert_eq!(session.buffer().to_string(), "\n");
+    assert!(session.message().is_some_and(|message| {
+        message
+            .text()
+            .ends_with(": the path is outside the worktree")
+    }));
+    assert_eq!(
+        session.message().map(|message| message.level()),
+        Some(MessageLevel::Error)
+    );
+}
+
+#[test]
+fn current_directory_components_open_from_the_cli_and_edit_command() {
+    let directory = TempDir::new("session-current-directory-path");
+    directory.write("main.rs", "main\n");
+    directory.write("other.rs", "other\n");
+    let mut session = file_session(&directory.path);
+
+    session.open_path(PathBuf::from("./main.rs"));
+    run_file_request(&mut session);
+    assert_eq!(session.buffer().to_string(), "main\n");
+
+    press(&mut session, ':');
+    type_keys(&mut session, "e ./other.rs");
+    press_code(&mut session, KeyCode::Enter);
+    run_file_request(&mut session);
+    assert_eq!(session.buffer().to_string(), "other\n");
+}
+
+#[test]
+fn one_file_reaches_one_buffer_however_the_user_spells_its_path() {
+    use std::os::unix::fs::symlink;
+
+    let directory = TempDir::new("session-duplicate");
+    let path = directory.write("main.rs", "one\n");
+    let link = directory.join("linked.rs");
+    symlink("main.rs", &link).expect("the temporary directory supports links");
+    let mut session = file_session(&directory.path);
+
+    session.open_path(path);
+    run_file_request(&mut session);
+    let first = session.active();
+    let loaded_path = session
+        .active_buffer()
+        .path()
+        .expect("the buffer holds the file")
+        .to_path_buf();
+
+    let remaining = BUFFERS_MAX - session.buffers().len();
+    for index in 0..remaining {
+        let other = directory.write(&format!("other-{index}.rs"), "other\n");
+        session.open_path(other);
+        run_file_request(&mut session);
+    }
+    assert_eq!(session.buffers().len(), BUFFERS_MAX);
+
+    // The canonical display path reuses the buffer without a filesystem read,
+    // even when no new buffer can enter the list.
+    session.open_path(loaded_path);
+    assert!(session.take_file_request().is_none());
+    assert_eq!(session.active(), first);
+
+    // A contained symbolic-link spelling also deduplicates after its read at
+    // capacity, because publication checks identity before insertion.
+    session.open_path(link);
+    run_file_request(&mut session);
+    assert_eq!(session.active(), first);
+    assert_eq!(session.buffers().len(), BUFFERS_MAX);
+}
+
+#[test]
+fn a_loading_file_opens_in_the_window_that_asked() {
+    let directory = TempDir::new("origin-open-window");
+    directory.write("new.txt", "new\n");
+    let mut session = file_session(&directory.path);
+    let left = session.windows().focused_window();
+    let right = split(&mut session);
+    let scratch = session.active();
+
+    let _ = session.open_path(directory.path.join("new.txt"));
+    move_focus(&mut session, Command::FocusWindowLeft);
+    run_file_request(&mut session);
+
+    assert_eq!(session.windows().focused_window(), left);
+    assert_eq!(shown(&session), scratch);
+    let opened = session.windows().buffer(right).expect("the window stays");
+    assert_ne!(opened, scratch);
+}
+
+#[test]
+fn the_startup_file_keeps_a_scratch_that_a_paste_waits_on() {
+    let directory = TempDir::new("origin-paste-startup");
+    directory.write("new.txt", "new\n");
+    let mut session =
+        file_session(&directory.path).with_session_clipboard(SessionClipboard::deferred());
+    let scratch = session.active();
+    // The host queues the startup file while the paste waits for the clipboard.
+    press(&mut session, 'p');
+    let _ = session.open_initial(WorktreeRelativePath::new("new.txt").expect("a relative path"));
+    run_file_request(&mut session);
+    answer_paste(&mut session, "clip\n");
+
+    assert_eq!(text_of(&session, scratch), "\nclip\n");
+    assert_eq!(session.buffer().to_string(), "new\n");
+}
+
+#[test]
+fn a_loaded_file_resets_the_mode_and_the_key_context_together() {
+    let directory = TempDir::new("origin-mode");
+    directory.write("a.txt", "alpha\nbeta\n");
+    let mut session = file_session(&directory.path);
+    press(&mut session, 'i');
+    let _ = session.open_path(directory.path.join("a.txt"));
+
+    run_file_request(&mut session);
+    assert_eq!(session.mode(), Mode::Normal);
+    type_keys(&mut session, "dd");
+
+    assert_eq!(session.buffer().to_string(), "beta\n");
 }

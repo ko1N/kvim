@@ -681,5 +681,6 @@ impl Session {
 
 /// The refusal of an operation that cannot wait behind the running one.
 pub(super) const FILE_OPERATION_RUNNING_NOTE: &str = "one file operation is already running";
+pub(in crate::session) mod open;
 pub(in crate::session) mod reload;
 pub(in crate::session) mod save;

@@ -31,7 +31,7 @@ use std::ffi::OsString;
 use std::mem;
 use std::num::NonZeroU16;
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -46,14 +46,13 @@ use kvim_input::{
     PendingOperator, PromptEdit, PromptKind, Registry, Resolution, Resolver, StepBack, WhichKeyRow,
 };
 use kvim_language::{LanguageRegistry, SyntaxHighlighter, document_position};
-use kvim_path::{FileLocation, WorktreeRelativePath, WorktreeRoot};
+use kvim_path::{FileLocation, WorktreeRoot};
 use kvim_settings::EditorSettings;
 use kvim_terminal::{Key, KeyCode, PointerAction, PointerButton, TerminalEvent};
 use kvim_ui::{CloseOutcome, RegionKind, WindowId};
 use kvim_workspace::{
-    BUFFERS_MAX, BufferId, Buffers, FileBuffer, FilePath, FileRequest, OpenRequest, OpenedFile,
-    PickerKind, RecoveryLookup, ReloadRequest, ReloadTarget, ReloadTrigger, SCRATCH_BUFFER_NAME,
-    SaveIntent,
+    BufferId, Buffers, FileBuffer, FileRequest, PickerKind, RecoveryLookup, ReloadRequest,
+    ReloadTarget, ReloadTrigger, SaveIntent,
 };
 
 use super::buffer_view::text_surface_geometry;
@@ -65,9 +64,7 @@ use super::embed::{
     ReductionOutcome, Refusal, fits,
 };
 use super::jumps::JumpDirection;
-use super::language::{
-    AfterSave, DiagnosticJump, Float, LanguageRequest, LanguageState, PendingPosition,
-};
+use super::language::{AfterSave, DiagnosticJump, Float, LanguageRequest, LanguageState};
 use super::log::EditorLog;
 use super::notify::NotificationBoard;
 use super::overlay::WhichKeyView;
@@ -838,126 +835,6 @@ impl Session {
             position,
             shape: cursor_shape(self.editing.mode()),
         })
-    }
-
-    /// Opens one file of this worktree.
-    ///
-    /// The path is relative to the root that the host supplied, so the editor
-    /// reaches no file outside that root. The open leaves the editor as one
-    /// file request, because the editor reads no file itself. See
-    /// `docs/embedding.md` and `docs/files.md`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use ratatui::layout::Rect;
-    ///
-    /// use kvim_path::WorktreeRelativePath;
-    /// use kvim_settings::EditorSettings;
-    /// use kvim_tui::__private::Session;
-    ///
-    /// let root = std::sync::Arc::new(
-    ///     kvim_path::WorktreeRoot::open(
-    ///         std::env::current_dir().expect("the process holds a working directory"),
-    ///     )
-    ///     .expect("the working directory is a worktree"),
-    /// );
-    /// let mut session = Session::new(Rect::new(0, 0, 80, 24), EditorSettings::default(), root);
-    /// let path = WorktreeRelativePath::new("Cargo.toml").expect("the path is contained");
-    /// let _ = session.open(path);
-    ///
-    /// // The host hands the request to its bounded worker service.
-    /// let request = session.take_file_request().expect("the open needs one file read");
-    /// session.apply_file_result(request.run());
-    /// assert_eq!(session.buffers().len(), 2);
-    /// ```
-    #[must_use]
-    pub fn open(&mut self, path: WorktreeRelativePath) -> Redraw {
-        if self.holds_input() {
-            return self.hold_input(HeldInput::Open(self.reached_path(path)));
-        }
-        let path = self.reached_path(path);
-        self.open_now(path, None)
-    }
-
-    /// Opens one path in the focused window, without a wait behind a paste.
-    ///
-    /// Every caller inside the editor uses this, because its input already
-    /// passed [`Session::holds_input`] or it answers background work.
-    fn open_now(&mut self, path: FilePath, position: Option<PendingPosition>) -> Redraw {
-        let window = self.windows.focused_window();
-        self.start_open(
-            path,
-            OpenTarget::Window {
-                window,
-                position,
-                typed: None,
-            },
-        )
-    }
-
-    /// Opens the standalone startup file beside the construction scratch.
-    ///
-    /// This internal seam removes that scratch after a successful load only if
-    /// no text change reached it while the file was loading.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn open_initial(&mut self, path: WorktreeRelativePath) -> Redraw {
-        let scratch = self.active;
-        let pristine = self.buffers.len() == 1
-            && self.active_buffer().name() == SCRATCH_BUFFER_NAME
-            && self.active_buffer().path().is_none()
-            && !self.active_buffer().is_modified();
-        if !pristine {
-            return self.open(path);
-        }
-        let revision = self.active_buffer().text().revision();
-        let path = self.reached_path(path);
-        self.start_open(path, OpenTarget::Startup { scratch, revision })
-    }
-
-    fn start_open(&mut self, path: FilePath, target: OpenTarget) -> Redraw {
-        let display_path = path.absolute(&self.root);
-        if let Some(id) = self.buffers.find_path(&display_path) {
-            let redraw = match target {
-                OpenTarget::Window {
-                    window, position, ..
-                } => self.show_loaded(window, id, position),
-                OpenTarget::Startup { .. } => self.switch_to(id),
-            };
-            self.note_redraw(redraw);
-            return redraw;
-        }
-        if self.file_pending.is_some() {
-            return self.wait_blocking(BlockingFile::Open { path, target });
-        }
-        let pending = match target {
-            OpenTarget::Window {
-                window,
-                position,
-                typed,
-            } => PendingFile::Open {
-                window,
-                position,
-                typed,
-            },
-            OpenTarget::Startup { scratch, revision } => {
-                PendingFile::InitialOpen { scratch, revision }
-            }
-        };
-        let files = self.settings.files;
-        let redraw = self.start_file_request(
-            FileRequest::Open(OpenRequest {
-                root: Arc::clone(&self.root),
-                path,
-                files,
-                state_directory: self.state_directory.clone(),
-                recovery: self.recovery_lookup(),
-            }),
-            pending,
-        );
-        self.note_redraw(redraw);
-        redraw
     }
 
     /// Applies one resolved command.
@@ -1884,204 +1761,6 @@ impl Session {
         }
     }
 
-    /// Opens one host path in the focused window.
-    ///
-    /// The command line and the standalone start argument both name a path
-    /// that a user typed, so this boundary turns that path into one contained
-    /// path and hands it to [`Session::open`]. A path outside the worktree
-    /// root reports its refusal and opens nothing.
-    ///
-    /// A host that already holds one validated [`WorktreeRelativePath`] calls
-    /// [`Session::open`] instead, because that path needs no repair.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::PathBuf;
-    ///
-    /// use ratatui::layout::Rect;
-    ///
-    /// use kvim_settings::EditorSettings;
-    /// use kvim_tui::__private::{Redraw, Session};
-    ///
-    /// let root = std::sync::Arc::new(
-    ///     kvim_path::WorktreeRoot::open(
-    ///         std::env::current_dir().expect("the process holds a working directory"),
-    ///     )
-    ///     .expect("the working directory is a worktree"),
-    /// );
-    /// let mut session = Session::new(Rect::new(0, 0, 80, 24), EditorSettings::default(), root);
-    ///
-    /// // A path above the worktree root opens nothing and reports its refusal.
-    /// assert_eq!(session.open_path(PathBuf::from("../outside.rs")), Redraw::Needed);
-    /// assert!(session.message().is_some());
-    /// ```
-    pub fn open_path(&mut self, path: PathBuf) -> Redraw {
-        match self.requested_path(&path) {
-            Ok(path) if self.holds_input() => self.hold_input(HeldInput::Open(path)),
-            Ok(path) => self.open_now(path, None),
-            Err(redraw) => redraw,
-        }
-    }
-
-    /// Turns one path into a request path, or reports the refusal.
-    fn requested_path(&mut self, path: &Path) -> Result<FilePath, Redraw> {
-        self.file_path(path)
-            .map_err(|error| self.refuse_open(path, &error))
-    }
-
-    /// Opens the path of `:e`. Every message names it as the user typed it.
-    fn open_typed(&mut self, typed: PathBuf, syntax: PathSyntax) -> Redraw {
-        let expanded = match self.command_path(syntax, &typed, "open") {
-            Ok(path) => path,
-            Err(redraw) => return redraw,
-        };
-        let path = match self.file_path(&expanded) {
-            Ok(path) => path,
-            Err(error) => return self.refuse_open(&typed, &error),
-        };
-        let window = self.windows.focused_window();
-        self.start_open(
-            path,
-            OpenTarget::Window {
-                window,
-                position: None,
-                typed: Some(typed),
-            },
-        )
-    }
-
-    fn refuse_open(&mut self, shown: &Path, error: &str) -> Redraw {
-        self.set_message(
-            format!("cannot open {}: {error}", shown.display()),
-            MessageLevel::Error,
-        );
-        Redraw::Needed
-    }
-
-    /// Publishes one loaded buffer into the window that asked for it.
-    ///
-    /// The focus can move while the file loads. The window that asked then
-    /// shows the file, and the focus stays. A window that is gone shows
-    /// nothing, so the file loads as a hidden buffer.
-    fn publish_open(
-        &mut self,
-        file: OpenedFile,
-        window: WindowId,
-        position: Option<PendingPosition>,
-    ) -> Redraw {
-        let OpenedFile {
-            target,
-            text,
-            identity,
-            recovery,
-        } = file;
-        // Two spellings of one path reach the same file, so the completed load
-        // returns the buffer that already owns it.
-        if let Some(existing) = self.buffers.find_target(&target) {
-            self.discard_open_recovery(recovery, target.as_path().to_path_buf());
-            return self
-                .show_loaded(window, existing, position)
-                .or(Redraw::Needed);
-        }
-        let name = target.as_path().display().to_string();
-        let lines = text.line_count();
-        let bytes = text.len_bytes();
-        let path = target.as_path().to_path_buf();
-        let loaded = FileBuffer::loaded(text, target, identity);
-        let Some(id) = self.buffers.insert(loaded) else {
-            self.discard_open_recovery(recovery, path);
-            self.set_message(
-                format!("the editor holds the maximum of {BUFFERS_MAX} buffers"),
-                MessageLevel::Error,
-            );
-            return Redraw::Needed;
-        };
-        // A server of this language that failed or was missing starts again
-        // now, as Neovim starts a server when a file loads (D-007).
-        if let Some(path) = self.document_path(id) {
-            self.language.start_servers(path);
-        }
-        // The language services learn about the buffer through one open that
-        // carries its exact text and version.
-        self.language.mark_resync(id);
-        let recovery_message = self.publish_recovery(id, recovery);
-        if !recovery_message {
-            self.set_message(format!("\"{name}\" {lines}L, {bytes}B"), MessageLevel::Info);
-        }
-        self.show_loaded(window, id, position).or(Redraw::Needed)
-    }
-
-    /// Shows one loaded buffer in the named window, and moves the cursor of the
-    /// focused window to the jump target of that open.
-    fn show_loaded(
-        &mut self,
-        window: WindowId,
-        buffer: BufferId,
-        position: Option<PendingPosition>,
-    ) -> Redraw {
-        if let Some(PendingPosition::Definition { origin, server, .. }) = position {
-            self.serve_jump_target(buffer, origin, server);
-        }
-        if window == self.windows.focused_window() {
-            let shown = self.switch_to(buffer);
-            return position.map_or(shown, |position| self.move_to_target(position).or(shown));
-        }
-        if self.windows.buffer(window).is_none() || self.windows.buffer(window) == Some(buffer) {
-            return Redraw::Skipped;
-        }
-        // The jump of an unfocused window is dropped, because its asker left.
-        self.windows.set_buffer(window, buffer);
-        self.restart_window_view(window);
-        self.recent.touch(buffer);
-        self.reconcile_viewports(None);
-        Redraw::Needed
-    }
-
-    /// Removes the unchanged construction scratch after the startup file loads.
-    fn remove_initial_scratch(
-        &mut self,
-        scratch: BufferId,
-        revision: BufferRevision,
-        loaded: BufferId,
-    ) -> Redraw {
-        let unchanged = self.buffers.get(scratch).is_some_and(|buffer| {
-            buffer.name() == SCRATCH_BUFFER_NAME
-                && buffer.path().is_none()
-                && !buffer.is_modified()
-                && buffer.text().revision() == revision
-        });
-        // A paste that waits for the clipboard lands in the buffer of its key,
-        // so that scratch stays, exactly as an edited one does.
-        if !unchanged || self.paste_targets(scratch) || scratch == loaded || self.active != loaded {
-            return Redraw::Skipped;
-        }
-        debug_assert_eq!(
-            self.active, loaded,
-            "publishing an opened file makes its loaded buffer active"
-        );
-        debug_assert!(
-            self.buffers.len() >= 2,
-            "the loaded startup file exists before its scratch is removed"
-        );
-        for window in self.windows.window_ids() {
-            if self.windows.buffer(window) == Some(scratch) {
-                self.windows.set_buffer(window, loaded);
-                self.restart_window_view(window);
-            }
-        }
-        let removed = self.buffers.remove(scratch);
-        debug_assert!(
-            removed.is_some(),
-            "the unchanged scratch was present when removal started"
-        );
-        self.recent.forget(scratch);
-        self.language.forget(scratch);
-        self.analysis.remove(&scratch);
-        self.reconcile_viewports(None);
-        Redraw::Needed
-    }
-
     /// Closes the window that asked for a completed save, under the `:q` rule.
     ///
     /// The focus can move while the save runs. Another focused region then
@@ -2667,7 +2346,6 @@ mod command_line;
 mod confirm;
 mod editing;
 mod file_ops;
-mod files;
 mod held_input;
 mod host_command;
 mod jumps;
@@ -2693,13 +2371,13 @@ mod waiting;
 pub use analysis::{AnalysisRequest, AnalysisResult};
 use analysis::{AnalysisTarget, BufferAnalysis};
 use clipboard_ops::{ClipboardActivity, ClipboardWork, PendingPaste};
-use command_line::{PathSyntax, no_variable};
+use command_line::no_variable;
 pub(crate) use confirm::ConfirmedAction;
 use confirm::{OpenQuestion, YesNo, dialog_key};
+pub use file_ops::open::FileReach;
 use file_ops::reload::{PendingReload, ReloadOrigin, UnsavedText};
 use file_ops::save::RunEnd;
-use file_ops::{BlockingFile, OpenTarget, PendingFile, Waiting, WaitingWrite};
-pub use files::FileReach;
+use file_ops::{BlockingFile, PendingFile, Waiting, WaitingWrite};
 #[cfg(test)]
 pub(crate) use held_input::HELD_FILE_FULL_NOTE;
 pub(crate) use held_input::HELD_INPUTS_MAX;
