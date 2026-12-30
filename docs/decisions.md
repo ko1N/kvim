@@ -499,6 +499,28 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   visible only after the exit. The failed request reports its failure in the editor.
 - Owning architecture section: [Architecture](architecture.md), Release Profile
 
+**D-034 - A process request can keep the first part of an output above its limit**
+- Status: Accepted
+- Decision: `ProcessRequest::output_overflow` names the rule for a command that writes
+  more than its output limit. `Fail` is the default and ends the request with
+  `RuntimeError::OutputLimit`. `KeepPrefix` keeps the bytes up to the limit, stops the
+  command, and sets `ProcessOutput::truncated`. The search picker uses `KeepPrefix` and
+  shows the first matches with a note. `Selector::set_candidates` keeps the selected
+  candidate by its host identity, so it needs `R: PartialEq`.
+- Alternatives considered: Map the failure to a message and show no row. Raise the
+  output limit of the search. Read the output of `rg` as a stream.
+- Rationale: A search with many matches showed an empty list and no reason. The first
+  matches answer most searches, and the reader narrows the query for the rest. A larger
+  limit only moves the failure. The stream is the final design, and the plan "Remove the
+  remaining limits" owns it (D-022); this rule holds until then and adds no limit.
+- Consequences/constraints: A caller that asks for the first part must drop a last
+  record that the limit cut. An exit code of a truncated output is that of a stopped
+  command. A selector identity must name the same entry in the old list and in the new
+  one; a host that uses list positions as identities places the selection itself, as
+  the picker of `kvim-workspace` does.
+- Owning architecture section: [Responsiveness](responsiveness.md), Runtime Bounds;
+  [Files](files.md), Pickers
+
 ## Agent Integration
 
 **D-015 - kvim takes Maschine as a library and adapts to it**

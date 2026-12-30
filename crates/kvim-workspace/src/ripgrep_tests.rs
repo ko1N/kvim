@@ -19,7 +19,7 @@ fn rows(output: &[u8]) -> Vec<String> {
 #[test]
 fn one_result_line_becomes_one_candidate() {
     assert_eq!(
-        rows(b"./src/main.rs:12:5:let value = 1;\n"),
+        rows(b"./src/main.rs\x0012:5:let value = 1;\n"),
         vec!["main.rs:12  src  let value = 1;"]
     );
 }
@@ -28,14 +28,14 @@ fn one_result_line_becomes_one_candidate() {
 fn a_malformed_line_is_dropped_without_a_panic() {
     let output = concat!(
         "no-colons-at-all\n",
-        "./a.rs:not-a-number:1:text\n",
-        "./a.rs:3:not-a-number:text\n",
-        "./a.rs:0:1:a line number starts at one\n",
-        "./a.rs:1:0:a column starts at one\n",
+        "./a.rs\x00not-a-number:1:text\n",
+        "./a.rs\x003:not-a-number:text\n",
+        "./a.rs\x000:1:a line number starts at one\n",
+        "./a.rs\x001:0:a column starts at one\n",
         ":4:1:the path is empty\n",
-        "./a.rs:5:1\n",
+        "./a.rs\x005:1\n",
         "\n",
-        "./a.rs:6:1:the only valid line\n",
+        "./a.rs\x006:1:the only valid line\n",
     );
     assert_eq!(
         rows(output.as_bytes()),
@@ -49,7 +49,7 @@ fn a_truncated_last_line_is_dropped() {
     // The output limit can stop inside one line, so the last record may
     // hold no column and no text.
     assert_eq!(
-        rows(b"./a.rs:1:1:complete\n./b.rs:2:"),
+        rows(b"./a.rs\x001:1:complete\n./b.rs\x002:"),
         vec!["a.rs:1  complete"]
     );
 }
@@ -57,7 +57,7 @@ fn a_truncated_last_line_is_dropped() {
 #[test]
 fn a_text_that_holds_colons_stays_one_field() {
     assert_eq!(
-        rows(b"./a.rs:1:1:let map: Map<K, V> = Map::new();\n"),
+        rows(b"./a.rs\x001:1:let map: Map<K, V> = Map::new();\n"),
         vec!["a.rs:1  let map: Map<K, V> = Map::new();"]
     );
 }
@@ -66,7 +66,7 @@ fn a_text_that_holds_colons_stays_one_field() {
 fn the_match_list_stops_at_the_result_bound() {
     let mut output = String::new();
     for index in 1..=RIPGREP_MATCHES_MAX + 8 {
-        output.push_str(&format!("./a.rs:{index}:1:line\n"));
+        output.push_str(&format!("./a.rs\x00{index}:1:line\n"));
     }
     let directory = TempDir::new("ripgrep-bound");
     directory.file("a.rs", "");
@@ -124,7 +124,7 @@ fn escaping_and_dangling_records_are_omitted_as_truncated() {
 
     let (candidates, truncated) = parse_matches(
         &root,
-        b"./escape.rs:1:1:outside\n./dangling.rs:1:1:missing\n",
+        b"./escape.rs\x001:1:outside\n./dangling.rs\x001:1:missing\n",
     );
 
     assert!(candidates.is_empty());
@@ -140,7 +140,7 @@ fn a_contained_link_record_publishes_its_resolved_identity() {
         .expect("the temporary directory supports links");
     let root = WorktreeRoot::open(&directory.path).expect("the fixture root exists");
 
-    let (candidates, truncated) = parse_matches(&root, b"./alias.rs:1:1:match\n");
+    let (candidates, truncated) = parse_matches(&root, b"./alias.rs\x001:1:match\n");
 
     assert!(!truncated);
     assert_eq!(candidates.len(), 1);
@@ -155,12 +155,104 @@ fn a_contained_link_record_publishes_its_resolved_identity() {
 }
 
 #[test]
-fn stdout_at_the_capture_bound_is_conservatively_truncated() {
-    let directory = TempDir::new("ripgrep-output-bound");
+fn a_cut_last_record_is_dropped_also_when_its_fields_look_complete() {
+    // The output limit stopped inside the matched text and inside a line
+    // number. Both records parse, and both would open a wrong place.
+    assert_eq!(
+        rows(b"./a.rs\x001:1:complete\n./a.rs\x0012:3:cut te"),
+        vec!["a.rs:1  complete"]
+    );
+    assert_eq!(rows(b"./a.rs\x0012:3:cut te"), Vec::<String>::new());
+}
+
+#[test]
+fn a_path_that_holds_colons_stays_one_field() {
+    let directory = TempDir::new("ripgrep-colon");
+    directory.file("co:1:2/x.txt", "");
     let root = WorktreeRoot::open(&directory.path).expect("the fixture root exists");
-    let output = vec![b'x'; super::RIPGREP_OUTPUT_BYTES_MAX];
 
-    let (_, truncated) = parse_matches(&root, &output);
+    let (candidates, truncated) = parse_matches(&root, b"./co:1:2/x.txt\x007:3:needle\n");
 
-    assert!(truncated);
+    assert!(!truncated);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(
+        candidates[0].acceptance(),
+        crate::Acceptance::OpenFile {
+            path: directory.join("co:1:2/x.txt"),
+            line: 6,
+            byte_column: 2,
+        }
+    );
+}
+
+/// Runs one search through the process service of the editor, as the driver
+/// does, and returns its published result.
+async fn search(root: WorktreeRoot, query: &str) -> (Vec<super::Candidate>, bool) {
+    use kvim_runtime::{ProcessOutput, PublicationGate, RequestSlot, Runtime};
+
+    let request = crate::PickerRequest::Search {
+        root: std::sync::Arc::new(root),
+        query: query.to_owned(),
+    };
+    let command = request.command().expect("a search runs one command");
+    let (runtime, mut events) = Runtime::<ProcessOutput>::new();
+    let handle =
+        PublicationGate::default().begin(RequestSlot::new(1), &runtime.cancellation_root());
+    runtime
+        .submit_process(handle, command, |output| output)
+        .expect("the runtime holds one free permit");
+    let output = events
+        .recv()
+        .await
+        .expect("every accepted request produces one result")
+        .result
+        .expect("the development shell provides rg, and a large output is no failure");
+    runtime.shutdown().await;
+    match request.publish(&output) {
+        crate::PickerResult::Candidates {
+            candidates,
+            truncated,
+            ..
+        } => (candidates, truncated),
+        other => panic!("a search publishes candidates: {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_search_above_the_output_limit_shows_its_first_matches() {
+    let directory = TempDir::new("ripgrep-large");
+    // Each file gives the largest number of matches for one file, and each
+    // matched line is near the column limit, so the output passes the limit.
+    let line = format!("needle {}\n", "x".repeat(super::RIPGREP_COLUMNS_MAX - 16));
+    let content = line.repeat(super::RIPGREP_FILE_MATCHES_MAX);
+    let files = 2 * super::RIPGREP_OUTPUT_BYTES_MAX / content.len();
+    for index in 0..files {
+        directory.file(&format!("src/file{index}.txt"), &content);
+    }
+    let root = WorktreeRoot::open(&directory.path).expect("the fixture root exists");
+
+    let (candidates, truncated) = search(root, "needle").await;
+
+    assert_eq!(candidates.len(), RIPGREP_MATCHES_MAX);
+    assert!(truncated, "the list says that it is a first part");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_search_finds_a_match_below_a_directory_with_colons() {
+    let directory = TempDir::new("ripgrep-colon-search");
+    directory.file("co:1:2/x.txt", "first\nthe needle\n");
+    let root = WorktreeRoot::open(&directory.path).expect("the fixture root exists");
+
+    let (candidates, truncated) = search(root, "needle").await;
+
+    assert!(!truncated);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(
+        candidates[0].acceptance(),
+        crate::Acceptance::OpenFile {
+            path: directory.join("co:1:2/x.txt"),
+            line: 1,
+            byte_column: 4,
+        }
+    );
 }

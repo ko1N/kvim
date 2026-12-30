@@ -154,7 +154,10 @@ const PICKER_HINTS: [PickerHint; 3] = [
 const NO_RESULT_NOTE: &str = "no result";
 
 /// The message that a truncated candidate list shows.
-const TRUNCATED_NOTE: &str = "the result list stops at an editor limit";
+///
+/// The note is short, because the narrow list column of a split picker clips
+/// a longer one, and a clipped note says nothing.
+const TRUNCATED_NOTE: &str = "first part only";
 
 /// The message that a failed preview shows.
 const NO_PREVIEW_NOTE: &str = "no preview";

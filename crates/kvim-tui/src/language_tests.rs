@@ -210,6 +210,7 @@ impl Editor {
             status_code,
             stdout: stdout.as_bytes().to_vec(),
             stderr: Vec::new(),
+            truncated: false,
         };
         let _ = self.session.apply_format_result(request.publish(&output));
     }
@@ -2092,6 +2093,7 @@ async fn an_obsolete_external_format_never_changes_the_buffer() {
         status_code: Some(0),
         stdout: b"{ }\n".to_vec(),
         stderr: Vec::new(),
+        truncated: false,
     };
     let _ = editor.session.apply_format_result(request.publish(&output));
 

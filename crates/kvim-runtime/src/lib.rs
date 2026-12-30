@@ -479,6 +479,34 @@ pub enum ProcessPurpose {
     Handover,
 }
 
+/// What the runtime does when a command writes more than its output limit.
+///
+/// # Examples
+///
+/// ```
+/// use kvim_runtime::{OutputOverflow, ProcessRequest};
+///
+/// let mut request = ProcessRequest::new("rg");
+/// assert_eq!(request.output_overflow, OutputOverflow::Fail);
+/// // A list that can show its first part asks for the first part.
+/// request.output_overflow = OutputOverflow::KeepPrefix;
+/// ```
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum OutputOverflow {
+    /// The request fails with [`RuntimeError::OutputLimit`].
+    ///
+    /// This is the rule for an answer that is only correct as a whole, such as
+    /// a formatted document or a clipboard text.
+    #[default]
+    Fail,
+    /// The runtime keeps the output up to the limit, stops the command, and
+    /// sets [`ProcessOutput::truncated`].
+    ///
+    /// This is the rule for a list whose first part is useful alone, such as
+    /// the matches of a search.
+    KeepPrefix,
+}
+
 /// A bounded external command.
 ///
 /// # Examples
@@ -512,6 +540,8 @@ pub struct ProcessRequest {
     pub stdin: Vec<u8>,
     /// The shared limit over standard output and standard error.
     pub output_bytes_max: usize,
+    /// What happens when the command writes more than the limit.
+    pub output_overflow: OutputOverflow,
     /// The deadline for the complete run, or `None` for a run that only its
     /// cancellation ends (D-023).
     pub deadline: Option<Duration>,
@@ -531,6 +561,7 @@ impl ProcessRequest {
             child_variables: Vec::new(),
             stdin: Vec::new(),
             output_bytes_max: PROCESS_OUTPUT_BYTES_DEFAULT,
+            output_overflow: OutputOverflow::Fail,
             deadline: Some(PROCESS_DEADLINE_DEFAULT),
             purpose: ProcessPurpose::Answer,
         }
@@ -546,6 +577,12 @@ pub struct ProcessOutput {
     pub stdout: Vec<u8>,
     /// The captured standard error.
     pub stderr: Vec<u8>,
+    /// Whether the command wrote more than the output limit.
+    ///
+    /// Only a request with [`OutputOverflow::KeepPrefix`] sets it. The two
+    /// streams then hold the bytes up to the limit, the last line can be
+    /// incomplete, and the exit code is that of a stopped command.
+    pub truncated: bool,
 }
 
 /// Owns bounded worker jobs, child processes, and result delivery.
@@ -1200,7 +1237,12 @@ async fn execute_process(process: ProcessRequest) -> Result<ProcessOutput, Runti
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let input = process.stdin;
-    let output_limit = process.output_bytes_max;
+    let capture = OutputCapture {
+        captured_bytes: Arc::new(AtomicUsize::new(0)),
+        limit: process.output_bytes_max,
+        overflow: process.output_overflow,
+        overflowed: CancellationToken::new(),
+    };
     // The end of the command ends the work on its streams. A process that the
     // command left behind can hold them open for as long as it lives.
     let exited = CancellationToken::new();
@@ -1228,31 +1270,69 @@ async fn execute_process(process: ProcessRequest) -> Result<ProcessOutput, Runti
     let read_output = async {
         // One shared counter bounds both streams together, so a noisy standard
         // error cannot double the captured bytes.
-        let captured_bytes = Arc::new(AtomicUsize::new(0));
         let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
             return Ok((Vec::new(), Vec::new()));
         };
         let (stdout, stderr) = tokio::try_join!(
-            read_bounded(stdout, Arc::clone(&captured_bytes), output_limit, &exited),
-            read_bounded(stderr, captured_bytes, output_limit, &exited)
+            read_bounded(stdout, &capture, &exited),
+            read_bounded(stderr, &capture, &exited)
         )?;
         debug_assert!(
-            stdout.len().saturating_add(stderr.len()) <= output_limit,
+            stdout.len().saturating_add(stderr.len()) <= capture.limit,
             "the shared counter bounds both captured streams"
         );
         Ok((stdout, stderr))
     };
     let wait = async {
-        let status = child.wait().await.map_err(RuntimeError::ProcessRead);
+        let status = tokio::select! {
+            biased;
+            status = child.wait() => status,
+            () = capture.overflowed.cancelled() => {
+                // The kept part is complete, so nothing reads the rest. The
+                // command would wait at its full pipe without an end.
+                match child.start_kill() {
+                    Ok(()) => child.wait().await,
+                    Err(error) => Err(error),
+                }
+            }
+        };
         exited.cancel();
-        status
+        status.map_err(RuntimeError::ProcessRead)
     };
     let (status, (), (stdout, stderr)) = tokio::try_join!(wait, write_input, read_output)?;
     Ok(ProcessOutput {
         status_code: status.code(),
         stdout,
         stderr,
+        truncated: capture.overflowed.is_cancelled(),
     })
+}
+
+/// The shared bound of the two captured streams of one command.
+struct OutputCapture {
+    /// The bytes that both streams hold together.
+    captured_bytes: Arc<AtomicUsize>,
+    /// The shared limit over both streams.
+    limit: usize,
+    /// The rule for a command that writes more than the limit.
+    overflow: OutputOverflow,
+    /// Set by the stream that reached the limit under
+    /// [`OutputOverflow::KeepPrefix`]. It stops the command.
+    overflowed: CancellationToken,
+}
+
+impl OutputCapture {
+    /// Returns how many of `count` new bytes the limit admits.
+    fn admit(&self, count: usize) -> usize {
+        let limit = self.limit;
+        let before = self
+            .captured_bytes
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |captured| {
+                Some(captured.saturating_add(count).min(limit))
+            })
+            .unwrap_or(limit);
+        count.min(limit.saturating_sub(before))
+    }
 }
 
 /// The read buffer for one captured stream.
@@ -1269,14 +1349,13 @@ const PROCESS_READ_RESERVE_BYTES: usize = 64 * 1024;
 /// and that still holds the pipe open.
 async fn read_bounded<R>(
     mut reader: R,
-    captured_bytes: Arc<AtomicUsize>,
-    limit: usize,
+    capture: &OutputCapture,
     exited: &CancellationToken,
 ) -> Result<Vec<u8>, RuntimeError>
 where
     R: AsyncRead + Unpin + PipeEnd,
 {
-    let mut output = Vec::with_capacity(limit.min(PROCESS_READ_RESERVE_BYTES));
+    let mut output = Vec::with_capacity(capture.limit.min(PROCESS_READ_RESERVE_BYTES));
     let mut buffer = [0_u8; PROCESS_READ_CHUNK_BYTES];
     loop {
         let read = tokio::select! {
@@ -1288,14 +1367,19 @@ where
         if count == 0 {
             return Ok(output);
         }
-        let reserved =
-            captured_bytes.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |captured| {
-                captured.checked_add(count).filter(|total| *total <= limit)
-            });
-        if reserved.is_err() {
-            return Err(RuntimeError::OutputLimit { limit });
+        let admitted = capture.admit(count);
+        output.extend_from_slice(&buffer[..admitted]);
+        if admitted < count {
+            return match capture.overflow {
+                OutputOverflow::Fail => Err(RuntimeError::OutputLimit {
+                    limit: capture.limit,
+                }),
+                OutputOverflow::KeepPrefix => {
+                    capture.overflowed.cancel();
+                    Ok(output)
+                }
+            };
         }
-        output.extend_from_slice(&buffer[..count]);
     }
 }
 

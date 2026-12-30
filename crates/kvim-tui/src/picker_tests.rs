@@ -691,8 +691,9 @@ fn a_search_row_names_its_line_its_directory_and_its_matched_text_after_the_icon
         .expect("the query starts one search");
     let result = request.publish(&ProcessOutput {
         status_code: Some(0),
-        stdout: b"./src/main.rs:3:9:    let needle = 1;\n".to_vec(),
+        stdout: b"./src/main.rs\x003:9:    let needle = 1;\n".to_vec(),
         stderr: Vec::new(),
+        truncated: false,
     });
     let _ = session.apply_picker_result(result);
 
@@ -811,8 +812,9 @@ fn a_narrow_results_column_clips_every_result_row_inside_its_rectangle() {
         .expect("the query starts one search");
     let result = request.publish(&ProcessOutput {
         status_code: Some(0),
-        stdout: b"./src/main.rs:3:9:    let needle = 1;\n".to_vec(),
+        stdout: b"./src/main.rs\x003:9:    let needle = 1;\n".to_vec(),
         stderr: Vec::new(),
+        truncated: false,
     });
     let _ = session.apply_picker_result(result);
 
@@ -1263,6 +1265,36 @@ fn a_running_preview_highlight_keeps_the_shared_analysis_slot() {
     );
 }
 
+#[test]
+fn a_search_that_the_output_limit_stopped_shows_its_first_part_and_says_so() {
+    let (_dir, mut session) = workspace();
+    open_picker(&mut session, "f/");
+    type_keys(&mut session, "needle");
+    let request = session
+        .take_picker_request()
+        .expect("the query starts one search");
+    // The process service stopped the command at the output limit, inside
+    // the second record.
+    let result = request.publish(&ProcessOutput {
+        status_code: None,
+        stdout: b"./src/main.rs\x003:9:    let needle = 1;\n./src/main.rs\x004:".to_vec(),
+        stderr: Vec::new(),
+        truncated: true,
+    });
+    assert_eq!(session.apply_picker_result(result), Redraw::Needed);
+
+    let buffer = draw(&session);
+    let rows: Vec<String> = (0..HEIGHT).map(|y| row_of(&buffer, y)).collect();
+    assert!(
+        rows.iter().any(|row| row.contains("main.rs:3")),
+        "the first match is shown: {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("first part only")),
+        "the list says that it is a first part: {rows:?}"
+    );
+}
+
 #[cfg(feature = "grammar-rust")]
 #[test]
 fn the_matched_line_of_a_search_preview_paints_over_the_highlight() {
@@ -1276,8 +1308,9 @@ fn the_matched_line_of_a_search_preview_paints_over_the_highlight() {
         .expect("the query starts one search");
     let result = request.publish(&ProcessOutput {
         status_code: Some(0),
-        stdout: b"./src/main.rs:3:9:    let needle = 1;\n".to_vec(),
+        stdout: b"./src/main.rs\x003:9:    let needle = 1;\n".to_vec(),
         stderr: Vec::new(),
+        truncated: false,
     });
     let _ = session.apply_picker_result(result);
     drain(&mut session);
@@ -1353,8 +1386,9 @@ fn a_superseded_search_never_reaches_the_screen() {
     press(&mut session, 'l');
     let obsolete = request.publish(&ProcessOutput {
         status_code: Some(0),
-        stdout: b"./src/main.rs:3:9:let needle = 1;\n".to_vec(),
+        stdout: b"./src/main.rs\x003:9:let needle = 1;\n".to_vec(),
         stderr: Vec::new(),
+        truncated: false,
     });
     assert_eq!(session.apply_picker_result(obsolete), Redraw::Skipped);
     assert!(
@@ -1375,8 +1409,9 @@ fn accepting_one_search_row_opens_the_file_at_the_matched_line() {
         .expect("the query starts one search");
     let result = request.publish(&ProcessOutput {
         status_code: Some(0),
-        stdout: b"./src/main.rs:3:9:    let needle = 1;\n".to_vec(),
+        stdout: b"./src/main.rs\x003:9:    let needle = 1;\n".to_vec(),
         stderr: Vec::new(),
+        truncated: false,
     });
     let _ = session.apply_picker_result(result);
     let rows = results(&session);

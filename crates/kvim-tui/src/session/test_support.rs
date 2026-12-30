@@ -905,6 +905,7 @@ pub(super) fn clipboard_output(stdout: &str) -> ProcessOutput {
         status_code: Some(0),
         stdout: stdout.as_bytes().to_vec(),
         stderr: Vec::new(),
+        truncated: false,
     }
 }
 

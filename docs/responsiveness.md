@@ -137,6 +137,13 @@ the default, because it reads back a complete document. The process output limit
 counts standard output and standard error together, so a noisy standard error
 cannot double the captured bytes.
 
+A request also names what happens above its output limit (D-034). The default
+`OutputOverflow::Fail` ends the request with `RuntimeError::OutputLimit`,
+because a formatted document or a clipboard text is only correct as a whole.
+`OutputOverflow::KeepPrefix` keeps the bytes up to the limit, stops the command,
+and sets `ProcessOutput::truncated`. The search picker uses it, because the
+first matches are useful alone.
+
 [`files.md`](files.md) owns picker, file, tree, and workspace-watch limits.
 [`language-services.md`](language-services.md) owns analysis and protocol
 limits.

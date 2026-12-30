@@ -1747,6 +1747,9 @@ It applies no second filter over the filenames.
 
 The selection follows its candidate across one refiltering while the query still
 keeps that candidate. A selection that the query drops returns to the best row.
+The selection also follows its candidate into a replaced candidate list, so a
+list that a source sends again never moves the reader to another entry. A
+candidate that the new list does not hold returns the selection to the best row.
 
 The command-line completion of the path argument of `:e[dit]` ranks with the
 same rule, so one ranking serves the picker and the command line. See
@@ -1775,7 +1778,15 @@ configuration, because it starts no Git process.
 
 The search picker also disables ripgrep configuration, link following, parent
 ignore files, and global ignore files. Each result path must resolve to one
-existing contained file before publication.
+existing contained file before publication. The search runs `rg --null`, so a
+NUL byte ends the path of each record, and a path that holds a colon stays one
+path.
+
+A search that writes more than `RIPGREP_OUTPUT_BYTES_MAX` is no failure. The
+process service keeps the output up to the limit, stops `rg`, and marks the
+output as truncated (D-034). The picker drops the record that the limit cut,
+shows the first matches, and shows the note "first part only". The same note reports a list that stops at
+`RIPGREP_MATCHES_MAX` or at `PICKER_CANDIDATES_MAX`.
 
 ### The Walk Of The Command Line
 
@@ -1831,8 +1842,8 @@ the analysis job and the slot that it shares with the buffer highlight.
 
 ### Picker Bounds
 
-kvim stops at the first limit and reports the truncated state above the result
-list.
+kvim stops at the first limit, shows the first part of the result, and reports
+the truncated state above the result list.
 
 | Bound | Constant | Value | Rationale |
 |---|---|---|---|
@@ -1847,7 +1858,7 @@ list.
 | Matches of one search | `RIPGREP_MATCHES_MAX` | 1024 | A reader refines the query instead of reading more rows. |
 | Matches of one file | `RIPGREP_FILE_MATCHES_MAX` | 32 | One file must not fill the complete result list. |
 | Columns of one matched line | `RIPGREP_COLUMNS_MAX` | 160 | The value is `PICKER_MATCH_CHARS_MAX`, so `rg` sends no line that the row drops. |
-| Output of one search | `RIPGREP_OUTPUT_BYTES_MAX` | 1 MiB | The bounded match list needs far less, and the process service stops a flood early. |
+| Output of one search | `RIPGREP_OUTPUT_BYTES_MAX` | 1 MiB | The process service stops a flood early. A larger output keeps its first part and reports the truncation. |
 | Bytes of one preview | `PREVIEW_BYTES_MAX` | 128 KiB | The preview shows one screen of text, so it reads the start of the file only. |
 | Lines of one preview | `PREVIEW_LINES_MAX` | 200 | The value holds more rows than any terminal shows. |
 | Characters of one preview line | `PREVIEW_LINE_CHARS_MAX` | 400 | The value holds more cells than any terminal row shows. |

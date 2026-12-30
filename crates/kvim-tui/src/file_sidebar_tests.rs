@@ -179,6 +179,7 @@ fn answer_git(session: &mut Session, stdout: &[u8]) {
         status_code: Some(0),
         stdout: stdout.to_vec(),
         stderr: Vec::new(),
+        truncated: false,
     };
     let _ = session.apply_git_result(request.publish(&output));
 }

@@ -9,7 +9,7 @@ use std::str;
 use std::time::Duration;
 
 use kvim_path::{ResolvedTargetState, WorktreeRelativePath, WorktreeRoot};
-use kvim_runtime::ProcessRequest;
+use kvim_runtime::{OutputOverflow, ProcessRequest};
 
 use super::picker::{Candidate, PICKER_MATCH_CHARS_MAX};
 
@@ -33,8 +33,13 @@ pub const RIPGREP_DEADLINE: Duration = Duration::from_secs(5);
 /// The value also reaches `rg`, so a minified file sends no long line at all.
 pub const RIPGREP_COLUMNS_MAX: usize = PICKER_MATCH_CHARS_MAX;
 
-/// The number of fields that one result line holds.
-const RESULT_FIELDS: usize = 4;
+/// The number of fields that follow the path of one result line.
+const POSITION_FIELDS: usize = 3;
+
+/// The byte that `rg --null` writes after the path of one result line.
+///
+/// No path holds this byte, so a path that holds a colon stays one field.
+const PATH_END: char = '\0';
 
 /// The prefix that `rg` writes before every path of the current directory.
 const CURRENT_DIRECTORY_PREFIX: &str = "./";
@@ -63,6 +68,8 @@ pub fn ripgrep_command(root: &WorktreeRoot, query: &str) -> ProcessRequest {
         "--line-number".into(),
         "--column".into(),
         "--no-heading".into(),
+        // A path can hold a colon, so a NUL byte ends it.
+        "--null".into(),
         "--color=never".into(),
         "--smart-case".into(),
         "--no-config".into(),
@@ -81,17 +88,22 @@ pub fn ripgrep_command(root: &WorktreeRoot, query: &str) -> ProcessRequest {
     ];
     request.current_dir = Some(root.as_path().to_path_buf());
     request.output_bytes_max = RIPGREP_OUTPUT_BYTES_MAX;
+    // The first matches are useful alone, so a large result is no failure.
+    request.output_overflow = OutputOverflow::KeepPrefix;
     request.deadline = Some(RIPGREP_DEADLINE);
     request
 }
 
 /// Turns the captured output of one search into candidates.
 ///
-/// One result line holds the path, the line, the column, and the matched text,
-/// separated by colons. The parser drops every line that does not hold those
-/// four fields, every line that names line zero or column zero, and the last
-/// line when the output stopped inside it. It keeps at most
-/// [`RIPGREP_MATCHES_MAX`] matches and reports the truncation.
+/// One result line holds the path, a NUL byte, and then the line, the column,
+/// and the matched text, separated by colons. That is the output of
+/// `rg --null`. The parser drops every line that does not hold those four
+/// fields, every line that names line zero or column zero, and the text after
+/// the last line break, because the output limit stopped inside that record.
+/// It keeps at most [`RIPGREP_MATCHES_MAX`] matches and reports the
+/// truncation. The caller adds the truncation that the process service
+/// reports in `ProcessOutput::truncated`.
 ///
 /// # Examples
 ///
@@ -109,7 +121,7 @@ pub fn ripgrep_command(root: &WorktreeRoot, query: &str) -> ProcessRequest {
 /// fs::write(directory.join("src").join("main.rs"), "let value = 1;\n")?;
 /// let root = WorktreeRoot::open(&directory)?;
 ///
-/// let output = b"./src/main.rs:12:5:let value = 1;\nbroken line\n";
+/// let output = b"./src/main.rs\x0012:5:let value = 1;\nbroken line\n";
 /// let (candidates, truncated) = parse_matches(&root, output);
 /// assert_eq!(candidates.len(), 1, "the malformed line is dropped");
 /// assert_eq!(candidates[0].row(), "main.rs:12  src  let value = 1;");
@@ -120,10 +132,15 @@ pub fn ripgrep_command(root: &WorktreeRoot, query: &str) -> ProcessRequest {
 #[must_use]
 pub fn parse_matches(root: &WorktreeRoot, stdout: &[u8]) -> (Vec<Candidate>, bool) {
     let mut candidates = Vec::new();
-    let mut truncated = stdout.len() >= RIPGREP_OUTPUT_BYTES_MAX;
-    for line in stdout.split(|byte| *byte == b'\n') {
-        // A line that the output limit cut in half holds no complete record,
-        // and a line that is not UTF-8 names no path that the editor can open.
+    let mut truncated = false;
+    // `rg` ends every record with a line break, so the text after the last
+    // one is a record that the output limit cut. Its fields can look complete.
+    let complete = stdout
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(&[][..], |end| &stdout[..end]);
+    for line in complete.split(|byte| *byte == b'\n') {
+        // A line that is not UTF-8 names no path that the editor can open.
         let Ok(line) = str::from_utf8(line) else {
             continue;
         };
@@ -146,10 +163,10 @@ pub fn parse_matches(root: &WorktreeRoot, stdout: &[u8]) -> (Vec<Candidate>, boo
 
 /// Returns the candidate of one result line, or `None` for a malformed line.
 fn parse_line(root: &WorktreeRoot, line: &str) -> Result<Option<Candidate>, ()> {
-    let mut fields = line.splitn(RESULT_FIELDS, ':');
-    let Some(path) = fields.next() else {
+    let Some((path, position)) = line.split_once(PATH_END) else {
         return Ok(None);
     };
+    let mut fields = position.splitn(POSITION_FIELDS, ':');
     let Some(number) = fields.next() else {
         return Ok(None);
     };

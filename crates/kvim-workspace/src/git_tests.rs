@@ -360,11 +360,13 @@ fn the_status_stage_carries_the_bounds_of_one_status_read() {
         status_code: Some(0),
         stdout: b"\n".to_vec(),
         stderr: Vec::new(),
+        truncated: false,
     };
     let empty = ProcessOutput {
         status_code: Some(0),
         stdout: Vec::new(),
         stderr: Vec::new(),
+        truncated: false,
     };
     let mut request = request;
     // The prefix, the driver listing, and the tracked listing come first.
@@ -399,6 +401,7 @@ fn a_refused_command_reports_no_status() {
         status_code: Some(128),
         stdout: Vec::new(),
         stderr: Vec::new(),
+        truncated: false,
     };
     assert_eq!(
         GitStatusRequest::new(root()).publish(&output),

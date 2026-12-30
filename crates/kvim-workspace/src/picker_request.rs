@@ -245,7 +245,9 @@ impl PickerRequest {
         PickerResult::Candidates {
             query,
             candidates,
-            truncated,
+            // The process service stopped a search that wrote more than the
+            // output limit, and the parser stopped at the match bound.
+            truncated: truncated || output.truncated,
         }
     }
 }

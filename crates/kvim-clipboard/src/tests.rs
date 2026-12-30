@@ -127,6 +127,7 @@ impl ProcessExecutor for RecordingExecutor {
             status_code: self.status_code,
             stdout: self.stdout.clone(),
             stderr: Vec::new(),
+            truncated: false,
         })
     }
 }

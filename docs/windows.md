@@ -802,7 +802,9 @@ bounds that `PICKER_CANDIDATES_MAX` and `PICKER_QUERY_CHARS_MAX` state in
 The selection follows its candidate across one refiltering while the query
 still matches it, so a further character never moves the reader to another
 row. A query that drops the selected candidate falls back to the best
-remaining match. A move past the first or the last matched row stays on that
+remaining match. `set_candidates` keeps the selection on the first new
+candidate whose host identity equals the selected one, so a host that
+refreshes a visible list never moves the reader to another entry (D-034). A move past the first or the last matched row stays on that
 row, because a wrap would move the reader past the best match without a key
 that says so.
 

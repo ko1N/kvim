@@ -158,6 +158,7 @@ fn a_clipboard_write_that_a_signal_ended_reports_the_failure() {
         status_code: None,
         stdout: Vec::new(),
         stderr: Vec::new(),
+        truncated: false,
     };
     assert_eq!(
         session.apply_clipboard_result(Ok(signalled)),

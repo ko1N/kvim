@@ -2199,6 +2199,7 @@ fn process_output(status_code: Option<i32>, stdout: &[u8]) -> ProcessOutput {
         status_code,
         stdout: stdout.to_vec(),
         stderr: Vec::new(),
+        truncated: false,
     }
 }
 

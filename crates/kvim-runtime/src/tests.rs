@@ -7,9 +7,9 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    EVENT_QUEUE_CAPACITY, EVENT_QUEUE_CAPACITY_MAX, PROCESS_INPUT_BYTES_MAX,
-    PROCESS_OUTPUT_BYTES_MAX, ProcessPurpose, ProcessRequest, PublicationGate, RequestSlot,
-    Runtime, RuntimeError, RuntimeLimits, SaturatedResource, SubmitError,
+    EVENT_QUEUE_CAPACITY, EVENT_QUEUE_CAPACITY_MAX, OutputOverflow, PROCESS_INPUT_BYTES_MAX,
+    PROCESS_OUTPUT_BYTES_MAX, ProcessOutput, ProcessPurpose, ProcessRequest, PublicationGate,
+    RequestSlot, Runtime, RuntimeError, RuntimeLimits, SaturatedResource, SubmitError,
     WORKER_CONCURRENCY_LIMIT_MAX, WorkKind,
 };
 
@@ -381,6 +381,45 @@ async fn the_process_service_captures_bounded_output() {
     assert_eq!(output.status_code, Some(0));
     assert_eq!(output.stdout, b"stdout");
     assert_eq!(output.stderr, b"stderr");
+    runtime.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kept_prefix_holds_the_first_bytes_and_stops_the_command() {
+    let (runtime, mut events) = Runtime::<ProcessOutput>::new();
+    let gate = PublicationGate::default();
+    let root = runtime.cancellation_root();
+
+    // The command never ends by itself, and no deadline ends it. Only the
+    // stop at the output limit lets the result arrive.
+    let mut endless = shell("while :; do printf 'abcdefg\\n'; done");
+    endless.output_bytes_max = 20;
+    endless.output_overflow = OutputOverflow::KeepPrefix;
+    endless.deadline = None;
+    runtime
+        .submit_process(gate.begin(RequestSlot::new(1), &root), endless, |output| {
+            output
+        })
+        .unwrap();
+    let output = events.recv().await.unwrap().result.unwrap();
+    assert!(output.truncated);
+    assert_eq!(output.stdout, b"abcdefg\nabcdefg\nabcd");
+    assert!(output.stderr.is_empty());
+
+    // An output inside the limit is complete and carries no mark.
+    let mut small = shell("printf 12345");
+    small.output_bytes_max = 5;
+    small.output_overflow = OutputOverflow::KeepPrefix;
+    runtime
+        .submit_process(gate.begin(RequestSlot::new(2), &root), small, |output| {
+            output
+        })
+        .unwrap();
+    let output = events.recv().await.unwrap().result.unwrap();
+    assert!(!output.truncated);
+    assert_eq!(output.stdout, b"12345");
+    assert_eq!(output.status_code, Some(0));
+
     runtime.shutdown().await;
 }
 

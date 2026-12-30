@@ -2914,6 +2914,7 @@ fn answer_git(session: &mut Session, root: &Path, stdout: &[u8]) {
         status_code: Some(0),
         stdout: stdout.to_vec(),
         stderr: Vec::new(),
+        truncated: false,
     };
     let _ = session.apply_git_result(request.publish(&output));
 }
@@ -3137,6 +3138,7 @@ fn a_snapshot_of_another_workspace_never_reaches_the_rows() {
         status_code: Some(0),
         stdout: stdout.to_vec(),
         stderr: Vec::new(),
+        truncated: false,
     };
     // The prefix, the empty driver and tracked listings, and the records.
     let mut read = GitStatusRead::Pending(GitStatusRequest::new(root));
@@ -3203,6 +3205,7 @@ fn a_submodule_read_without_output_marks_only_that_submodule() {
             status_code: Some(0),
             stdout: answer.to_vec(),
             stderr: Vec::new(),
+            truncated: false,
         };
         assert_eq!(
             session.apply_git_result(request.publish(&output)),
@@ -3245,6 +3248,7 @@ fn a_trigger_during_a_status_read_lets_that_read_finish_and_starts_one_more() {
             status_code: Some(0),
             stdout: answer.to_vec(),
             stderr: Vec::new(),
+            truncated: false,
         };
         let result = request.publish(&output);
         let last = matches!(result, Ok(GitStatusRead::Published(_)));
@@ -3265,6 +3269,7 @@ fn a_trigger_during_a_status_read_lets_that_read_finish_and_starts_one_more() {
             status_code: Some(0),
             stdout: answer.to_vec(),
             stderr: Vec::new(),
+            truncated: false,
         };
         let _ = session.apply_git_result(request.publish(&output));
         match session.take_git_request() {
