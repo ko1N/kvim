@@ -222,6 +222,13 @@ the host the only owner of physical key and paste arbitration. In that mode,
 `WorktreeEditor::input` rejects key, paste, and unsupported raw input before
 mutation. Resolver-independent resize input remains accepted.
 
+`WorktreeInput::Resize` carries a size and no position. The editor keeps the
+origin of its accepted rectangle and takes the new size, so an editor that a
+host placed away from the origin stays in its place. `WorktreeEditor::resize`
+moves the rectangle. A size without a cell changes nothing and returns
+`WorktreeUpdate::Unchanged`: a terminal can report such a size for a moment, and
+its next report carries the real size.
+
 The direct `command`, `literal`, and `paste` methods are semantic APIs. They do
 not run or claim a physical binding. Hosts can use them for menus, command
 palettes, and already-arbitrated text. A physical resolver result instead uses

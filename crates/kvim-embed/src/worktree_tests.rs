@@ -145,6 +145,57 @@ fn accepted_resize_closes_dialog_when_fixed_body_no_longer_fits() {
 }
 
 #[test]
+fn a_resize_input_keeps_the_origin_of_an_embedded_editor() {
+    let root = TestRoot::new("resize-input-origin");
+    let mut editor = WorktreeEditor::builder(&root.0, Rect::new(30, 2, 60, 12))
+        .open()
+        .unwrap();
+    let resize = WorktreeInput::Resize {
+        columns: 50,
+        rows: 10,
+    };
+    assert_eq!(
+        editor.input(resize.clone(), Duration::ZERO),
+        Ok(WorktreeUpdate::Redraw)
+    );
+    assert_eq!(editor.area(), Rect::new(30, 2, 50, 10));
+    assert_eq!(
+        editor.input(resize, Duration::ZERO),
+        Ok(WorktreeUpdate::Unchanged)
+    );
+
+    // A size without a cell changes nothing, as `resize` refuses it.
+    for (columns, rows) in [(0, 0), (0, 10), (50, 0)] {
+        assert_eq!(
+            editor.input(WorktreeInput::Resize { columns, rows }, Duration::ZERO),
+            Ok(WorktreeUpdate::Unchanged)
+        );
+        assert_eq!(editor.area(), Rect::new(30, 2, 50, 10));
+    }
+    let mut cells = Buffer::empty(Rect::new(0, 0, 90, 14));
+    editor.render(&mut cells).expect("the kept area is drawn");
+}
+
+#[test]
+fn a_resize_input_closes_a_dialog_that_no_longer_fits() {
+    let root = TestRoot::new("dialog-resize-input-close");
+    let area = Rect::new(4, 3, 40, 10);
+    let mut editor = WorktreeEditor::builder(&root.0, area).open().unwrap();
+    editor.open_dialog(dialog_request(area)).unwrap();
+    editor
+        .input(
+            WorktreeInput::Resize {
+                columns: 20,
+                rows: 6,
+            },
+            Duration::ZERO,
+        )
+        .unwrap();
+    assert_eq!(editor.area(), Rect::new(4, 3, 20, 6));
+    assert!(!editor.dialog_is_open());
+}
+
+#[test]
 fn event_conversion_owns_bounded_workspace_vocabulary() {
     let operation = FileOperation::Delete {
         paths: vec![WorktreeRelativePath::new("src/lib.rs").unwrap()],

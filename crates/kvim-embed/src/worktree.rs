@@ -1895,6 +1895,11 @@ pub enum WorktreeInput {
     /// One pointer action. Pointer input bypasses key-binding arbitration.
     Pointer(PointerEvent),
     /// A new terminal or host-surface size.
+    ///
+    /// The editor keeps the origin of its rectangle and takes the new size.
+    /// Use [`WorktreeEditor::resize`] to move the rectangle. A size without a
+    /// cell changes nothing: a terminal can report it for a moment, and the
+    /// next report carries the real size.
     Resize {
         /// Width in terminal cells.
         columns: u16,
@@ -3578,25 +3583,19 @@ impl WorktreeEditor {
         {
             return Err(WorktreeInputError::HostResolved);
         }
-        let resized = matches!(input, WorktreeInput::Resize { .. });
+        if let WorktreeInput::Resize { columns, rows } = input {
+            let current = self.area();
+            let area = Rect::new(current.x, current.y, columns, rows);
+            return Ok(self.resize(area).unwrap_or(WorktreeUpdate::Unchanged));
+        }
         let input = match input {
             WorktreeInput::Key(key) => TuiTerminalEvent::Key(key),
             WorktreeInput::Paste(text) => TuiTerminalEvent::Paste(text),
             WorktreeInput::Pointer(pointer) => TuiTerminalEvent::Pointer(pointer),
-            WorktreeInput::Resize { columns, rows } => TuiTerminalEvent::Resize { columns, rows },
+            WorktreeInput::Resize { .. } => unreachable!("a resize returned above"),
             WorktreeInput::Unsupported => TuiTerminalEvent::Unsupported,
         };
-        let update = convert_redraw(self.inner_mut().input(input, now));
-        if resized {
-            let area = self.area();
-            if !self.dialog.body_fits(area) {
-                let closed = self.dialog.close();
-                debug_assert!(closed, "a non-fitting body implies an open dialog");
-            } else {
-                self.dialog.invalidate();
-            }
-        }
-        Ok(update)
+        Ok(convert_redraw(self.inner_mut().input(input, now)))
     }
     /// Applies one terminal-neutral pointer event.
     ///
