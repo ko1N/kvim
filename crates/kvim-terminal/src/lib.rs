@@ -40,7 +40,9 @@ pub use events::{
 };
 pub use key::{KeyRejection, UnsupportedModifier, normalize_key_event};
 pub use kvim_keymap::{Chord, Key, KeyCode, PASTE_BYTES_MAX, PasteError, PasteText};
-pub use lifecycle::{CrosstermControl, CursorShape, RestoreStep, TerminalControl, TerminalSession};
+pub use lifecycle::{
+    CrosstermControl, CursorShape, RestoreStep, TerminalControl, TerminalDamage, TerminalSession,
+};
 pub use signal::{TerminationSignal, TerminationSource};
 
 /// A failure of a terminal control step or of the terminal event stream.

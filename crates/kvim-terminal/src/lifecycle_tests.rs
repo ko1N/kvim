@@ -1,6 +1,9 @@
 use std::cell::RefCell;
 use std::future;
 use std::rc::Rc;
+use std::sync::Mutex;
+
+use futures_util::FutureExt;
 
 use super::*;
 use crate::{TerminationSignal, TerminationSource};
@@ -10,6 +13,7 @@ enum ControlStep {
     Setup,
     Restore,
     Shape(CursorShape),
+    SetupAfterPanicRestore,
     HookInstalled,
     HookRemoved,
 }
@@ -59,7 +63,17 @@ impl TerminalControl for FakeControl {
     fn remove_panic_hook(&mut self) {
         let _ = self.record(ControlStep::HookRemoved, false);
     }
+
+    fn setup_after_panic_restore(&mut self) -> io::Result<()> {
+        self.record(ControlStep::SetupAfterPanicRestore, self.setup_fails)
+    }
 }
+
+/// Serializes the tests that replace the panic hook of the test process.
+///
+/// The hook is one value of the process, so two such tests at once would
+/// remove the hook of each other.
+static PROCESS_HOOK: Mutex<()> = Mutex::new(());
 
 fn steps(log: &Rc<RefCell<Vec<ControlStep>>>) -> Vec<ControlStep> {
     log.borrow().clone()
@@ -277,16 +291,16 @@ fn restore_steps_disable_mouse_capture_before_alternate_screen_teardown() {
 
 #[test]
 fn the_panic_hook_writes_the_steps_of_a_complete_restore() {
-    let control = CrosstermControl {
-        completed: [true; RestoreStep::COUNT],
-        panic_restore: PanicRestore::new(),
-    };
+    let mut control = CrosstermControl::new();
+    control.completed = [true; RestoreStep::COUNT];
 
     assert_eq!(
         control.pending_steps(),
         PANIC_RESTORE_STEPS.to_vec(),
         "the hook must return the terminal exactly as an ordinary restore does"
     );
+    // The drop of this control must write nothing to the terminal of the test.
+    control.completed = [false; RestoreStep::COUNT];
 }
 
 #[test]
@@ -303,12 +317,14 @@ fn a_restored_control_writes_no_step_again() {
 fn the_hook_record_installs_once_and_removes_repeatably() {
     // The hook of this test writes nothing, so the process terminal stays
     // unchanged while the record drives its own state.
+    let _hook = PROCESS_HOOK.lock().expect("no test panics under the lock");
     let mut record = PanicRestore::new();
     assert!(!record.is_installed());
 
-    record.install(|| {});
+    let damage = TerminalDamage::new();
+    record.install(|| {}, &damage);
     assert!(record.is_installed());
-    record.install(|| {});
+    record.install(|| {}, &damage);
     assert!(
         record.is_installed(),
         "a second install must not chain the hook onto itself"
@@ -318,4 +334,112 @@ fn the_hook_record_installs_once_and_removes_repeatably() {
     assert!(!record.is_installed());
     record.remove();
     assert!(!record.is_installed(), "a second remove performs no work");
+}
+
+#[test]
+fn the_setup_order_is_the_reverse_of_the_restore_order() {
+    let mut reversed = RestoreStep::ALL;
+    reversed.reverse();
+
+    assert_eq!(
+        SETUP_STEPS, reversed,
+        "a step that is set up later must be restored earlier"
+    );
+}
+
+#[test]
+fn the_keyboard_flags_belong_to_the_alternate_screen() {
+    let place = |steps: &[RestoreStep], step| {
+        steps
+            .iter()
+            .position(|candidate| *candidate == step)
+            .expect("each order holds every step")
+    };
+
+    assert!(
+        place(&SETUP_STEPS, RestoreStep::AlternateScreen)
+            < place(&SETUP_STEPS, RestoreStep::KeyboardEnhancement),
+        "a push before the alternate screen sets the flags of the shell screen"
+    );
+    assert!(
+        place(&RestoreStep::ALL, RestoreStep::KeyboardEnhancement)
+            < place(&RestoreStep::ALL, RestoreStep::AlternateScreen),
+        "a pop after the leave removes the flags of the shell screen"
+    );
+}
+
+#[tokio::test]
+async fn a_panic_of_another_thread_reports_the_restore_to_the_live_editor() {
+    // The hook of this test writes nothing to the process terminal.
+    let _hook = PROCESS_HOOK.lock().expect("no test panics under the lock");
+    let damage = TerminalDamage::new();
+    let mut record = PanicRestore::new();
+    record.install(|| {}, &damage);
+
+    let worker = thread::spawn(|| panic!("a worker fails"));
+    assert!(worker.join().is_err());
+    record.remove();
+
+    assert!(
+        damage.recv().now_or_never().is_some(),
+        "the editor that still runs must learn that its terminal is restored"
+    );
+    assert!(
+        damage.recv().now_or_never().is_none(),
+        "one panic is one report"
+    );
+}
+
+#[test]
+fn a_repair_applies_the_setup_again_and_keeps_the_session_active() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut session = TerminalSession::enter(FakeControl::new(&log)).expect("the setup succeeds");
+
+    session.repair().expect("the setup succeeds again");
+    drop(session);
+
+    assert_eq!(
+        steps(&log),
+        vec![
+            ControlStep::Setup,
+            ControlStep::HookInstalled,
+            ControlStep::SetupAfterPanicRestore,
+            ControlStep::Restore,
+            ControlStep::HookRemoved,
+        ]
+    );
+}
+
+#[test]
+fn a_repair_of_a_suspended_session_waits_for_the_resume() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut session = TerminalSession::enter(FakeControl::new(&log)).expect("the setup succeeds");
+    session.suspend().expect("the restore succeeds");
+    log.borrow_mut().clear();
+
+    session
+        .repair()
+        .expect("a suspended session needs no repair");
+
+    assert_eq!(steps(&log), Vec::new());
+}
+
+#[test]
+fn a_failed_repair_leaves_the_session_suspended() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut session = TerminalSession::enter(FakeControl::new(&log)).expect("the setup succeeds");
+    session.control.setup_fails = true;
+    log.borrow_mut().clear();
+
+    assert!(session.repair().is_err());
+    drop(session);
+
+    assert_eq!(
+        steps(&log),
+        vec![
+            ControlStep::SetupAfterPanicRestore,
+            ControlStep::HookRemoved
+        ],
+        "the control undid its own steps, so no restore runs again"
+    );
 }

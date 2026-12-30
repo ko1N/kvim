@@ -25,6 +25,8 @@ use crossterm::terminal::{
     supports_keyboard_enhancement,
 };
 
+use tokio::sync::Notify;
+
 use super::TerminalError;
 
 /// The enhanced keyboard reporting flags that kvim requests.
@@ -102,7 +104,34 @@ impl RestoreStep {
         self as usize
     }
 
-    /// Writes the step to the process terminal.
+    /// Writes the setup sequence of the step to the process terminal.
+    ///
+    /// The cursor shape has no setup sequence, because the editor requests a
+    /// shape with each mode. `keyboard_enhancement` says whether the terminal
+    /// answered that it holds the flag stack. Another terminal gets no push.
+    fn enter(self, keyboard_enhancement: bool) -> io::Result<()> {
+        match self {
+            Self::CursorShape => Ok(()),
+            Self::KeyboardEnhancement if keyboard_enhancement => execute!(
+                stdout(),
+                PushKeyboardEnhancementFlags(KEYBOARD_ENHANCEMENT_FLAGS)
+            ),
+            Self::KeyboardEnhancement => Ok(()),
+            // Bracketed paste turns one paste into one event instead of a run
+            // of key presses, so one paste becomes one edit transaction and
+            // one undo unit. A terminal that ignores the sequence sends the
+            // key run, which the editor still accepts. See
+            // `docs/input-actions.md`.
+            Self::BracketedPaste => execute!(stdout(), EnableBracketedPaste),
+            Self::MouseCapture => execute!(stdout(), EnableMouseCapture),
+            // The editor shows the terminal cursor itself, so the alternate
+            // screen keeps it visible. See `docs/windows.md`.
+            Self::AlternateScreen => execute!(stdout(), EnterAlternateScreen),
+            Self::RawMode => enable_raw_mode(),
+        }
+    }
+
+    /// Writes the restore sequence of the step to the process terminal.
     fn apply(self) -> io::Result<()> {
         match self {
             Self::CursorShape => execute!(stdout(), SetCursorStyle::DefaultUserShape),
@@ -112,6 +141,68 @@ impl RestoreStep {
             Self::AlternateScreen => execute!(stdout(), Show, LeaveAlternateScreen),
             Self::RawMode => disable_raw_mode(),
         }
+    }
+}
+
+/// The setup order: the exact reverse of the restoration order.
+///
+/// A terminal with the kitty keyboard protocol keeps one flag stack for each
+/// screen. The push must therefore follow the entry into the alternate screen,
+/// and the pop must precede the leave. In the other order the editor runs
+/// without its flags, and the shell keeps them after the exit. The reverse
+/// order holds this rule for every pair of steps.
+const SETUP_STEPS: [RestoreStep; RestoreStep::COUNT] = [
+    RestoreStep::RawMode,
+    RestoreStep::AlternateScreen,
+    RestoreStep::MouseCapture,
+    RestoreStep::BracketedPaste,
+    RestoreStep::KeyboardEnhancement,
+    RestoreStep::CursorShape,
+];
+
+/// The report that a panic hook restored the terminal under a live editor.
+///
+/// The hook runs for a panic of every thread. It cannot know whether the
+/// process survives: a panic of a worker ends only that worker where unwinding
+/// works, and it ends the process where it does not. The hook therefore
+/// restores the terminal in each case and reports that here. An editor that
+/// still runs reads the report and calls [`TerminalSession::repair`].
+///
+/// ```
+/// use kvim_terminal::TerminalDamage;
+///
+/// # tokio::runtime::Builder::new_current_thread().build()?.block_on(async {
+/// let damage = TerminalDamage::new();
+/// damage.report();
+/// damage.recv().await;
+/// # });
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct TerminalDamage {
+    restored: Arc<Notify>,
+}
+
+impl TerminalDamage {
+    /// Creates a report source that holds no report.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records one report. Several reports before one read are one report.
+    ///
+    /// The call allocates nothing, so a panic hook may make it.
+    pub fn report(&self) {
+        self.restored.notify_one();
+    }
+
+    /// Waits for a report and takes it.
+    ///
+    /// The operation is cancel safe: a report that no read took stays for the
+    /// next read.
+    pub async fn recv(&self) {
+        self.restored.notified().await;
     }
 }
 
@@ -162,20 +253,24 @@ impl PanicRestore {
         self.previous.is_some()
     }
 
-    /// Installs the hook that writes `restore` before the previous hook runs.
+    /// Installs the hook that writes `restore` and reports to `damage` before
+    /// the previous hook runs.
     ///
     /// A second call performs no work, so the record never chains one hook
     /// onto itself.
-    fn install(&mut self, restore: RestoreAction) {
+    fn install(&mut self, restore: RestoreAction, damage: &TerminalDamage) {
         if self.is_installed() {
             return;
         }
         let previous = Arc::new(panic::take_hook());
         let chained = Arc::clone(&previous);
+        let damage = damage.clone();
         panic::set_hook(Box::new(move |info| {
             // The body allocates nothing and locks no editor state, because a
-            // panic can leave both unusable. It writes the terminal steps only.
+            // panic can leave both unusable. It writes the terminal steps and
+            // records one report.
             restore();
+            damage.report();
             (*chained)(info);
         }));
         self.previous = Some(previous);
@@ -256,6 +351,24 @@ pub trait TerminalControl {
     ///
     /// The operation is repeatable. A second call performs no work.
     fn remove_panic_hook(&mut self) {}
+
+    /// Returns the source that reports a restore by the panic hook.
+    ///
+    /// The default implementation installs no hook, so its source never
+    /// reports.
+    fn damage(&self) -> TerminalDamage {
+        TerminalDamage::new()
+    }
+
+    /// Applies every setup step again after the panic hook restored the
+    /// terminal.
+    ///
+    /// The hook already wrote every restore step, so an implementation must
+    /// not write one of them again: a second pop would remove keyboard flags
+    /// that the shell owns. The default implementation applies the setup.
+    fn setup_after_panic_restore(&mut self) -> io::Result<()> {
+        self.setup()
+    }
 }
 
 /// The crossterm implementation of [`TerminalControl`].
@@ -268,16 +381,14 @@ pub trait TerminalControl {
 pub struct CrosstermControl {
     completed: [bool; RestoreStep::COUNT],
     panic_restore: PanicRestore,
+    damage: TerminalDamage,
 }
 
 impl CrosstermControl {
     /// Creates a control that has completed no setup step.
     #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            completed: [false; RestoreStep::COUNT],
-            panic_restore: PanicRestore::new(),
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Records that one setup step succeeded, or that its restore failed.
@@ -313,40 +424,28 @@ impl CrosstermControl {
 
 impl TerminalControl for CrosstermControl {
     fn setup(&mut self) -> io::Result<()> {
-        enable_raw_mode()?;
-        self.record(RestoreStep::RawMode, true);
-        if matches!(supports_keyboard_enhancement(), Ok(true)) {
-            if let Err(error) = execute!(
-                stdout(),
-                PushKeyboardEnhancementFlags(KEYBOARD_ENHANCEMENT_FLAGS)
-            ) {
+        let mut keyboard_enhancement = false;
+        for step in SETUP_STEPS {
+            if step == RestoreStep::KeyboardEnhancement {
+                // The question needs raw mode, which the first step applied.
+                keyboard_enhancement = matches!(supports_keyboard_enhancement(), Ok(true));
+                if !keyboard_enhancement {
+                    continue;
+                }
+            }
+            if step == RestoreStep::CursorShape {
+                // `set_cursor_shape` records this step with its first request.
+                continue;
+            }
+            // Record the step before the write, because a terminal can apply
+            // the sequence and then fail to flush it. Raw mode is the
+            // exception: a failed call changed nothing.
+            self.record(step, step != RestoreStep::RawMode);
+            if let Err(error) = step.enter(keyboard_enhancement) {
                 let _ = self.cleanup();
                 return Err(error);
             }
-            self.record(RestoreStep::KeyboardEnhancement, true);
-        }
-        // Bracketed paste turns one paste into one event instead of a run of
-        // key presses, so one paste becomes one edit transaction and one undo
-        // unit. A terminal that ignores the sequence sends the key run, which
-        // the editor still accepts. See `docs/input-actions.md`.
-        self.record(RestoreStep::BracketedPaste, true);
-        if let Err(error) = execute!(stdout(), EnableBracketedPaste) {
-            let _ = self.cleanup();
-            return Err(error);
-        }
-        // Mouse capture is session state. Record it before the write because a
-        // terminal can apply the sequence and then fail to flush it.
-        self.record(RestoreStep::MouseCapture, true);
-        if let Err(error) = execute!(stdout(), EnableMouseCapture) {
-            let _ = self.cleanup();
-            return Err(error);
-        }
-        // The editor shows the terminal cursor itself, so the alternate screen
-        // keeps it visible. See `docs/windows.md`.
-        self.record(RestoreStep::AlternateScreen, true);
-        if let Err(error) = execute!(stdout(), EnterAlternateScreen) {
-            let _ = self.cleanup();
-            return Err(error);
+            self.record(step, true);
         }
         Ok(())
     }
@@ -363,11 +462,22 @@ impl TerminalControl for CrosstermControl {
     }
 
     fn install_panic_hook(&mut self) {
-        self.panic_restore.install(write_panic_restore);
+        self.panic_restore
+            .install(write_panic_restore, &self.damage);
     }
 
     fn remove_panic_hook(&mut self) {
         self.panic_restore.remove();
+    }
+
+    fn damage(&self) -> TerminalDamage {
+        self.damage.clone()
+    }
+
+    fn setup_after_panic_restore(&mut self) -> io::Result<()> {
+        // The hook wrote every restore step, so no step is left to undo.
+        self.completed = [false; RestoreStep::COUNT];
+        self.setup()
     }
 }
 
@@ -493,6 +603,39 @@ impl<C: TerminalControl> TerminalSession<C> {
         self.control.setup().map_err(TerminalError::Control)?;
         self.control.install_panic_hook();
         self.state = SessionState::Active;
+        Ok(())
+    }
+
+    /// Returns the source that reports a restore by the panic hook.
+    ///
+    /// A panic of a worker thread runs the hook, and the editor can still run
+    /// after it. The event loop waits on this source beside its other sources
+    /// and calls [`TerminalSession::repair`] for each report.
+    #[must_use]
+    pub fn damage(&self) -> TerminalDamage {
+        self.control.damage()
+    }
+
+    /// Applies the setup steps again after the panic hook restored the
+    /// terminal under the running editor.
+    ///
+    /// The caller draws a complete frame after it. The call performs no work
+    /// for a suspended session, because [`TerminalSession::resume`] applies
+    /// the steps then.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TerminalError`] when a setup step fails. The control undid
+    /// its completed steps then, and the session is suspended.
+    pub fn repair(&mut self) -> Result<(), TerminalError> {
+        if self.state == SessionState::Suspended {
+            return Ok(());
+        }
+        if let Err(error) = self.control.setup_after_panic_restore() {
+            self.control.remove_panic_hook();
+            self.state = SessionState::Suspended;
+            return Err(TerminalError::Control(error));
+        }
         Ok(())
     }
 
