@@ -88,6 +88,69 @@ async fn recovery_uses_capacity_independent_from_a_saturated_normal_worker_lane(
         .unwrap();
 }
 
+/// Runs the recovery drain against a lane whose one worker is taken.
+///
+/// The submission of the record is refused, so the drain must wait for the
+/// worker. It must also return to its caller during that wait, in a host with
+/// one thread as well (ARCH-10).
+async fn the_recovery_drain_waits_for_a_taken_worker() {
+    let directory = TempDir::new("driver-recovery-drain-wait");
+    let path = directory.write("main.rs", ORIGINAL);
+    let mut editor = editor_at(&directory.path).with_state_directory(directory.join("state"));
+    let _ = editor.open_path(path);
+    let request = editor.take_file_request().unwrap();
+    let _ = editor.apply_file_result(request.run());
+    type_one_character(&mut editor);
+    assert!(editor.has_queued_recovery_work());
+
+    let limits = RuntimeLimits::new(2, 1, 1).unwrap();
+    let (spawner, mut results) = Runtime::<EditorWork>::with_limits(limits);
+    let gate = PublicationGate::default();
+    // The job that takes the worker belongs to another gate, so its result is
+    // obsolete for the drain, as the result of a replaced request is.
+    let other_gate = PublicationGate::default();
+    let (release, parked) = std::sync::mpsc::channel::<()>();
+    let (entered, started) = tokio::sync::oneshot::channel();
+    spawner
+        .submit_committing_worker(
+            other_gate.begin(PARKED_SLOT, &spawner.cancellation_root()),
+            None,
+            move |_| {
+                entered.send(()).unwrap();
+                let _released = parked.recv();
+                EditorWork(WorkResult::HostReport(String::new()))
+            },
+        )
+        .unwrap();
+    started.await.unwrap();
+
+    {
+        let drain = drive_recovery_until_idle(&mut editor, &spawner, &gate, &mut results);
+        tokio::pin!(drain);
+        tokio::select! {
+            biased;
+            () = &mut drain => panic!("the record cannot be written while the worker is taken"),
+            () = tokio::task::yield_now() => {}
+        }
+        release.send(()).unwrap();
+        drain.await;
+    }
+
+    assert!(!editor.has_queued_recovery_work());
+    assert!(!editor.has_submitted_recovery_work());
+    spawner.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_recovery_drain_waits_for_a_taken_worker_with_one_thread() {
+    the_recovery_drain_waits_for_a_taken_worker().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_recovery_drain_waits_for_a_taken_worker_with_several_threads() {
+    the_recovery_drain_waits_for_a_taken_worker().await;
+}
+
 #[tokio::test]
 async fn one_dispatch_hands_a_refused_format_and_the_save_behind_it_to_their_services() {
     let directory = TempDir::new("driver-dispatch-save");

@@ -844,6 +844,17 @@ where
         Ok(())
     }
 
+    /// Waits until the worker service has a free slot.
+    ///
+    /// A caller whose job got [`SaturatedResource::Workers`] waits here and
+    /// then submits again. The wait ends when a job ends, so it needs no
+    /// deadline. The slot is not reserved: one owner that submits all work of
+    /// this runtime finds it free in its next submission.
+    pub async fn worker_available(&self) {
+        // The runtime never closes the semaphore, so the wait returns a permit.
+        let _permit = self.worker_permits.acquire().await;
+    }
+
     /// Rejects new work, cancels owned work, and waits for cleanup.
     ///
     /// A worker job that commits nothing is cancelled and not awaited, because

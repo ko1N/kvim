@@ -934,3 +934,44 @@ async fn a_cancelled_job_that_still_runs_keeps_its_slot_after_its_result() {
     release.send(()).unwrap();
     runtime.shutdown().await;
 }
+
+#[tokio::test]
+async fn the_wait_for_a_worker_ends_when_a_job_ends() {
+    let (runtime, mut events) = Runtime::<()>::with_limits(RuntimeLimits::new(8, 1, 1).unwrap());
+    let gate = PublicationGate::default();
+    let root = runtime.cancellation_root();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    runtime
+        .submit_committing_worker(gate.begin(RequestSlot::new(1), &root), None, move |_| {
+            released.recv().unwrap();
+        })
+        .unwrap();
+
+    {
+        let mut wait = std::pin::pin!(runtime.worker_available());
+        assert!(
+            poll_once(wait.as_mut()).await.is_none(),
+            "the one worker is taken"
+        );
+        release.send(()).unwrap();
+        wait.await;
+    }
+    assert!(
+        runtime
+            .submit_worker(gate.begin(RequestSlot::new(2), &root), None, |_| ())
+            .is_ok()
+    );
+    assert!(events.recv().await.is_some());
+    runtime.shutdown().await;
+}
+
+/// Polls one future once, and returns its value when it is ready.
+async fn poll_once<F: Future + Unpin>(mut future: F) -> Option<F::Output> {
+    std::future::poll_fn(|context| {
+        std::task::Poll::Ready(match std::pin::Pin::new(&mut future).poll(context) {
+            std::task::Poll::Ready(value) => Some(value),
+            std::task::Poll::Pending => None,
+        })
+    })
+    .await
+}

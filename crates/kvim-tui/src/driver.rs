@@ -35,8 +35,8 @@ use kvim_language::{
 };
 use kvim_runtime::{
     EventReceiver, FileWatcher, ProcessOutput, ProcessPurpose, PublicationGate, RequestSlot,
-    Runtime, RuntimeDrain, RuntimeError, RuntimeEvent, RuntimeLimits, SubmitError,
-    WORKER_CONCURRENCY_LIMIT_MAX, WORKER_DEADLINE_DEFAULT, WatchBatch,
+    Runtime, RuntimeDrain, RuntimeError, RuntimeEvent, RuntimeLimits, SaturatedResource,
+    SubmitError, WORKER_CONCURRENCY_LIMIT_MAX, WORKER_DEADLINE_DEFAULT, WatchBatch,
 };
 use kvim_workspace::{
     BUFFERS_MAX, FileResult, GitStatusFailure, GitStatusRead, PickerResult, PickerSlot,
@@ -512,6 +512,14 @@ impl EditorDriver {
     }
 }
 
+/// The recovery lane of a shutdown whose deadline expired.
+enum RecoveryDrain {
+    /// Records can still wait, so the lane accepts their jobs.
+    Running(Runtime<EditorWork>),
+    /// Every record was handed over, and the lane only ends its jobs.
+    Draining(RuntimeDrain),
+}
+
 /// Waits for one step of a shutdown, or `None` when the deadline of the caller
 /// expired first. Without a deadline, the caller ends the wait itself.
 async fn within<F: Future>(expiry: Option<Instant>, step: F) -> Option<F::Output> {
@@ -528,11 +536,6 @@ async fn within<F: Future>(expiry: Option<Instant>, step: F) -> Option<F::Output
 /// The host must keep its asynchronous runtime alive until
 /// [`ShutdownDrain::complete`] returns. See `docs/embedding.md`.
 #[must_use = "the drain owns the mandatory events of every committed side effect"]
-enum RecoveryDrain {
-    Running(Runtime<EditorWork>),
-    Draining(RuntimeDrain),
-}
-
 pub struct ShutdownDrain {
     instance: EditorInstanceId,
     tasks: RuntimeDrain,
@@ -586,18 +589,45 @@ impl ShutdownDrain {
     }
 }
 
+/// Writes every recovery record that waits, and returns when none is left.
+///
+/// Each wait of this loop ends through an event of the recovery lane: a result
+/// that arrives, or a worker that becomes free. A refused submission therefore
+/// never repeats without a wait, and the loop needs no bound on its attempts.
+/// It ends when no lane holds a step that waits or runs. A step that failed
+/// stays paused in its lane, so it does not keep the loop alive.
 async fn drive_recovery_until_idle(
     editor: &mut Session,
     spawner: &Runtime<EditorWork>,
     gate: &PublicationGate,
     results: &mut EventReceiver<EditorWork>,
 ) {
-    while editor.has_queued_recovery_work() || editor.has_submitted_recovery_work() {
-        let _ = submit_recovery_work(editor, spawner, gate);
-        if !editor.has_submitted_recovery_work() {
-            continue;
+    loop {
+        // Each accepted step leaves the queue, and the first refusal ends the
+        // pass, so the pass ends after at most one step for each lane.
+        let mut refused = None;
+        while refused.is_none() && editor.has_queued_recovery_work() {
+            refused = match hand_over_recovery(editor, spawner, gate).1 {
+                RecoveryHandover::Accepted => None,
+                RecoveryHandover::Refused(resource) => Some(resource),
+            };
         }
-        let Some(event) = results.recv().await else {
+        let event = match refused {
+            None if !editor.has_submitted_recovery_work() => break,
+            // Only the end of a job frees a worker. The result of that job can
+            // belong to an older request, so the free worker ends the wait too.
+            Some(RecoveryRefusal::Workers) => tokio::select! {
+                biased;
+                event = results.recv() => event,
+                () = spawner.worker_available() => continue,
+            },
+            // Each taken place of the result queue holds a result or belongs
+            // to a job that sends one, so the next result frees a place.
+            None | Some(RecoveryRefusal::Results) => results.recv().await,
+            // The lane ended, so no later submission can succeed.
+            Some(RecoveryRefusal::Ended) => break,
+        };
+        let Some(event) = event else {
             break;
         };
         let _ = complete_recovery(editor, gate, Some(event));
@@ -1298,8 +1328,36 @@ fn submit_recovery_work(
     spawner: &Runtime<EditorWork>,
     gate: &PublicationGate,
 ) -> Redraw {
+    hand_over_recovery(editor, spawner, gate).0
+}
+
+/// Why the recovery lane took no step.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RecoveryRefusal {
+    /// Every worker runs a job.
+    Workers,
+    /// The result queue has no free place.
+    Results,
+    /// The lane accepts no further work.
+    Ended,
+}
+
+/// The outcome of one handover to the recovery lane.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RecoveryHandover {
+    /// The lane runs the step, or no step waited.
+    Accepted,
+    /// The lane took no step. A step that can run later waits in its lane again.
+    Refused(RecoveryRefusal),
+}
+
+fn hand_over_recovery(
+    editor: &mut Session,
+    spawner: &Runtime<EditorWork>,
+    gate: &PublicationGate,
+) -> (Redraw, RecoveryHandover) {
     let Some(checkpoint) = editor.take_recovery_checkpoint() else {
-        return Redraw::Skipped;
+        return (Redraw::Skipped, RecoveryHandover::Accepted);
     };
     let slot = RequestSlot::new(checkpoint.lane().slot());
     let handle = gate.begin(slot, &spawner.cancellation_root());
@@ -1307,18 +1365,27 @@ fn submit_recovery_work(
     let submitted = spawner.submit_committing_worker(handle, WORKER_DEADLINE_DEFAULT, move |_| {
         EditorWork(WorkResult::Recovery(job_checkpoint.run()))
     });
-    if let Err(error) = submitted {
-        return editor.refuse_recovery_checkpoint(
-            checkpoint,
-            match error {
-                SubmitError::Saturated(_) => RecoverySubmissionFailure::Saturated,
-                SubmitError::InvalidLimits
-                | SubmitError::ProcessBounds
-                | SubmitError::ShuttingDown => RecoverySubmissionFailure::Cancelled,
-            },
-        );
-    }
-    Redraw::Skipped
+    let Err(error) = submitted else {
+        return (Redraw::Skipped, RecoveryHandover::Accepted);
+    };
+    let (failure, refusal) = match error {
+        SubmitError::Saturated(SaturatedResource::EventQueue) => (
+            RecoverySubmissionFailure::Saturated,
+            RecoveryRefusal::Results,
+        ),
+        // The lane submits no process, so its other bound is the workers.
+        SubmitError::Saturated(_) => (
+            RecoverySubmissionFailure::Saturated,
+            RecoveryRefusal::Workers,
+        ),
+        SubmitError::InvalidLimits | SubmitError::ProcessBounds | SubmitError::ShuttingDown => {
+            (RecoverySubmissionFailure::Cancelled, RecoveryRefusal::Ended)
+        }
+    };
+    (
+        editor.refuse_recovery_checkpoint(checkpoint, failure),
+        RecoveryHandover::Refused(refusal),
+    )
 }
 
 /// Hands the queued file request to the bounded worker service.

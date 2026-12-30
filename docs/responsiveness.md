@@ -436,6 +436,13 @@ shutdown reports completion. A deadline returns the existing bounded drain,
 which keeps the committing worker and its current records alive until it
 finishes.
 
+The drain has no bound on its attempts, because each of its waits ends through
+an event of the recovery lane. After a refused submission it waits for a free
+worker or for the next result, and it never submits again without such a wait.
+A host with one thread therefore keeps control during the drain. The drain ends
+when no buffer holds a record that waits or runs. A record that failed stays
+paused, so it does not keep the drain alive.
+
 The watcher, the language services, and the runtime each end through one
 consuming operation, so no caller can submit after it. The coalescing task of
 the watcher owns the platform watcher, so the shutdown cancels that task and
