@@ -1554,8 +1554,13 @@ fn abandon(editor: &mut Session, owner: SlotOwner, error: &RuntimeError) -> Redr
         // names the outcome instead.
         SlotOwner::Analysis => {
             editor.record_job(JOB_ANALYSIS, job_level(error), job_outcome(error));
-            editor.abandon_analysis_request();
-            Redraw::Skipped
+            if matches!(error, RuntimeError::Cancelled) {
+                // A newer job took the slot, so the text is not at fault.
+                editor.abandon_analysis_request();
+                Redraw::Skipped
+            } else {
+                editor.fail_analysis_request()
+            }
         }
         // A status read that fails, times out, or is cancelled keeps the marks
         // of the last successful read, because they are decoration.

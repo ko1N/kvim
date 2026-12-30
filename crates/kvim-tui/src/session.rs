@@ -906,6 +906,18 @@ impl AnalysisTarget {
     }
 }
 
+/// The text of one analysis job.
+///
+/// A buffer job carries a snapshot of the buffer, which shares the text and
+/// copies nothing. The worker builds the one string that the parser reads, so
+/// an edit never copies the complete text on the terminal event loop.
+enum AnalysisSource {
+    /// The snapshot of one buffer revision.
+    Buffer(TextBuffer),
+    /// The bounded text of one picker preview.
+    Preview(String),
+}
+
 /// One analysis job that the bounded worker service runs.
 ///
 /// The session builds the job and never runs it, so parsing stays off the
@@ -913,7 +925,11 @@ impl AnalysisTarget {
 pub struct AnalysisRequest {
     target: AnalysisTarget,
     adapter: &'static dyn LanguageAdapter,
-    input: AnalysisInput,
+    source: AnalysisSource,
+    /// The revision that the source holds.
+    revision: BufferRevision,
+    /// The moved tree of the previous buffer version, if the session holds it.
+    reuse: Option<SyntaxTree>,
     /// The highlighter that the session owns.
     ///
     /// One analysis runs at a time, so the jobs share one highlighter and every
@@ -939,15 +955,21 @@ impl AnalysisRequest {
     /// so a superseded job stops as early as the parser allows.
     #[must_use]
     pub fn run(self, cancellation: &CancellationToken) -> AnalysisResult {
+        let source: Arc<str> = match self.source {
+            AnalysisSource::Buffer(text) => Arc::from(text.to_string()),
+            AnalysisSource::Preview(text) => Arc::from(text),
+        };
+        let mut input = AnalysisInput::new(self.revision, source);
+        if let Some(tree) = self.reuse {
+            input = input.reusing(tree);
+        }
         let mut highlighter = self
             .highlighter
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         AnalysisResult {
             target: self.target,
-            outcome: self
-                .adapter
-                .analyze(&self.input, &mut highlighter, cancellation),
+            outcome: self.adapter.analyze(&input, &mut highlighter, cancellation),
         }
     }
 }
@@ -971,6 +993,11 @@ pub struct AnalysisResult {
 pub(super) struct BufferAnalysis {
     syntax: BufferSyntax,
     reuse: Option<(BufferRevision, SyntaxTree)>,
+    /// The revision whose analysis failed.
+    ///
+    /// The same text fails the same way, so the session asks for no further
+    /// job until the revision changes. The buffer renders plain text.
+    failed: Option<BufferRevision>,
 }
 
 impl BufferAnalysis {
@@ -6138,7 +6165,9 @@ impl Session {
             adapter,
             // The preview is one region of one file and never an edit history,
             // so it reuses no tree and carries the first revision.
-            input: AnalysisInput::new(BufferRevision::default(), Arc::from(source)),
+            source: AnalysisSource::Preview(source),
+            revision: BufferRevision::default(),
+            reuse: None,
             highlighter: Arc::clone(&self.highlighter),
         })
     }
@@ -6172,20 +6201,23 @@ impl Session {
             .syntax
             .analysis()
             .is_some_and(|analysis| analysis.revision() == revision)
+            || entry.failed == Some(revision)
         {
             return None;
         }
-        let mut input = AnalysisInput::new(revision, Arc::from(file.text().to_string()));
-        if let Some((reuse_version, tree)) = &entry.reuse
-            && *reuse_version == revision
-        {
-            input = input.reusing(tree.clone());
-        }
+        let reuse = entry
+            .reuse
+            .as_ref()
+            .filter(|(reuse_version, _)| *reuse_version == revision)
+            .map(|(_, tree)| tree.clone());
         self.analysis_pending = Some(target.clone());
         Some(AnalysisRequest {
             target,
             adapter,
-            input,
+            // The snapshot shares the text. The worker copies it.
+            source: AnalysisSource::Buffer(file.text().snapshot()),
+            revision,
+            reuse,
             highlighter: Arc::clone(&self.highlighter),
         })
     }
@@ -6203,8 +6235,8 @@ impl Session {
     pub fn apply_analysis_result(&mut self, result: AnalysisResult) -> Redraw {
         self.analysis_pending = None;
         match result.target {
-            AnalysisTarget::Buffer { buffer, .. } => {
-                self.publish_buffer_analysis(buffer, result.outcome)
+            AnalysisTarget::Buffer { buffer, revision } => {
+                self.publish_buffer_analysis(buffer, revision, result.outcome)
             }
             AnalysisTarget::Preview(key) => self.publish_preview_highlight(&key, result.outcome),
         }
@@ -6214,6 +6246,7 @@ impl Session {
     fn publish_buffer_analysis(
         &mut self,
         buffer: BufferId,
+        revision: BufferRevision,
         outcome: Result<Analysis, AnalysisError>,
     ) -> Redraw {
         let Some(file) = self.buffers.get(buffer) else {
@@ -6223,13 +6256,19 @@ impl Session {
         let current = file.text().revision();
         let analysis = match outcome {
             Ok(analysis) => analysis,
+            // A cancelled job says nothing about its text, so the next
+            // transition asks again.
+            Err(AnalysisError::Cancelled) => {
+                self.record_job(JOB_ANALYSIS, MessageLevel::Info, "was cancelled");
+                return Redraw::Skipped;
+            }
             Err(error) => {
                 self.record_job(
                     JOB_ANALYSIS,
                     MessageLevel::Warning,
                     &format!("failed: {error}"),
                 );
-                return Redraw::Skipped;
+                return self.fail_buffer_analysis(buffer, revision);
             }
         };
         let Some(entry) = self.analysis.get_mut(&buffer) else {
@@ -6278,12 +6317,57 @@ impl Session {
         picker.apply_highlight(key, spans)
     }
 
-    /// Reports that one analysis job produced no result.
+    /// Records that the analysis of one buffer revision failed.
+    ///
+    /// The same text fails the same way, so the session asks for no further
+    /// job of this revision. The spans of an older version would mark wrong
+    /// text for as long as the revision stays, so the buffer renders plain
+    /// text. A failure of a revision that the buffer already left changes
+    /// nothing, and the next transition asks for the current one.
+    fn fail_buffer_analysis(&mut self, buffer: BufferId, revision: BufferRevision) -> Redraw {
+        let current = self.buffers.get(buffer).map(|file| file.text().revision());
+        if current != Some(revision) {
+            return Redraw::Skipped;
+        }
+        let entry = self.analysis.entry(buffer).or_default();
+        let painted = !entry.highlights().is_empty();
+        *entry = BufferAnalysis {
+            failed: Some(revision),
+            ..BufferAnalysis::default()
+        };
+        if painted {
+            Redraw::Needed
+        } else {
+            Redraw::Skipped
+        }
+    }
+
+    /// Reports that one analysis job was cancelled, or never started.
     ///
     /// The buffer keeps its previous spans, and the next transition asks for the
     /// job again.
     pub fn abandon_analysis_request(&mut self) {
         self.analysis_pending = None;
+    }
+
+    /// Reports that one analysis job ended without a result, for example at
+    /// its deadline.
+    ///
+    /// A second job of the same text would end the same way, so the session
+    /// asks for none until the text changes.
+    pub fn fail_analysis_request(&mut self) -> Redraw {
+        match self.analysis_pending.take() {
+            Some(AnalysisTarget::Buffer { buffer, revision }) => {
+                self.fail_buffer_analysis(buffer, revision)
+            }
+            Some(AnalysisTarget::Preview(key)) => {
+                // The empty answer paints plain text and ends the request.
+                self.picker.as_mut().map_or(Redraw::Skipped, |picker| {
+                    picker.apply_highlight(&key, Vec::new())
+                })
+            }
+            None => Redraw::Skipped,
+        }
     }
 
     /// Takes the language request that the event loop must send.

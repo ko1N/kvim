@@ -6490,6 +6490,64 @@ fn an_accepted_analysis_reaches_the_view_and_an_obsolete_one_is_rejected() {
 }
 
 #[test]
+fn a_failed_analysis_is_not_asked_for_again_until_the_text_changes() {
+    // 100,001 lines pass the line bound of one analysis (TUI-6).
+    let (_directory, mut session) = opened("main.rs", &"fn f() {}\n".repeat(100_001));
+
+    let request = session
+        .take_analysis_request()
+        .expect("the Rust buffer asks for one analysis");
+    assert_eq!(
+        session.apply_analysis_result(request.run(&CancellationToken::new())),
+        Redraw::Skipped,
+        "the failure paints nothing"
+    );
+    assert_eq!(highlights(&session), 0);
+    for _ in 0..3 {
+        assert!(
+            session.take_analysis_request().is_none(),
+            "the same text fails the same way, so no second job starts"
+        );
+    }
+
+    // A changed text is a new question, and its failure is again the last.
+    press(&mut session, 'o');
+    press_code(&mut session, KeyCode::Esc);
+    let request = session
+        .take_analysis_request()
+        .expect("the changed buffer asks for one analysis");
+    let _ = session.apply_analysis_result(request.run(&CancellationToken::new()));
+    assert!(session.take_analysis_request().is_none());
+}
+
+#[test]
+fn an_analysis_that_ends_without_a_result_is_not_asked_for_again() {
+    let (_directory, mut session) = opened("main.rs", "fn main() {}\n");
+    assert_eq!(run_analysis(&mut session), Redraw::Needed);
+    press(&mut session, 'o');
+    press_code(&mut session, KeyCode::Esc);
+    let _running = session
+        .take_analysis_request()
+        .expect("the changed buffer asks for one analysis");
+
+    // The job passed its deadline. The spans of the older text go away.
+    assert_eq!(session.fail_analysis_request(), Redraw::Needed);
+    assert_eq!(highlights(&session), 0);
+    assert!(session.take_analysis_request().is_none());
+
+    // A cancelled job says nothing about its text, so it runs again.
+    press(&mut session, 'o');
+    press_code(&mut session, KeyCode::Esc);
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    let request = session
+        .take_analysis_request()
+        .expect("the changed buffer asks for one analysis");
+    let _ = session.apply_analysis_result(request.run(&cancelled));
+    assert_eq!(run_analysis(&mut session), Redraw::Needed);
+}
+
+#[test]
 fn a_burst_of_obsolete_analyses_costs_one_log_entry_and_keeps_an_earlier_report() {
     let (_directory, mut session) = opened("main.rs", "fn main() {}\n");
 
