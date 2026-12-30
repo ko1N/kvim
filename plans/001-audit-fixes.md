@@ -204,10 +204,52 @@ Target workflow: agent-orchestration
 
 - [ ] Slice 17: Make language processes robust
   Goal: A server that stops reading never blocks kvim. An idle session answers its server. Formatters run in the workspace root. A file outside the workspace that a jump opened joins the session of the server that named it, as in Neovim, so `gd` and hover work there too.
-  Acceptance: Every finding is fixed: KG-1, KG-3, KG-7, LANG-5, LANG-6, LANG-7, LANG-10, LANG-11, LANG-12, WS-21.
+  Acceptance: Every finding is fixed: KG-1, KG-3, KG-7, LANG-5, LANG-6, LANG-7, LANG-10, LANG-11, LANG-12, WS-21. The slice is split into the parts 17a to 17f, because it grew above 300 changed lines.
   Verification: Language and runtime tests with a paused clock.
   Depends on: 16
   Parallel: no - same files as 16
+
+- [x] Slice 17a: Write to a server from its own task
+  Goal: A server that stops reading never holds its session, a withdrawn question, or the end of kvim.
+  Acceptance: LANG-5 is fixed. The write has no deadline, and its queue has no bound, as in Neovim (D-022, D-023).
+  Verification: Tests of `kvim-lsp` and `kvim-language` with a paused clock and a server that reads nothing.
+  Depends on: 16c2
+  Parallel: no - the language session
+
+- [ ] Slice 17b: Answer the server of an idle headless session
+  Goal: A headless session answers each server request between two jobs, and it answers the progress and configuration requests that it declared.
+  Acceptance: LANG-6, LANG-7, and KG-7 are fixed.
+  Verification: Tests of `kvim-lsp` with the mock server.
+  Depends on: 17a
+  Parallel: no - the language session
+
+- [ ] Slice 17c: Start a stopped server again
+  Goal: A server that stopped or that was missing starts again at the next open of a document of its language, as in Neovim. The restart count and the handshake deadline go away.
+  Acceptance: KG-1 is fixed.
+  Verification: Tests of `kvim-lsp`, `kvim-language`, and `kvim-tui`.
+  Depends on: 17b
+  Parallel: no - the language session
+
+- [ ] Slice 17d: Own each child process and its children
+  Goal: A server runs in its own process group, and kvim ends the group. A formatter runs in the workspace root. A child that ends before it reads its input reports its status. The standalone program repairs an inherited ignored `SIGCHLD`.
+  Acceptance: KG-3, LANG-12, and WS-21 are fixed, and the open item about `SIGCHLD` is closed.
+  Verification: Tests of `kvim-lsp`, `kvim-runtime`, `kvim-language`, and the binary.
+  Depends on: 17c
+  Parallel: no - the process code
+
+- [ ] Slice 17e: Serve each buffer, and read a range behind the text
+  Goal: Each loaded buffer has a document at its server. An end position behind the document means the end of the document.
+  Acceptance: LANG-10 and LANG-11 are fixed.
+  Verification: Tests of `kvim-lsp` and `kvim-language`.
+  Depends on: 17d
+  Parallel: no - the language session
+
+- [ ] Slice 17f: Serve a file outside the workspace
+  Goal: A file outside the workspace that a jump opened joins the session of the server that named it, so `gd` and hover work there.
+  Acceptance: The goal holds for a definition target outside the root.
+  Verification: Tests of `kvim-language` and `kvim-tui`.
+  Depends on: 17e
+  Parallel: no - session.rs and the language session
 
 - [ ] Slice 18: Move search and analysis off the event loop
   Goal: One edit never scans the whole text on the event loop. A failed analysis does not repeat. `n` reaches every match.
@@ -453,9 +495,6 @@ Target workflow: agent-orchestration
 - An `Esc` byte that arrives in one read with the next key is an `Alt` chord for kvim, and
   kvim drops it. Neovim runs `Esc` and then the key. Fast typing over a slow connection can
   reach this. Find the cause in the terminal input, and correct it with the terminal slice.
-- A write to a language server that does not read its input has no deadline (`write_all` in
-  `kvim-lsp/src/protocol.rs`). It can hold the keys behind `:wq` for ever. Agree a value
-  with the user in the slice for language processes.
 - A held host input cannot return `OpenCommandLine` or `FocusBoundary` to its caller. The
   slice "Correct the embedded surfaces" delivers these requests as events after the replay.
 - Six tests in `editor::markup` need the Rust grammar, and they fail in

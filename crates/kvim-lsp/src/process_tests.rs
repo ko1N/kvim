@@ -862,3 +862,67 @@ async fn dropping_the_process_ends_the_child() {
     }
     let _ = std::fs::remove_file(marker);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_server_that_stops_reading_never_holds_a_write() {
+    // The remote end stays open and reads nothing, as a hung server does.
+    let (input, _unread) = duplex(64);
+    let (output, _remote_output) = duplex(64);
+    let mut streams = Some((input, output));
+    let mut factory = TransportFactory::custom(move || {
+        let (input, output) = streams.take().expect("one custom transport");
+        Ok(Transport::new(input, output))
+    });
+    let (process, mut streams) = ServerProcess::open(&mut factory, |_| {}).expect("streams open");
+
+    // Each frame is larger than the pipe, so a direct write would wait.
+    let text = "x".repeat(4 * 1024);
+    for _ in 0..8 {
+        time::timeout(
+            Duration::from_secs(1),
+            streams.writer.notify("test/large", json!({ "text": text })),
+        )
+        .await
+        .expect("the write returns while the server reads nothing")
+        .expect("the queue takes the frame");
+    }
+    assert!(
+        streams.envelopes.try_recv().is_err(),
+        "a server that only waits reports no failure"
+    );
+    drop(streams);
+    time::timeout(
+        TEST_DEADLINE,
+        process.close(super::ServerCloseIntent::Immediate),
+    )
+    .await
+    .expect("the close ends the writer task");
+}
+
+#[tokio::test]
+async fn a_failed_write_ends_the_message_stream_of_the_session() {
+    let (input, remote_input) = duplex(64);
+    let (output, _remote_output) = duplex(64);
+    let mut streams = Some((input, output));
+    let mut factory = TransportFactory::custom(move || {
+        let (input, output) = streams.take().expect("one custom transport");
+        Ok(Transport::new(input, output))
+    });
+    let (_process, mut streams) = ServerProcess::open(&mut factory, |_| {}).expect("streams open");
+    // The server closed its input, so the pipe refuses the frame.
+    drop(remote_input);
+
+    streams
+        .writer
+        .notify("test/lost", json!({}))
+        .await
+        .expect("the queue takes the frame");
+    let failure = time::timeout(TEST_DEADLINE, streams.envelopes.recv())
+        .await
+        .expect("the writer task reports the failure")
+        .expect("the stream stays open for the report");
+    assert!(
+        matches!(failure, Err(super::LspError::Io(_))),
+        "{failure:?}"
+    );
+}

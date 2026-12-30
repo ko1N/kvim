@@ -20,11 +20,12 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::process::{ExitStatus, Stdio};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -729,6 +730,8 @@ pub struct ServerProcess {
     report: Box<dyn Fn(ServerReport) + Send>,
     /// The task that reads one frame after another.
     reader: JoinHandle<()>,
+    /// The task that writes the queued frames to the server.
+    writer: JoinHandle<()>,
     /// The task that drains the standard error, or `None` for a prepared pair.
     errors: Option<JoinHandle<()>>,
 }
@@ -786,6 +789,10 @@ impl ServerProcess {
         // `docs/language-services.md`.
         let errors = errors.map(|stream| tokio::spawn(record_errors(stream, report.clone())));
         let (sender, envelopes) = mpsc::channel(LSP_ENVELOPE_QUEUE_CAPACITY);
+        // The session hands each frame to a queue and never waits for the
+        // pipe. A server that stops reading therefore holds this task alone.
+        let (frames, queued) = mpsc::unbounded_channel();
+        let writer = tokio::spawn(write_frames(input, queued, sender.clone()));
         // The frame reader owns its stream in one task, so no cancelled future
         // can drop a partly read frame and desynchronize the stream.
         let reader = tokio::spawn(read_envelopes(ProtocolReader::new(output), sender));
@@ -793,8 +800,10 @@ impl ServerProcess {
             lifecycle,
             report: Box::new(report),
             reader,
+            writer,
             errors,
         };
+        let input: ServerInput = Box::new(QueuedInput { frames });
         let streams = ServerStreams {
             writer: ProtocolWriter::new(input),
             envelopes,
@@ -813,6 +822,8 @@ impl ServerProcess {
             if time::timeout_at(deadline, &mut self.reader).await.is_err() {
                 self.reader.abort();
             }
+            // The remote end had the same time to take the last frames.
+            self.writer.abort();
             if let Some(mut task) = self.errors.take()
                 && time::timeout_at(deadline, &mut task).await.is_err()
             {
@@ -875,6 +886,8 @@ impl ServerProcess {
         }
 
         self.reader.abort();
+        // The process ended, so no frame that still waits can reach it.
+        self.writer.abort();
         if let Some(mut task) = self.errors.take() {
             // A descendant can inherit the pipe after the owned process was
             // reaped. Give the recorder one bounded join budget of its own,
@@ -891,6 +904,7 @@ impl ServerProcess {
 impl Drop for ServerProcess {
     fn drop(&mut self) {
         self.reader.abort();
+        self.writer.abort();
         if let Some(errors) = self.errors.as_ref() {
             errors.abort();
         }
@@ -1376,6 +1390,60 @@ async fn read_envelopes<R>(
         let envelope = reader.read_envelope().await;
         let failed = envelope.is_err();
         if sender.send(envelope).await.is_err() || failed {
+            return;
+        }
+    }
+}
+
+/// The input of one session: a queue that takes every frame at once.
+///
+/// A write never waits for the server. Neovim queues its writes in the same
+/// way and sets no bound, so this queue has none (D-007, D-022). A server that
+/// stops reading costs the memory of the frames that its session still sends.
+struct QueuedInput {
+    frames: mpsc::UnboundedSender<Vec<u8>>,
+}
+
+impl AsyncWrite for QueuedInput {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        // The writer task ended, so the server takes no further frame.
+        let sent = self.frames.send(bytes.to_vec());
+        Poll::Ready(
+            sent.map(|()| bytes.len())
+                .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe)),
+        )
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// Writes the queued frames of one session to its server, in order.
+///
+/// The task has no deadline (D-023). It ends when the session drops its queue,
+/// when the process closes, or when one write fails. A failed write reaches
+/// the session as the failure of its message stream, so the attempt ends.
+async fn write_frames(
+    mut input: ServerInput,
+    mut frames: mpsc::UnboundedReceiver<Vec<u8>>,
+    failures: mpsc::Sender<Result<RpcEnvelope, LspError>>,
+) {
+    while let Some(frame) = frames.recv().await {
+        let written = match input.write_all(&frame).await {
+            Ok(()) => input.flush().await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = written {
+            let _ = failures.send(Err(LspError::Io(error))).await;
             return;
         }
     }

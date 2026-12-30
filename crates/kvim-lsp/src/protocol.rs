@@ -1002,11 +1002,11 @@ where
         let frame_bytes = header.len().saturating_add(body.len());
         let next = self.input_bytes.saturating_add(frame_bytes);
         enforce(next, LSP_INPUT_BYTES_MAX, LspBound::InputBytes)?;
-        self.stream
-            .write_all(header.as_bytes())
-            .await
-            .map_err(LspError::Io)?;
-        self.stream.write_all(&body).await.map_err(LspError::Io)?;
+        // One buffer holds the complete frame, so the queue of a session takes
+        // a frame in one piece and its writer task never sends half of one.
+        let mut frame = header.into_bytes();
+        frame.extend_from_slice(&body);
+        self.stream.write_all(&frame).await.map_err(LspError::Io)?;
         self.stream.flush().await.map_err(LspError::Io)?;
         self.input_bytes = next;
         Ok(())

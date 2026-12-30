@@ -3042,3 +3042,41 @@ async fn a_full_result_queue_never_holds_a_cancelled_session() {
         .expect("the cancelled session ends")
         .expect("the session task does not panic");
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_server_that_stops_reading_never_holds_the_session() {
+    let (mut harness, mut server) = connected();
+    server.handshake().await;
+    // The server reads nothing from here, and this text is larger than its
+    // pipe, so the rest of the open waits for the server.
+    let text = buffer(&"x".repeat(2 * mock::PIPE_BYTES));
+    harness
+        .handle()
+        .open(
+            Path::new(DOCUMENT),
+            text.version(),
+            Arc::from(text.to_string()),
+        )
+        .expect("the queue is empty");
+    let hover = harness
+        .handle()
+        .hover(
+            Path::new(DOCUMENT),
+            text.version(),
+            DocumentPosition::new(0, 0),
+        )
+        .expect("the queue has room");
+
+    // The session still serves the editor: a withdrawn question ends.
+    harness.handle().withdraw(hover);
+    expect_cancelled(&mut harness, hover).await;
+
+    // The end of the session does not wait for the server either.
+    harness.stop();
+    assert!(matches!(harness.next().await, LanguageOutcome::Stopped));
+    time::timeout(TEST_DEADLINE, harness.task)
+        .await
+        .expect("the session ends while the server reads nothing")
+        .expect("the session task does not panic");
+    drop(server);
+}

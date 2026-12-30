@@ -1121,6 +1121,26 @@ one of them keeps every line and carries no span, so it reads as plain code and
 the document reports no clip for it. A fence that reaches the span bound carries
 no span at all, because kvim publishes no partial result.
 
+### The Write To One Server
+
+A session never waits for its server to read. `ProtocolWriter` builds each
+message as one complete frame and hands it to a queue. One task for each server
+process takes the frames in order and writes them to the pipe. A server that
+stops reading holds that task alone. Its session still reads the editor
+requests, ends a withdrawn question, reports its results, and ends when the
+editor closes it.
+
+The queue has no bound and the write has no deadline, as in Neovim (D-007,
+D-022, D-023). A server that reads nothing costs the memory of the frames that
+its session still sends. The user sees the wait notice of the question that
+gets no answer, and `Ctrl-C` ends that wait (D-029). The end of the process
+ends the task and drops the frames that still wait.
+
+A write that fails reaches the session as a failure of its message stream, so
+the attempt ends as it does after a failed read. A complete frame is one
+element of the queue, so no cancelled caller can leave half a frame on the
+pipe.
+
 ### The Document Synchronization
 
 Each server chooses what one change notification carries. The session reads the
