@@ -106,6 +106,48 @@ fn the_selection_follows_its_candidate_across_one_refiltering() {
     );
 }
 
+fn numbered(ids: &[u32]) -> Vec<SelectorCandidate<u32>> {
+    ids.iter()
+        .map(|id| SelectorCandidate::new(*id, format!("entry{id}"), ""))
+        .collect()
+}
+
+#[test]
+fn the_selection_follows_its_candidate_into_a_replaced_list() {
+    let mut selector = Selector::default();
+    selector.set_candidates(numbered(&[1, 2, 3]), false);
+    selector.set_height_rows(2);
+    selector.select_next();
+    assert_eq!(selector.selected().map(|entry| *entry.id()), Some(2));
+
+    // The refreshed list holds new entries before the selected one.
+    selector.set_candidates(numbered(&[9, 8, 7, 1, 2, 3]), false);
+    assert_eq!(selector.selected().map(|entry| *entry.id()), Some(2));
+    assert_eq!(selector.selected_row(), Some(4));
+    assert!(
+        selector
+            .placements()
+            .iter()
+            .any(|placement| placement.index() == 4),
+        "the window follows the selection"
+    );
+}
+
+#[test]
+fn a_selection_that_the_replaced_list_drops_returns_to_the_best_row() {
+    let mut selector = Selector::default();
+    selector.set_candidates(numbered(&[1, 2, 3]), false);
+    selector.select_next();
+    selector.select_next();
+
+    // Position 2 of the new list holds another entry, so it is not selected.
+    selector.set_candidates(numbered(&[4, 5, 6, 7]), false);
+    assert_eq!(selector.selected().map(|entry| *entry.id()), Some(4));
+
+    selector.set_candidates(Vec::new(), false);
+    assert_eq!(selector.selected(), None);
+}
+
 #[test]
 fn a_selection_that_the_query_drops_returns_to_the_best_row() {
     let mut selector = selector(&[

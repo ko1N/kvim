@@ -135,6 +135,25 @@ fn the_selection_stops_at_both_ends_of_the_list() {
 }
 
 #[test]
+fn the_selection_follows_its_candidate_into_a_replaced_list() {
+    let (_directory, root) = root("picker-follow");
+    let mut picker = Picker::new(PickerKind::Files, root.as_path().to_path_buf());
+    let files = |names: &[&str]| names.iter().map(|name| file(&root, name)).collect();
+    picker.set_candidates(files(&["a.rs", "b.rs", "c.rs"]), false);
+    picker.select_next();
+    picker.select_next();
+    assert_eq!(picker.selected().map(Candidate::name), Some("c.rs"));
+
+    picker.set_candidates(files(&["new.rs", "c.rs", "a.rs", "b.rs"]), false);
+    assert_eq!(picker.selected().map(Candidate::name), Some("c.rs"));
+    assert_eq!(picker.selected_row(), Some(1));
+
+    // Position 1 of the new list holds another file, so the best row wins.
+    picker.set_candidates(files(&["x.rs", "y.rs", "z.rs"]), false);
+    assert_eq!(picker.selected().map(Candidate::name), Some("x.rs"));
+}
+
+#[test]
 fn a_candidate_list_above_the_bound_reports_the_truncation() {
     let (_directory, root) = root("picker-bound");
     let mut picker = Picker::new(PickerKind::Files, root.as_path().to_path_buf());

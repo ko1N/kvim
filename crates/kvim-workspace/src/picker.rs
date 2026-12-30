@@ -446,10 +446,26 @@ impl Picker {
     ///
     /// The list stops at [`PICKER_CANDIDATES_MAX`], and a longer list reports
     /// the truncation.
+    ///
+    /// The selection follows its candidate into the new list: the first new
+    /// candidate that equals the selected one stays selected while the query
+    /// keeps it. Without such a candidate the selection returns to the best
+    /// row.
     pub fn set_candidates(&mut self, candidates: Vec<Candidate>, truncated: bool) {
         let truncated = truncated || candidates.len() > PICKER_CANDIDATES_MAX;
+        let selected = self
+            .selector
+            .selected()
+            .map(|selected| *selected.id())
+            .filter(|index| *index < self.candidates.len())
+            .map(|index| self.candidates.swap_remove(index));
         self.candidates = candidates;
         self.candidates.truncate(PICKER_CANDIDATES_MAX);
+        let followed = selected.and_then(|selected| {
+            self.candidates
+                .iter()
+                .position(|candidate| *candidate == selected)
+        });
         let selector_candidates = self
             .candidates
             .iter()
@@ -459,6 +475,12 @@ impl Picker {
             })
             .collect();
         self.selector.set_candidates(selector_candidates, truncated);
+        // The selector identity is a position, which names another candidate
+        // of the new list, so the picker places the selection itself.
+        let row = followed
+            .and_then(|followed| self.matches().iter().position(|index| *index == followed))
+            .unwrap_or(0);
+        self.select_row(row);
     }
 
     /// Replaces the query and ranks the candidates again.

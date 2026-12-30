@@ -5,7 +5,8 @@
 //! setting, or another entry of its own vocabulary. [`Selector<R>`] is one
 //! bounded mechanism for every such list. It ranks a name against a container
 //! string through `kvim-fuzzy`, and it keeps the identity of the selected
-//! candidate while the query still matches it. It names no path, no buffer,
+//! candidate while the query still matches it, also when the host replaces the
+//! candidate list. It names no path, no buffer,
 //! and no file, so any host that ranks a list of its own values can hold it.
 //! See `docs/windows.md`.
 //!
@@ -295,10 +296,50 @@ impl<R> Selector<R> {
     ///
     /// The list stops at [`SELECTOR_CANDIDATES_MAX`], and a longer list
     /// reports the truncation.
-    pub fn set_candidates(&mut self, candidates: Vec<SelectorCandidate<R>>, truncated: bool) {
+    ///
+    /// The selection follows its candidate into the new list: the first new
+    /// candidate whose [`SelectorCandidate::id`] equals the selected one stays
+    /// selected while the query keeps it. A host that refreshes a visible
+    /// list therefore never moves the reader to another entry. Without such a
+    /// candidate the selection returns to the best row.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kvim_ui::{Selector, SelectorCandidate};
+    ///
+    /// let branches = |names: &[&'static str]| {
+    ///     names
+    ///         .iter()
+    ///         .map(|name| SelectorCandidate::new(*name, *name, ""))
+    ///         .collect::<Vec<_>>()
+    /// };
+    /// let mut selector = Selector::default();
+    /// selector.set_candidates(branches(&["main", "topic"]), false);
+    /// selector.select_next();
+    ///
+    /// // The refreshed list holds a new first entry.
+    /// selector.set_candidates(branches(&["fix", "main", "topic"]), false);
+    /// assert_eq!(selector.selected().map(|branch| *branch.id()), Some("topic"));
+    /// ```
+    pub fn set_candidates(&mut self, candidates: Vec<SelectorCandidate<R>>, truncated: bool)
+    where
+        R: PartialEq,
+    {
         self.truncated = truncated || candidates.len() > SELECTOR_CANDIDATES_MAX;
-        self.candidates = candidates;
+        let mut previous = std::mem::replace(&mut self.candidates, candidates);
         self.candidates.truncate(SELECTOR_CANDIDATES_MAX);
+        // The stored selection is a position of the old list, so it names an
+        // unrelated candidate of the new one.
+        self.selected = self
+            .selected
+            .filter(|selected| *selected < previous.len())
+            .map(|selected| previous.swap_remove(selected))
+            .and_then(|selected| {
+                self.candidates
+                    .iter()
+                    .position(|candidate| candidate.id == selected.id)
+            });
         self.refilter();
     }
 
