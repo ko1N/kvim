@@ -761,6 +761,7 @@ impl MemoryEditor {
         let text = self.buffer.line_text(cursor.line());
         let left = reconcile_left_column(
             &text,
+            usize::from(self.settings.indent.tab_width.get()),
             self.window.left_column(),
             cursor.column().get(),
             usize::from(width.get()),
@@ -847,36 +848,41 @@ fn layout_row(text: &str, tab_width: usize, first_cell: usize, width: usize) -> 
     cells
 }
 
-fn char_cells(value: char) -> usize {
-    if matches!(value, '\u{2028}' | '\u{2029}') {
-        return 1;
-    }
-    value.width().unwrap_or(1)
-}
-
+/// Returns the first visible source column of the cursor line.
+///
+/// The cells come from [`measure`], the function that draws the row, so the
+/// scroll and the drawing agree on the width of a tab and of a wide character.
 fn reconcile_left_column(
     text: &str,
+    tab_width: usize,
     left: usize,
     cursor: usize,
     width: usize,
     margin: usize,
 ) -> usize {
-    let chars: Vec<char> = text.chars().collect();
-    let cursor = cursor.min(chars.len());
+    // `starts[column]` is the first cell of the column, up to the cell behind
+    // the cursor character.
+    let mut starts = Vec::new();
+    let mut cell = 0usize;
+    for value in text.chars().take(cursor.saturating_add(1)) {
+        starts.push(cell);
+        cell = cell.saturating_add(measure(value, cell, tab_width).0);
+    }
+    let cursor = cursor.min(starts.len());
+    // A cursor behind the last character takes one cell.
+    let cursor_end = if cursor < starts.len() {
+        cell
+    } else {
+        cell.saturating_add(1)
+    };
+    starts.push(cell);
     let margin = margin.min((width - 1) / 2);
     let mut left = left.min(cursor);
-    let cells_before = |start: usize| {
-        chars[start..cursor]
-            .iter()
-            .copied()
-            .map(char_cells)
-            .sum::<usize>()
-    };
-    let cursor_cells = chars.get(cursor).copied().map_or(1, char_cells);
-    while left < cursor && cells_before(left) + cursor_cells + margin > width {
+    let fits = |start: usize| cursor_end - starts[start] + margin <= width;
+    while left < cursor && !fits(left) {
         left += 1;
     }
-    while left > 0 && cells_before(left - 1) + cursor_cells + margin <= width {
+    while left > 0 && fits(left - 1) {
         left -= 1;
     }
     left
@@ -901,7 +907,11 @@ fn render_editor(
     cells: &mut Buffer,
 ) -> Result<RenderOutcome, MemoryEditorError> {
     let area = editor.area;
-    cells.set_style(area, Style::default());
+    // A host can pass the buffer of the frame before. Every cell of the area
+    // is reset, so no row below the end of the text keeps old content.
+    for position in area.positions() {
+        cells[position].reset();
+    }
     let viewport = editor.window.viewport();
     let cursor = editor.window.cursor();
     let geometry = text_surface_geometry(area, &editor.buffer, &editor.settings);

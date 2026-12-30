@@ -477,3 +477,67 @@ fn a_wheel_in_insert_mode_keeps_the_cursor_behind_the_last_character() {
     assert!(editor.window.first_line() > 0, "the wheel scrolls");
     assert_eq!(editor.window.cursor().column().get(), 3);
 }
+
+fn rendered_rows(editor: &MemoryEditor, area: Rect) -> (Vec<String>, Position) {
+    let mut cells = Buffer::empty(area);
+    let cursor = editor.render(&mut cells).expect("the area fits").cursor();
+    let rows = (area.y..area.bottom())
+        .map(|y| {
+            (area.x..area.right())
+                .map(|x| cells[(x, y)].symbol())
+                .collect()
+        })
+        .collect();
+    (rows, cursor)
+}
+
+#[test]
+fn horizontal_scroll_measures_a_tab_with_its_drawn_width() {
+    // Four tabs of four cells put `abc` at cells 16 to 18. The text area is
+    // ten cells wide, so the row must scroll to show the cursor on `c`.
+    let area = Rect::new(0, 0, 10, 2);
+    let mut settings = EditorSettings::default();
+    settings.display.number = false;
+    settings.display.relative_number = false;
+    settings.display.sidescrolloff_cells = 0;
+    settings.display.scrollbar = false;
+    settings.indent.tab_width = std::num::NonZeroU8::new(4).expect("four is not zero");
+    let mut editor =
+        MemoryEditor::open("\t\t\t\tabc\n", settings, area).expect("the fixture is valid");
+    editor.command(Command::MoveLineEnd, None, None).unwrap();
+
+    let (rows, cursor) = rendered_rows(&editor, area);
+    // The scroll moves by source columns. A start at the third tab, cell 8,
+    // would end one cell before `c`, so the row starts at the fourth tab.
+    assert_eq!(rows[0], "    abc   ");
+    assert_eq!(cursor, Position::new(6, 0));
+
+    // The way back shows the line start again.
+    editor
+        .command(Command::MoveFirstColumn, None, None)
+        .unwrap();
+    let (rows, cursor) = rendered_rows(&editor, area);
+    assert_eq!(rows[0], " ".repeat(10));
+    assert_eq!(cursor, Position::new(0, 0));
+}
+
+#[test]
+fn a_render_into_a_used_buffer_leaves_no_row_of_the_frame_before() {
+    let area = Rect::new(2, 1, 20, 5);
+    let mut editor = editor("abc\ndef\nghi\n", area);
+    let mut reused = Buffer::empty(Rect::new(0, 0, 24, 7));
+    reused.set_style(reused.area, Style::default().fg(Color::Red));
+    editor.render(&mut reused).unwrap();
+    editor.command(Command::MoveLastLine, None, None).unwrap();
+    editor.command(Command::DeleteLine, None, None).unwrap();
+    editor.command(Command::DeleteLine, None, None).unwrap();
+    editor.render(&mut reused).unwrap();
+
+    let mut fresh = Buffer::empty(Rect::new(0, 0, 24, 7));
+    editor.render(&mut fresh).unwrap();
+    for position in area.positions() {
+        assert_eq!(reused[position], fresh[position], "{position:?}");
+    }
+    // The cells outside the area belong to the host.
+    assert_eq!(reused[(0, 0)].fg, Color::Red);
+}
