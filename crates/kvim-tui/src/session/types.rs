@@ -17,10 +17,11 @@ use kvim_settings::EditorSettings;
 use kvim_ui::Direction;
 use kvim_workspace::{BufferId, Buffers, FileTarget};
 
+use super::analysis::BufferAnalysis;
 use super::confirm::OpenQuestion;
 use super::language_wait::OlderFindings;
 use super::search::ActiveSearch;
-use super::{BufferAnalysis, Message, PromptLine};
+use super::{Message, PromptLine};
 use crate::embed::{CursorShape, EditorAccess, EditorInstanceId, EditorPresentation};
 use crate::findings::FindingIndex;
 use crate::language::{Float, FormatOnSave, LanguageState, formatter};

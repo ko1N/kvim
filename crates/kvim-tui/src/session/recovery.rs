@@ -19,10 +19,11 @@ use kvim_workspace::{
     UndecidedRecord, render_content,
 };
 
+use super::analysis::BufferAnalysis;
 use super::confirm::OpenQuestion;
 use super::question::QuestionInput;
 use super::recovery_question::RecoveryQuestion;
-use super::{BufferAnalysis, MessageLevel, Redraw, RunState, Session};
+use super::{MessageLevel, Redraw, RunState, Session};
 use crate::embed::{EditorAccess, EditorEvent, EditorInstanceId, EventReservation};
 
 /// The name of one failed crash-recovery checkpoint.

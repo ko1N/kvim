@@ -38,7 +38,6 @@ use std::time::Duration;
 use ratatui::Frame;
 use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::Rect;
-use tokio_util::sync::CancellationToken;
 
 use kvim_clipboard::{ClipboardFailure, ClipboardNotice, ClipboardRead};
 use kvim_core::{BufferRevision, EditTransaction, TextBuffer};
@@ -47,16 +46,15 @@ use kvim_editor::{
     SearchDirection, Viewport, WindowState,
 };
 use kvim_input::{
-    BindingScope, COMMAND_LINE_CHARS_MAX, Command, CommandAuthority, CommandLineCommand,
-    InputContextSnapshot, Mode, PasteText, PendingOperator, PromptEdit, PromptKind, Registry,
-    Resolution, Resolver, StepBack, TreePrompt, WhichKeyRow,
+    BindingScope, Command, CommandAuthority, InputContextSnapshot, Mode, PasteText,
+    PendingOperator, PromptEdit, PromptKind, Registry, Resolution, Resolver, StepBack, TreePrompt,
+    WhichKeyRow,
 };
 use kvim_language::{
-    Analysis, AnalysisError, AnalysisInput, BufferSyntax, DiagnosticSet, DocumentPosition,
-    FormatEdits, FormattedDocument, FormatterFailure, FormatterRequest, HighlightSpan,
-    LanguageAdapter, LanguageEvent, LanguageFormatter, LanguageOutcome, LanguageRegistry,
-    LanguageRequestId, LanguageServerId, LspError, Publication, SyntaxHighlighter, SyntaxTree,
-    buffer_position, content_changes, document_position,
+    DiagnosticSet, DocumentPosition, FormatEdits, FormattedDocument, FormatterFailure,
+    FormatterRequest, LanguageEvent, LanguageFormatter, LanguageOutcome, LanguageRegistry,
+    LanguageRequestId, LanguageServerId, LspError, SyntaxHighlighter, buffer_position,
+    content_changes, document_position,
 };
 use kvim_path::{FileLocation, WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{ProcessOutput, ProcessRequest, WatchBatch, WatchCoverage, watch_limit_setting};
@@ -67,18 +65,15 @@ use kvim_workspace::{
     BUFFERS_MAX, BufferId, BufferPathUpdate, Buffers, DurableOutcome, EntryKind, ExternalChange,
     FileBuffer, FileIdentity, FileOperation, FilePath, FileRequest, FileResult, FileTarget,
     FileTree, GitStatusFailure, GitStatusRead, GitStatusRequest, MutationError, MutationOutcome,
-    OpenError, OpenRequest, OpenedFile, Overwrite, PickerKind, PickerRequest, PreviewKey,
-    RELOAD_TARGETS_MAX, RecoveryLookup, ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger,
-    ReloadedBuffer, SCRATCH_BUFFER_NAME, SaveApplyOutcome, SaveAsRequest, SaveError, SaveIntent,
-    SaveRequest, SavedBuffer, TakenDestination, TransferMode, WorkspaceRequest, WorkspaceResult,
-    WriteNotice, render_content,
+    OpenError, OpenRequest, OpenedFile, Overwrite, PickerKind, RELOAD_TARGETS_MAX, RecoveryLookup,
+    ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger, ReloadedBuffer, SCRATCH_BUFFER_NAME,
+    SaveApplyOutcome, SaveAsRequest, SaveError, SaveIntent, SaveRequest, SavedBuffer,
+    TakenDestination, TransferMode, WorkspaceRequest, WorkspaceResult, WriteNotice, render_content,
 };
 
 use super::buffer_view::text_surface_geometry;
 use super::chrome::shell_areas;
 use super::clipboard::{ClipboardAccess, ClipboardStep, SessionClipboard, register_value};
-use super::completion::command_line_candidates;
-use super::diagnostics::{HOST_BUFFER_NAME, HostReportRequest, HostWorkspace};
 use super::embed::{
     CursorRequest, CursorShape, EditorAccess, EditorEvent, EditorInstanceId, EditorOutbox,
     EditorPresentation, EventReservation, GeometryError, InputRequest, PublishedEvent, Reduction,
@@ -103,9 +98,7 @@ use super::recent_buffers::RecentBuffers;
 use super::source_change_emphasis::{
     SourceChangeEmphasis, SourceChangeEmphasisRefusal, SourceChangeGeneration,
 };
-use super::source_presentation::{
-    SourcePresentation, SourcePresentationRefusal, source_area, source_viewport_first_row,
-};
+use super::source_presentation::{SourcePresentation, SourcePresentationRefusal};
 use super::theme::Theme;
 use super::tree::{
     GitPublication, TREE_TITLE_ROWS, TreeChange, TreeMatchOutcome, TreeMotion, TreeRefusal,
@@ -116,14 +109,6 @@ use super::window::{WindowOutcome, Windows};
 pub(crate) use waiting::StoppedWork;
 use waiting::{SaveWait, Wait};
 pub use waiting::{UnconfirmedWrite, WAIT_NOTICE_DELAY};
-
-/// The report that the message line shows while one host probe runs.
-///
-/// The probe reads the executable search path for every declared program, so
-/// the command answers later than a command that reads editor state alone. The
-/// message names that wait, and the editor stays fully usable during it. See
-/// `docs/architecture.md`.
-const HOST_REPORT_RUNNING: &str = "the host report is running; its buffer opens when it answers";
 
 /// Whether one typed command protects unsaved changes or discards them.
 ///
@@ -698,136 +683,6 @@ impl ClipboardActivity {
     }
 }
 
-/// The text that one analysis job describes.
-///
-/// The two kinds share one worker slot, one highlighter, and one publication
-/// path. Each one carries the identity that its own transition rejects an
-/// obsolete answer by: the buffer revision of an open file, or the
-/// [`PreviewKey`] of one picker row.
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum AnalysisTarget {
-    /// One open buffer, at the revision that the job read.
-    Buffer {
-        /// The buffer that the job analyzes.
-        buffer: BufferId,
-        /// The revision whose text the job read.
-        revision: BufferRevision,
-    },
-    /// The preview text of one picker row.
-    Preview(PreviewKey),
-}
-
-impl AnalysisTarget {
-    /// Reports whether the job analyzes the text of one named buffer.
-    fn analyzes(&self, buffer: BufferId) -> bool {
-        match self {
-            Self::Buffer { buffer: named, .. } => *named == buffer,
-            Self::Preview(_) => false,
-        }
-    }
-}
-
-/// The text of one analysis job.
-///
-/// A buffer job carries a snapshot of the buffer, which shares the text and
-/// copies nothing. The worker builds the one string that the parser reads, so
-/// an edit never copies the complete text on the terminal event loop.
-enum AnalysisSource {
-    /// The snapshot of one buffer revision.
-    Buffer(TextBuffer),
-    /// The bounded text of one picker preview.
-    Preview(String),
-}
-
-/// One analysis job that the bounded worker service runs.
-///
-/// The session builds the job and never runs it, so parsing stays off the
-/// terminal event loop. See `docs/language-services.md`.
-pub struct AnalysisRequest {
-    target: AnalysisTarget,
-    adapter: &'static dyn LanguageAdapter,
-    source: AnalysisSource,
-    /// The revision that the source holds.
-    revision: BufferRevision,
-    /// The moved tree of the previous buffer version, if the session holds it.
-    reuse: Option<SyntaxTree>,
-    /// The highlighter that the session owns.
-    ///
-    /// One analysis runs at a time, so the jobs share one highlighter and every
-    /// later analysis of a language reuses its compiled query. The lock is free
-    /// whenever a job starts, because the publication gate admits one analysis.
-    highlighter: Arc<Mutex<SyntaxHighlighter>>,
-}
-
-impl AnalysisRequest {
-    /// Returns the buffer that the job analyzes, or `None` for a picker
-    /// preview.
-    #[must_use]
-    pub const fn buffer(&self) -> Option<BufferId> {
-        match self.target {
-            AnalysisTarget::Buffer { buffer, .. } => Some(buffer),
-            AnalysisTarget::Preview(_) => None,
-        }
-    }
-
-    /// Parses the source and collects the highlight spans.
-    ///
-    /// The call runs on the worker service. It checks the cancellation token,
-    /// so a superseded job stops as early as the parser allows.
-    #[must_use]
-    pub fn run(self, cancellation: &CancellationToken) -> AnalysisResult {
-        let source: Arc<str> = match self.source {
-            AnalysisSource::Buffer(text) => Arc::from(text.to_string()),
-            AnalysisSource::Preview(text) => Arc::from(text),
-        };
-        let mut input = AnalysisInput::new(self.revision, source);
-        if let Some(tree) = self.reuse {
-            input = input.reusing(tree);
-        }
-        let mut highlighter = self
-            .highlighter
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        AnalysisResult {
-            target: self.target,
-            outcome: self.adapter.analyze(&input, &mut highlighter, cancellation),
-        }
-    }
-}
-
-/// The result of one analysis job.
-///
-/// Highlighting is decoration, so a typed failure renders plain text and
-/// changes no buffer content.
-pub struct AnalysisResult {
-    target: AnalysisTarget,
-    outcome: Result<Analysis, AnalysisError>,
-}
-
-/// The analysis state of one buffer.
-///
-/// The holder keeps the newest accepted result and the tree that the next parse
-/// reuses. The reuse entry carries the buffer version that its tree describes,
-/// so a version that the session did not move the tree over cannot serve a
-/// later parse.
-#[derive(Debug, Default)]
-pub(super) struct BufferAnalysis {
-    syntax: BufferSyntax,
-    reuse: Option<(BufferRevision, SyntaxTree)>,
-    /// The revision whose analysis failed.
-    ///
-    /// The same text fails the same way, so the session asks for no further
-    /// job until the revision changes. The buffer renders plain text.
-    failed: Option<BufferRevision>,
-}
-
-impl BufferAnalysis {
-    /// Returns the highlight spans of the newest accepted result.
-    pub(super) fn highlights(&self) -> &[HighlightSpan] {
-        self.syntax.highlights()
-    }
-}
-
 /// Reports whether one operation can replace the entry of a destination.
 ///
 /// A create writes one new entry, and a delete names no destination, so neither
@@ -837,48 +692,6 @@ fn replaces_an_entry(operation: &FileOperation) -> bool {
         operation,
         FileOperation::Rename { .. } | FileOperation::Transfer { .. }
     )
-}
-
-/// The host probe that the `:diagnostics` command asked for.
-///
-/// The state records whether one probe already runs, so a second command starts
-/// no second probe and the buffer opens once for each request. The probe reads
-/// the executable search path, which is filesystem work, so the event loop
-/// hands the request to the bounded worker service. See
-/// `docs/architecture.md`.
-enum HostProbe {
-    /// No command asked for a host report.
-    Unasked,
-    /// One command asked for the report, and the request waits for the event
-    /// loop.
-    Queued {
-        request: HostReportRequest,
-        /// The window that asked, which shows the report.
-        window: WindowId,
-    },
-    /// The event loop took the request, and the buffer opens when it answers.
-    Running { window: WindowId },
-}
-
-impl HostProbe {
-    /// Takes the queued request and records that the probe runs.
-    ///
-    /// The recorded state outlives the request, so a second command queues no
-    /// second probe.
-    fn take_request(&mut self) -> Option<HostReportRequest> {
-        match mem::replace(self, Self::Unasked) {
-            Self::Queued { request, window } => {
-                *self = Self::Running { window };
-                Some(request)
-            }
-            // No command asked for a report, or the event loop already took the
-            // request, so the state stays as it was.
-            unchanged @ (Self::Unasked | Self::Running { .. }) => {
-                *self = unchanged;
-                None
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -2074,294 +1887,6 @@ impl Session {
         })
     }
 
-    fn source_area(&self, window: WindowId, area: Rect) -> (Rect, Option<Rect>) {
-        source_area(
-            area,
-            window == self.windows.focused_region() && self.source_presentation_is_active(),
-        )
-    }
-
-    fn source_presentation_is_active(&self) -> bool {
-        let Some(presentation) = self.source_presentation.as_ref() else {
-            return false;
-        };
-        self.active_buffer()
-            .target()
-            .is_some_and(|target| target.relative_path() == Some(presentation.path()))
-    }
-
-    pub(super) fn emphasize_source_change(
-        &mut self,
-        emphasis: SourceChangeEmphasis,
-    ) -> Result<Redraw, SourceChangeEmphasisRefusal> {
-        if self.run != RunState::Running {
-            return Err(SourceChangeEmphasisRefusal::NoEditor);
-        }
-        let generation = self.source_change_generation.allocate()?;
-        if self.file_pending.is_some() {
-            return Err(SourceChangeEmphasisRefusal::Busy);
-        }
-        let requested = self.root.as_path().join(emphasis.path().as_path());
-        let active = self.active_buffer();
-        if active.path() == Some(requested.as_path()) {
-            if active.is_modified() {
-                return Err(SourceChangeEmphasisRefusal::DirtyBuffer);
-            }
-            let Some(target) = active.target().cloned() else {
-                return Err(SourceChangeEmphasisRefusal::OpenFailed);
-            };
-            let buffer = self.active;
-            let revision = active.text().revision();
-            let bytes_max = active.text().bytes_max();
-            let identity = active.identity();
-            return Ok(self.start_file_request(
-                FileRequest::Reload(ReloadRequest {
-                    targets: vec![ReloadTarget {
-                        buffer,
-                        target: target.clone(),
-                        bytes_max,
-                        trigger: ReloadTrigger::Refresh(identity),
-                    }],
-                    files: self.settings.files,
-                    state_directory: self.state_directory.clone(),
-                }),
-                PendingFile::SourceChangeReload {
-                    target: PendingReload {
-                        buffer,
-                        target,
-                        revision,
-                        unsaved: UnsavedText::Keep,
-                    },
-                    emphasis,
-                    generation,
-                },
-            ));
-        }
-        if active.is_modified() {
-            return Err(SourceChangeEmphasisRefusal::DifferentDirtyBuffer);
-        }
-        let path = emphasis.path().clone();
-        let files = self.settings.files;
-        Ok(self.start_file_request(
-            FileRequest::Open(OpenRequest {
-                root: Arc::clone(&self.root),
-                path: FilePath::Contained(path),
-                files,
-                state_directory: self.state_directory.clone(),
-                recovery: self.recovery_lookup(),
-            }),
-            PendingFile::SourceChangeOpen {
-                emphasis,
-                generation,
-            },
-        ))
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_source_change_generation_for_test(&mut self, generation: u64) {
-        self.source_change_generation.set_for_test(generation);
-    }
-
-    pub(super) fn source_change_emphasis(&self) -> Option<&SourceChangeEmphasis> {
-        self.source_change_emphasis.as_ref()
-    }
-
-    pub(super) fn take_source_change_result(
-        &mut self,
-    ) -> Option<Result<(), SourceChangeEmphasisRefusal>> {
-        self.source_change_result.take()
-    }
-
-    pub(super) fn clear_source_change_emphasis(&mut self) -> Redraw {
-        self.source_change_generation.invalidate();
-        let redraw = if self.source_change_emphasis.take().is_some() {
-            Redraw::Needed
-        } else {
-            Redraw::Skipped
-        };
-        self.note_redraw(redraw);
-        redraw
-    }
-
-    fn install_source_change_emphasis(&mut self, emphasis: SourceChangeEmphasis) {
-        let first = emphasis.ranges()[0].first_line();
-        self.source_change_emphasis = Some(emphasis);
-        self.place_cursor(first, 0);
-        self.reconcile_viewports(None);
-        self.note_redraw(Redraw::Needed);
-    }
-
-    pub(super) fn present_source(
-        &mut self,
-        presentation: SourcePresentation,
-    ) -> Result<Redraw, SourcePresentationRefusal> {
-        if self.run != RunState::Running {
-            return Err(SourcePresentationRefusal::NoEditor);
-        }
-        let requested = self.root.as_path().join(presentation.path().as_path());
-        let active = self.active_buffer();
-        if active.path() == Some(requested.as_path()) {
-            if !presentation.fits(active.text().line_count()) {
-                return Err(SourcePresentationRefusal::RangeOutsideBuffer);
-            }
-            self.install_source_presentation(presentation);
-            return Ok(Redraw::Needed);
-        }
-        if active.is_modified() {
-            return Err(SourcePresentationRefusal::DifferentDirtyBuffer);
-        }
-        if let Some(id) = self.buffers.find_path(&requested) {
-            let Some(file) = self.buffers.get(id) else {
-                debug_assert!(false, "the path lookup returns a loaded buffer");
-                return Err(SourcePresentationRefusal::NoEditor);
-            };
-            if !presentation.fits(file.text().line_count()) {
-                return Err(SourcePresentationRefusal::RangeOutsideBuffer);
-            }
-            let redraw = self.switch_to(id);
-            self.install_source_presentation(presentation);
-            return Ok(redraw.or(Redraw::Needed));
-        }
-        if self.file_pending.is_some() {
-            return Err(SourcePresentationRefusal::Busy);
-        }
-        let path = presentation.path().clone();
-        let files = self.settings.files;
-        let redraw = self.start_file_request(
-            FileRequest::Open(OpenRequest {
-                root: Arc::clone(&self.root),
-                path: FilePath::Contained(path),
-                files,
-                state_directory: self.state_directory.clone(),
-                recovery: self.recovery_lookup(),
-            }),
-            PendingFile::SourcePresentation(presentation),
-        );
-        Ok(redraw)
-    }
-
-    pub(super) fn next_source_annotation(&mut self) -> Result<Redraw, SourcePresentationRefusal> {
-        if !self.source_presentation_is_active() {
-            return Err(if self.source_presentation.is_some() {
-                SourcePresentationRefusal::WrongFile
-            } else {
-                SourcePresentationRefusal::NoPresentation
-            });
-        }
-        let Some(presentation) = self.source_presentation.as_mut() else {
-            unreachable!("the active presentation check found presentation state");
-        };
-        presentation.select_next()?;
-        self.reveal_source_selection();
-        self.note_redraw(Redraw::Needed);
-        Ok(Redraw::Needed)
-    }
-
-    pub(super) fn previous_source_annotation(
-        &mut self,
-    ) -> Result<Redraw, SourcePresentationRefusal> {
-        if !self.source_presentation_is_active() {
-            return Err(if self.source_presentation.is_some() {
-                SourcePresentationRefusal::WrongFile
-            } else {
-                SourcePresentationRefusal::NoPresentation
-            });
-        }
-        let Some(presentation) = self.source_presentation.as_mut() else {
-            unreachable!("the active presentation check found presentation state");
-        };
-        presentation.select_previous()?;
-        self.reveal_source_selection();
-        self.note_redraw(Redraw::Needed);
-        Ok(Redraw::Needed)
-    }
-
-    pub(super) fn clear_source_presentation(&mut self) -> Redraw {
-        let redraw = if self.source_presentation.take().is_some() {
-            Redraw::Needed
-        } else {
-            Redraw::Skipped
-        };
-        self.note_redraw(redraw);
-        redraw
-    }
-
-    pub(super) fn source_presentation(&self) -> Option<&SourcePresentation> {
-        self.source_presentation.as_ref()
-    }
-
-    pub(super) fn take_source_presentation_result(
-        &mut self,
-    ) -> Option<Result<(), SourcePresentationRefusal>> {
-        self.source_presentation_result.take()
-    }
-
-    fn install_source_presentation(&mut self, presentation: SourcePresentation) {
-        self.source_presentation = Some(presentation);
-        self.reconcile_viewports(None);
-        self.reveal_source_selection();
-        self.note_redraw(Redraw::Needed);
-    }
-
-    /// Scrolls the focused window until the selected annotation reads well.
-    ///
-    /// The cursor moves to the first annotated line first, so the reconciled
-    /// viewport already holds the current source height. The reveal then scrolls
-    /// to the offset that [`source_viewport_first_row`] returns, which keeps
-    /// context rows above the range instead of leaving it on the last row. The
-    /// cursor returns to the first annotated line afterwards, because a scroll
-    /// keeps its own cursor inside the scroll margin. See `docs/windows.md`.
-    fn reveal_source_selection(&mut self) {
-        if !self.source_presentation_is_active() {
-            return;
-        }
-        let Some((first, last)) = self.source_presentation.as_ref().map(|presentation| {
-            let selected = presentation.selected();
-            (selected.first_line(), selected.last_line())
-        }) else {
-            return;
-        };
-
-        self.place_cursor(first, 0);
-        self.reconcile_viewports(None);
-
-        let window = self.windows.focused_window();
-        let Some(state) = self.windows.state(window) else {
-            debug_assert!(false, "the focused window is always a leaf of the tree");
-            return;
-        };
-        let viewport = state.viewport();
-        let rows = usize::from(viewport.height_rows().get());
-        let total_rows = self.buffer().line_count();
-        let target = source_viewport_first_row(first, last, total_rows, rows);
-        let current = viewport.first_line();
-
-        let Some(file) = self.buffers.get(self.active) else {
-            debug_assert!(false, "the session always keeps the active buffer loaded");
-            return;
-        };
-        let Some(state) = self.windows.state_mut(window) else {
-            debug_assert!(false, "the focused window is always a leaf of the tree");
-            return;
-        };
-        *state = if target >= current {
-            state.scrolled_down(
-                file.text(),
-                target - current,
-                ColumnLimit::LastCharacter,
-                &self.settings.display,
-            )
-        } else {
-            state.scrolled_up(
-                file.text(),
-                current - target,
-                ColumnLimit::LastCharacter,
-                &self.settings.display,
-            )
-        };
-        self.place_cursor(first, 0);
-    }
-
     /// Returns the active editor mode.
     #[must_use]
     pub const fn mode(&self) -> Mode {
@@ -3067,39 +2592,6 @@ impl Session {
         });
     }
 
-    /// Moves the reuse tree of one buffer over one applied transaction.
-    ///
-    /// The move costs one step for each change, so the next analysis reparses
-    /// incrementally. A version that the session cannot move the tree over, such
-    /// as an undo or a redo, drops the tree, and the next analysis parses the
-    /// complete source instead of reusing a tree that describes other text.
-    fn advance_syntax(
-        &mut self,
-        buffer: BufferId,
-        before: &TextBuffer,
-        after: BufferRevision,
-        applied: Option<&EditTransaction>,
-    ) {
-        let Some(entry) = self.analysis.get_mut(&buffer) else {
-            return;
-        };
-        let Some((version, tree)) = entry.reuse.take() else {
-            return;
-        };
-        if version != before.revision() {
-            return;
-        }
-        // One command commits at most one transaction. A longer list would need
-        // the buffer between the transactions, which no caller holds.
-        let Some(transaction) = applied else {
-            if after == before.revision() {
-                entry.reuse = Some((version, tree));
-            }
-            return;
-        };
-        entry.reuse = Some((after, tree.edited(before, transaction)));
-    }
-
     /// Returns the scope that owns the keys while no prompt is open.
     fn input_scope(&self) -> BindingScope {
         if self.picker.is_some() {
@@ -3109,158 +2601,6 @@ impl Session {
         } else {
             BindingScope::Mode(self.editing.mode())
         }
-    }
-
-    /// Queues one host-owned path completion without owning its line editing.
-    pub fn request_host_command_completion(
-        &mut self,
-        session: u64,
-        request: u64,
-        line: &str,
-    ) -> bool {
-        if !self.host_command_session_open
-            || session != self.host_command_session
-            || request == 0
-            || CommandLineCommand::path_argument(line).is_none()
-            || line.chars().count() > COMMAND_LINE_CHARS_MAX
-        {
-            return false;
-        }
-        self.completion_walk = CompletionWalk::HostQueued {
-            session,
-            request,
-            line: line.to_owned(),
-            work: PickerRequest::Files {
-                root: Arc::clone(&self.root),
-            },
-        };
-        true
-    }
-
-    /// Takes one completed host-owned command completion.
-    pub fn take_host_command_completion(&mut self) -> Option<(u64, u64, Vec<String>)> {
-        let CompletionWalk::HostTaken { files: Some(_), .. } = &self.completion_walk else {
-            return None;
-        };
-        let CompletionWalk::HostTaken {
-            session,
-            request,
-            line,
-            files: Some(files),
-        } = mem::replace(&mut self.completion_walk, CompletionWalk::Unasked)
-        else {
-            unreachable!("the preceding match validates a finished host completion");
-        };
-        // The line of a host is no typed text, so nothing in it expands.
-        Some((
-            session,
-            request,
-            command_line_candidates(&line, &files, None),
-        ))
-    }
-
-    /// Reports whether one host-owned session is current.
-    pub fn host_command_session_is_current(&self, session: u64) -> bool {
-        self.host_command_session_open && session == self.host_command_session
-    }
-
-    /// Closes the addressed host-owned command line.
-    pub fn close_host_command_session(&mut self, session: u64) -> bool {
-        if !self.host_command_session_open || session != self.host_command_session {
-            return false;
-        }
-        self.host_command_session_open = false;
-        self.completion_walk = CompletionWalk::Unasked;
-        true
-    }
-
-    /// Opens one generated text in a new buffer of the named window.
-    ///
-    /// The buffer is an ordinary scratch buffer that carries no path, so the
-    /// reader edits it, searches it, and closes it as any other buffer. The
-    /// caller owns the text, so this step performs no filesystem work. See
-    /// `docs/windows.md`.
-    fn open_generated(&mut self, name: &str, snapshot: &str, window: WindowId) -> Redraw {
-        let text = match TextBuffer::from_text(
-            snapshot,
-            kvim_core::BufferBytesMax::new(self.settings.files.max_file_bytes)
-                .expect("settings are realized"),
-        ) {
-            Ok(text) => text,
-            Err(error) => {
-                self.set_message(error.to_string(), MessageLevel::Error);
-                return Redraw::Needed;
-            }
-        };
-        let buffer = FileBuffer::generated(name, text);
-        let Some(id) = self.buffers.insert(buffer) else {
-            self.report_buffer_limit();
-            return Redraw::Needed;
-        };
-        self.show_loaded(window, id, None).or(Redraw::Needed)
-    }
-
-    /// Opens the host report of this machine in a new buffer.
-    ///
-    /// The report names every external program that kvim runs, so the probe
-    /// reads the executable search path. The event loop reads no path, so the
-    /// command queues one bounded job and the buffer opens when the job
-    /// answers. The message line reports that the probe runs, and the editor
-    /// stays fully usable while it runs. A second command reports the same
-    /// state and starts no second probe. See `docs/architecture.md`.
-    fn open_diagnostics(&mut self) -> Redraw {
-        if matches!(self.host_probe, HostProbe::Unasked) {
-            let root = self.tree.tree().root().to_path_buf();
-            self.host_probe = HostProbe::Queued {
-                request: HostReportRequest::new(self.languages, HostWorkspace::Resolved { root }),
-                window: self.windows.focused_window(),
-            };
-        }
-        self.set_message(HOST_REPORT_RUNNING, MessageLevel::Info);
-        Redraw::Needed
-    }
-
-    /// Takes the host probe that the `:diagnostics` command asked for.
-    ///
-    /// The session reads no executable search path, so the event loop hands the
-    /// request to the bounded worker service. See `docs/responsiveness.md`.
-    pub fn take_host_request(&mut self) -> Option<HostReportRequest> {
-        self.host_probe.take_request()
-    }
-
-    /// Opens the finished host report in a new buffer.
-    ///
-    /// A report that reaches no running probe changes nothing, because the
-    /// session already abandoned the request that asked for it.
-    #[must_use]
-    pub fn apply_host_report(&mut self, report: &str) -> Redraw {
-        let HostProbe::Running { window } = self.host_probe else {
-            return Redraw::Skipped;
-        };
-        self.host_probe = HostProbe::Unasked;
-        // The probe answered, so the note that named the wait is stale.
-        let cleared = self.clear_message();
-        self.open_generated(HOST_BUFFER_NAME, report, window)
-            .or(cleared)
-    }
-
-    /// Reports that one host probe produced no report.
-    ///
-    /// The user asked for the report, so the failure reaches the message line
-    /// and the next `:diagnostics` starts a fresh probe.
-    #[must_use]
-    pub fn abandon_host_request(&mut self, failure: HostProbeFailure) -> Redraw {
-        self.host_probe = HostProbe::Unasked;
-        self.set_message(failure.message(), MessageLevel::Error);
-        Redraw::Needed
-    }
-
-    /// Reports that the buffer list holds no room for another buffer.
-    fn report_buffer_limit(&mut self) {
-        self.set_message(
-            format!("the editor holds the maximum of {BUFFERS_MAX} buffers"),
-            MessageLevel::Error,
-        );
     }
 
     /// Opens one host path in the focused window.
@@ -3344,252 +2684,6 @@ impl Session {
     /// from filesystem work.
     pub fn take_file_request(&mut self) -> Option<FileRequest> {
         self.file_outbox.take()
-    }
-
-    /// Returns the analysis job that the visible text needs, if any.
-    ///
-    /// The session never parses, so the event loop hands the job to the bounded
-    /// worker service. Each job carries the identity of its source, and
-    /// [`Session::apply_analysis_result`] rejects an obsolete result. A text
-    /// that no language adapter serves needs no job and renders plain text. See
-    /// `docs/language-services.md`.
-    ///
-    /// An open picker covers the complete terminal, so its preview comes before
-    /// the buffer below it. Both share one worker slot, so this transition
-    /// starts no second job while the job that it already asked for still runs.
-    pub fn take_analysis_request(&mut self) -> Option<AnalysisRequest> {
-        self.take_preview_analysis_request()
-            .or_else(|| self.take_buffer_analysis_request())
-    }
-
-    /// Returns the analysis job of the picker preview, if it needs one.
-    ///
-    /// The preview text is loose text, not a buffer, so the job carries the
-    /// [`PreviewKey`] of the selected row as its identity. A preview of a file
-    /// that no adapter serves answers no span at all, which paints plain text
-    /// and asks for no further job.
-    fn take_preview_analysis_request(&mut self) -> Option<AnalysisRequest> {
-        let key = self.picker.as_ref()?.highlight_wanted()?.clone();
-        let Ok(adapter) = self.languages.adapter(key.path()) else {
-            // The empty answer paints exactly what the preview already paints,
-            // so the frame needs no redraw.
-            let _ = self.picker.as_mut()?.apply_highlight(&key, Vec::new());
-            return None;
-        };
-        let target = AnalysisTarget::Preview(key);
-        if self.analysis_pending.as_ref() == Some(&target) {
-            return None;
-        }
-        let source = self.picker.as_ref()?.preview_source()?;
-        self.analysis_pending = Some(target.clone());
-        Some(AnalysisRequest {
-            target,
-            adapter,
-            // The preview is one region of one file and never an edit history,
-            // so it reuses no tree and carries the first revision.
-            source: AnalysisSource::Preview(source),
-            revision: BufferRevision::default(),
-            reuse: None,
-            highlighter: Arc::clone(&self.highlighter),
-        })
-    }
-
-    /// Returns the analysis job that the active buffer needs, if any.
-    ///
-    /// A buffer without a path, or without an adapter, needs no job and renders
-    /// plain text.
-    ///
-    /// A running preview highlight holds the shared slot until it answers. The
-    /// two kinds submit through one slot, and a submission cancels the job that
-    /// held it, so a buffer job started here would cancel the preview job that
-    /// [`Session::take_preview_analysis_request`] is still waiting for. That
-    /// preview would then ask again, cancel this job in turn, and neither kind
-    /// would ever finish. The preview covers the buffer while it runs, so it
-    /// keeps the slot and the buffer job follows it.
-    fn take_buffer_analysis_request(&mut self) -> Option<AnalysisRequest> {
-        if matches!(self.analysis_pending, Some(AnalysisTarget::Preview(_))) {
-            return None;
-        }
-        let buffer = self.active;
-        let file = self.buffers.get(buffer)?;
-        let adapter = self.languages.adapter(file.path()?).ok()?;
-        let revision = file.text().revision();
-        let target = AnalysisTarget::Buffer { buffer, revision };
-        if self.analysis_pending.as_ref() == Some(&target) {
-            return None;
-        }
-        let entry = self.analysis.entry(buffer).or_default();
-        if entry
-            .syntax
-            .analysis()
-            .is_some_and(|analysis| analysis.revision() == revision)
-            || entry.failed == Some(revision)
-        {
-            return None;
-        }
-        let reuse = entry
-            .reuse
-            .as_ref()
-            .filter(|(reuse_version, _)| *reuse_version == revision)
-            .map(|(_, tree)| tree.clone());
-        self.analysis_pending = Some(target.clone());
-        Some(AnalysisRequest {
-            target,
-            adapter,
-            // The snapshot shares the text. The worker copies it.
-            source: AnalysisSource::Buffer(file.text().snapshot()),
-            revision,
-            reuse,
-            highlighter: Arc::clone(&self.highlighter),
-        })
-    }
-
-    /// Publishes one completed analysis behind the identity gate of its source.
-    ///
-    /// A result for an obsolete buffer version, and a result for a picker row
-    /// that the reader already left, both change nothing and enter no cache. A
-    /// typed failure renders plain text and keeps the buffer editable.
-    ///
-    /// Neither outcome reaches the message line, because highlighting is
-    /// decoration. Both therefore reach the editor log, so a user reads why one
-    /// file lost its highlighting. See `docs/responsiveness.md`.
-    #[must_use]
-    pub fn apply_analysis_result(&mut self, result: AnalysisResult) -> Redraw {
-        self.analysis_pending = None;
-        match result.target {
-            AnalysisTarget::Buffer { buffer, revision } => {
-                self.publish_buffer_analysis(buffer, revision, result.outcome)
-            }
-            AnalysisTarget::Preview(key) => self.publish_preview_highlight(&key, result.outcome),
-        }
-    }
-
-    /// Publishes one completed buffer analysis behind the buffer-version gate.
-    fn publish_buffer_analysis(
-        &mut self,
-        buffer: BufferId,
-        revision: BufferRevision,
-        outcome: Result<Analysis, AnalysisError>,
-    ) -> Redraw {
-        let Some(file) = self.buffers.get(buffer) else {
-            // The buffer left the list while the job ran.
-            return Redraw::Skipped;
-        };
-        let current = file.text().revision();
-        let analysis = match outcome {
-            Ok(analysis) => analysis,
-            // A cancelled job says nothing about its text, so the next
-            // transition asks again.
-            Err(AnalysisError::Cancelled) => {
-                self.record_job(JOB_ANALYSIS, MessageLevel::Info, "was cancelled");
-                return Redraw::Skipped;
-            }
-            Err(error) => {
-                self.record_job(
-                    JOB_ANALYSIS,
-                    MessageLevel::Warning,
-                    &format!("failed: {error}"),
-                );
-                return self.fail_buffer_analysis(buffer, revision);
-            }
-        };
-        let Some(entry) = self.analysis.get_mut(&buffer) else {
-            debug_assert!(
-                false,
-                "the session creates the entry when it builds the job"
-            );
-            return Redraw::Skipped;
-        };
-        if entry.syntax.accept(current, analysis) == Publication::Rejected {
-            self.record_job(JOB_ANALYSIS, MessageLevel::Info, JOB_OBSOLETE);
-            return Redraw::Skipped;
-        }
-        entry.reuse = entry
-            .syntax
-            .analysis()
-            .map(|accepted| (current, accepted.tree().clone()));
-        Redraw::Needed
-    }
-
-    /// Publishes the spans of one preview highlight behind its key gate.
-    ///
-    /// A failed analysis answers no span, so the preview paints plain text and
-    /// asks for no further job. The log names the outcome instead, because a
-    /// preview highlight is decoration.
-    fn publish_preview_highlight(
-        &mut self,
-        key: &PreviewKey,
-        outcome: Result<Analysis, AnalysisError>,
-    ) -> Redraw {
-        let spans = match outcome {
-            Ok(analysis) => analysis.highlights().to_vec(),
-            Err(error) => {
-                self.record_job(
-                    JOB_ANALYSIS,
-                    MessageLevel::Warning,
-                    &format!("failed: {error}"),
-                );
-                Vec::new()
-            }
-        };
-        let Some(picker) = self.picker.as_mut() else {
-            // The reader closed the overlay that asked for the highlight.
-            return Redraw::Skipped;
-        };
-        picker.apply_highlight(key, spans)
-    }
-
-    /// Records that the analysis of one buffer revision failed.
-    ///
-    /// The same text fails the same way, so the session asks for no further
-    /// job of this revision. The spans of an older version would mark wrong
-    /// text for as long as the revision stays, so the buffer renders plain
-    /// text. A failure of a revision that the buffer already left changes
-    /// nothing, and the next transition asks for the current one.
-    fn fail_buffer_analysis(&mut self, buffer: BufferId, revision: BufferRevision) -> Redraw {
-        let current = self.buffers.get(buffer).map(|file| file.text().revision());
-        if current != Some(revision) {
-            return Redraw::Skipped;
-        }
-        let entry = self.analysis.entry(buffer).or_default();
-        let painted = !entry.highlights().is_empty();
-        *entry = BufferAnalysis {
-            failed: Some(revision),
-            ..BufferAnalysis::default()
-        };
-        if painted {
-            Redraw::Needed
-        } else {
-            Redraw::Skipped
-        }
-    }
-
-    /// Reports that one analysis job was cancelled, or never started.
-    ///
-    /// The buffer keeps its previous spans, and the next transition asks for the
-    /// job again.
-    pub fn abandon_analysis_request(&mut self) {
-        self.analysis_pending = None;
-    }
-
-    /// Reports that one analysis job ended without a result, for example at
-    /// its deadline.
-    ///
-    /// A second job of the same text would end the same way, so the session
-    /// asks for none until the text changes.
-    pub fn fail_analysis_request(&mut self) -> Redraw {
-        match self.analysis_pending.take() {
-            Some(AnalysisTarget::Buffer { buffer, revision }) => {
-                self.fail_buffer_analysis(buffer, revision)
-            }
-            Some(AnalysisTarget::Preview(key)) => {
-                // The empty answer paints plain text and ends the request.
-                self.picker.as_mut().map_or(Redraw::Skipped, |picker| {
-                    picker.apply_highlight(&key, Vec::new())
-                })
-            }
-            None => Redraw::Skipped,
-        }
     }
 
     /// Takes the language request that the event loop must send.
@@ -7831,11 +6925,13 @@ const HOVER_TITLE: &str = " Hover ";
 /// The title band of the diagnostic float.
 const DIAGNOSTIC_TITLE: &str = " Diagnostics ";
 
+mod analysis;
 mod command_line;
 mod confirm;
 mod editing;
 mod files;
 mod held_input;
+mod host_command;
 mod language_state;
 mod language_wait;
 mod messages;
@@ -7846,12 +6942,15 @@ mod question;
 mod recovery;
 mod recovery_question;
 mod search;
+mod source_view;
 #[cfg(test)]
 mod test_support;
 mod tree_change;
 mod types;
 mod waiting;
 
+pub use analysis::{AnalysisRequest, AnalysisResult};
+use analysis::{AnalysisTarget, BufferAnalysis};
 use command_line::{PathSyntax, no_variable};
 pub(crate) use confirm::ConfirmedAction;
 use confirm::{Confirmation, ConfirmationRequest, OpenQuestion, YesNo, dialog_key};
@@ -7860,6 +6959,7 @@ pub(crate) use held_input::HELD_INPUTS_MAX;
 #[cfg(test)]
 pub(crate) use held_input::{HELD_FILE_FULL_NOTE, HELD_INPUT_FULL_NOTE};
 use held_input::{HeldInput, InputHold};
+use host_command::HostProbe;
 use language_wait::{OlderFindings, PositionQuestion};
 pub use messages::{MESSAGE_CHARS_MAX, Message, MessageLevel};
 use pickers::CompletionWalk;
