@@ -521,6 +521,40 @@ Only Unix defines these signals. macOS and Linux are the supported platforms. On
 another platform the source reports no request, and the remaining exit paths
 stay unchanged.
 
+### Job Control
+
+`Ctrl-Z` suspends kvim in Normal mode, in the Visual modes, and in the file
+tree, as in Neovim. In Insert mode, in a prompt, and in a picker the key does
+nothing. The terminal is in raw mode, so the key arrives as input. The event
+loop then sends `SIGTSTP` to its process group, which is what the terminal does
+outside raw mode. A parent in that group, for example `git commit`, stops too.
+
+The terminal crate owns a job-control source that reports `SIGTSTP` and
+`SIGCONT`. The event loop reads it in every wait. The request of the key and a
+`SIGTSTP` of another process take this one path: the loop restores the terminal
+through the ordinary restore steps, stops the process with `SIGSTOP`, and
+applies the setup steps again when the process continues. It then reads the
+terminal size and draws a complete frame, because the shell owned the screen.
+Background work is stopped with the process and continues with it. No write is
+cancelled.
+
+A `SIGCONT` without that stop, after a `SIGSTOP` of another process, also draws
+a complete frame.
+
+A stopped process runs again only when another process continues it. A kvim
+that leads its session has no shell above it: a terminal emulator or a
+multiplexer started it directly. kvim does not stop there, because nothing
+could continue it.
+
+### Skipped Terminal Events
+
+A terminal event without a normalized form is skipped: a key release, a focus
+report, a Shift-modified pointer report, and an empty paste. A skipped event is
+no failure, and their number has no limit. The read yields to the event loop
+after each one, so a terminal that sends them without a pause cannot keep the
+loop from a termination signal or a completed request. Only a failed read of
+the terminal counts toward the end of the editor.
+
 ### An Inherited Ignored `SIGCHLD`
 
 A program can start kvim while it ignores `SIGCHLD`. A process inherits that

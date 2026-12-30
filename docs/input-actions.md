@@ -1348,8 +1348,13 @@ plain arrow.
 
 A key that carries a modifier which no binding uses is rejected. The `terminal`
 module never removes the modifier, so a modified key never reaches the binding of
-the unmodified key. `Alt` without `Ctrl` and without one of the folds above,
-`Super`, `Hyper`, and `Meta` are always rejections. `Shift` is part of the
+the unmodified key. `Super`, `Hyper`, and `Meta` are always rejections.
+
+`Alt` without `Ctrl` and without one of the folds above is `Esc` and then the
+key, as in Neovim. A terminal sends such a chord as the `Esc` byte before the
+key. The same bytes arrive when the user types `Esc` and a key and one read
+returns both, for example over a slow connection. No binding uses `Alt` alone,
+so the second reading loses nothing. `Shift` is part of the
 character value, and `Shift-Tab` and `Shift-Enter` each arrive as their own code,
 so all three keep their binding. Every other `Shift` combination is a rejection.
 

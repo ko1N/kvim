@@ -68,7 +68,8 @@ D-003 and D-008 own the refusal of a quit. The rows below complete them.
 | Rename over an open file | The question stays. One buffer then owns the path, and the old clean buffer closes. | Chosen |
 | Rename during a save | The rename waits for the save. | Chosen |
 | Picker opened from the tree | The chosen file takes the focus. The tree stays open. | Source |
-| `Ctrl-Z` | It suspends kvim, except in Insert mode. The screen returns on resume. | Known |
+| `Ctrl-Z` | It suspends kvim in Normal mode, the Visual modes, and the file tree. The screen returns on resume. In Insert mode, a prompt, and a picker it does nothing. A kvim that leads its session does not stop, because no shell could continue it. | Run |
+| `Esc` and a key in one read | `Esc` runs, and then the key. An `Alt` chord without a binding is read in the same way. | Source |
 | `:w` on a file that changed on disk | It asks. Only `y` overwrites, and only the version that the question was about. Keys typed before the question never answer it. Neovim lets them answer, and it overwrites a later version. | Run, protection chosen |
 | `:w <path>` on an existing file | It refuses and names `:w! <path>`. A file of another loaded buffer is refused also with `!`. | Run |
 | Hover or `gd` while a server loads | An empty answer shows `the language server is still loading`. Neovim shows its text for an empty answer. | D-028 |

@@ -143,7 +143,7 @@ The dependency direction is one-way, and Cargo enforces it:
 | 3 | `kvim-workspace` | `kvim-core`, `kvim-path`, `kvim-runtime`, `kvim-settings`, `kvim-ui` |
 | 4 | `kvim-tui` | `kvim-clipboard`, `kvim-core`, `kvim-editor`, `kvim-fuzzy`, `kvim-input`, `kvim-language`, `kvim-path`, `kvim-runtime`, `kvim-settings`, `kvim-terminal`, `kvim-ui`, `kvim-workspace` |
 | 5 | `kvim-embed` | `kvim-core`, `kvim-editor`, `kvim-input`, `kvim-keymap`, `kvim-language`, `kvim-lsp`, `kvim-path`, `kvim-runtime`, `kvim-settings`, `kvim-tui`, `kvim-ui`, `kvim-workspace` |
-| 6 | `kvim` | `kvim-embed`, `kvim-path`, `kvim-settings`, `kvim-terminal` |
+| 6 | `kvim` | `kvim-embed`, `kvim-input`, `kvim-path`, `kvim-settings`, `kvim-terminal` |
 
 External dependencies do not change the layer number. The default
 `kvim-embed` path uses ratatui directly for its small plain-text memory view.
@@ -926,7 +926,8 @@ imperative boundary.
     can write a file and which user runs the process, it clears `O_NONBLOCK`
     after an open, and on macOS it clones a copied file. In `kvim-lsp` it ends the
     process group of a language server. In `kvim-runtime` it reads the bytes
-    that the pipe of an ended command still holds.
+    that the pipe of an ended command still holds. In `kvim-terminal` it sends
+    the stop signals of job control and asks for the session of the process.
   - Cost: no new package. `cap-std` already depends on it.
 
 ### The Text Model
@@ -1073,9 +1074,23 @@ setup steps. The hook restores the cursor shape and keyboard reporting first.
 It then disables bracketed paste and mouse capture. It shows the cursor before
 it leaves the alternate screen, and it disables raw mode last. It then calls
 the hook that it replaced, so the normal panic message still reaches the user.
-The hook writes the terminal steps only. It allocates nothing and
-locks no editor state, because a panic can leave both unusable, and it ignores
-every write failure, because no report path remains.
+The hook writes the terminal steps and records one report. It allocates nothing
+and locks no editor state, because a panic can leave both unusable, and it
+ignores every write failure, because no report path remains.
+
+The setup order is the exact reverse of the restore order. A terminal with the
+kitty keyboard protocol keeps one flag stack for each screen, so the push of the
+keyboard flags follows the entry into the alternate screen, and the pop precedes
+the leave. The terminal is asked once whether it holds that stack. A later setup
+runs beside the event stream, which reads the same input, so it reuses the
+answer.
+
+The hook runs for a panic of each thread, and it cannot know whether the process
+survives. The runtime catches a panic of a worker where unwinding works, and the
+editor continues. The hook therefore restores the terminal in each case and
+reports the restore to the event loop. A loop that still runs applies the setup
+steps again and draws a complete frame (D-032). The panic message stays on the
+normal screen, and the failed request reports its failure as before.
 
 `Drop` is the secondary path. It restores the same steps where unwinding works.
 Correctness never depends on it.

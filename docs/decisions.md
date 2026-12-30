@@ -464,6 +464,22 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   me".
 - Owning architecture section: [Responsiveness](responsiveness.md)
 
+**D-032 - A panic of a worker restores the terminal, and the running editor sets it up again**
+- Status: Accepted
+- Decision: The panic hook restores the terminal for a panic of each thread and reports
+  the restore to the event loop. A loop that still runs applies the setup steps again and
+  draws a complete frame. The editor does not end.
+- Alternatives considered: End the editor in an orderly way after a worker panic. Restore
+  only for the thread that owns the terminal.
+- Rationale: On macOS a panic cannot unwind and aborts the process, so a hook that acts
+  only for the owner thread would leave the terminal in raw mode after a worker panic
+  there. The hook cannot know whether the process survives. An exit would close windows
+  with unsaved text for a failure that the runtime already contains as one failed
+  request. Fable decided this by D-022 (amendment of 2026-12-27).
+- Consequences/constraints: The panic message is written to the normal screen and is
+  visible only after the exit. The failed request reports its failure in the editor.
+- Owning architecture section: [Architecture](architecture.md), Release Profile
+
 ## Agent Integration
 
 **D-015 - kvim takes Maschine as a library and adapts to it**
