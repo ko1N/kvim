@@ -159,8 +159,10 @@ impl LanguageServices {
 
     /// Sets which definition targets the answers offer.
     ///
-    /// The default offers targets inside the root alone. A target outside the
-    /// root joins no session: the caller opens it as a plain file.
+    /// The default offers targets inside the root alone. With
+    /// [`DefinitionTargets::AnyFile`] a session also serves a document outside
+    /// the root, so the caller can open a target there at the server that
+    /// named it.
     #[must_use]
     pub fn with_definition_targets(mut self, targets: DefinitionTargets) -> Self {
         self.definition_targets = targets;

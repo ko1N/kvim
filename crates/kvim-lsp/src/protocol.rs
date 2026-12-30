@@ -614,6 +614,34 @@ pub fn file_uri_path(uri: &str) -> Result<PathBuf, LspError> {
     Ok(path)
 }
 
+/// Returns the `file` URI of one absolute path, inside or outside a root.
+///
+/// A client that serves a document outside its root names it here, such as
+/// the source of a dependency that a definition answer named.
+/// [`WorkspaceRoot::uri`] keeps the border for every other use.
+///
+/// # Errors
+///
+/// Returns [`LspError::PathEscape`] for a relative path and for a path with a
+/// traversal or a current-directory component.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+///
+/// use kvim_lsp::file_path_uri;
+///
+/// assert_eq!(file_path_uri(Path::new("/usr/lib/a b.rs"))?, "file:///usr/lib/a%20b.rs");
+/// assert!(file_path_uri(Path::new("lib/a.rs")).is_err());
+/// assert!(file_path_uri(Path::new("/usr/../etc/a")).is_err());
+/// # Ok::<(), kvim_lsp::LspError>(())
+/// ```
+pub fn file_path_uri(path: &Path) -> Result<String, LspError> {
+    reject_unsafe_components(path)?;
+    path_to_uri(path)
+}
+
 /// Rejects a path that holds a traversal or a current-directory component.
 fn reject_unsafe_components(path: &Path) -> Result<(), LspError> {
     if path

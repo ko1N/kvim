@@ -354,6 +354,9 @@ the path is down after a failure.
 
 ### Process launch
 
+`kvim_lsp::file_path_uri` is new. A session with `DefinitionTargets::AnyFile`
+now opens a document outside its root, where it refused the path before.
+
 An editor session no longer refuses a document above `LSP_OPEN_DOCUMENTS_MAX`.
 A host that opens documents through `LanguageServerHandle::open` bounds them
 itself. A received line behind the document now means the end of the document
@@ -884,11 +887,20 @@ against the exact source bytes before it uses that range.
 A definition target outside the root is offered only when the editor reaches
 files outside the root (D-027). `DefinitionTargets` selects that rule, and its
 default offers contained targets alone. The target opens as a
-[file outside the root](files.md#files-outside-the-root). No server holds its
-document, so it has no diagnostics, no hover, no server format, and no further
-definition jump. A question there reports that no language server serves the
-buffer. A session for such a file would need its own document rules in the
-running server, and a way back to the diagnostics of that server.
+[file outside the root](files.md#files-outside-the-root).
+
+A file outside the root that a definition answer named joins the session of
+the server that named it, as in Neovim (D-007). The path of such a file selects
+no session, because the workspace does not describe it, so the editor records
+a route for it: the workspace document that asked, and the one server that
+answered. Each request of the file follows the route. The session opens the
+document with its real `file` URI, and it then has diagnostics, a hover, a
+further definition jump, and the format of that server. A jump from such a file
+to another outside file keeps the workspace document of the first route. The
+route ends when the document closes at its server. A file outside the root
+that the user opens by name has no route and no server, and a question there
+reports that no language server serves the buffer. A session with
+`DefinitionTargets::Workspace` still refuses each document outside its root.
 
 The session sends `didOpen`, `didChange`, and `didClose` for the buffers that
 it queries. It sends `didChange` only after an edit transaction completes. The

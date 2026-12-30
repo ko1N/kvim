@@ -202,7 +202,7 @@ Target workflow: agent-orchestration
   Depends on: 16c
   Parallel: no - session.rs and the finding index
 
-- [ ] Slice 17: Make language processes robust
+- [x] Slice 17: Make language processes robust
   Goal: A server that stops reading never blocks kvim. An idle session answers its server. Formatters run in the workspace root. A file outside the workspace that a jump opened joins the session of the server that named it, as in Neovim, so `gd` and hover work there too.
   Acceptance: Every finding is fixed: KG-1, KG-3, KG-7, LANG-5, LANG-6, LANG-7, LANG-10, LANG-11, LANG-12, WS-21. The slice is split into the parts 17a to 17f, because it grew above 300 changed lines.
   Verification: Language and runtime tests with a paused clock.
@@ -244,7 +244,7 @@ Target workflow: agent-orchestration
   Depends on: 17d
   Parallel: no - the language session
 
-- [ ] Slice 17f: Serve a file outside the workspace
+- [x] Slice 17f: Serve a file outside the workspace
   Goal: A file outside the workspace that a jump opened joins the session of the server that named it, so `gd` and hover work there.
   Acceptance: The goal holds for a definition target outside the root.
   Verification: Tests of `kvim-language` and `kvim-tui`.
@@ -563,7 +563,7 @@ Target workflow: agent-orchestration
 - One shared server for JavaScript, TypeScript, and TSX (KG-2), notices about changed files
   to the servers (KG-4), and the language identifiers (KG-8) need a design first.
 - Language parity with the user's Neovim setup: Dockerfile, Ansible, and `jsonc` are
-  missing, and `cargo.features = all` for `rust-analyzer`. `gd` cannot leave the workspace.
+  missing, and `cargo.features = all` for `rust-analyzer`.
 - `gap-syntax.md` in the audit directory compares the syntax code with Maschine. The slice
   "Move search and analysis off the event loop" uses it: one analysis parses the text three
   times, and the third parse ignores a cancel.
@@ -642,5 +642,12 @@ Target workflow: agent-orchestration
 - Known gap of slice 16c2: a finding set that arrives after an undo step began has no record
   for that step, so an undo of that step moves its findings by the replaced ranges only.
 - Review `smallvec` 1.16 (D-011).
+- Left from the slice "Make language processes robust": a file outside the workspace that the
+  user opens by name (`:e`) has no language server. Neovim starts one for it. A close and a
+  fresh open of one path in the same step reach the server as open, then close. The headless
+  hub fills a failed slot with `Cancelled`, which does not name the failure. The session
+  totals `LSP_INPUT_BYTES_MAX`, `LSP_OUTPUT_BYTES_MAX`, `LSP_REQUESTS_MAX`, and
+  `LSP_MESSAGES_MAX`, the envelope queue, and the shutdown and cleanup deadlines keep their
+  values until the limits slice for servers.
 - The library of Maschine needs the condition that kvim documents for an embedded editor:
   the host must not ignore `SIGCHLD`. Send it to the Maschine session.

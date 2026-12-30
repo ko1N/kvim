@@ -32,7 +32,8 @@ use kvim_terminal::{Key, KeyCode, TerminalEvent};
 use kvim_workspace::temp::TempDir;
 
 use crate::language::{
-    FLOAT_COLUMNS_MAX, FLOAT_ROWS_MAX, Float, LanguageRequest, LanguageRequestKind, send_request,
+    FLOAT_COLUMNS_MAX, FLOAT_ROWS_MAX, Float, LanguageRequest, LanguageRequestKind,
+    dispatch_request, send_request,
 };
 use crate::markup::{FloatLine, FloatStyle};
 use crate::overlay::float_lines;
@@ -232,7 +233,9 @@ impl Editor {
     /// Sends every queued language request, like the terminal event loop.
     fn pump(&mut self) {
         while let Some(request) = self.session.take_language_request() {
-            let result = send_request(&self.handles(), &request);
+            let handles = self.handles();
+            let route = self.session.language_route(request.path());
+            let result = dispatch_request(route, &request, |_| Ok(handles));
             let _ = self.session.apply_language_dispatch(&request, result);
         }
     }
@@ -1781,6 +1784,99 @@ async fn a_failed_formatter_still_saves_the_buffer() {
         "the save report names the failure: {}",
         editor.message()
     );
+}
+
+#[tokio::test]
+async fn a_file_outside_the_workspace_joins_the_session_that_named_it() {
+    let directory = TempDir::new("language-outside");
+    directory.dir("ws");
+    directory.dir("out");
+    directory.write("ws/main.rs", "fn main() {\n    far();\n}\n");
+    directory.write("out/dependency.rs", "pub fn far() {}\n");
+    let root = directory
+        .join("ws")
+        .canonicalize()
+        .expect("the root exists");
+    let outside = directory
+        .join("out/dependency.rs")
+        .canonicalize()
+        .expect("the file exists");
+    let (transport, mut server) = pipe();
+    let harness = mock::reaching_session_at(root.clone(), transport);
+    server.handshake().await;
+    let session = Session::new(AREA, EditorSettings::default(), test_root(root.clone()))
+        .with_file_reach(crate::session::FileReach::AnyPath)
+        .with_state_directory(directory.join("state"));
+    let mut editor = Editor {
+        session,
+        harness,
+        server,
+        spare: None,
+        second: None,
+        other: None,
+        directory,
+        root,
+    };
+    editor.open("main.rs").await;
+
+    // `gd` on a name of a dependency.
+    editor.press("gd");
+    editor.pump();
+    let request = editor.expect_request("textDocument/definition").await;
+    let uri = format!("file://{}", outside.display());
+    editor
+        .server
+        .respond(
+            &request["id"],
+            json!([{ "uri": uri, "range": span(0, 7, 10) }]),
+        )
+        .await;
+    editor.publish().await;
+    editor.run_file_request();
+    assert_eq!(
+        editor.session.active_buffer().path(),
+        Some(outside.as_path())
+    );
+    assert_eq!(editor.cursor(), (0, 7));
+
+    // The server that named the file holds its document, as in Neovim.
+    editor.pump();
+    let opened = editor.expect_request("textDocument/didOpen").await;
+    assert_eq!(opened["params"]["textDocument"]["uri"], uri);
+    assert_eq!(
+        opened["params"]["textDocument"]["text"],
+        "pub fn far() {}\n"
+    );
+
+    // So a hover and a further `gd` work there too.
+    editor.press(" k");
+    editor.pump();
+    let hover = editor.expect_request("textDocument/hover").await;
+    assert_eq!(hover["params"]["textDocument"]["uri"], uri);
+    editor
+        .server
+        .respond(&hover["id"], json!({ "contents": "the far function" }))
+        .await;
+    editor.publish().await;
+    assert!(!editor.float_rows().is_empty(), "{}", editor.message());
+
+    editor.press_code(KeyCode::Esc);
+    editor.press("gd");
+    editor.pump();
+    let again = editor.expect_request("textDocument/definition").await;
+    assert_eq!(again["params"]["textDocument"]["uri"], uri);
+
+    // An edit there reaches the server.
+    editor.press("ix");
+    editor.press_code(KeyCode::Esc);
+    editor.pump();
+    let change = loop {
+        let message = editor.server.read_message().await;
+        if message["method"] == "textDocument/didChange" {
+            break message;
+        }
+    };
+    assert_eq!(change["params"]["textDocument"]["uri"], uri);
 }
 
 #[tokio::test]

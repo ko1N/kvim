@@ -453,8 +453,8 @@ fn an_outside_file_stays_out_of_the_workspace_lists() {
     assert_eq!(listed, [Path::new("in.txt")]);
 }
 
-/// A server holds no document of an outside file, so neither a question nor a
-/// server format reaches one.
+/// No server holds a document of an outside file that the user opened by
+/// name, so neither a question nor a server format reaches one.
 #[cfg(feature = "grammar-rust")]
 #[test]
 fn an_outside_source_file_asks_no_language_server() {

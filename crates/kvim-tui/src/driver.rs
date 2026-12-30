@@ -45,7 +45,7 @@ use kvim_workspace::{
 
 use super::clipboard::{command_failure, refused_submission};
 use super::embed::EditorInstanceId;
-use super::language::{LANGUAGE_OUTBOX_MAX, LanguageRequest, Refusal, send_request};
+use super::language::{LANGUAGE_OUTBOX_MAX, LanguageRequest, Refusal, dispatch_request};
 use super::picker::PickerFailure;
 use super::session::{
     AnalysisResult, FileRequestFailure, HELD_INPUTS_MAX, HostProbeFailure, JOB_ANALYSIS,
@@ -918,11 +918,10 @@ fn submit_language_work(
                 language.revive(path);
                 Ok(Vec::new())
             }
-            // One language can run several servers, so the request reaches
-            // every running session of its path.
-            (Some(language), _) => language
-                .sessions(request.path())
-                .and_then(|handles| send_request(&handles, &request)),
+            (Some(language), _) => {
+                let route = editor.language_route(request.path());
+                dispatch_request(route, &request, |path| language.sessions(path))
+            }
             // A workspace root that the services refused leaves the editor
             // usable with no language service at all.
             (None, _) => Err(LspError::NoServerDeclared),

@@ -365,6 +365,25 @@ pub fn session_at(root: PathBuf, transports: Vec<Transport>, diagnostics_enabled
     named_session_at(SERVER, root, transports, diagnostics_enabled)
 }
 
+/// Starts one session at one workspace root that also serves the files
+/// outside that root, as the session of an editor with that reach does.
+pub fn reaching_session_at(root: PathBuf, transport: Transport) -> Harness {
+    let mut config = config(SERVER, root, true);
+    config.definition_targets = DefinitionTargets::AnyFile;
+    let (events, receiver) = mpsc::channel(LSP_EVENT_QUEUE_CAPACITY);
+    let (handle, task) = start(
+        TransportFactory::Prepared(vec![transport]),
+        config,
+        events,
+        CancellationToken::new(),
+    );
+    Harness {
+        handle: Some(handle),
+        events: receiver,
+        task,
+    }
+}
+
 /// Starts one named session over prepared transports and one workspace root.
 ///
 /// The name is the declaration identifier of the server, so a test that drives
@@ -420,21 +439,7 @@ pub fn process_session(program: &str, args: &[&str], root: PathBuf) -> Harness {
 /// Starts one session that offers definition targets outside the root.
 pub fn connected_to_any_file() -> (Harness, MockServer) {
     let (transport, server) = pipe();
-    let mut config = config(SERVER, PathBuf::from(ROOT), true);
-    config.definition_targets = DefinitionTargets::AnyFile;
-    let (events, receiver) = mpsc::channel(LSP_EVENT_QUEUE_CAPACITY);
-    let (handle, task) = start(
-        TransportFactory::Prepared(vec![transport]),
-        config,
-        events,
-        CancellationToken::new(),
-    );
-    let harness = Harness {
-        handle: Some(handle),
-        events: receiver,
-        task,
-    };
-    (harness, server)
+    (reaching_session_at(PathBuf::from(ROOT), transport), server)
 }
 
 /// Starts one session over one transport and returns its mock server.

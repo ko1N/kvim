@@ -52,7 +52,7 @@ use kvim_lsp::{
     SERVER_STATUS_METHOD, SaveNotification, ServerConversation, ServerEvent, ServerId, ServerInput,
     ServerReport, ServerRequest, ServerSupervisor, SessionGeneration, SourceLocation,
     SynchronizationMode, TextEdit, TransportFactory, WorkspaceRoot, answer_server,
-    deserialize_bounded_array, enforce, file_uri_path, server_is_ready,
+    deserialize_bounded_array, enforce, file_path_uri, file_uri_path, server_is_ready,
 };
 use kvim_settings::IndentSettings;
 use kvim_syntax::SyntaxHighlighter;
@@ -106,7 +106,7 @@ pub enum DefinitionTargets {
     #[default]
     Workspace,
     /// Every file target, also outside the root, such as the source of a
-    /// dependency.
+    /// dependency. The session then also serves a document outside the root.
     AnyFile,
 }
 
@@ -1025,8 +1025,9 @@ impl Session<'_> {
         let published: PublishedDiagnostics =
             serde_json::from_str(params.get()).map_err(|_| LspError::MalformedResponse)?;
         // A server may describe a file outside the root, such as the source of
-        // a dependency. The editor opened no such document for it.
-        let Ok(path) = self.config.root.path_from_uri(&published.uri) else {
+        // a dependency. The editor holds such a document only after a jump
+        // into it.
+        let Ok(path) = self.document_of_uri(&published.uri) else {
             return Ok(None);
         };
         let pulls = self.pulls();
@@ -1161,7 +1162,12 @@ impl Session<'_> {
         revision: BufferRevision,
         text: &str,
     ) -> Result<(), LspError> {
-        let uri = self.config.root.uri(&path)?;
+        let uri = match self.config.definition_targets {
+            DefinitionTargets::Workspace => self.config.root.uri(&path)?,
+            // The server named this file in an answer, so it also serves it,
+            // as in Neovim.
+            DefinitionTargets::AnyFile => file_path_uri(&path)?,
+        };
         if self.documents.contains_key(&path) {
             // A second open replaces the server copy, so the old copy closes
             // first and the revision starts again.
@@ -1464,6 +1470,14 @@ impl Session<'_> {
         }
     }
 
+    /// Returns the path of one `file` URI that this session can serve.
+    fn document_of_uri(&self, uri: &str) -> Result<PathBuf, LspError> {
+        match self.config.definition_targets {
+            DefinitionTargets::Workspace => self.config.root.path_from_uri(uri),
+            DefinitionTargets::AnyFile => file_uri_path(uri),
+        }
+    }
+
     /// Converts one definition answer into contained workspace locations.
     ///
     /// A target outside the workspace root is offered only with
@@ -1490,11 +1504,7 @@ impl Session<'_> {
             .into_iter()
             .filter_map(|location| {
                 let (uri, span) = location.parts();
-                let path = match self.config.definition_targets {
-                    DefinitionTargets::Workspace => self.config.root.path_from_uri(&uri),
-                    DefinitionTargets::AnyFile => file_uri_path(&uri),
-                }
-                .ok()?;
+                let path = self.document_of_uri(&uri).ok()?;
                 let mapping = self
                     .documents
                     .get(&path)

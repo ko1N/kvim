@@ -1369,7 +1369,8 @@ pub enum WorktreeFileReach {
     #[default]
     Workspace,
     /// Every file that the user names, also outside the worktree. Such a file
-    /// starts no language server.
+    /// starts no language server. It joins the session of a running server
+    /// when a definition answer of that server named it.
     AnyPath,
 }
 

@@ -6319,6 +6319,10 @@ impl Session {
         request: &LanguageRequest,
         result: Result<Vec<AcceptedQuery>, LspError>,
     ) -> Redraw {
+        if let LanguageRequest::Close { path } = request {
+            // No server holds the document from here.
+            self.language.end_route(path);
+        }
         match result {
             Ok(accepted) => {
                 if request.kind() != LanguageRequestKind::Query {
@@ -6758,7 +6762,7 @@ impl Session {
     /// second server of the same language answers only while the first one
     /// finds nothing. See `docs/language-services.md`.
     fn follow_definition(&mut self, pending: &PendingQuery) -> Redraw {
-        let Some(location) = pending.definition().first() else {
+        let Some((server, location)) = pending.definition() else {
             if self.still_loads(pending) {
                 return self.report_loading();
             }
@@ -6774,7 +6778,11 @@ impl Session {
         }
         self.open_at(
             location.path.clone(),
-            PendingPosition::Document(location.span.start),
+            PendingPosition::Definition {
+                position: location.span.start,
+                origin: pending.origin.buffer,
+                server,
+            },
         )
     }
 
@@ -6910,7 +6918,9 @@ impl Session {
     /// Moves the cursor to one jump target of the active buffer.
     fn move_to_target(&mut self, position: PendingPosition) -> Redraw {
         match position {
-            PendingPosition::Document(position) => self.move_to_position(position),
+            PendingPosition::Document(position) | PendingPosition::Definition { position, .. } => {
+                self.move_to_position(position)
+            }
             PendingPosition::Recorded { line, column } => self.move_to_recorded(line, column),
         }
     }
@@ -9324,6 +9334,9 @@ impl Session {
         buffer: BufferId,
         position: Option<PendingPosition>,
     ) -> Redraw {
+        if let Some(PendingPosition::Definition { origin, server, .. }) = position {
+            self.serve_jump_target(buffer, origin, server);
+        }
         if window == self.windows.focused_window() {
             let shown = self.switch_to(buffer);
             return position.map_or(shown, |position| self.move_to_target(position).or(shown));

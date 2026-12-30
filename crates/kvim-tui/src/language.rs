@@ -292,6 +292,29 @@ pub(super) fn send_request(
     Err(refused.unwrap_or(LspError::NoServerDeclared))
 }
 
+/// Sends one request to the sessions that serve its document.
+///
+/// One language can run several servers, so the request reaches every running
+/// session of its path. A document outside the workspace has a `route`, and it
+/// reaches the one server that named it. `sessions` returns the running
+/// sessions that one path selects.
+///
+/// # Errors
+///
+/// Returns the failures of `sessions` and of [`send_request`].
+pub(super) fn dispatch_request<'a>(
+    route: Option<&LanguageRoute>,
+    request: &LanguageRequest,
+    sessions: impl FnOnce(&Path) -> Result<Vec<&'a LanguageServerHandle>, LspError>,
+) -> Result<Vec<AcceptedQuery>, LspError> {
+    let selects = route.map_or(request.path(), |route| route.origin.as_path());
+    let mut handles = sessions(selects)?;
+    if let Some(route) = route {
+        handles.retain(|handle| handle.id() == route.server);
+    }
+    send_request(&handles, request)
+}
+
 /// Reports whether one server receives one request.
 ///
 /// Exactly one declared server of one adapter formats, so a formatting request
@@ -588,15 +611,15 @@ impl PendingQuery {
         self.state()
     }
 
-    /// Returns the merged definition targets of the first server that found
-    /// one.
-    pub(super) fn definition(&self) -> &[SourceLocation] {
-        self.answers()
-            .find_map(|answer| match answer {
-                Answer::Definition(locations) if !locations.is_empty() => Some(&locations[..]),
-                _ => None,
-            })
-            .unwrap_or_default()
+    /// Returns the first server that found a definition target, in
+    /// declaration order, and its first target.
+    pub(super) fn definition(&self) -> Option<(LanguageServerId, &SourceLocation)> {
+        self.slots()?.iter().find_map(|slot| match &slot.answer {
+            Some(Answer::Definition(locations)) => {
+                locations.first().map(|location| (slot.server, location))
+            }
+            _ => None,
+        })
     }
 
     /// Returns the hover answers of every server, in declaration order.
@@ -686,6 +709,16 @@ enum FormatStage {
 pub(super) enum PendingPosition {
     /// One protocol position that the document must hold.
     Document(DocumentPosition),
+    /// The target of one definition answer. A target outside the workspace
+    /// joins the session of the server that named it.
+    Definition {
+        /// The protocol position that the document must hold.
+        position: DocumentPosition,
+        /// The buffer that asked.
+        origin: BufferId,
+        /// The server that named the target.
+        server: LanguageServerId,
+    },
     /// One recorded cursor line and column that clamps into the document.
     Recorded {
         /// The recorded line index.
@@ -693,6 +726,19 @@ pub(super) enum PendingPosition {
         /// The recorded source column inside that line.
         column: usize,
     },
+}
+
+/// The session that serves one document outside the workspace.
+///
+/// The path of such a document selects no session by itself, because the
+/// workspace does not describe it. The server that named it in a definition
+/// answer serves it, as in Neovim.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct LanguageRoute {
+    /// A document of the workspace whose path selects the sessions.
+    pub(crate) origin: PathBuf,
+    /// The one server of those sessions that named the document.
+    pub(crate) server: LanguageServerId,
 }
 
 /// One normal language-service state that the editor reports once.
@@ -1150,6 +1196,10 @@ pub(super) struct LanguageState {
     starts: VecDeque<PathBuf>,
     /// The buffers that need a fresh open, after a restart or a lost change.
     resync: BTreeSet<BufferId>,
+    /// The documents outside the workspace that a server serves. A jump adds
+    /// one, and the close of its document removes it, so the buffer list
+    /// bounds the map.
+    routes: BTreeMap<PathBuf, LanguageRoute>,
     /// The question that the editor waits for.
     pub(super) pending: Option<PendingQuery>,
     /// The normal states that the editor already reported.
@@ -1180,6 +1230,21 @@ impl LanguageState {
         let buffer = *self.resync.iter().next()?;
         self.resync.remove(&buffer);
         Some(buffer)
+    }
+
+    /// Lets one server serve a document outside the workspace.
+    pub(super) fn route(&mut self, document: PathBuf, route: LanguageRoute) {
+        self.routes.insert(document, route);
+    }
+
+    /// Returns the session that serves one document outside the workspace.
+    pub(super) fn route_of(&self, document: &Path) -> Option<&LanguageRoute> {
+        self.routes.get(document)
+    }
+
+    /// Forgets the session of a document that closed at its server.
+    pub(super) fn end_route(&mut self, document: &Path) {
+        self.routes.remove(document);
     }
 
     /// Asks for the servers of one loaded file, before its open.

@@ -76,7 +76,8 @@ A file outside the root has these rules:
 - No watcher observes its directory. [Reload](#reload) states when kvim checks
   it.
 - The file tree marks no such file as current, and it carries no Git mark.
-- It starts no language server and joins no server session. See
+- It starts no language server. It joins the session of a running server only
+  when a definition answer of that server named it. See
   [`language-services.md`](language-services.md#the-language-server-session).
 
 A tree operation acts on a link itself, also when the link leads outside.

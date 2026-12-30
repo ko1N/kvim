@@ -761,6 +761,62 @@ async fn offers_a_definition_outside_the_workspace_when_asked_to() {
 }
 
 #[tokio::test]
+async fn a_session_that_reaches_outside_serves_a_document_outside_the_root() {
+    let (mut harness, mut server) = connected_to_any_file();
+    server.handshake().await;
+    // The server named this file in a definition answer, so the editor opens
+    // it at that server.
+    let outside = Path::new("/usr/lib/dependency.rs");
+    let text = buffer("pub fn far() {}\n");
+    harness
+        .handle()
+        .open(outside, text.version(), Arc::from(text.to_string()))
+        .expect("the queue is empty");
+    let opened = server.expect("textDocument/didOpen").await;
+    assert_eq!(
+        opened["params"]["textDocument"]["uri"],
+        "file:///usr/lib/dependency.rs"
+    );
+
+    let asked = harness
+        .handle()
+        .hover(outside, text.version(), DocumentPosition::new(0, 7))
+        .expect("the queue is empty");
+    let sent = server.expect("textDocument/hover").await;
+    assert_eq!(
+        sent["params"]["textDocument"]["uri"],
+        "file:///usr/lib/dependency.rs"
+    );
+    server
+        .respond(&sent["id"], json!({ "contents": "far" }))
+        .await;
+    let LanguageOutcome::Hover { request, .. } = harness.next().await else {
+        panic!("the session answers the hover");
+    };
+    assert_eq!(request, asked);
+
+    // Its findings reach the editor too.
+    server
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {
+                "uri": "file:///usr/lib/dependency.rs",
+                "diagnostics": [{
+                    "range": { "start": { "line": 0, "character": 7 },
+                               "end": { "line": 0, "character": 10 } },
+                    "message": "unused",
+                }],
+            },
+        }))
+        .await;
+    let LanguageOutcome::Diagnostics(set) = harness.next().await else {
+        panic!("the session publishes the findings of the outside document");
+    };
+    assert_eq!(set.path(), outside);
+}
+
+#[tokio::test]
 async fn answers_a_hover() {
     let (mut harness, mut server) = connected();
     server.handshake().await;

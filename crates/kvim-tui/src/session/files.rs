@@ -2,16 +2,17 @@
 //!
 //! The session turns every path that the user names into one [`FilePath`] here,
 //! and the file worker resolves it. A file outside the root starts no language
-//! server and joins no server session. See `docs/files.md`.
+//! server. It joins the session of the server that named it in a definition
+//! answer. See `docs/files.md`.
 
 use std::path::{Component, Path, PathBuf};
 
-use kvim_language::LanguageFormatter;
+use kvim_language::{LanguageFormatter, LanguageServerId};
 use kvim_path::WorktreeRelativePath;
-use kvim_workspace::{BufferId, FilePath, FileTarget};
+use kvim_workspace::{BufferId, FileBuffer, FilePath, FileTarget};
 
 use super::Session;
-use crate::language::formatter;
+use crate::language::{LanguageRoute, formatter};
 
 /// Which files the file commands of one editor reach.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -67,11 +68,51 @@ impl Session {
     }
 
     /// Returns the path of the document that a language server holds for one
-    /// buffer. A buffer without a file, and a file outside the root, has none.
+    /// buffer. A buffer without a file has none. A file outside the root has
+    /// one only after a definition answer named it.
     pub(super) fn document_path(&self, buffer: BufferId) -> Option<PathBuf> {
         let target = self.buffers.get(buffer)?.target()?;
-        target.contained()?;
-        Some(target.as_path().to_path_buf())
+        let served =
+            target.contained().is_some() || self.language.route_of(target.as_path()).is_some();
+        served.then(|| target.as_path().to_path_buf())
+    }
+
+    /// Lets the server that named a jump target serve its buffer.
+    ///
+    /// A file outside the workspace that a definition answer named joins the
+    /// session of that server, as in Neovim, so a hover and a further jump
+    /// work there too. A file of the workspace has its sessions already.
+    pub(super) fn serve_jump_target(
+        &mut self,
+        buffer: BufferId,
+        origin: BufferId,
+        server: LanguageServerId,
+    ) {
+        let Some(target) = self.buffers.get(buffer).and_then(FileBuffer::target) else {
+            return;
+        };
+        let document = target.as_path().to_path_buf();
+        if target.contained().is_some() || self.language.route_of(&document).is_some() {
+            return;
+        }
+        let Some(asked) = self.document_path(origin) else {
+            return;
+        };
+        // A jump from one outside file to another stays with the workspace
+        // document that selects the sessions.
+        let origin = self
+            .language
+            .route_of(&asked)
+            .map_or(asked.clone(), |route| route.origin.clone());
+        self.language
+            .route(document, LanguageRoute { origin, server });
+        self.language.mark_resync(buffer);
+    }
+
+    /// Returns the session that serves one document outside the workspace, or
+    /// `None` for a document whose own path selects its sessions.
+    pub(crate) fn language_route(&self, document: &Path) -> Option<&LanguageRoute> {
+        self.language.route_of(document)
     }
 
     /// Returns the directory in which the formatter of one file runs.
@@ -90,14 +131,15 @@ impl Session {
 
     /// Returns the formatter that can serve one buffer.
     ///
-    /// A formatting server holds no document of a file outside the root, so only
-    /// an external formatter serves such a file.
+    /// A formatting server holds a document of a file outside the root only
+    /// after a jump into it, so an external formatter alone serves each other
+    /// such file.
     pub(super) fn buffer_formatter(&self, buffer: BufferId) -> Option<LanguageFormatter> {
         let target = self.buffers.get(buffer)?.target();
         let found = formatter(self.languages, target.map(FileTarget::as_path))?;
-        let outside = target.is_some_and(|target| target.contained().is_none());
+        let unserved = target.is_some() && self.document_path(buffer).is_none();
         match found {
-            LanguageFormatter::Server(_) if outside => None,
+            LanguageFormatter::Server(_) if unserved => None,
             found => Some(found),
         }
     }
