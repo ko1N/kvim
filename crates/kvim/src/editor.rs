@@ -29,11 +29,13 @@ use kvim_embed::{
     WorktreeCursorShape, WorktreeEditor, WorktreeEvent, WorktreeFileReach, WorktreeInput,
     WorktreePresentation, WorktreeRunState, WorktreeUnconfirmedWrite, WorktreeUpdate,
 };
+use kvim_input::{BindingScope, Mode};
 use kvim_path::{WorktreeRelativePath, WorktreeRoot};
 use kvim_settings::EditorSettings;
 use kvim_terminal::{
-    CrosstermControl, CursorShape, EventSource, TerminalControl, TerminalError, TerminalEvent,
-    TerminalSession, TerminationSignal, TerminationSource,
+    CrosstermControl, CursorShape, EventSource, JobControlSource, JobSignal, Key, KeyCode,
+    TerminalControl, TerminalError, TerminalEvent, TerminalSession, TerminationSignal,
+    TerminationSource, request_stop, stop_can_end, stop_process,
 };
 
 /// Consecutive terminal read failures that end the editor.
@@ -83,6 +85,10 @@ enum Step {
     Handled(WorktreeUpdate),
     Input(TerminalEvent, Duration),
     Completed(kvim_embed::WorktreeCompletion),
+    /// A job-control signal of the process.
+    Job(JobSignal),
+    /// The panic hook restored the terminal under the running editor.
+    Damaged,
     Stop,
     Failed(TerminalError),
 }
@@ -142,6 +148,52 @@ struct DriveEnd {
     outcome: Result<(), EditorError>,
 }
 
+impl DriveEnd {
+    /// The end of a loop that lost its terminal. The writes still finish.
+    fn failed(editor: WorktreeEditor, error: TerminalError) -> Self {
+        Self {
+            editor,
+            outcome: Err(EditorError::Terminal(error)),
+        }
+    }
+}
+
+/// Reports whether `event` is the key that suspends the editor in `scope`.
+///
+/// `Ctrl-Z` suspends Neovim in Normal and Visual mode (D-007). The file tree
+/// reads its keys as Normal mode does. In Insert mode, in a prompt, and in a
+/// picker the key belongs to the text.
+pub(super) fn asks_for_stop(event: &TerminalEvent, scope: BindingScope) -> bool {
+    let suspends = match scope {
+        BindingScope::Mode(mode) => mode != Mode::Insert,
+        BindingScope::Sidebar => true,
+        _ => false,
+    };
+    suspends && *event == TerminalEvent::Key(Key::ctrl(KeyCode::Char('z')))
+}
+
+/// Prepares a complete frame after another owner wrote to the screen.
+///
+/// The shell owns the screen while the process is stopped, and the panic hook
+/// leaves the alternate screen. The frame of the terminal no longer matches
+/// its record then, and the size can differ.
+fn restored_screen(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    editor: &mut WorktreeEditor,
+    start: Instant,
+) -> Result<WorktreeUpdate, TerminalError> {
+    terminal.clear().map_err(TerminalError::Control)?;
+    let size = terminal.size().map_err(TerminalError::Control)?;
+    let resize = WorktreeInput::Resize {
+        columns: size.width,
+        rows: size.height,
+    };
+    let _ = editor
+        .input(resize, start.elapsed())
+        .expect("the standalone editor owns its physical resolver");
+    Ok(WorktreeUpdate::Redraw)
+}
+
 const fn terminal_shape(shape: WorktreeCursorShape) -> CursorShape {
     match shape {
         WorktreeCursorShape::Bar => CursorShape::Bar,
@@ -198,6 +250,8 @@ async fn drive<C: TerminalControl>(
     }
 
     let mut events = EventSource::from_terminal();
+    let mut jobs = JobControlSource::from_process();
+    let damage = session.damage();
     let start = Instant::now();
     let mut errors = 0;
     let _ = dispatch(&mut editor);
@@ -215,6 +269,8 @@ async fn drive<C: TerminalControl>(
                 event = events.next_event() => apply_event(event, start.elapsed()),
                 completed = editor.ready() => Step::Completed(completed),
                 _ = terminations.recv() => Step::Stop,
+                signal = jobs.recv() => Step::Job(signal),
+                () = damage.recv() => Step::Damaged,
                 () = sleep(deadline - now) => Step::Handled(editor.tick(start.elapsed())),
             },
             Some(deadline) if caught_up != Some(deadline) => {
@@ -225,9 +281,45 @@ async fn drive<C: TerminalControl>(
                 event = events.next_event() => apply_event(event, start.elapsed()),
                 completed = editor.ready() => Step::Completed(completed),
                 _ = terminations.recv() => Step::Stop,
+                signal = jobs.recv() => Step::Job(signal),
+                () = damage.recv() => Step::Damaged,
             },
         };
         let step = match step {
+            Step::Input(event, now) if asks_for_stop(&event, editor.input_context().scope) => {
+                // The signal goes to the process group, as the terminal sends
+                // it outside raw mode. This loop reads it as `Step::Job`. A
+                // request that fails stops nothing.
+                if stop_can_end() {
+                    let _ = request_stop();
+                }
+                // The key ends a pending count, as each command does.
+                Step::Handled(
+                    editor
+                        .input(WorktreeInput::Unsupported, now)
+                        .expect("the standalone editor owns its physical resolver"),
+                )
+            }
+            Step::Job(signal) => {
+                let outcome = match signal {
+                    JobSignal::Stop if stop_can_end() => session.stop_with(stop_process),
+                    // Nothing could continue the process, so it keeps running.
+                    JobSignal::Stop => continue,
+                    // The shell owned the screen while the process was stopped.
+                    JobSignal::Continue => Ok(()),
+                };
+                match outcome.and_then(|()| restored_screen(&mut terminal, &mut editor, start)) {
+                    Ok(update) => Step::Handled(update),
+                    Err(error) => return Ok(DriveEnd::failed(editor, error)),
+                }
+            }
+            Step::Damaged => {
+                let repaired = session.repair();
+                match repaired.and_then(|()| restored_screen(&mut terminal, &mut editor, start)) {
+                    Ok(update) => Step::Handled(update),
+                    Err(error) => return Ok(DriveEnd::failed(editor, error)),
+                }
+            }
             Step::Input(event, now) => Step::Handled(
                 editor
                     .input(facade_input(event), now)
@@ -273,8 +365,8 @@ async fn drive<C: TerminalControl>(
                     });
                 }
             }
-            Step::Input(_, _) | Step::Completed(_) => {
-                unreachable!("input and completed work are applied above")
+            Step::Input(_, _) | Step::Completed(_) | Step::Job(_) | Step::Damaged => {
+                unreachable!("input, completed work, and signals are applied above")
             }
         }
     }

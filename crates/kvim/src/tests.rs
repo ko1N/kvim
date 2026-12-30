@@ -343,3 +343,32 @@ fn a_start_with_an_ignored_child_signal_still_collects_each_child() {
         String::from_utf8_lossy(&run.stderr)
     );
 }
+
+#[test]
+fn ctrl_z_asks_for_a_stop_where_neovim_suspends() {
+    use kvim_input::{BindingScope, Mode};
+    use kvim_terminal::{Key, KeyCode, TerminalEvent};
+
+    use super::editor::asks_for_stop;
+
+    let ctrl_z = TerminalEvent::Key(Key::ctrl(KeyCode::Char('z')));
+    for scope in [
+        BindingScope::Mode(Mode::Normal),
+        BindingScope::Mode(Mode::Visual),
+        BindingScope::Mode(Mode::VisualLine),
+        BindingScope::Mode(Mode::VisualBlock),
+        BindingScope::Sidebar,
+    ] {
+        assert!(asks_for_stop(&ctrl_z, scope), "{scope} suspends");
+    }
+    for scope in [
+        BindingScope::Mode(Mode::Insert),
+        BindingScope::Prompt,
+        BindingScope::Picker,
+        BindingScope::Confirmation,
+    ] {
+        assert!(!asks_for_stop(&ctrl_z, scope), "{scope} keeps the key");
+    }
+    let plain_z = TerminalEvent::Key(Key::plain(KeyCode::Char('z')));
+    assert!(!asks_for_stop(&plain_z, BindingScope::Mode(Mode::Normal)));
+}
