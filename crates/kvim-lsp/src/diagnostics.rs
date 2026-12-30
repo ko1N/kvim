@@ -30,6 +30,7 @@
 //! `crates/kvim-lsp/examples/lsp_diagnostics.rs`.
 
 use std::cmp::Ordering;
+use std::mem;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -37,6 +38,8 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tokio::sync::watch;
+
+use crate::server_request::{ServerRequest, answer_server};
 use tokio::time::{self, Instant};
 use tokio_util::sync::CancellationToken;
 
@@ -90,9 +93,6 @@ pub const LSP_SERVER_LANGUAGES_MAX: usize = 16;
 ///
 /// The protocol carries short identifiers such as `rust` or `typescriptreact`.
 pub const LSP_LANGUAGE_BYTES_MAX: usize = 64;
-
-/// The method that asks the client to pull diagnostics again.
-const DIAGNOSTIC_REFRESH_METHOD: &str = "workspace/diagnostic/refresh";
 
 /// The refresh-driven pulls allowed for one changed-file operation.
 ///
@@ -1326,6 +1326,7 @@ impl DiagnosticsHub {
             open: None,
             refresh_ready: false,
             status_ready: None,
+            refresh_noted: false,
         })
     }
 
@@ -1507,6 +1508,8 @@ pub struct DiagnosticsConversation {
     /// Whether this attempt can answer, as its server reported, or `None`
     /// while it reported nothing.
     status_ready: Option<bool>,
+    /// Whether the server asked for a refresh while no request ran.
+    refresh_noted: bool,
 }
 
 /// What one attempt waits for after it synchronized the document.
@@ -1533,6 +1536,7 @@ impl ServerConversation for DiagnosticsConversation {
         self.open = None;
         self.refresh_ready = false;
         self.status_ready = None;
+        self.refresh_noted = false;
         loop {
             let active = self.jobs.borrow_and_update().clone();
             if let Some(job) = active
@@ -1558,6 +1562,18 @@ impl ServerConversation for DiagnosticsConversation {
                 changed = self.jobs.changed() => if changed.is_err() {
                     return AttemptEnd::Stopped;
                 },
+                // A warm server also speaks between two requests. It gets
+                // each answer now, and its frames never fill the queue.
+                envelope = attempt.envelopes.recv() => {
+                    let step = match envelope {
+                        Some(Ok(envelope)) => self.serve_idle(&mut attempt, envelope).await,
+                        Some(Err(error)) => Err(error),
+                        None => Err(LspError::Stopped),
+                    };
+                    if let Err(error) = step {
+                        return AttemptEnd::Failed(error);
+                    }
+                }
             }
         }
     }
@@ -1576,6 +1592,34 @@ impl ServerConversation for DiagnosticsConversation {
 }
 
 impl DiagnosticsConversation {
+    /// Handles one message that arrives while no request runs.
+    ///
+    /// A request gets its answer. A refresh and a status are recorded for the
+    /// next request. Every other notification describes no request, so it
+    /// goes away.
+    async fn serve_idle(
+        &mut self,
+        attempt: &mut Attempt<'_>,
+        envelope: RpcEnvelope,
+    ) -> Result<(), LspError> {
+        let Some(method) = envelope.method.as_deref() else {
+            return Ok(());
+        };
+        let params = envelope.params.as_deref();
+        match envelope.id {
+            Some(id) => {
+                let asked =
+                    answer_server(attempt.writer, id, method, params, attempt.settings).await?;
+                self.refresh_noted |= asked == ServerRequest::DiagnosticRefresh;
+            }
+            None if method == SERVER_STATUS_METHOD => {
+                self.status_ready = server_is_ready(params).or(self.status_ready);
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
     /// Produces the outcome of this server for one job.
     ///
     /// `Ok(None)` means that the job ended before this server answered, so the
@@ -1680,7 +1724,7 @@ impl DiagnosticsConversation {
         let refresh_aware = matches!(self.completion, CompletionPolicy::PullAfterRefresh);
         let mut target = target;
         let mut refresh_pulls = 0_usize;
-        let mut refresh_pending = false;
+        let mut refresh_pending = mem::take(&mut self.refresh_noted) && refresh_aware;
         // No pull runs, and the next refresh or ready status asks again.
         let mut awaiting = false;
         // The server became ready after it received the running pull, so an
@@ -1733,16 +1777,16 @@ impl DiagnosticsConversation {
                         ask_again = awaiting;
                     }
                     self.status_ready = ready.or(self.status_ready);
-                } else if method == DIAGNOSTIC_REFRESH_METHOD
-                    && let Some(id) = envelope.id
-                {
-                    attempt.writer.accept_server_request(id).await?;
-                    ask_again = refresh_aware && awaiting;
-                    refresh_pending = refresh_aware && !awaiting;
                 } else if let Some(id) = envelope.id {
-                    // Other server-to-client requests are unsupported. Answer
-                    // each one so the server cannot stall behind this operation.
-                    attempt.writer.reject_server_request(id).await?;
+                    // Each server request gets its answer, so the server
+                    // cannot stall behind this operation.
+                    let params = envelope.params.as_deref();
+                    let asked =
+                        answer_server(attempt.writer, id, method, params, attempt.settings).await?;
+                    if asked == ServerRequest::DiagnosticRefresh {
+                        ask_again = refresh_aware && awaiting;
+                        refresh_pending = refresh_aware && !awaiting;
+                    }
                 }
                 // A loading server answers nothing of value, so the request
                 // waits for its next report.

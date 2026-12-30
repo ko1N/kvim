@@ -216,7 +216,7 @@ Target workflow: agent-orchestration
   Depends on: 16c2
   Parallel: no - the language session
 
-- [ ] Slice 17b: Answer the server of an idle headless session
+- [x] Slice 17b: Answer the server of an idle headless session
   Goal: A headless session answers each server request between two jobs, and it answers the progress and configuration requests that it declared.
   Acceptance: LANG-6, LANG-7, and KG-7 are fixed.
   Verification: Tests of `kvim-lsp` with the mock server.

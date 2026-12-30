@@ -70,6 +70,7 @@ mod encoding;
 mod process;
 mod project;
 mod protocol;
+mod server_request;
 
 pub use diagnostics::{
     ChangedFile, ChangedFileReport, CompletionPolicy, DiagnosticsConversation, DiagnosticsHub,
@@ -111,3 +112,4 @@ pub use protocol::{
     RpcEnvelope, RpcId, RpcResponseError, SourceSpan, WorkspaceRoot, deserialize_bounded_array,
     enforce, file_uri_path, read_frame,
 };
+pub use server_request::{ServerRequest, answer_server};

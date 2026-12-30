@@ -92,8 +92,6 @@ pub enum LspBound {
     ServerArgumentBytes,
     /// The executable and all arguments of one launch request, in bytes.
     ServerCommandBytes,
-    /// The sections of one workspace configuration request.
-    ConfigurationItems,
     /// The language-server sessions that one project runs together.
     Sessions,
     /// The projects that one manager holds open together.

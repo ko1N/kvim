@@ -323,6 +323,16 @@ impl Session {
         servers: Vec<DiagnosticsServer>,
         transports: Vec<TransportFactory>,
     ) -> Self {
+        Self::open_with(root, servers, transports, None)
+    }
+
+    /// Opens one project whose servers all declare the given settings.
+    fn open_with(
+        root: PathBuf,
+        servers: Vec<DiagnosticsServer>,
+        transports: Vec<TransportFactory>,
+        settings: Option<Value>,
+    ) -> Self {
         assert_eq!(servers.len(), transports.len(), "one transport per server");
         let hub = DiagnosticsHub::new();
         let manager = ProjectManager::new(ManagerLimits::default());
@@ -336,7 +346,7 @@ impl Session {
                     id,
                     transport,
                     options: json!({}),
-                    workspace_settings: None,
+                    workspace_settings: settings.clone(),
                 },
                 conversation,
             );
@@ -1602,5 +1612,184 @@ async fn a_published_set_never_completes_a_refresh_aware_request() {
 
     assert_eq!(report.diagnostics()[0].diagnostic.message, "this text");
     drop(server.await);
+    session.close().await;
+}
+
+/// Reads the answer that the session gives to one request of the server.
+async fn answer_to(mock: &mut MockServer, id: u64) -> Value {
+    loop {
+        let message = mock.read_message().await.expect("the session answers");
+        if message["id"] == id && message.get("method").is_none() {
+            return message;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_idle_session_answers_its_server_and_drains_its_notifications() {
+    let (transport, mut mock) = pipe();
+    let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
+    mock.handshake(pull_capabilities()).await;
+
+    // No request runs. The frames are more than the envelope queue and the
+    // pipe hold together, so a session that read nothing would stop the server.
+    let note = json!({
+        "jsonrpc": "2.0",
+        "method": "$/progress",
+        "params": { "token": "index", "value": { "kind": "report", "message": "x".repeat(1024) } },
+    });
+    for _ in 0..(PIPE_BYTES / 1024 + crate::LSP_ENVELOPE_QUEUE_CAPACITY + 64) {
+        mock.send(&note).await;
+    }
+    mock.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 41,
+        "method": "window/workDoneProgress/create",
+        "params": { "token": "index" },
+    }))
+    .await;
+    let answer = answer_to(&mut mock, 41).await;
+    assert_eq!(answer["result"], Value::Null, "{answer}");
+    assert!(answer.get("error").is_none(), "{answer}");
+
+    // The backlog of the idle time spends none of the traffic of this request.
+    let server = tokio::spawn(async move {
+        let pull = mock.expect("textDocument/diagnostic").await;
+        mock.send(&json!({
+            "jsonrpc": "2.0",
+            "id": pull["id"],
+            "result": { "kind": "full", "items": [] },
+        }))
+        .await;
+        mock
+    });
+    let limits = super::DiagnosticsLimits::default().protocol_bytes(64 * 1024);
+    let report = ready(session.ask(request(1).limits(limits)).await);
+    assert!(report.diagnostics().is_empty());
+    assert!(matches!(
+        report.servers()[0].outcome,
+        ServerOutcome::Ready { .. }
+    ));
+    drop(server.await.expect("the mock ends"));
+    session.close().await;
+}
+
+#[tokio::test]
+async fn a_session_answers_the_configuration_that_it_declared() {
+    let (transport, mut mock) = pipe();
+    let settings = json!({ "validate": "on", "run": { "mode": "onType" } });
+    let session = Session::open_with(
+        PathBuf::from(ROOT),
+        vec![declared(0, CompletionPolicy::Pull)],
+        vec![transport],
+        Some(settings),
+    );
+    mock.handshake(pull_capabilities()).await;
+    let ask = |id: u64| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "workspace/configuration",
+            "params": { "items": [{ "section": "run.mode" }, { "section": "" }, { "section": "absent" }] },
+        })
+    };
+
+    // Between two requests.
+    mock.send(&ask(5)).await;
+    let idle = answer_to(&mut mock, 5).await;
+    assert_eq!(idle["result"][0], "onType", "{idle}");
+    assert_eq!(idle["result"][1]["validate"], "on");
+    assert_eq!(idle["result"][2], Value::Null);
+
+    // While a request waits for its pull.
+    let server = tokio::spawn(async move {
+        let pull = mock.expect("textDocument/diagnostic").await;
+        mock.send(&ask(6)).await;
+        let busy = answer_to(&mut mock, 6).await;
+        mock.send(&json!({
+            "jsonrpc": "2.0",
+            "id": pull["id"],
+            "result": { "kind": "full", "items": [] },
+        }))
+        .await;
+        (busy, mock)
+    });
+    ready(session.ask(request(1)).await);
+    let (busy, mock) = server.await.expect("the mock ends");
+    assert_eq!(busy["result"][0], "onType", "{busy}");
+    drop(mock);
+    session.close().await;
+}
+
+#[tokio::test]
+async fn a_request_accepts_the_progress_token_that_the_handshake_declared() {
+    let (transport, mut mock) = pipe();
+    let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
+    let server = tokio::spawn(async move {
+        mock.handshake(pull_capabilities()).await;
+        let pull = mock.expect("textDocument/diagnostic").await;
+        mock.send(&json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "window/workDoneProgress/create",
+            "params": { "token": "check" },
+        }))
+        .await;
+        let answer = answer_to(&mut mock, 9).await;
+        mock.send(&json!({
+            "jsonrpc": "2.0",
+            "id": pull["id"],
+            "result": { "kind": "full", "items": [] },
+        }))
+        .await;
+        (answer, mock)
+    });
+
+    ready(session.ask(request(1)).await);
+    let (answer, mock) = server.await.expect("the mock ends");
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert_eq!(answer["result"], Value::Null);
+    drop(mock);
+    session.close().await;
+}
+
+#[tokio::test]
+async fn a_refresh_between_two_requests_marks_the_next_empty_report() {
+    let (transport, mut mock) = pipe();
+    let session = Session::open(
+        vec![declared(0, CompletionPolicy::PullAfterRefresh)],
+        vec![transport],
+    );
+    mock.handshake(pull_capabilities()).await;
+    mock.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "workspace/diagnostic/refresh",
+    }))
+    .await;
+    assert_eq!(answer_to(&mut mock, 3).await["result"], Value::Null);
+
+    // The first report is empty and comes from before the refresh took
+    // effect, so the session pulls once more.
+    let server = tokio::spawn(async move {
+        let first = mock.expect("textDocument/diagnostic").await;
+        mock.send(&json!({
+            "jsonrpc": "2.0",
+            "id": first["id"],
+            "result": { "kind": "full", "items": [] },
+        }))
+        .await;
+        let second = mock.expect("textDocument/diagnostic").await;
+        mock.send(&json!({
+            "jsonrpc": "2.0",
+            "id": second["id"],
+            "result": { "kind": "full", "items": [item(0, 3, 7, 1, "found")] },
+        }))
+        .await;
+        mock
+    });
+    let report = ready(session.ask(request(1)).await);
+    assert_eq!(report.diagnostics().len(), 1);
+    drop(server.await.expect("the mock ends"));
     session.close().await;
 }

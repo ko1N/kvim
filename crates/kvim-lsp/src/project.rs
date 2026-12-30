@@ -372,6 +372,9 @@ pub struct Attempt<'a> {
     pub capabilities: ServerCapabilities,
     /// The containment boundary of every path and every `file` URI.
     pub root: &'a WorkspaceRoot,
+    /// The workspace settings that the handshake declared, or `None`. A
+    /// conversation answers the configuration request of its server from them.
+    pub settings: Option<&'a Value>,
     /// The writer of every request and every notification.
     pub writer: &'a mut ProtocolWriter<ServerInput>,
     /// The frames that the reader task delivers.
@@ -642,6 +645,7 @@ where
             generation,
             capabilities,
             root: handshake.root,
+            settings: handshake.settings,
             writer,
             envelopes,
             cancellation,

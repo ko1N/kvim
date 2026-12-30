@@ -334,6 +334,12 @@ without a version increase. Pin a tested revision and apply these migrations.
 - `DiagnosticsLimits::per_server` and `DiagnosticsLimits::merged` are now
   `Option<usize>`, and `None` is the default. The setters are unchanged.
 
+### Server requests
+
+`kvim_lsp::answer_server` and `ServerRequest` are new. `Attempt` has the new
+field `settings`, so add it to each literal. `LSP_CONFIGURATION_ITEMS_MAX` and
+`LspBound::ConfigurationItems` are removed.
+
 ### Process launch
 
 Replace the removed field construction `TransportFactory::Process { program, args, root }`
@@ -1589,8 +1595,18 @@ A declaration that names settings changes three things for its own session:
 The answer holds one value for each requested item. An item that names a section
 receives the member of that name, and an item that names no section, or that
 names the empty section, receives the complete settings object. A section that
-the object does not hold receives the null value.
-`LSP_CONFIGURATION_ITEMS_MAX` bounds the item list of one request.
+the object does not hold receives the null value. One request is one message,
+so `LSP_MESSAGE_BYTES_MAX` bounds its items.
+
+`kvim_lsp::answer_server` holds these answers. The editor session, the
+headless session, and the handshake all answer through it, so each of them
+accepts the progress token and the refresh that the handshake declares, and
+each answers the configuration that its declaration names.
+
+A headless session also reads its server between two requests. It answers each
+request, it records a refresh and a server status for the next request, and it
+drops each other notification. A warm server therefore never waits for its
+client, and its idle traffic counts against no later request.
 
 A declaration that names no settings keeps the present behavior. It declares no
 `workspace.configuration` capability, it sends no notification, and it reports
@@ -1855,7 +1871,6 @@ row below must always agree.
 | Language identifier | `LSP_LANGUAGE_BYTES_MAX` | 64 B | The bytes of one language identifier of the protocol, such as `rust` or `typescriptreact`. |
 | Diagnostic source name | `LSP_SERVER_SOURCE_BYTES_MAX` | 64 B | The declared name that every diagnostic of one server carries when the server sends no `source` field. A short name keeps the merged report readable. |
 | Result identifier | `LSP_RESULT_ID_BYTES_MAX` | 256 B | The bound measures the result identifier of each open document of a pull session, and the provider identifier of that session. A server writes a counter or a hash there, so 256 bytes covers that practice and bounds what the session keeps. |
-| Configuration items | `LSP_CONFIGURATION_ITEMS_MAX` | 64 items | One `workspace/configuration` request asks for the sections of few documents. The value matches `LSP_OPEN_DOCUMENTS_MAX`, so a server may ask for every open document at once and no more. |
 | Formatting edits | `LSP_FORMAT_EDITS_MAX` | 4,096 edits | The transaction bound of [`text-model.md`](text-model.md), so every accepted formatter answer becomes exactly one undoable transaction. |
 | Progress string | `LSP_PROGRESS_CHARS_MAX` | 128 characters | One progress token, title, or message names one operation. A longer string cannot fit on the overlay row, so the session clips it and drops a token above it. |
 | Recorded standard error | `LSP_STDERR_BYTES_MAX` | 64 KiB | The bytes of the standard error of one server attempt that the editor records. A server that fails names its cause in its first lines, so this value holds that cause and bounds a server that writes without limit. The task drains every further byte and records none. |

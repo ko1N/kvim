@@ -50,9 +50,10 @@ use kvim_lsp::{
     LSP_RESULT_ID_BYTES_MAX, LSP_SERVER_CANCELLED, LspBound, LspError, PositionEncoding,
     ProjectEvent, ProjectEvents, ProjectId, ProtocolSpan, ProtocolWriter, RawDiagnostic,
     RawTextEdit, RpcEnvelope, RpcId, SERVER_STATUS_METHOD, SaveNotification, ServerConversation,
-    ServerEvent, ServerId, ServerInput, ServerReport, ServerSupervisor, SessionGeneration,
-    SourceLocation, SynchronizationMode, TextEdit, TransportFactory, WorkspaceRoot,
-    deserialize_bounded_array, enforce, file_uri_path, server_is_ready,
+    ServerEvent, ServerId, ServerInput, ServerReport, ServerRequest, ServerSupervisor,
+    SessionGeneration, SourceLocation, SynchronizationMode, TextEdit, TransportFactory,
+    WorkspaceRoot, answer_server, deserialize_bounded_array, enforce, file_uri_path,
+    server_is_ready,
 };
 use kvim_settings::IndentSettings;
 use kvim_syntax::SyntaxHighlighter;
@@ -72,12 +73,6 @@ pub const LSP_CONTENT_CHANGES_MAX: usize = 4_096;
 /// The edits of one formatting answer.
 pub const LSP_FORMAT_EDITS_MAX: usize = 4_096;
 
-/// The sections that one workspace configuration request may ask for.
-///
-/// The value matches [`LSP_OPEN_DOCUMENTS_MAX`], so a server may ask for every
-/// open document at once and no more.
-pub const LSP_CONFIGURATION_ITEMS_MAX: usize = LSP_OPEN_DOCUMENTS_MAX;
-
 /// The deadline of one document formatting request.
 pub const LSP_FORMAT_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -93,17 +88,8 @@ const DIAGNOSTICS_METHOD: &str = "textDocument/publishDiagnostics";
 /// The notification that reports the state of one long server operation.
 const PROGRESS_METHOD: &str = "$/progress";
 
-/// The server request that creates one work-done progress token.
-const PROGRESS_CREATE_METHOD: &str = "window/workDoneProgress/create";
-
 /// The request that asks one server for the diagnostics of one document.
 const DIAGNOSTIC_PULL_METHOD: &str = "textDocument/diagnostic";
-
-/// The server request that asks the client to pull the diagnostics again.
-const DIAGNOSTIC_REFRESH_METHOD: &str = "workspace/diagnostic/refresh";
-
-/// The server request that asks the client for its workspace configuration.
-const CONFIGURATION_METHOD: &str = "workspace/configuration";
 
 /// The identity of one language-server request.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -924,24 +910,20 @@ impl Session<'_> {
         if let Some(method) = envelope.method {
             if let Some(id) = envelope.id {
                 // An unanswered server request stalls the server, so kvim always
-                // answers. It accepts the creation of one progress token,
-                // because the overlay shows the reports of that token. It asks
-                // for every open document again after a refresh request, and it
-                // answers the configuration request while its declaration names
-                // settings. It reports every other method as unknown.
-                return match method.as_str() {
-                    PROGRESS_CREATE_METHOD => self.writer.accept_server_request(id).await,
-                    DIAGNOSTIC_REFRESH_METHOD => {
-                        self.writer.accept_server_request(id).await?;
-                        self.schedule_every_pull();
-                        Ok(())
-                    }
-                    CONFIGURATION_METHOD => {
-                        self.answer_configuration(id, envelope.params.as_deref())
-                            .await
-                    }
-                    _ => self.writer.reject_server_request(id).await,
-                };
+                // answers. A refresh request asks for every open document
+                // again. See `docs/language-services.md`.
+                let asked = answer_server(
+                    self.writer,
+                    id,
+                    &method,
+                    envelope.params.as_deref(),
+                    self.config.workspace_settings.as_ref(),
+                )
+                .await?;
+                if asked == ServerRequest::DiagnosticRefresh {
+                    self.schedule_every_pull();
+                }
+                return Ok(());
             }
             if method == SERVER_STATUS_METHOD {
                 return self.status(envelope.params.as_deref()).await;
@@ -972,34 +954,6 @@ impl Session<'_> {
             Some(request) => self.report(Some(request), result).await,
             None => self.report_pull(&pending.path, result).await,
         }
-    }
-
-    /// Answers the workspace configuration request of one server.
-    ///
-    /// One item that names a section receives that member of the declared
-    /// settings. An item that names no section, or the empty section, receives
-    /// the complete object. A section that the object does not hold receives the
-    /// null value. A declaration that names no settings, and a malformed
-    /// request, both report the method as unknown, so the server never stalls.
-    /// See `docs/language-services.md`.
-    async fn answer_configuration(
-        &mut self,
-        id: RpcId,
-        params: Option<&RawValue>,
-    ) -> Result<(), LspError> {
-        let Some(settings) = self.config.workspace_settings.clone() else {
-            return self.writer.reject_server_request(id).await;
-        };
-        let Ok(items) = configuration_items(params) else {
-            return self.writer.reject_server_request(id).await;
-        };
-        let answer: Vec<Value> = items
-            .iter()
-            .map(|item| configuration_section(&settings, item.section.as_deref()))
-            .collect();
-        self.writer
-            .answer_server_request(id, Value::Array(answer))
-            .await
     }
 
     /// Records and publishes the load state of one server status.
@@ -1864,59 +1818,6 @@ struct PulledReport {
     /// The unparsed items of a full report.
     #[serde(default)]
     items: Option<Box<RawValue>>,
-}
-
-/// The wire shape of one workspace configuration request.
-#[derive(Debug, Deserialize)]
-struct ConfigurationParams {
-    /// The unparsed items of the request.
-    items: Box<RawValue>,
-}
-
-/// The wire shape of one requested configuration section.
-#[derive(Debug, Deserialize)]
-struct ConfigurationItem {
-    /// The section name, which may be absent or empty.
-    #[serde(default)]
-    section: Option<String>,
-}
-
-/// Reads the bounded items of one workspace configuration request.
-///
-/// # Errors
-///
-/// Returns [`LspError::MalformedResponse`] for another shape, and
-/// [`LspError::Bounds`] above [`LSP_CONFIGURATION_ITEMS_MAX`].
-fn configuration_items(params: Option<&RawValue>) -> Result<Vec<ConfigurationItem>, LspError> {
-    let params = params.ok_or(LspError::MalformedResponse)?;
-    let params: ConfigurationParams =
-        serde_json::from_str(params.get()).map_err(|_| LspError::MalformedResponse)?;
-    let mut budget = ArrayBudget::new(LSP_CONFIGURATION_ITEMS_MAX, LSP_CONFIGURATION_ITEMS_MAX);
-    deserialize_bounded_array(
-        &params.items,
-        LSP_CONFIGURATION_ITEMS_MAX,
-        LspBound::ConfigurationItems,
-        &mut budget,
-    )
-}
-
-/// Returns the declared value of one requested configuration section.
-///
-/// An absent section and an empty section both name the complete object, which
-/// is the shape that the protocol defines. A section that the object does not
-/// hold answers the null value.
-fn configuration_section(settings: &Value, section: Option<&str>) -> Value {
-    let Some(section) = section.filter(|section| !section.is_empty()) else {
-        return settings.clone();
-    };
-    let mut value = settings;
-    for part in section.split('.') {
-        match value.get(part) {
-            Some(member) => value = member,
-            None => return Value::Null,
-        }
-    }
-    value.clone()
 }
 
 /// The wire shape of one diagnostics notification.

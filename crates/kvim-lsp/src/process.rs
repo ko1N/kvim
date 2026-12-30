@@ -36,6 +36,7 @@ use crate::encoding::{PositionEncoding, TextMirroring};
 use crate::protocol::{
     LspBound, LspError, ProtocolReader, ProtocolWriter, RpcEnvelope, RpcId, WorkspaceRoot, enforce,
 };
+use crate::server_request::answer_server;
 
 /// The largest executable name in one launch request, in bytes.
 pub const LSP_SERVER_PROGRAM_BYTES_MAX: usize = 4 * 1024;
@@ -1222,7 +1223,7 @@ async fn negotiate(
             }),
         )
         .await?;
-    let result = await_response(writer, envelopes, id).await?;
+    let result = await_response(writer, envelopes, id, declaration.settings).await?;
     let answer: Value =
         serde_json::from_str(result.get()).map_err(|_| LspError::MalformedResponse)?;
     // kvim measures every column in UTF-8 bytes, and the protocol measures one
@@ -1298,7 +1299,7 @@ async fn exit(
     envelopes: &mut Envelopes,
 ) -> Result<(), LspError> {
     let id = writer.request("shutdown", Value::Null).await?;
-    let result = await_response(writer, envelopes, id).await?;
+    let result = await_response(writer, envelopes, id, None).await?;
     // The protocol requires exactly null here. Another value means that the
     // server did not accept the shutdown.
     if result.get().trim() != "null" {
@@ -1312,12 +1313,14 @@ async fn await_response(
     writer: &mut ProtocolWriter<ServerInput>,
     envelopes: &mut Envelopes,
     expected: u64,
+    settings: Option<&Value>,
 ) -> Result<Box<RawValue>, LspError> {
     loop {
         let envelope = envelopes.recv().await.ok_or(LspError::Stopped)??;
-        if envelope.method.is_some() {
+        if let Some(method) = envelope.method {
             if let Some(id) = envelope.id {
-                writer.reject_server_request(id).await?;
+                // A refresh has no document to pull for yet.
+                answer_server(writer, id, &method, envelope.params.as_deref(), settings).await?;
             }
             continue;
         }
