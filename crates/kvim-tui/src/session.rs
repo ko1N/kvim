@@ -8797,7 +8797,8 @@ impl Session {
             target.as_path().to_path_buf(),
             file.text().revision(),
             file.text().to_string(),
-        );
+        )
+        .in_directory(self.formatter_directory(&target));
         let name = NamedPath { path, typed };
         self.language
             .start_format(buffer, save, Some(name), request);
@@ -8943,7 +8944,12 @@ impl Session {
             // The run carries the exact text of this version, because the
             // answer replaces that text.
             let content = file.text().to_string();
-            let request = FormatterRequest::new(declaration, path, file.text().revision(), content);
+            let directory = file.target().map_or_else(
+                || self.root.as_path().to_path_buf(),
+                |target| self.formatter_directory(target),
+            );
+            let request = FormatterRequest::new(declaration, path, file.text().revision(), content)
+                .in_directory(directory);
             self.language.start_format(buffer, save, None, request);
             return Redraw::Needed;
         }

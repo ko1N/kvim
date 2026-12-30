@@ -1923,6 +1923,18 @@ async fn an_external_formatter_formats_a_buffer_that_its_server_never_formats() 
 }
 
 #[tokio::test]
+async fn an_external_formatter_runs_in_the_workspace_root() {
+    let mut editor = Editor::start("language-format-directory", &[("flake.nix", "{  }\n")]).await;
+
+    editor.save();
+    let command = editor.take_format().command();
+
+    // The project keeps the configuration of its formatters in the root, and
+    // a program that receives no path finds it from its working directory.
+    assert_eq!(command.current_dir.as_deref(), Some(editor.root.as_path()));
+}
+
+#[tokio::test]
 async fn a_failed_external_formatter_still_saves_the_buffer_and_reports_the_failure() {
     let mut editor = Editor::start("language-external-failure", &[("flake.nix", "{  }\n")]).await;
 

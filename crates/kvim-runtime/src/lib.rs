@@ -1174,14 +1174,28 @@ async fn execute_process(process: ProcessRequest) -> Result<ProcessOutput, Runti
     let stderr = child.stderr.take();
     let input = process.stdin;
     let output_limit = process.output_bytes_max;
-    let write_input = async move {
-        stdin
-            .write_all(&input)
-            .await
-            .map_err(RuntimeError::ProcessWrite)?;
-        stdin.shutdown().await.map_err(RuntimeError::ProcessWrite)
+    // The end of the command ends the work on its streams. A process that the
+    // command left behind can hold them open for as long as it lives.
+    let exited = CancellationToken::new();
+    let write_input = async {
+        let write = async {
+            stdin.write_all(&input).await?;
+            stdin.shutdown().await
+        };
+        let written = tokio::select! {
+            biased;
+            written = write => written,
+            () = exited.cancelled() => Ok(()),
+        };
+        match written {
+            // The command ended or closed its input before it read all of it.
+            // Its exit status and its error text say why, so they are the
+            // result.
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+            other => other.map_err(RuntimeError::ProcessWrite),
+        }
     };
-    let read_output = async move {
+    let read_output = async {
         // One shared counter bounds both streams together, so a noisy standard
         // error cannot double the captured bytes.
         let captured_bytes = Arc::new(AtomicUsize::new(0));
@@ -1189,8 +1203,8 @@ async fn execute_process(process: ProcessRequest) -> Result<ProcessOutput, Runti
             return Ok((Vec::new(), Vec::new()));
         };
         let (stdout, stderr) = tokio::try_join!(
-            read_bounded(stdout, Arc::clone(&captured_bytes), output_limit),
-            read_bounded(stderr, captured_bytes, output_limit)
+            read_bounded(stdout, Arc::clone(&captured_bytes), output_limit, &exited),
+            read_bounded(stderr, captured_bytes, output_limit, &exited)
         )?;
         debug_assert!(
             stdout.len().saturating_add(stderr.len()) <= output_limit,
@@ -1198,11 +1212,12 @@ async fn execute_process(process: ProcessRequest) -> Result<ProcessOutput, Runti
         );
         Ok((stdout, stderr))
     };
-    let (status, (), (stdout, stderr)) = tokio::try_join!(
-        async { child.wait().await.map_err(RuntimeError::ProcessRead) },
-        write_input,
-        read_output,
-    )?;
+    let wait = async {
+        let status = child.wait().await.map_err(RuntimeError::ProcessRead);
+        exited.cancel();
+        status
+    };
+    let (status, (), (stdout, stderr)) = tokio::try_join!(wait, write_input, read_output)?;
     Ok(ProcessOutput {
         status_code: status.code(),
         stdout,
@@ -1216,21 +1231,30 @@ const PROCESS_READ_CHUNK_BYTES: usize = 8 * 1024;
 /// The largest buffer that one stream preallocates.
 const PROCESS_READ_RESERVE_BYTES: usize = 64 * 1024;
 
+/// Reads one stream of a command until the stream ends or the command ends.
+///
+/// A command that ended wrote each of its bytes before, so the bytes that the
+/// pipe holds then are its complete output. The read takes them and stops, as
+/// Neovim does. It does not wait for a process that the command left behind
+/// and that still holds the pipe open.
 async fn read_bounded<R>(
     mut reader: R,
     captured_bytes: Arc<AtomicUsize>,
     limit: usize,
+    exited: &CancellationToken,
 ) -> Result<Vec<u8>, RuntimeError>
 where
-    R: AsyncRead + Unpin,
+    R: AsyncRead + Unpin + PipeEnd,
 {
     let mut output = Vec::with_capacity(limit.min(PROCESS_READ_RESERVE_BYTES));
     let mut buffer = [0_u8; PROCESS_READ_CHUNK_BYTES];
     loop {
-        let count = reader
-            .read(&mut buffer)
-            .await
-            .map_err(RuntimeError::ProcessRead)?;
+        let read = tokio::select! {
+            biased;
+            read = reader.read(&mut buffer) => read,
+            () = exited.cancelled() => reader.read_present(&mut buffer),
+        };
+        let count = read.map_err(RuntimeError::ProcessRead)?;
         if count == 0 {
             return Ok(output);
         }
@@ -1242,5 +1266,39 @@ where
             return Err(RuntimeError::OutputLimit { limit });
         }
         output.extend_from_slice(&buffer[..count]);
+    }
+}
+
+/// The read end of one pipe of a command.
+trait PipeEnd {
+    /// Reads the bytes that the pipe holds now, and never waits.
+    ///
+    /// `Ok(0)` reports an empty pipe and the end of the stream alike, because
+    /// the caller reads no further in both cases.
+    fn read_present(&mut self, buffer: &mut [u8]) -> std::io::Result<usize>;
+}
+
+#[cfg(unix)]
+impl<T: std::os::fd::AsFd> PipeEnd for T {
+    fn read_present(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        // The runtime opened the pipe without blocking, so an empty pipe
+        // answers at once.
+        loop {
+            match rustix::io::read(self.as_fd(), &mut *buffer) {
+                Ok(count) => return Ok(count),
+                Err(rustix::io::Errno::AGAIN) => return Ok(0),
+                Err(rustix::io::Errno::INTR) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
+/// Only Unix gives this read. macOS and Linux are the supported platforms, and
+/// another platform keeps the output that it read before the command ended.
+#[cfg(not(unix))]
+impl<T> PipeEnd for T {
+    fn read_present(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        Ok(0)
     }
 }

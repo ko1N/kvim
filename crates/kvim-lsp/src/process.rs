@@ -390,8 +390,10 @@ pub trait ServerLauncher: Send {
 /// The default Tokio child-process launcher.
 ///
 /// It fixes standard input, standard output, and standard error to pipes. It
-/// enables `kill_on_drop`, and its lifecycle separates terminate from wait and
-/// reap. Kvim first gives graceful protocol `shutdown` and `exit` one absolute
+/// starts the server in a process group of its own, and a forced end reaches
+/// each process of that group, so no program that the server started
+/// survives. It enables `kill_on_drop`, and its lifecycle separates terminate
+/// from wait and reap. Kvim first gives graceful protocol `shutdown` and `exit` one absolute
 /// [`LSP_SHUTDOWN_DEADLINE`]. It then bounds forced termination and reaping by
 /// [`LSP_FORCED_CLEANUP_DEADLINE`]. Nix wrapping, sandboxing, environment, and
 /// executable selection remain host policy outside Kvim.
@@ -411,6 +413,10 @@ impl ServerLauncher for DefaultServerLauncher {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // The server leads its own process group, so the end of the server
+        // also reaches the programs that it started, such as `cargo`.
+        #[cfg(unix)]
+        command.process_group(0);
         let mut child = command.spawn().map_err(|source| match source.kind() {
             io::ErrorKind::NotFound => ServerLaunchError::Unavailable(source),
             _ => ServerLaunchError::Start(source),
@@ -448,6 +454,7 @@ enum TokioLifecycleCommand {
 
 impl TokioServerHandle {
     fn new(mut child: Child) -> Self {
+        let group = child.id();
         let (commands, mut requests) = mpsc::channel(2);
         let (waited_tx, waited) = oneshot::channel();
         tokio::spawn(async move {
@@ -456,9 +463,11 @@ impl TokioServerHandle {
                     result = child.wait() => break result,
                     request = requests.recv() => match request {
                         Some(TokioLifecycleCommand::Terminate(answer)) => {
+                            kill_group(group);
                             let _ = answer.send(child.start_kill());
                         }
                         Some(TokioLifecycleCommand::Drop) | None => {
+                            kill_group(group);
                             let _ = child.start_kill();
                         }
                     }
@@ -484,6 +493,26 @@ impl TokioServerHandle {
         }
     }
 }
+
+/// Ends every process of the group that one server leads.
+///
+/// The call runs while kvim has not collected the server, so the system still
+/// reserves the group number and no other process can hold it. A group that
+/// is gone already needs nothing, so the result is not read.
+#[cfg(unix)]
+fn kill_group(group: Option<u32>) {
+    let group = group
+        .and_then(|group| i32::try_from(group).ok())
+        .and_then(rustix::process::Pid::from_raw);
+    if let Some(group) = group {
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    }
+}
+
+/// Only Unix has process groups, and macOS and Linux are the supported
+/// platforms. The forced end of the server itself follows this call.
+#[cfg(not(unix))]
+fn kill_group(_group: Option<u32>) {}
 
 impl Drop for TokioServerHandle {
     fn drop(&mut self) {
@@ -1168,7 +1197,9 @@ async fn negotiate(
         .request(
             "initialize",
             json!({
-                "processId": Value::Null,
+                // A server ends itself when this process is gone, as with
+                // Neovim, which sends its own process number too.
+                "processId": std::process::id(),
                 "rootUri": root_uri,
                 "capabilities": {
                     "general": {

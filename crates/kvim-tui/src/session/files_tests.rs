@@ -487,3 +487,28 @@ fn an_outside_source_file_asks_no_language_server() {
     assert!(session.buffer_formatter(session.active()).is_some());
     assert!(session.take_language_request().is_some());
 }
+
+#[test]
+fn a_formatter_of_an_outside_file_runs_in_the_directory_of_that_file() {
+    let base = layout("files-format-directory");
+    let mut session = reaching(&base);
+    let directory_of = |session: &Session| {
+        let target = session
+            .active_buffer()
+            .target()
+            .expect("the buffer holds its file");
+        session.formatter_directory(target)
+    };
+
+    edit(&mut session, "sub/../in.txt");
+    assert_eq!(directory_of(&session), session.root.as_path());
+
+    // The workspace does not describe a file outside it.
+    edit(&mut session, "../out/deep/../far.txt");
+    assert_eq!(
+        directory_of(&session),
+        base.join("out")
+            .canonicalize()
+            .expect("the directory exists")
+    );
+}

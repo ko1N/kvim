@@ -924,7 +924,9 @@ imperative boundary.
   - Replaces: local system call declarations, which need `unsafe` code.
   - May run: behind `kvim-workspace` file boundaries. It asks whether the user
     can write a file and which user runs the process, it clears `O_NONBLOCK`
-    after an open, and on macOS it clones a copied file.
+    after an open, and on macOS it clones a copied file. In `kvim-lsp` it ends the
+    process group of a language server. In `kvim-runtime` it reads the bytes
+    that the pipe of an ended command still holds.
   - Cost: no new package. `cap-std` already depends on it.
 
 ### The Text Model

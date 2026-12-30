@@ -354,6 +354,10 @@ the path is down after a failure.
 
 ### Process launch
 
+`FormatterRequest::in_directory` is new. `RuntimeError::ProcessWrite` no longer
+reports a command that closed its input early; the result then holds the exit
+status. The `initialize` request sends the process number of the client.
+
 Replace the removed field construction `TransportFactory::Process { program, args, root }`
 with validated construction:
 
@@ -1929,6 +1933,13 @@ Tokio `AsyncRead` and `AsyncWrite`; the protocol reader must own a partial frame
 across cancellation. The existing envelope queue and protocol byte limits bound
 data after transport.
 
+The default launcher starts each server in a process group of its own. A
+forced end sends `SIGKILL` to the group, so a program that the server started,
+such as `cargo` or the `node` process behind a wrapper script, ends with it.
+The handshake sends the process number of kvim, so a server can also end
+itself when kvim is gone. An injected launcher owns the same duty for its own
+processes.
+
 A language-server session owns a long-lived child process through the supplied
 process spawner. `LSP_SESSIONS_MAX` bounds those children per project, and the
 manager's process limit bounds them in aggregate. `PROCESS_CONCURRENCY_LIMIT` of
@@ -2113,9 +2124,7 @@ A format belongs to the buffer that asked for it. kvim applies the answer to tha
 buffer also when it is hidden or unfocused, and the save that waits for the answer
 writes that buffer.
 
-A formatting request to a server has the deadline `LSP_FORMAT_DEADLINE`. A
-timeout leaves the buffer unchanged and does not block terminal input. An
-external formatter has no deadline (D-023).
+Neither formatter has a deadline (D-023). The wait notice names `Ctrl-C`.
 
 `Ctrl-C` ends either formatter. The external program ends, and a late answer of
 a server changes nothing. The save then writes the unformatted text, keeps its
@@ -2169,6 +2178,14 @@ that kvim refuses to load.
 kvim rejects the answer of a program that reports a non-zero exit code, that
 writes no text although the buffer holds text, or that writes bytes that are not
 UTF-8. No branch reads the message text of the standard error.
+
+An external formatter runs in the workspace root. A program that receives no
+path, such as `yamlfmt -`, finds the configuration of the project from its
+working directory, and the project keeps that configuration in its root. The
+user's Neovim runs its formatters there too. The formatter of a file outside
+the workspace runs in the directory of that file, because the workspace does
+not describe it. `FormatterRequest::in_directory` names the directory, and a
+host that names none keeps the directory of its process.
 
 ### Format On Save
 

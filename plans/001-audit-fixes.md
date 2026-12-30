@@ -230,7 +230,7 @@ Target workflow: agent-orchestration
   Depends on: 17b
   Parallel: no - the language session
 
-- [ ] Slice 17d: Own each child process and its children
+- [x] Slice 17d: Own each child process and its children
   Goal: A server runs in its own process group, and kvim ends the group. A formatter runs in the workspace root. A child that ends before it reads its input reports its status. The standalone program repairs an inherited ignored `SIGCHLD`.
   Acceptance: KG-3, LANG-12, and WS-21 are fixed, and the open item about `SIGCHLD` is closed.
   Verification: Tests of `kvim-lsp`, `kvim-runtime`, `kvim-language`, and the binary.
@@ -436,13 +436,6 @@ Target workflow: agent-orchestration
 
 ## Open Items / Follow-ups
 
-- kvim can inherit an ignored `SIGCHLD` from the program that starts it. Each child process
-  then ends with "No child processes" (ECHILD), so formatters, Git, and servers fail. kvim
-  and its dependencies never set this state. Reproduced with
-  `the_process_service_captures_bounded_output`. The slice "Make language processes robust"
-  repairs it at the start of the standalone program, for example with the safe `tokio`
-  handler for this signal. An embedded kvim does not change the signals of its host, so it
-  documents the condition. The library of Maschine needs the same condition.
 - An edit of a formatter or a language server that arrives after `Ctrl-V` `I`, before the
   first typed character, drops the other rows of the block insert. Hold such an edit until
   the Insert session ends. Do it with the slice "Correct language requests".
@@ -649,3 +642,5 @@ Target workflow: agent-orchestration
 - Known gap of slice 16c2: a finding set that arrives after an undo step began has no record
   for that step, so an undo of that step moves its findings by the replaced ranges only.
 - Review `smallvec` 1.16 (D-011).
+- The library of Maschine needs the condition that kvim documents for an embedded editor:
+  the host must not ignore `SIGCHLD`. Send it to the Maschine session.

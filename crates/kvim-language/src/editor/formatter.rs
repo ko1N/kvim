@@ -171,6 +171,9 @@ pub struct FormatterRequest {
     revision: BufferRevision,
     /// The exact buffer text of that version.
     content: String,
+    /// The directory that the program runs in, or `None` for the directory
+    /// of this process.
+    directory: Option<PathBuf>,
 }
 
 impl FormatterRequest {
@@ -194,7 +197,48 @@ impl FormatterRequest {
             path,
             revision: revision.into(),
             content,
+            directory: None,
         }
+    }
+
+    /// Names the directory that the program runs in.
+    ///
+    /// A formatter that receives no path finds its project configuration from
+    /// its working directory. The editor names the workspace root, which is
+    /// the directory in which the user's Neovim runs its formatters, or the
+    /// directory of a document outside the workspace. Without this call the
+    /// program runs in the directory of the calling process.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::{Path, PathBuf};
+    ///
+    /// use kvim_core::{BufferBytesMax, TextBuffer};
+    /// use kvim_language::{FormatterDeclaration, FormatterRequest};
+    ///
+    /// static DECLARATION: FormatterDeclaration = FormatterDeclaration {
+    ///     program: "formatter",
+    ///     args: &[],
+    /// };
+    /// let buffer = TextBuffer::from_text("text\n", BufferBytesMax::default())
+    ///     .expect("the text is small");
+    /// let request = FormatterRequest::new(
+    ///     &DECLARATION,
+    ///     PathBuf::from("/work/project/document.txt"),
+    ///     buffer.revision(),
+    ///     buffer.to_string(),
+    /// )
+    /// .in_directory(PathBuf::from("/work/project"));
+    /// assert_eq!(
+    ///     request.command().current_dir.as_deref(),
+    ///     Some(Path::new("/work/project"))
+    /// );
+    /// ```
+    #[must_use]
+    pub fn in_directory(mut self, directory: PathBuf) -> Self {
+        self.directory = Some(directory);
+        self
     }
 
     /// Returns the document that this run formats.
@@ -233,6 +277,7 @@ impl FormatterRequest {
             })
             .collect();
         request.stdin = self.content.clone().into_bytes();
+        request.current_dir.clone_from(&self.directory);
         request.output_bytes_max = FORMATTER_OUTPUT_BYTES_MAX;
         // The user ends a slow formatter with `Ctrl-C` (D-023).
         request.deadline = None;

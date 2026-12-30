@@ -926,3 +926,88 @@ async fn a_failed_write_ends_the_message_stream_of_the_session() {
         "{failure:?}"
     );
 }
+
+/// Waits for the process number that a child writes to `marker`.
+async fn recorded_pid(marker: &std::path::Path) -> u32 {
+    let deadline = time::Instant::now() + TEST_DEADLINE;
+    loop {
+        if let Ok(text) = std::fs::read_to_string(marker)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            return pid;
+        }
+        assert!(
+            time::Instant::now() < deadline,
+            "the child records its identifier"
+        );
+        time::sleep(PROBE_INTERVAL).await;
+    }
+}
+
+/// Waits until the system holds one process no longer.
+async fn gone(pid: u32, what: &str) {
+    let deadline = time::Instant::now() + TEST_DEADLINE;
+    while is_running(pid).await {
+        assert!(time::Instant::now() < deadline, "{what} {pid} still runs");
+        time::sleep(PROBE_INTERVAL).await;
+    }
+}
+
+#[tokio::test]
+async fn the_end_of_a_server_ends_the_programs_that_it_started() {
+    for close in [true, false] {
+        let marker =
+            std::env::temp_dir().join(format!("kvim-lsp-group-{}-{close}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        // The server starts a program, as `rust-analyzer` starts `cargo`, and
+        // then waits. The program closes its streams, so only its process
+        // group connects it to the server.
+        let script = format!(
+            "sleep 600 </dev/null >/dev/null 2>&1 & printf '%s' $! > '{}'; wait",
+            marker.display()
+        );
+        let (process, _reports) = shell(&script, &[]);
+        let started = recorded_pid(&marker).await;
+        assert!(is_running(started).await, "the program runs before the end");
+
+        if close {
+            process.close(super::ServerCloseIntent::Immediate).await;
+        } else {
+            drop(process);
+        }
+
+        gone(started, "the program of the ended server").await;
+        let _ = std::fs::remove_file(marker);
+    }
+}
+
+#[tokio::test]
+async fn the_handshake_names_the_process_of_the_client() {
+    let (client, mut server) = duplex(64 * 1024);
+    let (client_output, client_input) = tokio::io::split(client);
+    let mut writer = super::ProtocolWriter::new(Box::new(client_input) as super::ServerInput);
+    let (sender, mut envelopes) = mpsc::channel(1);
+    drop((sender, client_output));
+    let root = WorkspaceRoot::new(PathBuf::from("/workspace")).expect("the root is valid");
+    let options = json!({});
+    let declaration = super::Handshake {
+        root: &root,
+        options: &options,
+        settings: None,
+    };
+    // The stream of the server is closed, so the handshake ends after its
+    // first write.
+    let _ = super::initialize(
+        &mut writer,
+        &mut envelopes,
+        &declaration,
+        &tokio_util::sync::CancellationToken::new(),
+    )
+    .await;
+    let mut read = 0;
+    let body = crate::protocol::read_frame(&mut server, &mut read, usize::MAX)
+        .await
+        .expect("the handshake writes its request");
+    let request: Value = serde_json::from_slice(&body).expect("the request is JSON");
+    assert_eq!(request["params"]["processId"], std::process::id());
+}

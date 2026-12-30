@@ -762,3 +762,46 @@ async fn a_shutdown_lets_a_handover_finish() {
     let written = std::fs::read_to_string(directory.0.join("out")).unwrap_or_default();
     assert_eq!(written, "text");
 }
+
+/// Runs one command and returns its result.
+async fn run(process: ProcessRequest) -> Result<super::ProcessOutput, RuntimeError> {
+    let (runtime, mut events) = Runtime::new();
+    let gate = PublicationGate::default();
+    let request = gate.begin(RequestSlot::new(1), &runtime.cancellation_root());
+    runtime
+        .submit_process(request, process, |output| output)
+        .unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(30), events.recv())
+        .await
+        .expect("the command ends without a deadline of its own")
+        .unwrap();
+    runtime.shutdown().await;
+    event.result
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_that_ends_before_it_reads_its_input_reports_its_status() {
+    // The input is larger than a pipe, so the write meets the closed pipe.
+    let mut process = shell("echo 'config error' >&2; exit 2");
+    process.stdin = vec![b'x'; 2 * 1024 * 1024];
+    process.deadline = None;
+
+    let output = run(process).await.expect("the status is the result");
+
+    assert_eq!(output.status_code, Some(2));
+    assert_eq!(output.stderr, b"config error\n");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_process_that_a_command_leaves_behind_holds_no_result() {
+    // The background process keeps both output pipes and the input open.
+    let mut process = shell("sleep 600 & echo done; echo note >&2");
+    process.stdin = vec![b'x'; 2 * 1024 * 1024];
+    process.deadline = None;
+
+    let output = run(process).await.expect("the command ended");
+
+    assert_eq!(output.status_code, Some(0));
+    assert_eq!(output.stdout, b"done\n");
+    assert_eq!(output.stderr, b"note\n");
+}

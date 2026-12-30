@@ -16,7 +16,7 @@ use crate::editor::{given_up, standalone_binary_preset, state_directory};
 
 use clap::Parser as _;
 
-use super::{Arguments, editor_start, host_report};
+use super::{Arguments, collect_children, editor_start, host_report};
 
 /// One temporary directory that the tests own and remove.
 ///
@@ -295,4 +295,51 @@ fn a_hangup_never_gives_up_the_last_writes() {
 
         assert!(wait.as_mut().poll(&mut context).is_ready(), "{ending:?}");
     }
+}
+
+/// The variable that turns the inner test below on.
+const IGNORED_CHILD_SIGNAL_VARIABLE: &str = "KVIM_TEST_IGNORED_CHILD_SIGNAL";
+
+/// The inner half of the test below. It runs in a process of its own, because
+/// the state of a signal belongs to the complete process.
+#[test]
+fn inner_a_child_reports_its_status_after_the_repair() {
+    if std::env::var_os(IGNORED_CHILD_SIGNAL_VARIABLE).is_none() {
+        return;
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("the runtime starts");
+    let status = runtime.block_on(async {
+        collect_children();
+        tokio::process::Command::new("sh")
+            .args(["-c", "exit 7"])
+            .status()
+            .await
+    });
+    let status = status.expect("the system keeps the status of the child");
+    assert_eq!(status.code(), Some(7));
+}
+
+#[test]
+fn a_start_with_an_ignored_child_signal_still_collects_each_child() {
+    // The shell ignores the signal and then becomes this test program, which
+    // inherits that state as kvim does from such a parent.
+    let program = std::env::current_exe().expect("the test program has a path");
+    let run = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "trap '' CHLD; exec \"$0\" --exact tests::inner_a_child_reports_its_status_after_the_repair",
+        ])
+        .arg(&program)
+        .env(IGNORED_CHILD_SIGNAL_VARIABLE, "1")
+        .output()
+        .expect("the shell starts");
+    let output = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && output.contains("1 passed"),
+        "{output}{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
 }

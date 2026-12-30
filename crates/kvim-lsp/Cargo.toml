@@ -31,6 +31,10 @@ serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 
+# The process group of a server
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 # Runtime
 tokio = { workspace = true, features = ["test-util"] }

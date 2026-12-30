@@ -16,3 +16,7 @@ thiserror.workspace = true
 notify.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+
+# The pipes of a child process
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true

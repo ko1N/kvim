@@ -74,6 +74,20 @@ impl Session {
         Some(target.as_path().to_path_buf())
     }
 
+    /// Returns the directory in which the formatter of one file runs.
+    ///
+    /// A file of the workspace takes the workspace root, where the project
+    /// keeps the configuration of its formatters. A file outside the
+    /// workspace takes its own directory, because the workspace does not
+    /// describe it.
+    pub(super) fn formatter_directory(&self, target: &FileTarget) -> PathBuf {
+        let outside = target.contained().is_none();
+        match target.as_path().parent() {
+            Some(parent) if outside => parent.to_path_buf(),
+            _ => self.root.as_path().to_path_buf(),
+        }
+    }
+
     /// Returns the formatter that can serve one buffer.
     ///
     /// A formatting server holds no document of a file outside the root, so only

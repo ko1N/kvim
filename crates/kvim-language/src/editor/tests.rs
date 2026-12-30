@@ -2342,6 +2342,15 @@ fn the_formatter_command_substitutes_the_document_path() {
         "prettier selects its parser from the document path"
     );
     assert_eq!(command.stdin, b"#  Title\n", "the buffer reaches stdin");
+    assert_eq!(
+        command.current_dir, None,
+        "a caller that names no directory keeps that of the process"
+    );
+    let placed = request.in_directory(PathBuf::from("/workspace"));
+    assert_eq!(
+        placed.command().current_dir.as_deref(),
+        Some(Path::new("/workspace"))
+    );
     assert_eq!(command.output_bytes_max, FORMATTER_OUTPUT_BYTES_MAX);
     assert_eq!(command.deadline, None);
 }

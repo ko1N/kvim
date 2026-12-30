@@ -671,6 +671,7 @@ version = "0.1.0"
 dependencies = [
  "futures-util",
  "kvim-path",
+ "rustix 1.1.4",
  "serde",
  "serde_json",
  "thiserror",
@@ -692,6 +693,7 @@ version = "0.1.0"
 dependencies = [
  "kvim-path",
  "notify",
+ "rustix 1.1.4",
  "thiserror",
  "tokio",
  "tokio-util",

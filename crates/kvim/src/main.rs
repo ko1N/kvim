@@ -97,14 +97,36 @@ fn start_editor(path: Option<PathBuf>) -> Result<editor::Writes, String> {
         .build()
         .map_err(|error| format!("cannot start the editor runtime: {error}"))?;
     runtime
-        .block_on(editor::run(
-            EditorSettings::default(),
-            root,
-            relative,
-            panic_probe(),
-        ))
+        .block_on(async {
+            collect_children();
+            editor::run(EditorSettings::default(), root, relative, panic_probe()).await
+        })
         .map_err(|error| describe(&error))
 }
+
+/// Makes the system keep the exit status of each child process.
+///
+/// A program can start kvim with an ignored `SIGCHLD`. The system then drops
+/// the status of each child at its exit, so each wait fails with "No child
+/// processes", and no formatter, Git read, or language server works. A handler
+/// for the signal ends that state. The handler of the runtime stays for the
+/// life of the process, also after its listener is dropped. Only the
+/// standalone program does this: an embedded editor never changes the signals
+/// of its host. See `docs/responsiveness.md`.
+///
+/// Call it inside the asynchronous runtime, before the first child starts.
+#[cfg(unix)]
+fn collect_children() {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    // A failed registration leaves the state as it was, which is the behavior
+    // without this repair.
+    drop(signal(SignalKind::child()));
+}
+
+/// Only Unix has the signal, and macOS and Linux are the supported platforms.
+#[cfg(not(unix))]
+fn collect_children() {}
 
 /// The largest number of ancestor directories that the project walk reads.
 ///

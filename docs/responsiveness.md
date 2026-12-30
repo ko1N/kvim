@@ -497,3 +497,29 @@ the binary takes it.
 Only Unix defines these signals. macOS and Linux are the supported platforms. On
 another platform the source reports no request, and the remaining exit paths
 stay unchanged.
+
+### An Inherited Ignored `SIGCHLD`
+
+A program can start kvim while it ignores `SIGCHLD`. A process inherits that
+state. The system then drops the exit status of each child, so each wait ends
+with "No child processes", and no formatter, Git read, clipboard program, or
+language server works.
+
+The standalone program installs the `SIGCHLD` handler of its asynchronous
+runtime before it starts the first child. A handler ends the ignored state, and
+it stays for the life of the process.
+
+An embedded editor never changes the signals of its host. The host must not
+ignore `SIGCHLD` while kvim runs child processes. [`embedding.md`](embedding.md)
+names this condition.
+
+### Child Processes
+
+A command of the process service reports its exit status also when it ended
+before it read its complete input. The closed pipe is no failure of its own,
+because the status and the error text of the command name the cause.
+
+The end of a command ends the read of its output. The runtime then takes the
+bytes that the pipes still hold and reads no further, as Neovim does. A process
+that the command left behind can hold the pipes open, and it never holds the
+result.

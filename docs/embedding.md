@@ -497,6 +497,13 @@ mode, the alternate screen, standard input, standard output, the terminal event
 stream, termination signals, panic restoration, cursor application, redraw
 scheduling, and shutdown order. `kvim-tui` owns none of these.
 
+The host must not ignore `SIGCHLD` while the editor runs. With an ignored
+`SIGCHLD` the system drops the exit status of each child process, so the
+formatters, the Git reads, the clipboard programs, and the language servers of
+the editor all fail with "No child processes". kvim never changes the signals
+of its host. The standalone binary installs a handler at its start. See
+[`responsiveness.md`](responsiveness.md).
+
 The host keeps every event loop free from filesystem, process, Git, LSP,
 formatter, and Tree-sitter work. `WorktreeEditor::dispatch` submits queued work
 to the facade-owned bounded executor without blocking the host loop.
