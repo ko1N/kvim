@@ -12,8 +12,9 @@ use std::time::{Duration, SystemTime};
 use kvim_language::{FormatterFailure, FormatterRequest};
 use kvim_workspace::{FileBuffer, WorkspaceRequest};
 
+use crate::session::file_ops::BlockingFile;
 use crate::session::pointer::PointerDragState;
-use crate::session::{BlockingFile, PendingFile, StoppedWork};
+use crate::session::{PendingFile, StoppedWork};
 
 use super::*;
 

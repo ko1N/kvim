@@ -15,10 +15,11 @@ use kvim_workspace::{
 };
 
 use super::confirm::OpenQuestion;
+use super::file_ops::BlockingFile;
 use super::sidebar::TreeMutationQueueRefusal;
 use super::{
-    BlockingFile, ConfirmedAction, EditorAccess, LanguageRequest, MessageLevel, PendingFile,
-    Redraw, Refusal, ReloadOrigin, SaveWait, Session, TreeChange, TreeRefusal, UnconfirmedWrite,
+    ConfirmedAction, EditorAccess, LanguageRequest, MessageLevel, PendingFile, Redraw, Refusal,
+    ReloadOrigin, SaveWait, Session, TreeChange, TreeRefusal, UnconfirmedWrite,
 };
 use crate::embed::EditorEvent;
 
