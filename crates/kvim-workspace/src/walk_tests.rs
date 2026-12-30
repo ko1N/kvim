@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use crate::TREE_DIRECTORY_ENTRIES_MAX;
 use crate::temp::TempDir;
 
-use super::{Pattern, glob_matches, walk_files};
+use super::{Pattern, walk_files};
 
 /// Returns the walked files, relative to the root and in ascending order.
 fn walked(dir: &TempDir) -> Vec<String> {
@@ -240,26 +240,89 @@ fn an_unreadable_queued_directory_reports_truncation() {
     }
 }
 
+/// Reports whether one line of an ignore file names one path.
+fn names(line: &str, path: &str, is_directory: bool) -> bool {
+    let components: Vec<&str> = path.split('/').collect();
+    Pattern::parse(line)
+        .expect("the line holds a pattern")
+        .matches(&components, is_directory)
+}
+
 #[test]
 fn the_glob_matches_the_supported_pattern_subset() {
     let cases = [
         ("*.rs", "main.rs", true),
         ("*.rs", "main.txt", false),
-        ("*.rs", "src/main.rs", false),
+        ("*.rs", "src/main.rs", true),
+        ("/*.rs", "src/main.rs", false),
         ("**/main.rs", "src/tui/main.rs", true),
         ("**/main.rs", "main.rs", true),
         ("src/*.rs", "src/main.rs", true),
         ("src/*.rs", "src/tui/main.rs", false),
         ("ma?n.rs", "main.rs", true),
+        ("src/ma?n", "src/ma/n", false),
         ("build", "build", true),
+        ("a*b*c", "aXbXbXc", true),
+        ("a*b*c", "aXbXb", false),
     ];
-    for (glob, text, expected) in cases {
+    for (line, path, expected) in cases {
         assert_eq!(
-            glob_matches(glob, text),
+            names(line, path, false),
             expected,
-            "`{glob}` against `{text}`"
+            "`{line}` against `{path}`"
         );
     }
+}
+
+#[test]
+fn two_stars_name_whole_path_components_as_in_git() {
+    // `git check-ignore` gives each of these answers.
+    let cases = [
+        ("**/*.rs.bk", "src/a.rs.bk", true),
+        ("**/*.rs.bk", "a.rs.bk", true),
+        ("**/*.rs.bk", "src/tui/a.rs.bk", true),
+        ("**/build", "src/build", true),
+        ("**/build", "build", true),
+        ("**/build", "src/rebuild", false),
+        ("**/build", "rebuild", false),
+        ("src/**/gen", "src/gen", true),
+        ("src/**/gen", "src/a/b/gen", true),
+        ("src/**/gen", "src/a/regen", false),
+        ("src/**/gen", "srcgen", false),
+        ("src/**", "src/a", true),
+        ("src/**", "src/a/b", true),
+        ("src/**", "src", false),
+        ("**/a/**/b", "x/a/y/a/z/b", true),
+        ("**/a/**/b", "x/a/y/c", false),
+        ("a/**/*.rs", "a/x/y/main.rs", true),
+        ("a/**/*.rs", "a/main.rs", true),
+        ("a/**/*.rs", "a/x/main.txt", false),
+        // Two stars inside a component stay inside it, as one star does.
+        ("src/a**b", "src/aXb", true),
+        ("src/a**b", "src/a/b", false),
+    ];
+    for (line, path, expected) in cases {
+        assert_eq!(
+            names(line, path, false),
+            expected,
+            "`{line}` against `{path}`"
+        );
+    }
+}
+
+#[test]
+fn the_walk_reads_two_stars_as_whole_path_components() {
+    let dir = TempDir::new("walk-two-stars");
+    dir.file(".gitignore", "**/*.rs.bk\n**/build\n");
+    dir.file("src/a.rs.bk", "");
+    dir.file("src/a.rs", "");
+    dir.file("src/rebuild/keep.rs", "");
+    dir.file("src/build/out.rs", "");
+
+    assert_eq!(
+        walked(&dir),
+        [".gitignore", "src/a.rs", "src/rebuild/keep.rs"]
+    );
 }
 
 #[test]

@@ -328,8 +328,9 @@ impl Rules {
         let mut node = Some(self);
         while let Some(rules) = node {
             if let Some(local) = strip_base(&rules.base, relative) {
+                let components: Vec<&str> = local.split(SEPARATOR).collect();
                 for pattern in rules.patterns.iter().rev() {
-                    if pattern.matches(local, is_directory) {
+                    if pattern.matches(&components, is_directory) {
                         return !pattern.negated;
                     }
                 }
@@ -353,8 +354,8 @@ fn strip_base<'a>(base: &str, relative: &'a str) -> Option<&'a str> {
 /// One supported Git ignore pattern.
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Pattern {
-    /// The glob of the pattern, without its markers.
-    glob: String,
+    /// The path components of the glob, without the markers of the pattern.
+    glob: Vec<String>,
     /// Reports whether the pattern keeps a file that an earlier pattern drops.
     negated: bool,
     /// Reports whether the pattern names directories alone.
@@ -389,7 +390,7 @@ impl Pattern {
             return None;
         }
         Some(Self {
-            glob: rest.to_owned(),
+            glob: rest.split(SEPARATOR).map(str::to_owned).collect(),
             negated,
             directory_only,
             // A pattern that holds a separator starts at the directory of its
@@ -398,95 +399,105 @@ impl Pattern {
         })
     }
 
-    /// Reports whether the pattern names one entry.
-    fn matches(&self, relative: &str, is_directory: bool) -> bool {
+    /// Reports whether the pattern names the entry at one path.
+    ///
+    /// `relative` holds the path components of the entry below the directory
+    /// of the ignore file.
+    fn matches(&self, relative: &[&str], is_directory: bool) -> bool {
         if self.directory_only && !is_directory {
             return false;
         }
         if self.anchored {
             return glob_matches(&self.glob, relative);
         }
-        let name = relative.rsplit(SEPARATOR).next().unwrap_or(relative);
-        glob_matches(&self.glob, name)
+        match (self.glob.as_slice(), relative.last()) {
+            ([glob], Some(name)) => component_matches(glob, name),
+            _ => false,
+        }
     }
 }
 
-/// Reports whether one glob matches one text.
+/// The glob component that names any number of directories.
+const ANY_DIRECTORIES: &str = "**";
+
+/// Reports whether one glob names one path, both as path components.
 ///
-/// The glob supports `?` for one character, `*` for any characters inside one
-/// path component, and `**` for any characters across components. Every other
-/// character matches itself.
-fn glob_matches(glob: &str, text: &str) -> bool {
-    let pattern: Vec<char> = glob.chars().collect();
-    let value: Vec<char> = text.chars().collect();
-    let mut pattern_index = 0_usize;
-    let mut text_index = 0_usize;
-    // The star records where the scan restarts after a longer match fails.
-    let mut star: Option<Star> = None;
-    while text_index < value.len() {
-        match pattern.get(pattern_index) {
-            Some('*') => {
-                let (next, crosses) = read_star(&pattern, pattern_index);
-                star = Some(Star {
-                    pattern_index: next,
-                    text_index,
-                    crosses,
-                });
-                pattern_index = next;
+/// The rule follows Git. A component `**` names any number of directories, and
+/// none too. As the last component it names each entry inside the directory
+/// before it, so it needs one component at least. Every other component names
+/// exactly one path component (see [`component_matches`]).
+fn glob_matches(glob: &[String], path: &[&str]) -> bool {
+    let mut glob_index = 0_usize;
+    let mut path_index = 0_usize;
+    // The position where the scan restarts after a longer match fails: the
+    // glob component after the newest `**`, and the path component that this
+    // `**` takes next. An older `**` needs no restart, because the newest one
+    // can take every component that the older one would.
+    let mut restart: Option<(usize, usize)> = None;
+    while path_index < path.len() {
+        match glob.get(glob_index).map(String::as_str) {
+            Some(ANY_DIRECTORIES) => {
+                glob_index = glob_index.saturating_add(1);
+                if glob_index == glob.len() {
+                    // The last `**` names everything inside, which is there.
+                    return true;
+                }
+                restart = Some((glob_index, path_index));
                 continue;
             }
-            Some('?') if value[text_index] != SEPARATOR => {
-                pattern_index = pattern_index.saturating_add(1);
-                text_index = text_index.saturating_add(1);
-                continue;
-            }
-            Some(expected) if *expected == value[text_index] => {
-                pattern_index = pattern_index.saturating_add(1);
-                text_index = text_index.saturating_add(1);
+            Some(component) if component_matches(component, path[path_index]) => {
+                glob_index = glob_index.saturating_add(1);
+                path_index = path_index.saturating_add(1);
                 continue;
             }
             Some(_) | None => {}
         }
-        let Some(mark) = star else {
+        let Some((after, taken)) = restart else {
             return false;
         };
-        if !mark.crosses && value[mark.text_index] == SEPARATOR {
-            return false;
+        path_index = taken.saturating_add(1);
+        glob_index = after;
+        restart = Some((after, path_index));
+    }
+    // A `**` that is left needs one component more, so it does not match.
+    glob_index == glob.len()
+}
+
+/// Reports whether one glob component names one path component.
+///
+/// `?` names one character and `*` names any characters. Neither sees a path
+/// separator, because a component holds none. Two stars inside a component act
+/// as one, as in Git. Every other character matches itself.
+fn component_matches(glob: &str, name: &str) -> bool {
+    let glob: Vec<char> = glob.chars().collect();
+    let name: Vec<char> = name.chars().collect();
+    let mut glob_index = 0_usize;
+    let mut name_index = 0_usize;
+    // The glob position after the newest star, and the character that this
+    // star takes next.
+    let mut restart: Option<(usize, usize)> = None;
+    while name_index < name.len() {
+        match glob.get(glob_index) {
+            Some('*') => {
+                glob_index = glob_index.saturating_add(1);
+                restart = Some((glob_index, name_index));
+                continue;
+            }
+            Some(expected) if *expected == '?' || *expected == name[name_index] => {
+                glob_index = glob_index.saturating_add(1);
+                name_index = name_index.saturating_add(1);
+                continue;
+            }
+            Some(_) | None => {}
         }
-        text_index = mark.text_index.saturating_add(1);
-        pattern_index = mark.pattern_index;
-        star = Some(Star { text_index, ..mark });
+        let Some((after, taken)) = restart else {
+            return false;
+        };
+        name_index = taken.saturating_add(1);
+        glob_index = after;
+        restart = Some((after, name_index));
     }
-    pattern
-        .iter()
-        .skip(pattern_index)
-        .all(|value| *value == '*')
-}
-
-/// The restart position of one star inside one glob.
-#[derive(Clone, Copy, Debug)]
-struct Star {
-    /// The glob position that follows the star.
-    pattern_index: usize,
-    /// The text position that the next restart consumes.
-    text_index: usize,
-    /// Reports whether the star matches a path separator.
-    crosses: bool,
-}
-
-/// Returns the glob position after one star and whether it crosses a separator.
-fn read_star(pattern: &[char], index: usize) -> (usize, bool) {
-    let mut next = index.saturating_add(1);
-    if pattern.get(next) != Some(&'*') {
-        return (next, false);
-    }
-    next = next.saturating_add(1);
-    // `**/` also matches the empty directory prefix, so it consumes its own
-    // separator.
-    if pattern.get(next) == Some(&SEPARATOR) {
-        next = next.saturating_add(1);
-    }
-    (next, true)
+    glob.iter().skip(glob_index).all(|value| *value == '*')
 }
 
 #[cfg(test)]
