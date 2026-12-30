@@ -16,10 +16,11 @@ use kvim_workspace::{
 
 use super::confirm::OpenQuestion;
 use super::file_ops::BlockingFile;
+use super::file_ops::reload::ReloadOrigin;
 use super::sidebar::TreeMutationQueueRefusal;
 use super::{
     ConfirmedAction, EditorAccess, LanguageRequest, MessageLevel, PendingFile, Redraw, Refusal,
-    ReloadOrigin, SaveWait, Session, TreeChange, TreeRefusal, UnconfirmedWrite,
+    SaveWait, Session, TreeChange, TreeRefusal, UnconfirmedWrite,
 };
 use crate::embed::EditorEvent;
 

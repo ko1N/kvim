@@ -13,9 +13,10 @@ use kvim_workspace::{
     FilePath, FileRequest, OpenRequest, ReloadRequest, ReloadTarget, ReloadTrigger,
 };
 
+use super::Session;
 use super::file_ops::PendingFile;
+use super::file_ops::reload::{PendingReload, UnsavedText};
 use super::types::{Redraw, RunState};
-use super::{PendingReload, Session, UnsavedText};
 use crate::source_change_emphasis::{SourceChangeEmphasis, SourceChangeEmphasisRefusal};
 use crate::source_presentation::{
     SourcePresentation, SourcePresentationRefusal, source_area, source_viewport_first_row,

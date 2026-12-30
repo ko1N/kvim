@@ -14,12 +14,13 @@ use kvim_ui::{
 };
 use kvim_workspace::{BufferId, FileIdentity, NamedEntry, TakenDestination};
 
+use super::Session;
+use super::file_ops::reload::UnsavedText;
 use super::file_ops::save::{FormatBeforeSave, SaveAllRun, SaveGoal, SaveRun};
 use super::messages::clip_message_line;
 use super::question::{Answers, QuestionFace, QuestionInput};
 use super::recovery_question::RecoveryQuestion;
 use super::types::Redraw;
-use super::{Session, UnsavedText};
 use crate::language::AfterSave;
 use crate::tree::TreeChange;
 

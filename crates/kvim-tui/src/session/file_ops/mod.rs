@@ -15,13 +15,12 @@ use kvim_workspace::{
 };
 
 use crate::language::{AfterSave, OwnSave, PendingPosition};
+use crate::session::file_ops::reload::{PendingReload, ReloadOrigin};
 use crate::session::file_ops::save::{FormatBeforeSave, SaveAllRun, SaveGoal, SaveStep};
 use crate::session::messages::MessageLevel;
 use crate::session::types::{FileRequestFailure, Redraw, file_name_of};
 use crate::session::waiting::SaveWait;
-use crate::session::{
-    LastBuffer, PendingReload, ReloadOrigin, RunEnd, Session, UnsavedChanges, tree_change,
-};
+use crate::session::{LastBuffer, RunEnd, Session, UnsavedChanges, tree_change};
 use crate::source_change_emphasis::{SourceChangeEmphasis, SourceChangeEmphasisRefusal};
 use crate::source_presentation::{SourcePresentation, SourcePresentationRefusal};
 use crate::tree::TreeChange;
@@ -682,4 +681,5 @@ impl Session {
 
 /// The refusal of an operation that cannot wait behind the running one.
 pub(super) const FILE_OPERATION_RUNNING_NOTE: &str = "one file operation is already running";
+pub(in crate::session) mod reload;
 pub(in crate::session) mod save;

@@ -15,10 +15,11 @@ use kvim_workspace::FilePath;
 
 use super::clipboard_ops::ClipboardActivity;
 use super::file_ops::BlockingFile;
+use super::file_ops::reload::ReloadOrigin;
 use super::file_ops::save::RunEnd;
 use super::{
-    AfterSave, ClipboardWork, MessageLevel, PendingFile, Redraw, ReductionOutcome, ReloadOrigin,
-    RunState, SaveWait, Session,
+    AfterSave, ClipboardWork, MessageLevel, PendingFile, Redraw, ReductionOutcome, RunState,
+    SaveWait, Session,
 };
 
 /// The largest number of held inputs.
