@@ -1,0 +1,28 @@
+name: Advisories
+
+# A new advisory appears without a push to this repository. This workflow reads
+# the current RustSec database against the committed lock file each day (D-011).
+on:
+  schedule:
+    # Once each day. The hour and the minute carry no meaning: GitHub delays
+    # jobs at the start of an hour, so the minute is not 0.
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: Advisories
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+
+      - name: Check for new advisories and yanked releases
+        run: nix develop .#supply-chain -c cargo deny --locked check advisories

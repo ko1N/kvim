@@ -7,6 +7,11 @@ on:
 permissions:
   contents: read
 
+# Every action is pinned by its full commit hash, because a tag can move. The
+# comment after the hash names the tag or the branch that the hash came from.
+# `dtolnay/rust-toolchain` publishes no release tag, so its pin is one commit
+# of `master`, and `toolchain` selects the Rust version.
+
 jobs:
   validate:
     name: Validate (${{ matrix.os }})
@@ -20,11 +25,12 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Rust 1.97.1
-        uses: dtolnay/rust-toolchain@1.97.1
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-30
         with:
+          toolchain: 1.97.1
           # The tests launch a real `rust-analyzer` child. `RUSTUP_TOOLCHAIN`
           # overrides rust-toolchain.toml, so this list must name it.
           components: clippy, rustfmt, rust-analyzer
@@ -62,10 +68,12 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Rust 1.97.1
-        uses: dtolnay/rust-toolchain@1.97.1
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-30
+        with:
+          toolchain: 1.97.1
 
       - name: Keep the job on the development Rust version
         run: echo "RUSTUP_TOOLCHAIN=1.97.1" >> "$GITHUB_ENV"
@@ -98,10 +106,12 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Rust 1.97.1
-        uses: dtolnay/rust-toolchain@1.97.1
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-30
+        with:
+          toolchain: 1.97.1
 
       - name: Keep the job on the development Rust version
         run: echo "RUSTUP_TOOLCHAIN=1.97.1" >> "$GITHUB_ENV"
@@ -167,6 +177,22 @@ jobs:
           ./scripts/check-dependency-edges.sh --reject kvim-ui
           kvim-core kvim-editor kvim-language kvim-lsp kvim-workspace
 
+  # `deny.toml` holds the policy. The dependency graph in that file names every
+  # supported target, so one runner covers Linux and macOS.
+  supply-chain:
+    name: Supply chain
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+
+      - name: Check advisories, licenses, duplicate crates, and crate sources
+        run: nix develop .#supply-chain -c cargo deny --locked check
+
   external-consumer:
     name: External consumer (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -181,12 +207,14 @@ jobs:
       # Cargo clones the checkout as one Git dependency, so the checkout must
       # hold complete history rather than one shallow commit.
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
       - name: Install Rust 1.97.1
-        uses: dtolnay/rust-toolchain@1.97.1
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-30
+        with:
+          toolchain: 1.97.1
 
       - name: Keep the job on the development Rust version
         run: echo "RUSTUP_TOOLCHAIN=1.97.1" >> "$GITHUB_ENV"
@@ -209,10 +237,10 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Nix
-        uses: cachix/install-nix-action@v31
+        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
 
       - name: Check the formatting of the flake
         run: nix develop -c nixfmt --check flake.nix
@@ -237,12 +265,12 @@ jobs:
       # The consumer check below clones this checkout as one Git dependency, so
       # the checkout must hold complete history rather than one shallow commit.
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
       - name: Install Nix
-        uses: cachix/install-nix-action@v31
+        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
 
       - name: Check workspace with the minimum supported Rust version
         run: nix develop .#msrv -c cargo check --workspace --all-targets --locked

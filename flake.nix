@@ -87,6 +87,7 @@
         {
           default = pkgs.mkShellNoCC {
             packages = [
+              pkgs.cargo-deny
               pkgs.git
               pkgs.nixfmt
               pkgs.ripgrep
@@ -102,6 +103,16 @@
             packages = [
               pkgs.git
               msrvToolchain
+            ];
+          };
+
+          # The dependency policy of `deny.toml`. The shell holds no language
+          # server, so continuous integration can enter it fast.
+          supply-chain = pkgs.mkShellNoCC {
+            packages = [
+              pkgs.cargo-deny
+              pkgs.git
+              rustToolchain
             ];
           };
         }
@@ -172,9 +183,40 @@
         }
       );
 
-      checks = forAllSystems (system: {
-        kvim = self.packages.${system}.kvim;
-      });
+      checks = forAllSystems (
+        system:
+        let
+          pkgs = pkgsFor system;
+        in
+        {
+          kvim = self.packages.${system}.kvim;
+
+          # The build sandbox has no network, so this check covers the three
+          # policies that need none. The advisory policy needs the current
+          # RustSec database, so the `supply-chain` job of continuous
+          # integration runs it.
+          dependency-policy = pkgs.stdenvNoCC.mkDerivation {
+            name = "kvim-dependency-policy";
+            src = nixpkgs.lib.cleanSource self;
+            cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
+            nativeBuildInputs = [
+              pkgs.cargo-deny
+              pkgs.rustPlatform.cargoSetupHook
+              (toolchainFor pkgs)
+            ];
+            buildPhase = ''
+              runHook preBuild
+              cargo deny --offline --locked check bans licenses sources
+              runHook postBuild
+            '';
+            installPhase = ''
+              runHook preInstall
+              touch "$out"
+              runHook postInstall
+            '';
+          };
+        }
+      );
 
       apps = forAllSystems (system: {
         default = {
