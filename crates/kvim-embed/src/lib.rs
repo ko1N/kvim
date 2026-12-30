@@ -17,6 +17,8 @@
 mod composition;
 mod dialog;
 #[cfg(feature = "worktree")]
+mod executor;
+#[cfg(feature = "worktree")]
 mod worktree;
 
 pub use kvim_ui::{

@@ -514,6 +514,23 @@ The facade creates one private runtime during `WorktreeEditorBuilder::open` and
 starts no detached task. It tracks every submitted task until completion or
 cancellation.
 
+One private owner type holds that runtime together with the value that it
+serves: the editor, and later its drain. No other type holds a runtime. The
+owner keeps these rules for a host with one thread, with several threads, and
+without a runtime of its own:
+
+- `open` checks the root and the rectangle before the runtime starts.
+- A drop never waits for a thread of the private runtime. A host can therefore
+  drop an editor, a drain, or one of their futures inside its own asynchronous
+  context, as `select!` and a timeout do. Such a drop gives up the writes that
+  did not end.
+- A synchronous call enters the private runtime for its own length only.
+- `ready`, `close`, `shutdown`, and `WorktreeDrain::complete` enter the private
+  runtime inside each poll and leave it before the poll returns. The runtime of
+  the host stays the current one between two polls, so a task that the host
+  starts runs on the host runtime, and several editors can wait in one
+  `select!`.
+
 Closing one editor cannot cancel or drain another editor's services. Every
 completion carries its instance identity. Several editors can use one root or
 different roots without sharing request or cancellation namespaces.

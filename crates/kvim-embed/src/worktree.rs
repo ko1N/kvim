@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::executor::{Entered, Executor, Hosted};
 use crate::{
     DialogAnswer, DialogInput, DialogInputOutcome, DialogOpenError, DialogRequest, DialogSnapshot,
 };
@@ -57,7 +58,6 @@ use kvim_workspace::{EntryKind, FileOperation, TransferMode};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use thiserror::Error;
-use tokio::runtime::Runtime as TokioRuntime;
 
 /// The maximum ranges in one source-change emphasis request.
 pub const SOURCE_CHANGE_RANGES_MAX: usize = 256;
@@ -2372,23 +2372,13 @@ impl WorktreeUnconfirmedWrite {
 }
 
 /// Remaining mandatory events after a bounded shutdown deadline.
+///
+/// A drop gives up every write that did not end. This is the way out of a host
+/// that will not wait longer, also inside its own asynchronous context. A
+/// thread that waits in the system is not awaited.
 #[must_use = "complete the drain to observe durable-operation events"]
 pub struct WorktreeDrain {
-    /// `Some` until the drain ends. See the `Drop` implementation.
-    runtime: Option<TokioRuntime>,
-    drain: Option<kvim_tui::__private::EditorDrain>,
-}
-
-impl Drop for WorktreeDrain {
-    /// Gives up every write that did not end.
-    ///
-    /// This is the way out of a host that will not wait longer, also inside its
-    /// own runtime. A thread that waits in the system is not awaited.
-    fn drop(&mut self) {
-        if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown_background();
-        }
-    }
+    drain: Hosted<kvim_tui::__private::EditorDrain>,
 }
 
 impl fmt::Debug for WorktreeDrain {
@@ -2402,16 +2392,11 @@ impl WorktreeDrain {
     ///
     /// The wait has no deadline. A host drops the future to give up a write
     /// that does not end.
-    pub async fn complete(mut self) -> Vec<WorktreeEvent> {
-        let drain = self.drain.take().expect("the drain completes only once");
-        let _guard = self
-            .runtime
-            .as_ref()
-            .expect("the drain keeps its executor until it is dropped")
-            .enter();
-        drain
-            .complete()
+    pub async fn complete(self) -> Vec<WorktreeEvent> {
+        self.drain
+            .consume(kvim_tui::__private::EditorDrain::complete)
             .await
+            .finish()
             .into_iter()
             .map(convert_published)
             .collect()
@@ -2614,122 +2599,134 @@ impl WorktreeEditorBuilder {
                 WorktreePresentationError::ResolverWhichKeyMismatch,
             ));
         }
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .map_err(|source| {
-                WorktreeOpenError::new(WorktreeOpenErrorKind::Executor, None, source)
-            })?;
+        // Every check that needs no executor runs before the executor starts.
         let root_path = self.root;
         let root = Arc::new(WorktreeRoot::open(&root_path).map_err(|source| {
             WorktreeOpenError::new(WorktreeOpenErrorKind::Root, Some(root_path.clone()), source)
         })?);
-        let limits = RuntimeLimits::new(
-            self.capacity.completions,
-            self.capacity.workers,
-            self.capacity.processes,
-        )
-        .expect("WorktreeCapacity validates runtime limits");
-        let _guard = runtime.enter();
-        let registry = self
-            .binding_mode
-            .profile()
-            .registry()
-            .expect("built-in binding profiles are validated by focused tests");
+        if self.area.is_empty() {
+            return Err(WorktreeOpenError::new(
+                WorktreeOpenErrorKind::Geometry,
+                None,
+                WorktreeGeometryError::Empty { area: self.area },
+            ));
+        }
         let manifest = self
             .binding_mode
             .profile()
             .manifest()
             .expect("built-in binding profiles are validated by focused tests");
-        let mut builder = EmbeddedEditor::builder(Arc::clone(&root), self.area)
-            .registry(registry)
-            .presentation(
-                kvim_tui::__private::EditorPresentation::new(
-                    self.presentation.command_line_ownership() == SurfaceOwnership::Embedded,
-                    self.presentation.statusline_ownership() == SurfaceOwnership::Embedded,
-                    self.presentation.which_key_ownership() == SurfaceOwnership::Embedded,
-                    self.presentation.file_sidebar_ownership() == SurfaceOwnership::Embedded,
+        let executor = Executor::start().map_err(|source| {
+            WorktreeOpenError::new(WorktreeOpenErrorKind::Executor, None, source)
+        })?;
+        // The services start their tasks while they are built, so the build
+        // runs inside the executor.
+        let inner = executor.host(|| {
+            let limits = RuntimeLimits::new(
+                self.capacity.completions,
+                self.capacity.workers,
+                self.capacity.processes,
+            )
+            .expect("WorktreeCapacity validates runtime limits");
+            let registry = self
+                .binding_mode
+                .profile()
+                .registry()
+                .expect("built-in binding profiles are validated by focused tests");
+            let mut builder = EmbeddedEditor::builder(Arc::clone(&root), self.area)
+                .registry(registry)
+                .presentation(
+                    kvim_tui::__private::EditorPresentation::new(
+                        self.presentation.command_line_ownership() == SurfaceOwnership::Embedded,
+                        self.presentation.statusline_ownership() == SurfaceOwnership::Embedded,
+                        self.presentation.which_key_ownership() == SurfaceOwnership::Embedded,
+                        self.presentation.file_sidebar_ownership() == SurfaceOwnership::Embedded,
+                    )
+                    .recovery_question(
+                        self.presentation.recovery_question_ownership()
+                            == SurfaceOwnership::Embedded,
+                    ),
                 )
-                .recovery_question(
-                    self.presentation.recovery_question_ownership() == SurfaceOwnership::Embedded,
+                .settings(self.settings)
+                .state_directory(self.state_directory)
+                .home_directory(self.home_directory)
+                .variables(self.variables)
+                .file_reach(match self.file_reach {
+                    WorktreeFileReach::Workspace => TuiFileReach::Workspace,
+                    WorktreeFileReach::AnyPath => TuiFileReach::AnyPath,
+                })
+                .access(match self.access {
+                    WorktreeAccess::ReadWrite => TuiEditorAccess::ReadWrite,
+                    WorktreeAccess::ViewOnly => TuiEditorAccess::ViewOnly,
+                })
+                .capacity(TuiEditorCapacity::Isolated(limits))
+                .git_status(self.capabilities.git != ServicePolicy::Disabled)
+                .clipboard(match self.capabilities.clipboard {
+                    ServicePolicy::Disabled => TuiClipboardAccess::None,
+                    ServicePolicy::BuiltIn | ServicePolicy::BestEffortBuiltIn => {
+                        TuiClipboardAccess::System
+                    }
+                });
+            let definition_targets = match self.file_reach {
+                WorktreeFileReach::Workspace => DefinitionTargets::Workspace,
+                WorktreeFileReach::AnyPath => DefinitionTargets::AnyFile,
+            };
+            let language = construct_service(self.capabilities.language, || {
+                LanguageServices::new(
+                    LanguageRegistry::first_release(),
+                    root.as_path().to_path_buf(),
+                    self.settings,
+                )
+                .map(|services| services.with_definition_targets(definition_targets))
+            })
+            .map_err(|source| {
+                WorktreeOpenError::new(WorktreeOpenErrorKind::Language, None, source)
+            })?;
+            if let Some(language) = language {
+                builder = builder.language(language);
+            }
+            let watcher = match self.capabilities.watcher {
+                ServicePolicy::Disabled => None,
+                ServicePolicy::BuiltIn => Some(
+                    FileWatcher::start(Arc::clone(&root), &kvim_tui::__private::GENERATED_NAMES)
+                        .map_err(|source| {
+                            WorktreeOpenError::new(WorktreeOpenErrorKind::Watcher, None, source)
+                        })?,
                 ),
-            )
-            .settings(self.settings)
-            .state_directory(self.state_directory)
-            .home_directory(self.home_directory)
-            .variables(self.variables)
-            .file_reach(match self.file_reach {
-                WorktreeFileReach::Workspace => TuiFileReach::Workspace,
-                WorktreeFileReach::AnyPath => TuiFileReach::AnyPath,
-            })
-            .access(match self.access {
-                WorktreeAccess::ReadWrite => TuiEditorAccess::ReadWrite,
-                WorktreeAccess::ViewOnly => TuiEditorAccess::ViewOnly,
-            })
-            .capacity(TuiEditorCapacity::Isolated(limits))
-            .git_status(self.capabilities.git != ServicePolicy::Disabled)
-            .clipboard(match self.capabilities.clipboard {
-                ServicePolicy::Disabled => TuiClipboardAccess::None,
-                ServicePolicy::BuiltIn | ServicePolicy::BestEffortBuiltIn => {
-                    TuiClipboardAccess::System
-                }
-            });
-        let definition_targets = match self.file_reach {
-            WorktreeFileReach::Workspace => DefinitionTargets::Workspace,
-            WorktreeFileReach::AnyPath => DefinitionTargets::AnyFile,
-        };
-        let language = construct_service(self.capabilities.language, || {
-            LanguageServices::new(
-                LanguageRegistry::first_release(),
-                root.as_path().to_path_buf(),
-                self.settings,
-            )
-            .map(|services| services.with_definition_targets(definition_targets))
-        })
-        .map_err(|source| WorktreeOpenError::new(WorktreeOpenErrorKind::Language, None, source))?;
-        if let Some(language) = language {
-            builder = builder.language(language);
-        }
-        let watcher = match self.capabilities.watcher {
-            ServicePolicy::Disabled => None,
-            ServicePolicy::BuiltIn => Some(
-                FileWatcher::start(Arc::clone(&root), &kvim_tui::__private::GENERATED_NAMES)
-                    .map_err(|source| {
-                        WorktreeOpenError::new(WorktreeOpenErrorKind::Watcher, None, source)
-                    })?,
-            ),
-            ServicePolicy::BestEffortBuiltIn => {
-                match FileWatcher::start(Arc::clone(&root), &kvim_tui::__private::GENERATED_NAMES) {
-                    Ok(watcher) => Some(watcher),
-                    Err(_) => {
-                        builder = builder.watcher_unavailable();
-                        None
+                ServicePolicy::BestEffortBuiltIn => {
+                    match FileWatcher::start(
+                        Arc::clone(&root),
+                        &kvim_tui::__private::GENERATED_NAMES,
+                    ) {
+                        Ok(watcher) => Some(watcher),
+                        Err(_) => {
+                            builder = builder.watcher_unavailable();
+                            None
+                        }
                     }
                 }
+            };
+            if let Some(watcher) = watcher {
+                builder = builder.watcher(watcher);
             }
-        };
-        if let Some(watcher) = watcher {
-            builder = builder.watcher(watcher);
-        }
-        let inner = builder.open().map_err(|error| match error {
-            kvim_tui::__private::EditorOpenError::Settings(source) => {
-                WorktreeOpenError::new(WorktreeOpenErrorKind::Settings, None, source)
-            }
-            kvim_tui::__private::EditorOpenError::Geometry(source) => WorktreeOpenError::new(
-                WorktreeOpenErrorKind::Geometry,
-                None,
-                WorktreeGeometryError::from(source),
-            ),
-            kvim_tui::__private::EditorOpenError::LanguageRootMismatch { .. } => {
-                unreachable!("facade constructs services from the same validated root")
-            }
+            builder.open().map_err(|error| match error {
+                kvim_tui::__private::EditorOpenError::Settings(source) => {
+                    WorktreeOpenError::new(WorktreeOpenErrorKind::Settings, None, source)
+                }
+                kvim_tui::__private::EditorOpenError::Geometry(source) => WorktreeOpenError::new(
+                    WorktreeOpenErrorKind::Geometry,
+                    None,
+                    WorktreeGeometryError::from(source),
+                ),
+                kvim_tui::__private::EditorOpenError::LanguageRootMismatch { .. } => {
+                    unreachable!("facade constructs services from the same validated root")
+                }
+            })
         })?;
-        drop(_guard);
-        let generation = inner.input_context().generation;
+        let generation = inner.get().input_context().generation;
         Ok(WorktreeEditor {
-            instance: WorktreeInstanceId(inner.instance().get()),
-            inner: Some(inner),
-            runtime: Some(runtime),
+            instance: WorktreeInstanceId(inner.get().instance().get()),
+            inner,
             binding_mode: self.binding_mode,
             manifest: Arc::new(manifest),
             presentation: self.presentation,
@@ -2781,8 +2778,8 @@ fn construct_service<T, E>(
 /// best-effort fallback and does not guarantee durable event delivery.
 pub struct WorktreeEditor {
     instance: WorktreeInstanceId,
-    inner: Option<EmbeddedEditor>,
-    runtime: Option<TokioRuntime>,
+    /// The editor and the private executor that runs its work.
+    inner: Hosted<EmbeddedEditor>,
     binding_mode: WorktreeBindingMode,
     manifest: Arc<BindingManifest>,
     presentation: WorktreePresentation,
@@ -2844,10 +2841,11 @@ impl WorktreeEditor {
     }
 
     fn inner(&self) -> &EmbeddedEditor {
-        self.inner.as_ref().expect("shutdown consumes the editor")
+        self.inner.get()
     }
-    fn inner_mut(&mut self) -> &mut EmbeddedEditor {
-        self.inner.as_mut().expect("shutdown consumes the editor")
+    /// Enters the private executor for one call that can start work.
+    fn inner_mut(&mut self) -> Entered<'_, EmbeddedEditor> {
+        self.inner.enter()
     }
     /// Returns this editor's facade-owned routing identity.
     #[must_use]
@@ -4318,21 +4316,11 @@ impl WorktreeEditor {
 
     /// Submits all queued work to owned bounded execution capacity.
     pub fn dispatch(&mut self) -> WorktreeUpdate {
-        let runtime = self
-            .runtime
-            .as_ref()
-            .expect("shutdown consumes the executor");
-        let _guard = runtime.enter();
         convert_redraw(self.inner_mut().dispatch())
     }
     /// Waits until one internal result is ready.
     pub async fn ready(&mut self) -> WorktreeCompletion {
-        let runtime = self
-            .runtime
-            .as_ref()
-            .expect("shutdown consumes the executor");
-        let _guard = runtime.enter();
-        let completion = self.inner_mut().recv().await;
+        let completion = self.inner.wait(EmbeddedEditor::recv).await;
         WorktreeCompletion {
             instance: WorktreeInstanceId(completion.instance().get()),
             inner: completion,
@@ -4421,46 +4409,20 @@ impl WorktreeEditor {
         self.shutdown_within(Some(deadline)).await
     }
 
-    async fn shutdown_within(mut self, deadline: Option<Duration>) -> WorktreeShutdown {
-        let inner = self
+    async fn shutdown_within(self, deadline: Option<Duration>) -> WorktreeShutdown {
+        let shutdown = self
             .inner
-            .take()
-            .expect("shutdown consumes one live editor");
-        let runtime = self
-            .runtime
-            .as_ref()
-            .expect("shutdown consumes the executor");
-        let _guard = runtime.enter();
-        match inner.shutdown(deadline).await {
-            TuiEditorShutdown::Finished { events } => {
-                drop(_guard);
-                self.runtime
-                    .take()
-                    .expect("shutdown owns the executor")
-                    .shutdown_background();
-                WorktreeShutdown::Finished {
-                    events: events.into_iter().map(convert_published).collect(),
-                }
-            }
-            TuiEditorShutdown::Draining(drain) => {
-                drop(_guard);
-                let runtime = self.runtime.take().expect("shutdown owns the executor");
-                WorktreeShutdown::Draining(Box::new(WorktreeDrain {
-                    runtime: Some(runtime),
-                    drain: Some(*drain),
-                }))
-            }
-        }
-    }
-}
-
-impl Drop for WorktreeEditor {
-    fn drop(&mut self) {
-        // A shutdown future that its host drops still holds the executor, so
-        // both paths end it without a wait for its threads.
-        drop(self.inner.take());
-        if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown_background();
+            .consume(|inner| inner.shutdown(deadline))
+            .await
+            .split(|shutdown| match shutdown {
+                TuiEditorShutdown::Draining(drain) => Ok(*drain),
+                TuiEditorShutdown::Finished { events } => Err(events),
+            });
+        match shutdown {
+            Ok(drain) => WorktreeShutdown::Draining(Box::new(WorktreeDrain { drain })),
+            Err(events) => WorktreeShutdown::Finished {
+                events: events.into_iter().map(convert_published).collect(),
+            },
         }
     }
 }

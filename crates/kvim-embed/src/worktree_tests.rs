@@ -2715,3 +2715,185 @@ async fn close_waits_for_an_accepted_write() {
         "{events:?}"
     );
 }
+
+/// Runs one test body in a host with one thread and in one with several.
+macro_rules! in_both_hosts {
+    ($one:ident, $several:ident, $body:ident) => {
+        #[tokio::test]
+        async fn $one() {
+            $body().await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn $several() {
+            $body().await;
+        }
+    };
+}
+
+/// Polls one future once, and reports whether it still waits.
+async fn waits_after_one_poll<F: Future>(future: std::pin::Pin<&mut F>) -> bool {
+    let mut future = future;
+    std::future::poll_fn(|context| {
+        std::task::Poll::Ready(future.as_mut().poll(context).is_pending())
+    })
+    .await
+}
+
+fn host_executor() -> tokio::runtime::Id {
+    tokio::runtime::Handle::current().id()
+}
+
+/// Applies results until the editor waits for nothing more.
+async fn settle(editor: &mut WorktreeEditor) {
+    let _ = editor.dispatch();
+    while let Ok(completion) =
+        tokio::time::timeout(Duration::from_millis(300), editor.ready()).await
+    {
+        let _ = editor.apply(completion, Duration::ZERO).unwrap();
+        let _ = editor.dispatch();
+    }
+}
+
+async fn a_refused_open_inside_a_host_returns_its_typed_error() {
+    let missing = std::env::temp_dir().join("kvim-embed-no-such-root");
+    let error = WorktreeEditor::builder(&missing, Rect::new(0, 0, 60, 12))
+        .open()
+        .unwrap_err();
+    assert_eq!(error.kind(), WorktreeOpenErrorKind::Root);
+
+    let root = TestRoot::new("open-empty-area");
+    let error = WorktreeEditor::builder(&root.0, Rect::new(0, 0, 0, 0))
+        .open()
+        .unwrap_err();
+    assert_eq!(error.kind(), WorktreeOpenErrorKind::Geometry);
+}
+
+in_both_hosts!(
+    a_refused_open_inside_a_host_with_one_thread_returns_its_typed_error,
+    a_refused_open_inside_a_host_with_several_threads_returns_its_typed_error,
+    a_refused_open_inside_a_host_returns_its_typed_error
+);
+
+async fn a_host_can_give_up_each_wait_of_an_editor() {
+    let root = TestRoot::new("give-up-waits");
+    fs::write(root.0.join("a.txt"), "one\n").unwrap();
+    let open = || {
+        let mut editor = WorktreeEditor::builder(&root.0, Rect::new(0, 0, 60, 12))
+            .open()
+            .unwrap();
+        let _ = editor.open_file(WorktreeRelativePath::new("a.txt").unwrap());
+        let _ = editor.dispatch();
+        editor
+    };
+    // An editor that no shutdown consumed.
+    drop(open());
+    // A shutdown and a close that the host gives up after one poll, as
+    // `select!` and `timeout` do.
+    {
+        let mut shutdown = Box::pin(open().shutdown(Duration::from_secs(5)));
+        let _ = waits_after_one_poll(shutdown.as_mut()).await;
+    }
+    {
+        let mut close = Box::pin(open().close());
+        let _ = waits_after_one_poll(close.as_mut()).await;
+    }
+    // A drain that the host drops, and one that it gives up after one poll.
+    for complete in [false, true] {
+        let mut editor = open();
+        settle(&mut editor).await;
+        editor
+            .input(
+                WorktreeInput::Key(Key::plain(KeyCode::Char('x'))),
+                Duration::ZERO,
+            )
+            .unwrap();
+        editor
+            .command(Command::SaveBuffer, None, None, Duration::ZERO)
+            .unwrap();
+        let _ = editor.dispatch();
+        match editor.shutdown(Duration::ZERO).await {
+            WorktreeShutdown::Draining(drain) if complete => {
+                let mut complete = Box::pin(drain.complete());
+                let _ = waits_after_one_poll(complete.as_mut()).await;
+            }
+            ended => drop(ended),
+        }
+    }
+}
+
+in_both_hosts!(
+    a_host_with_one_thread_can_give_up_each_wait_of_an_editor,
+    a_host_with_several_threads_can_give_up_each_wait_of_an_editor,
+    a_host_can_give_up_each_wait_of_an_editor
+);
+
+async fn two_editors_wait_in_one_host_that_keeps_its_executor() {
+    let (first_root, second_root) = (TestRoot::new("wait-first"), TestRoot::new("wait-second"));
+    let area = Rect::new(0, 0, 60, 12);
+    let mut first = WorktreeEditor::builder(&first_root.0, area).open().unwrap();
+    let mut second = WorktreeEditor::builder(&second_root.0, area)
+        .open()
+        .unwrap();
+    settle(&mut first).await;
+    settle(&mut second).await;
+    let host = host_executor();
+
+    {
+        let mut first_wait = Box::pin(first.ready());
+        let mut second_wait = Box::pin(second.ready());
+        assert!(waits_after_one_poll(first_wait.as_mut()).await);
+        assert_eq!(
+            host_executor(),
+            host,
+            "a wait must not replace the host executor"
+        );
+        assert!(waits_after_one_poll(second_wait.as_mut()).await);
+        // The first wait ends before the second one.
+        drop(first_wait);
+        drop(second_wait);
+    }
+    tokio::select! {
+        _ = first.ready() => panic!("the first editor waits for nothing"),
+        _ = second.ready() => panic!("the second editor waits for nothing"),
+        () = tokio::task::yield_now() => {}
+    }
+    assert_eq!(host_executor(), host);
+
+    // A synchronous call restores the host executor as well.
+    let _ = first.open_file(WorktreeRelativePath::new("a.txt").unwrap());
+    let _ = first.dispatch();
+    assert_eq!(host_executor(), host);
+    drop(first.close().await);
+    drop(second.close().await);
+    assert_eq!(host_executor(), host);
+}
+
+in_both_hosts!(
+    two_editors_wait_in_one_host_with_one_thread,
+    two_editors_wait_in_one_host_with_several_threads,
+    two_editors_wait_in_one_host_that_keeps_its_executor
+);
+
+#[test]
+fn every_call_works_without_a_host_executor() {
+    let root = TestRoot::new("no-host-executor");
+    fs::write(root.0.join("a.txt"), "one\n").unwrap();
+    let mut editor = WorktreeEditor::builder(&root.0, Rect::new(0, 0, 60, 12))
+        .open()
+        .unwrap();
+    assert!(tokio::runtime::Handle::try_current().is_err());
+    // An open, a save, and a command each queue or start work.
+    let _ = editor.open_file(WorktreeRelativePath::new("a.txt").unwrap());
+    let _ = editor.dispatch();
+    editor
+        .input(
+            WorktreeInput::Key(Key::plain(KeyCode::Char('x'))),
+            Duration::ZERO,
+        )
+        .unwrap();
+    let _ = editor.command(Command::SaveBuffer, None, None, Duration::ZERO);
+    let _ = editor.dispatch();
+    let _ = editor.stop_waiting(Duration::ZERO);
+    drop(editor);
+}
