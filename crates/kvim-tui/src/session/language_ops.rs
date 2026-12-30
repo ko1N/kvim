@@ -18,9 +18,10 @@ use kvim_language::{
 };
 use kvim_workspace::BufferId;
 
+use super::Session;
+use super::file_ops::save::{FormatBeforeSave, NO_FORMATTER_NOTE};
 use super::messages::MessageLevel;
 use super::types::Redraw;
-use super::{FormatBeforeSave, NO_FORMATTER_NOTE, Session};
 use crate::embed::{EditorAccess, Refusal};
 use crate::language::{
     AcceptedQuery, Answer, DiagnosticJump, Float, FormatOnSave, LanguageNotice, LanguageRequest,

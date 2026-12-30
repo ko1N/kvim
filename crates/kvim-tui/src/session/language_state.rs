@@ -6,7 +6,8 @@ use std::sync::Arc;
 use kvim_language::{LanguageRequestId, LanguageServerId, LspError, ServerLoad};
 use kvim_workspace::BufferId;
 
-use super::{FormatBeforeSave, MessageLevel, Redraw, Session};
+use super::file_ops::save::FormatBeforeSave;
+use super::{MessageLevel, Redraw, Session};
 use crate::language::{Answer, LanguageRequest, PendingQuery, QueryPurpose};
 
 /// The answer of a question that a loading server answered with nothing.
