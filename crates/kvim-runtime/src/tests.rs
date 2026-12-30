@@ -819,12 +819,34 @@ async fn a_command_that_reads_to_the_end_of_its_input_gets_that_end() {
 }
 
 /// The number of rounds that look for a result that arrives before its
-/// capacity is free. The fault of EMB-1 showed in every round with several
-/// threads.
-const CAPACITY_ROUNDS: usize = 64;
+/// capacity is free. The fault of EMB-1 is a race between two threads, so one
+/// round cannot show it for certain.
+const CAPACITY_ROUNDS: usize = 2_000;
+
+/// The rounds of the same search with a process, which costs more to start.
+const PROCESS_ROUNDS: usize = 200;
+
+/// Reads one result without a wait between two looks.
+///
+/// With several threads, the reader then sees the result at the moment that
+/// the job sends it, while the job still ends on another thread.
+async fn next_result<T>(
+    events: &mut super::EventReceiver<T>,
+    spin: bool,
+) -> super::RuntimeEvent<T> {
+    if !spin {
+        return events.recv().await.unwrap();
+    }
+    loop {
+        if let Ok(event) = events.try_recv() {
+            return event;
+        }
+        std::hint::spin_loop();
+    }
+}
 
 /// Reads one result, then submits the next job at once, with a capacity of one.
-async fn each_delivered_worker_result_frees_its_slot(committing: bool) {
+async fn each_delivered_worker_result_frees_its_slot(committing: bool, spin: bool) {
     let (runtime, mut events) = Runtime::<usize>::with_limits(RuntimeLimits::new(1, 1, 1).unwrap());
     let gate = PublicationGate::default();
     let root = runtime.cancellation_root();
@@ -839,28 +861,28 @@ async fn each_delivered_worker_result_frees_its_slot(committing: bool) {
             submitted.is_ok(),
             "round {round}: the result of the round before was delivered, so its slot is free"
         );
-        assert_eq!(events.recv().await.unwrap().result.unwrap(), round);
+        assert_eq!(next_result(&mut events, spin).await.result.unwrap(), round);
     }
     runtime.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_delivered_worker_result_frees_its_slot_with_several_threads() {
-    each_delivered_worker_result_frees_its_slot(false).await;
-    each_delivered_worker_result_frees_its_slot(true).await;
+    each_delivered_worker_result_frees_its_slot(false, true).await;
+    each_delivered_worker_result_frees_its_slot(true, true).await;
 }
 
 #[tokio::test]
 async fn a_delivered_worker_result_frees_its_slot_with_one_thread() {
-    each_delivered_worker_result_frees_its_slot(false).await;
-    each_delivered_worker_result_frees_its_slot(true).await;
+    each_delivered_worker_result_frees_its_slot(false, false).await;
+    each_delivered_worker_result_frees_its_slot(true, false).await;
 }
 
-async fn each_delivered_process_result_frees_its_slot() {
+async fn each_delivered_process_result_frees_its_slot(spin: bool) {
     let (runtime, mut events) = Runtime::<()>::with_limits(RuntimeLimits::new(1, 1, 1).unwrap());
     let gate = PublicationGate::default();
     let root = runtime.cancellation_root();
-    for round in 0..CAPACITY_ROUNDS {
+    for round in 0..PROCESS_ROUNDS {
         let request = gate.begin(RequestSlot::new(1), &root);
         assert!(
             runtime
@@ -868,19 +890,19 @@ async fn each_delivered_process_result_frees_its_slot() {
                 .is_ok(),
             "round {round}: the result of the round before was delivered, so its slot is free"
         );
-        assert!(events.recv().await.unwrap().result.is_ok());
+        assert!(next_result(&mut events, spin).await.result.is_ok());
     }
     runtime.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_delivered_process_result_frees_its_slot_with_several_threads() {
-    each_delivered_process_result_frees_its_slot().await;
+    each_delivered_process_result_frees_its_slot(true).await;
 }
 
 #[tokio::test]
 async fn a_delivered_process_result_frees_its_slot_with_one_thread() {
-    each_delivered_process_result_frees_its_slot().await;
+    each_delivered_process_result_frees_its_slot(false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
