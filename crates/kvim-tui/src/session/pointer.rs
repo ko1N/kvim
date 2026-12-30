@@ -19,8 +19,9 @@ use kvim_ui::{
 };
 use kvim_workspace::BufferId;
 
+use super::Session;
+use super::confirm::dialog_pointer_event;
 use super::types::Redraw;
-use super::{Session, dialog_pointer_event};
 use crate::buffer_view::text_surface_geometry;
 use crate::chrome::shell_areas;
 use crate::completion::completion_menu_layout;

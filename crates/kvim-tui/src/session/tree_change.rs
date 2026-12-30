@@ -14,10 +14,11 @@ use kvim_workspace::{
     TransferMode, WriteNotice,
 };
 
+use super::confirm::OpenQuestion;
 use super::{
-    BlockingFile, ConfirmedAction, EditorAccess, LanguageRequest, MessageLevel, OpenQuestion,
-    PendingFile, Redraw, Refusal, ReloadOrigin, SaveWait, Session, TreeChange,
-    TreeMutationQueueRefusal, TreeRefusal, UnconfirmedWrite,
+    BlockingFile, ConfirmedAction, EditorAccess, LanguageRequest, MessageLevel, PendingFile,
+    Redraw, Refusal, ReloadOrigin, SaveWait, Session, TreeChange, TreeMutationQueueRefusal,
+    TreeRefusal, UnconfirmedWrite,
 };
 use crate::embed::EditorEvent;
 

@@ -36,10 +36,11 @@ use crate::clipboard::SessionClipboard;
 use crate::completion::{CompletionOutcome, LineCompletion};
 use crate::embed::EditorEvent;
 use crate::language::LanguageRequestKind;
+use crate::session::confirm::OpenQuestion;
 use crate::session::recovery::{Change, RecoveryCheckpoint};
 use crate::session::{
-    OpenQuestion, RecoveryDecision, RecoveryIdentity, RecoveryRefused, Redraw, RunState, Session,
-    YesNo, test_root,
+    RecoveryDecision, RecoveryIdentity, RecoveryRefused, Redraw, RunState, Session, YesNo,
+    test_root,
 };
 use crate::source_change_emphasis::{SourceChangeEmphasis, SourceChangeRange};
 use crate::tree::TREE_TITLE_ROWS;

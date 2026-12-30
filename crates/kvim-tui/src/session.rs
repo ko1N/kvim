@@ -39,20 +39,19 @@ use std::time::Duration;
 use ratatui::Frame;
 use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
 use tokio_util::sync::CancellationToken;
 
 use kvim_clipboard::{ClipboardFailure, ClipboardNotice, ClipboardRead};
 use kvim_core::{BufferRevision, EditTransaction, LineIndex, TextBuffer};
 use kvim_editor::{
     AutoIndent, ColumnLimit, CommandOutcome, Cursor, EditContext, EditingState, MOTION_COUNT_MAX,
-    MoveDirection, RegisterValue, Registers, SEARCH_QUERY_CHARS_MAX, SearchDirection, Selection,
-    Viewport, WindowState, selection_move_indent_line,
+    MoveDirection, RegisterValue, Registers, SearchDirection, Selection, Viewport, WindowState,
+    selection_move_indent_line,
 };
 use kvim_input::{
     BindingScope, COMMAND_LINE_CHARS_MAX, Command, CommandAuthority, CommandLineCommand,
-    EditedLine, InputContextSnapshot, LineChange, Mode, PasteText, PendingOperator, PromptEdit,
-    PromptKind, Registry, Resolution, Resolver, StepBack, TreePrompt, WhichKeyRow, expand_path,
+    InputContextSnapshot, Mode, PasteText, PendingOperator, PromptEdit, PromptKind, Registry,
+    Resolution, Resolver, StepBack, TreePrompt, WhichKeyRow,
 };
 use kvim_language::{
     Analysis, AnalysisError, AnalysisInput, BufferSyntax, DiagnosticSet, DocumentPosition,
@@ -61,33 +60,26 @@ use kvim_language::{
     LanguageRequestId, LanguageServerId, LspError, Publication, SyntaxHighlighter, SyntaxTree,
     buffer_position, content_changes, document_position,
 };
-use kvim_path::{FileLocation, WORKTREE_PATH_BYTES_MAX, WorktreeRelativePath, WorktreeRoot};
+use kvim_path::{FileLocation, WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{ProcessOutput, ProcessRequest, WatchBatch, WatchCoverage, watch_limit_setting};
 use kvim_settings::EditorSettings;
-use kvim_terminal::{
-    Chord, Key, KeyCode, PointerAction, PointerButton, PointerEvent, TerminalEvent,
-};
-use kvim_ui::{
-    Cell, CloseOutcome, Dialog, DialogChoice, DialogKey, DialogPointerAction, DialogPointerButton,
-    DialogPointerEvent, DialogStyles, ListViewport, RegionKind, SidebarSide, WindowId,
-};
+use kvim_terminal::{Key, KeyCode, PointerAction, PointerButton, TerminalEvent};
+use kvim_ui::{CloseOutcome, DialogKey, RegionKind, SidebarSide, WindowId};
 use kvim_workspace::{
     BUFFERS_MAX, BufferId, BufferPathUpdate, Buffers, DurableOutcome, EntryKind, ExternalChange,
     FileBuffer, FileIdentity, FileOperation, FilePath, FileRequest, FileResult, FileTarget,
     FileTree, GitStatusFailure, GitStatusRead, GitStatusRequest, MutationError, MutationOutcome,
-    NamedEntry, OpenError, OpenRequest, OpenedFile, Overwrite, PICKER_QUERY_CHARS_MAX, PickerKind,
-    PickerRequest, PreviewKey, RELOAD_TARGETS_MAX, RecoveryLookup, ReloadOutcome, ReloadRequest,
-    ReloadTarget, ReloadTrigger, ReloadedBuffer, SCRATCH_BUFFER_NAME, SaveApplyOutcome,
-    SaveAsRequest, SaveError, SaveIntent, SaveRequest, SavedBuffer, TREE_SEARCH_CHARS_MAX,
-    TakenDestination, TransferMode, WorkspaceRequest, WorkspaceResult, WriteNotice, render_content,
+    OpenError, OpenRequest, OpenedFile, Overwrite, PickerKind, PickerRequest, PreviewKey,
+    RELOAD_TARGETS_MAX, RecoveryLookup, ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger,
+    ReloadedBuffer, SCRATCH_BUFFER_NAME, SaveApplyOutcome, SaveAsRequest, SaveError, SaveIntent,
+    SaveRequest, SavedBuffer, TakenDestination, TransferMode, WorkspaceRequest, WorkspaceResult,
+    WriteNotice, render_content,
 };
 
 use super::buffer_view::text_surface_geometry;
 use super::chrome::shell_areas;
 use super::clipboard::{ClipboardAccess, ClipboardStep, SessionClipboard, register_value};
-use super::completion::{
-    CompletionCycle, CompletionOutcome, LineCompletion, PathContext, command_line_candidates,
-};
+use super::completion::command_line_candidates;
 use super::diagnostics::{HOST_BUFFER_NAME, HostReportRequest, HostWorkspace};
 use super::embed::{
     CursorRequest, CursorShape, EditorAccess, EditorEvent, EditorInstanceId, EditorOutbox,
@@ -119,50 +111,14 @@ use super::source_presentation::{
 };
 use super::theme::Theme;
 use super::tree::{
-    GitPublication, TREE_NAME_BYTES_MAX, TREE_TITLE_ROWS, TreeChange, TreeMatchOutcome, TreeMotion,
-    TreeRefusal, TreeSidebar, delete_question, overwrite_question,
+    GitPublication, TREE_TITLE_ROWS, TreeChange, TreeMatchOutcome, TreeMotion, TreeRefusal,
+    TreeSidebar, delete_question, overwrite_question,
 };
 use super::window::{WindowOutcome, Windows};
 
 pub(crate) use waiting::StoppedWork;
 use waiting::{SaveWait, Wait};
 pub use waiting::{UnconfirmedWrite, WAIT_NOTICE_DELAY};
-
-/// Converts one terminal-neutral Kvim key to the dialog vocabulary.
-fn dialog_key(key: Key) -> DialogKey {
-    match (key.chord(), key.code()) {
-        (Chord::Plain, KeyCode::Char(value)) => DialogKey::Char(value),
-        (Chord::Plain, KeyCode::Left) => DialogKey::Left,
-        (Chord::Plain, KeyCode::Right) => DialogKey::Right,
-        (Chord::Plain, KeyCode::Up) => DialogKey::Up,
-        (Chord::Plain, KeyCode::Down) => DialogKey::Down,
-        (Chord::Plain, KeyCode::Enter) => DialogKey::Enter,
-        (Chord::Plain, KeyCode::Esc) => DialogKey::Esc,
-        (Chord::Ctrl, KeyCode::Char('c' | 'C')) => DialogKey::CtrlC,
-        (Chord::Plain | Chord::Ctrl | Chord::CtrlAlt, _) => DialogKey::Unsupported,
-    }
-}
-
-/// Converts one terminal-neutral Kvim pointer event to the dialog vocabulary.
-fn dialog_pointer_event(pointer: PointerEvent) -> DialogPointerEvent {
-    let position = pointer.position();
-    let button = |button| match button {
-        PointerButton::Left => DialogPointerButton::Primary,
-        PointerButton::Right => DialogPointerButton::Secondary,
-        PointerButton::Middle => DialogPointerButton::Middle,
-    };
-    let action = match pointer.action() {
-        PointerAction::Motion => DialogPointerAction::Motion,
-        PointerAction::Press(value) => DialogPointerAction::Press(button(value)),
-        PointerAction::Release(value) => DialogPointerAction::Release(button(value)),
-        PointerAction::Drag(value) => DialogPointerAction::Drag(button(value)),
-        PointerAction::Wheel(_) => DialogPointerAction::Wheel,
-    };
-    DialogPointerEvent {
-        cell: Cell::new(position.column(), position.row()),
-        action,
-    }
-}
 
 /// The report that the message line shows while one host probe runs.
 ///
@@ -410,15 +366,6 @@ enum OpenTarget {
         scratch: BufferId,
         revision: BufferRevision,
     },
-}
-
-/// Where the path of one command line came from.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PathSyntax {
-    /// The user typed it, so its forms expand.
-    Typed,
-    /// A host passed the command in a call, so the path names itself.
-    Literal,
 }
 
 /// The step that a waiting save starts with.
@@ -893,353 +840,6 @@ fn replaces_an_entry(operation: &FileOperation) -> bool {
         operation,
         FileOperation::Rename { .. } | FileOperation::Transfer { .. }
     )
-}
-
-/// The text and the cursor position that one new prompt line starts with.
-///
-/// The seed is the one place that decides where an opened prompt puts its
-/// cursor, so a prompt that seeds text never spreads that decision over the
-/// callers. See `docs/input-actions.md`.
-#[derive(Debug)]
-struct PromptSeed {
-    /// The text that the line starts with.
-    text: String,
-    /// The cursor position, counted in characters of `text`.
-    cursor: usize,
-}
-
-impl PromptSeed {
-    /// Places the cursor after the whole text.
-    ///
-    /// A reader who opens a seeded prompt continues at the end of the seed,
-    /// exactly as they continue after the text that they typed themselves.
-    fn after(text: String) -> Self {
-        let cursor = text.chars().count();
-        Self { text, cursor }
-    }
-
-    /// Places the cursor at the end of the stem of a file name.
-    ///
-    /// A reader who renames a file edits the stem more often than the
-    /// extension, so the cursor opens where that edit starts.
-    /// [`Path::file_stem`] already treats the leading dot of a dotfile as
-    /// part of the name and not a separator, so `.gitignore` keeps its whole
-    /// name as the stem and the cursor opens at its end, exactly like
-    /// `Makefile`, which holds no dot at all. A name with more than one dot,
-    /// such as `archive.tar.gz`, places the cursor before the LAST dot,
-    /// because kvim holds no table of compound extensions such as `.tar.gz`
-    /// to place it earlier, and such a table would be a second vocabulary to
-    /// maintain. A name with no stem, such as `.` or `..`, places the cursor
-    /// at the end; a submitted rename to such a name is later refused, but
-    /// the seed builds before any check runs, so it must not panic. See
-    /// `docs/files.md`.
-    fn before_extension(text: String) -> Self {
-        let cursor = Path::new(&text)
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or(text.as_str())
-            .chars()
-            .count();
-        Self { text, cursor }
-    }
-}
-
-/// Returns the largest number of characters that one prompt accepts.
-///
-/// A prompt reuses a byte bound here as a character count, not a byte count.
-/// One character never encodes in fewer bytes than itself. Such a cap therefore
-/// never stops a reader short of a text that the submission then accepts. A
-/// text built from wide characters can still pass this cap and still meet the
-/// byte bound at submission. That later refusal names the real limit, so the
-/// reader learns the true bound instead of meeting a silent block while still
-/// typing.
-///
-/// A rename prompt reads one entry name, so it takes [`TREE_NAME_BYTES_MAX`].
-/// An add prompt reads one path, so it takes [`WORKTREE_PATH_BYTES_MAX`], the
-/// bound of the whole path. The submission then applies the two bounds that one
-/// path carries: every name meets [`TREE_NAME_BYTES_MAX`], and the number of
-/// names meets the component bound of `kvim-path`. A path that meets both
-/// bounds stays under this cap, so the cap blocks no acceptable path. See
-/// `docs/files.md`.
-const fn prompt_chars_max(kind: PromptKind) -> usize {
-    match kind {
-        PromptKind::CommandLine => COMMAND_LINE_CHARS_MAX,
-        PromptKind::Search => SEARCH_QUERY_CHARS_MAX,
-        PromptKind::Tree(TreePrompt::Search) => TREE_SEARCH_CHARS_MAX,
-        PromptKind::Tree(TreePrompt::AddFile | TreePrompt::AddDirectory) => WORKTREE_PATH_BYTES_MAX,
-        PromptKind::Tree(TreePrompt::Rename) => TREE_NAME_BYTES_MAX,
-        PromptKind::Picker => PICKER_QUERY_CHARS_MAX,
-    }
-}
-
-/// One open line prompt and the text that it holds.
-///
-/// The prompt is one [`EditedLine`] plus the vocabulary of this editor: the
-/// kind that reads the line and the candidate list that a completion opens
-/// over it. The line owns the text, the cursor, and every edit that applies at
-/// that cursor, so a host reaches the identical rules through `kvim-input`. See
-/// `docs/embedding.md`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct PromptLine {
-    /// The prompt that reads the line.
-    pub(super) kind: PromptKind,
-    /// The terminal counts cells, so the generic line-input painter converts
-    /// this line's byte cursor at the rendering boundary.
-    pub(super) line: EditedLine,
-    /// The open completion of the line, while one candidate is written.
-    ///
-    /// The completion belongs to the prompt, so a closed prompt drops it and no
-    /// caller keeps the two in step. See `docs/input-actions.md`.
-    pub(super) completion: Option<LineCompletion>,
-    /// The persistent viewport of the open completion candidate list.
-    pub(super) completion_viewport: ListViewport,
-}
-
-impl PromptLine {
-    /// Opens the line of one prompt over the text and the cursor of a seed.
-    fn opened(kind: PromptKind, seed: PromptSeed) -> Self {
-        Self {
-            kind,
-            line: EditedLine::opened_at(seed.text, seed.cursor, prompt_chars_max(kind))
-                .expect("the seed meets the limit"),
-            completion: None,
-            completion_viewport: ListViewport::new(0),
-        }
-    }
-
-    /// Applies one edit of a prompt to the line and closes a stale candidate
-    /// list.
-    ///
-    /// A changed line leaves the written candidate in the text, so the next
-    /// completion starts from the new line. A motion changes no text and
-    /// therefore leaves an open completion as it is.
-    fn apply(&mut self, edit: PromptEdit) -> LineChange {
-        let change = self.line.apply(edit);
-        if change == LineChange::TextChanged {
-            self.completion = None;
-        }
-        change
-    }
-
-    /// Writes pasted or literal text into the line, up to its first line break.
-    fn paste(&mut self, text: &str) -> LineChange {
-        let change = self.line.insert_pasted(text);
-        if change == LineChange::TextChanged {
-            self.completion = None;
-        }
-        change
-    }
-
-    /// Writes one completion candidate into the line.
-    ///
-    /// The first call over one typed text asks `candidates` for the list of the
-    /// line. Every later call cycles the open completion and asks nothing, so
-    /// the candidates stay anchored to the text that the user typed and one
-    /// cycle never narrows them.
-    ///
-    /// An empty candidate list changes nothing and reports nothing, because a
-    /// text that names no command is a normal state of a line that the user
-    /// still types.
-    fn complete(
-        &mut self,
-        candidates: impl FnOnce(&str) -> Vec<String>,
-        cycle: CompletionCycle,
-    ) -> CompletionOutcome {
-        let chars_max = self.line.chars_max();
-        let completion = match self.completion.take() {
-            Some(mut open) => {
-                open.cycle(cycle);
-                open
-            }
-            None => {
-                let offered = candidates(self.line.text());
-                let Some(open) = LineCompletion::open(self.line.text(), offered, chars_max, cycle)
-                else {
-                    return CompletionOutcome::Missed;
-                };
-                open
-            }
-        };
-        let written = self.line.write(completion.selected().to_owned());
-        debug_assert_eq!(
-            written,
-            LineChange::TextChanged,
-            "`LineCompletion::open` drops every candidate above the bound of the line"
-        );
-        let outcome = completion.outcome();
-        self.completion = Some(completion);
-        outcome
-    }
-}
-
-/// The action that one confirmed question performs.
-///
-/// The editor holds one variant for each action that asks before it destroys
-/// data. A variant names what the action destroys, never the staged operation,
-/// because the world can change while the question waits. The confirmed arm
-/// stages the operation again. See `docs/files.md`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum ConfirmedAction {
-    /// Remove the named workspace entries.
-    DeleteEntries {
-        /// The entries that the question named.
-        entries: Vec<NamedEntry>,
-    },
-    /// Replace the entries of the named destinations.
-    ///
-    /// The variant holds the change as well, because the destinations name
-    /// what the overwrite destroys, not what it writes there. The change
-    /// already names every path, so it reads no tree state again.
-    Overwrite {
-        /// The change that the user asked for.
-        change: TreeChange,
-        /// The destinations that the question named, with the kind that the
-        /// staging observed.
-        destinations: Vec<TakenDestination>,
-    },
-    /// Replace a file that changed on disk with the buffer text (D-009).
-    ///
-    /// Only the `y` key answers yes. Every other answer keeps the file.
-    OverwriteChanged {
-        buffer: BufferId,
-        /// The state of the file that the question is about.
-        found: FileIdentity,
-        /// The step that follows the save, also after the answer no.
-        then: AfterSave,
-        format: FormatBeforeSave,
-        run: Option<SaveAllRun>,
-    },
-    /// Read the file of the named buffer again and lose its changes.
-    DiscardOnReload {
-        /// The buffer that the question named.
-        buffer: BufferId,
-    },
-    /// Report one message on the message line.
-    ///
-    /// The tests of the confirmation itself read that message, so they need no
-    /// workspace and no destructive action. The variant is a test seam, never
-    /// editor behavior.
-    #[cfg(test)]
-    Report,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum YesNo {
-    Yes,
-    No,
-}
-
-/// One open confirmation and the action that waits for it.
-///
-/// The generic dialog owns bounded content, safe focus, and every answer rule.
-/// The private action stays beside it so an answer can never name editor work.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Confirmation {
-    face: QuestionFace<YesNo>,
-    action: ConfirmedAction,
-}
-
-const YES_NO: Answers<YesNo> = Answers {
-    keys: &[('y', YesNo::Yes), ('n', YesNo::No)],
-    safe: YesNo::No,
-};
-
-impl Confirmation {
-    #[cfg(test)]
-    pub(super) fn question(&self) -> &str {
-        self.face
-            .dialog()
-            .expect("a confirmation always holds a dialog")
-            .question()
-    }
-
-    #[cfg(test)]
-    fn focused_answer(&self) -> YesNo {
-        *self
-            .face
-            .dialog()
-            .expect("a confirmation always holds a dialog")
-            .focused_identity()
-    }
-}
-
-/// The one question that waits for a named choice.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum OpenQuestion {
-    /// A yes or no question before an action destroys data.
-    Confirm(Confirmation),
-    /// The question about one crash-recovery record.
-    Recovery(RecoveryQuestion),
-}
-
-impl OpenQuestion {
-    pub(super) fn render(
-        &self,
-        target: &mut CellBuffer,
-        editor: Rect,
-        body: Rect,
-        styles: DialogStyles,
-        rows_style: Style,
-    ) {
-        match self {
-            Self::Confirm(confirmation) => {
-                confirmation
-                    .face
-                    .render(target, editor, body, styles, rows_style);
-            }
-            Self::Recovery(question) => {
-                question
-                    .face
-                    .render(target, editor, body, styles, rows_style);
-            }
-        }
-    }
-
-    fn invalidate(&self) {
-        match self {
-            Self::Confirm(confirmation) => confirmation.face.invalidate(),
-            Self::Recovery(question) => question.face.invalidate(),
-        }
-    }
-
-    fn awaits_frame(&self) -> bool {
-        match self {
-            Self::Confirm(confirmation) => confirmation.face.awaits_frame(),
-            Self::Recovery(question) => question.face.awaits_frame(),
-        }
-    }
-
-    #[cfg(test)]
-    fn confirmation(&self) -> &Confirmation {
-        match self {
-            Self::Confirm(confirmation) => confirmation,
-            Self::Recovery(_) => panic!("the open question asks about a recovery record"),
-        }
-    }
-
-    #[cfg(test)]
-    fn placement(&self) -> Option<kvim_ui::DialogPlacement<YesNo>> {
-        self.confirmation().face.placement()
-    }
-
-    #[cfg(test)]
-    pub(super) fn question(&self) -> &str {
-        self.confirmation().question()
-    }
-
-    #[cfg(test)]
-    fn focused_answer(&self) -> YesNo {
-        self.confirmation().focused_answer()
-    }
-}
-
-/// The outcome of one request to open a confirmation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum ConfirmationRequest {
-    /// The confirmation opened and waits for a named choice.
-    Opened,
-    /// Another confirmation waits already, so the editor opened none.
-    Refused,
 }
 
 /// The host probe that the `:diagnostics` command asked for.
@@ -3921,320 +3521,6 @@ impl Session {
         self.report(outcome)
     }
 
-    /// Opens one line prompt and moves input to it.
-    ///
-    /// The prompt returns input to the scope that owned it, so a file-tree
-    /// prompt returns the keys to the sidebar. [`Self::prompt_seed`] is the
-    /// one place that decides what text the line starts with and where its
-    /// cursor stands, so every caller opens a prompt the same way.
-    fn open_prompt(&mut self, kind: PromptKind) -> Redraw {
-        let seed = self.prompt_seed(kind);
-        self.prompt = Some(PromptLine::opened(kind, seed));
-        // The new line asks for its own walk, and it asks when it first holds a
-        // path argument. A seeded rename line asks for none either, because
-        // `sync_completion_walk` only ever queues a walk for `CommandLine`.
-        self.completion_walk = CompletionWalk::Unasked;
-        self.sync_context();
-        Redraw::Needed
-    }
-
-    /// Returns the text and the cursor that a new prompt line starts with.
-    ///
-    /// Every prompt starts empty, except the rename prompt, which starts with
-    /// the name of the selected entry. A reader who wants to change one
-    /// character of a long name then edits it in place, instead of typing the
-    /// whole name again. Every prompt places the cursor after its text,
-    /// except the rename prompt, which opens at the end of the stem, before
-    /// the extension, because a reader edits the stem more often. See
-    /// [`PromptSeed::before_extension`].
-    ///
-    /// A rename prompt while no entry is selected still starts empty; the
-    /// submitted rename then reports [`TreeRefusal::NoSelection`], exactly as
-    /// it did before the prompt seeded a name. See `docs/files.md`.
-    fn prompt_seed(&mut self, kind: PromptKind) -> PromptSeed {
-        match kind {
-            PromptKind::Tree(TreePrompt::Rename) => {
-                PromptSeed::before_extension(self.tree.begin_rename().unwrap_or_default())
-            }
-            PromptKind::CommandLine
-            | PromptKind::Search
-            | PromptKind::Tree(
-                TreePrompt::AddFile | TreePrompt::AddDirectory | TreePrompt::Search,
-            )
-            | PromptKind::Picker => PromptSeed::after(String::new()),
-        }
-    }
-
-    /// Opens one confirmation and moves input to it.
-    ///
-    /// The confirmation returns input to the owner that held it, exactly as a
-    /// prompt does, so a question of the file-tree sidebar returns the keys to
-    /// the sidebar, and a question over an open prompt returns them to that
-    /// prompt. At most one question waits, so a request while another one waits
-    /// opens nothing and changes nothing.
-    pub(super) fn open_confirmation(
-        &mut self,
-        question: impl Into<String>,
-        action: ConfirmedAction,
-    ) -> ConfirmationRequest {
-        if self.confirmation.is_some() {
-            return ConfirmationRequest::Refused;
-        }
-        let question = clip_message_line(question);
-        // The question of a changed file names its answers itself.
-        let text = match action {
-            ConfirmedAction::OverwriteChanged { .. } => question.clone(),
-            _ => format!("{question} (y/n)"),
-        };
-        let dialog = Dialog::new(
-            question,
-            std::iter::empty::<String>(),
-            [
-                DialogChoice::new(YesNo::Yes, "Yes").with_direct_key('y'),
-                DialogChoice::new(YesNo::No, "No").with_direct_key('n'),
-            ],
-            YesNo::No,
-            YesNo::No,
-        )
-        .expect("Kvim's fixed yes/no dialog meets every published bound")
-        .with_icon('⚠')
-        .expect("the warning sign occupies one terminal cell");
-        self.confirmation = Some(OpenQuestion::Confirm(Confirmation {
-            face: QuestionFace::new(Some(dialog), text, YES_NO),
-            action,
-        }));
-        self.sync_context();
-        ConfirmationRequest::Opened
-    }
-
-    /// Reports whether the open question waits for the frame that shows it.
-    ///
-    /// Input that the shell reads before that frame cannot answer it.
-    pub(crate) fn question_awaits_frame(&self) -> bool {
-        self.confirmation
-            .as_ref()
-            .is_some_and(OpenQuestion::awaits_frame)
-    }
-
-    /// Drives one portable key through the generic dialog.
-    fn drive_confirmation_key(&mut self, key: DialogKey) -> Redraw {
-        if let Some(OpenQuestion::Confirm(confirmation)) = &self.confirmation
-            && matches!(
-                confirmation.action,
-                ConfirmedAction::OverwriteChanged { .. }
-            )
-        {
-            // The answer writes over work of another program, so it follows
-            // Neovim: only `y` writes, and no focus and no `Enter` answers.
-            if !confirmation.face.is_visible() {
-                return Redraw::Skipped;
-            }
-            return match key {
-                DialogKey::Char('y' | 'Y') => self.answer_confirmation(YesNo::Yes),
-                DialogKey::Char('n' | 'N') | DialogKey::Esc | DialogKey::CtrlC => {
-                    self.answer_confirmation(YesNo::No)
-                }
-                _ => Redraw::Skipped,
-            };
-        }
-        let input = match self.confirmation.as_mut() {
-            Some(OpenQuestion::Confirm(confirmation)) => confirmation.face.key(key),
-            Some(OpenQuestion::Recovery(question)) => {
-                let input = question.face.key(key);
-                return self.answer_recovery(input);
-            }
-            None => {
-                debug_assert!(false, "dialog input requires one open confirmation");
-                return Redraw::Skipped;
-            }
-        };
-        self.apply_confirmation_input(input)
-    }
-
-    fn apply_confirmation_input(&mut self, input: QuestionInput<YesNo>) -> Redraw {
-        match input {
-            QuestionInput::Answered(answer) => self.answer_confirmation(answer),
-            QuestionInput::Moved => Redraw::Needed,
-            QuestionInput::Ignored => Redraw::Skipped,
-        }
-    }
-
-    /// Drives one portable pointer event through the last rendered placement.
-    fn drive_confirmation_pointer(&mut self, event: DialogPointerEvent) -> Redraw {
-        let input = match self.confirmation.as_mut() {
-            Some(OpenQuestion::Confirm(confirmation)) => confirmation.face.pointer(event),
-            Some(OpenQuestion::Recovery(question)) => {
-                let input = question.face.pointer(event);
-                return self.answer_recovery(input);
-            }
-            None => {
-                debug_assert!(false, "dialog input requires one open confirmation");
-                return Redraw::Skipped;
-            }
-        };
-        self.apply_confirmation_input(input)
-    }
-
-    /// Closes the open confirmation and runs only its affirmative action.
-    fn answer_confirmation(&mut self, answer: YesNo) -> Redraw {
-        let Some(OpenQuestion::Confirm(confirmation)) = self.confirmation.take() else {
-            debug_assert!(false, "an answer requires one open confirmation");
-            return Redraw::Skipped;
-        };
-        self.sync_context();
-        match (answer, confirmation.action) {
-            // The writes that waited for the change still run.
-            (YesNo::No, ConfirmedAction::Overwrite { .. }) => {
-                self.start_waiting().or(Redraw::Needed)
-            }
-            (
-                answer,
-                ConfirmedAction::OverwriteChanged {
-                    buffer,
-                    found,
-                    then,
-                    format,
-                    run,
-                },
-            ) => {
-                let redraw = match answer {
-                    YesNo::Yes => {
-                        self.start_buffer_save(buffer, then, format, run, SaveGoal::Approved(found))
-                    }
-                    YesNo::No => self.keep_changed_file(buffer, then, run),
-                };
-                // The operations that waited for this save run now.
-                self.start_waiting().or(redraw).or(Redraw::Needed)
-            }
-            (YesNo::No, _) => Redraw::Needed,
-            (YesNo::Yes, action) => self.perform_confirmed(action).or(Redraw::Needed),
-        }
-    }
-
-    /// Reports whether the open question follows the result of a file
-    /// operation, so held input never answers it and nothing starts before the
-    /// answer.
-    fn asks_about_result(&self) -> bool {
-        matches!(
-            &self.confirmation,
-            Some(OpenQuestion::Confirm(Confirmation {
-                action: ConfirmedAction::OverwriteChanged { .. }
-                    | ConfirmedAction::Overwrite { .. },
-                ..
-            }))
-        )
-    }
-
-    /// Continues after a save that leaves a changed file as it is.
-    ///
-    /// A closing save then acts as `:q`, as Neovim does, and a write of every
-    /// modified buffer goes on with the next buffer.
-    fn keep_changed_file(
-        &mut self,
-        buffer: BufferId,
-        then: AfterSave,
-        run: Option<SaveAllRun>,
-    ) -> Redraw {
-        if let Some(run) = run {
-            return self.advance_save_all(run, SaveRun::Kept);
-        }
-        match then {
-            AfterSave::Stay => Redraw::Needed,
-            AfterSave::CloseWindow(window) => self.close_saved_window(window, buffer),
-        }
-    }
-
-    /// Asks before a save replaces a file that changed on disk (D-009).
-    fn ask_overwrite_changed(
-        &mut self,
-        buffer: BufferId,
-        found: FileIdentity,
-        then: AfterSave,
-        format: FormatBeforeSave,
-        run: Option<SaveAllRun>,
-    ) -> Redraw {
-        let Some(name) = self.buffers.get(buffer).map(|file| file.name().to_owned()) else {
-            return Redraw::Skipped;
-        };
-        // The record of a recovery question stays undecided, so kvim asks
-        // about it again after this answer.
-        if matches!(self.confirmation, Some(OpenQuestion::Recovery(_))) {
-            self.confirmation = None;
-        }
-        // A half-typed key sequence ends here, so it cannot run after the
-        // answer.
-        let _ = self.resolver.cancel();
-        let action = ConfirmedAction::OverwriteChanged {
-            buffer,
-            found,
-            then,
-            format,
-            run: run.clone(),
-        };
-        let question = format!("{name} changed on disk. Overwrite it? (y/n)");
-        if self.open_confirmation(question, action) == ConfirmationRequest::Opened {
-            return Redraw::Needed;
-        }
-        // Another question owns the keys, so kvim keeps the file.
-        self.fail_save(
-            format!("cannot save {name}: the file changed on disk; use :w! to overwrite it"),
-            run,
-        )
-    }
-
-    /// Opens one question of an action that destroys data.
-    ///
-    /// Every question of this entry point follows a key that the user pressed,
-    /// and an open question owns every key, so no second question can reach this
-    /// point. A refusal therefore names a defect, and it destroys nothing. The
-    /// overwrite question follows a worker result instead, so it opens the
-    /// confirmation directly and handles the refusal itself.
-    fn ask_confirmation(&mut self, question: String, action: ConfirmedAction) -> Redraw {
-        match self.open_confirmation(question, action) {
-            ConfirmationRequest::Opened => {}
-            ConfirmationRequest::Refused => debug_assert!(
-                false,
-                "the resolver hands every key to the open confirmation"
-            ),
-        }
-        Redraw::Needed
-    }
-
-    /// Performs the action that one confirmed question named.
-    fn perform_confirmed(&mut self, action: ConfirmedAction) -> Redraw {
-        match action {
-            // The tree stages the removal here, not when the question opened,
-            // so a watcher event that dropped the entry meanwhile refuses it.
-            ConfirmedAction::DeleteEntries { entries } => {
-                let staged = self.tree.stage_delete(entries);
-                self.start_tree_mutation(staged)
-            }
-            // The worker stages the operation again here, so a destination
-            // that changed while the question waited refuses the overwrite.
-            ConfirmedAction::Overwrite {
-                change,
-                destinations,
-            } => self.start_tree_overwrite(change, destinations),
-            // The reload names its buffer, so it reads the file of the buffer
-            // that the question named, never of the focused window.
-            ConfirmedAction::DiscardOnReload { buffer } => {
-                self.reload_buffer(buffer, UnsavedText::Discard)
-            }
-            ConfirmedAction::OverwriteChanged { .. } => {
-                debug_assert!(
-                    false,
-                    "the answer handles the question about a changed file"
-                );
-                Redraw::Skipped
-            }
-            #[cfg(test)]
-            ConfirmedAction::Report => {
-                self.set_message("the confirmation reached its action", MessageLevel::Info);
-                Redraw::Needed
-            }
-        }
-    }
-
     /// Returns the scope that owns the keys while no prompt is open.
     fn input_scope(&self) -> BindingScope {
         if self.picker.is_some() {
@@ -4307,279 +3593,6 @@ impl Session {
         self.host_command_session_open = false;
         self.completion_walk = CompletionWalk::Unasked;
         true
-    }
-
-    /// Applies one edit of the open prompt line.
-    ///
-    /// The line answers every edit that changes text or moves the cursor. The
-    /// two completion keys, the accept, and the cancel end a prompt that this
-    /// session owns, so the line reports them back and the arms below run them.
-    fn apply_prompt(&mut self, edit: PromptEdit) -> Redraw {
-        let Some(prompt) = self.prompt.as_mut() else {
-            debug_assert!(
-                false,
-                "the resolver reports a prompt edit only while one is open"
-            );
-            return Redraw::Skipped;
-        };
-        // The prompt kind owns this policy so embedded hosts and this session
-        // apply the same empty-backspace behavior. A backspace at the start of
-        // written text and `Ctrl-W` still leave the prompt open.
-        let empty_backspace_cancels = edit == PromptEdit::DeleteBackward
-            && prompt.line.text().is_empty()
-            && prompt.kind.cancels_on_empty_backspace();
-        if empty_backspace_cancels {
-            self.close_prompt();
-            return Redraw::Needed;
-        }
-        match prompt.apply(edit) {
-            LineChange::Deferred => match edit {
-                PromptEdit::CompleteNext => self.complete_prompt(CompletionCycle::Next),
-                PromptEdit::CompletePrevious => self.complete_prompt(CompletionCycle::Previous),
-                PromptEdit::Cancel => self.cancel_prompt(),
-                PromptEdit::Accept => self.accept_prompt(),
-                _ => {
-                    debug_assert!(false, "`EditedLine` answers every other edit itself");
-                    Redraw::Skipped
-                }
-            },
-            change => self.line_changed(change),
-        }
-    }
-
-    /// Follows one change of the open prompt line.
-    fn line_changed(&mut self, change: LineChange) -> Redraw {
-        match change {
-            // A changed line changes what the picker searches for and what the
-            // completion walk collects.
-            LineChange::TextChanged => {
-                self.sync_picker_query();
-                self.sync_completion_walk();
-                Redraw::Needed
-            }
-            // A motion changes no text, so neither the picker query nor the
-            // completion walk needs a second look.
-            LineChange::CursorMoved => Redraw::Needed,
-            LineChange::Unchanged | LineChange::Deferred => Redraw::Skipped,
-        }
-    }
-
-    /// Cancels the open prompt, or the candidate list above it.
-    ///
-    /// The open candidate list takes the cancel first and restores the typed
-    /// text, so a second cancel closes the prompt. Only the command line
-    /// completes, so no picker query changes here.
-    fn cancel_prompt(&mut self) -> Redraw {
-        let Some(prompt) = self.prompt.as_mut() else {
-            debug_assert!(false, "the caller holds an open prompt");
-            return Redraw::Skipped;
-        };
-        if let Some(completion) = prompt.completion.take() {
-            let restored = prompt.line.write(completion.into_typed());
-            debug_assert_eq!(
-                restored,
-                LineChange::TextChanged,
-                "the typed text stood inside the bound of this line before the menu opened"
-            );
-            return Redraw::Needed;
-        }
-        self.close_prompt();
-        Redraw::Needed
-    }
-
-    /// Writes the next or the previous completion candidate into the prompt.
-    ///
-    /// Only the command line offers candidates today. Every other prompt reads
-    /// text alone, so it ignores the two completion keys. See
-    /// `docs/input-actions.md`.
-    ///
-    /// The producer reads the collected workspace files and no directory, so
-    /// the key never waits for the filesystem.
-    fn complete_prompt(&mut self, cycle: CompletionCycle) -> Redraw {
-        let paths = self.path_context();
-        let Self {
-            prompt,
-            completion_walk,
-            ..
-        } = self;
-        let Some(prompt) = prompt.as_mut() else {
-            debug_assert!(
-                false,
-                "the resolver reports a prompt edit only while one is open"
-            );
-            return Redraw::Skipped;
-        };
-        if prompt.kind != PromptKind::CommandLine {
-            return Redraw::Skipped;
-        }
-        let outcome = prompt.complete(
-            |line| command_line_candidates(line, completion_walk.files(), Some(&paths)),
-            cycle,
-        );
-        match outcome {
-            // A line that names no command, and a path that the collected files
-            // do not hold, are both normal states of a line that the user still
-            // types, so the miss reports nothing.
-            CompletionOutcome::Missed => Redraw::Skipped,
-            CompletionOutcome::Completed | CompletionOutcome::Listed => Redraw::Needed,
-        }
-    }
-
-    /// Runs the accepted prompt line and closes the prompt.
-    fn accept_prompt(&mut self) -> Redraw {
-        let Some(prompt) = self.prompt.take() else {
-            debug_assert!(false, "the caller holds an open prompt");
-            return Redraw::Skipped;
-        };
-        // The picker lives exactly as long as its prompt, so the accepted row
-        // leaves the session with it.
-        let picker = self.picker.take();
-        self.close_prompt();
-        match prompt.kind {
-            PromptKind::CommandLine => self.run_command_line(prompt.line.text()),
-            PromptKind::Search => self.run_search(prompt.line.text()),
-            PromptKind::Tree(tree) => self.run_tree_prompt(tree, prompt.line.text()),
-            PromptKind::Picker => self.accept_picker(picker.as_ref()),
-        }
-    }
-
-    /// Runs one parsed command-line command.
-    #[doc(hidden)]
-    pub fn run_command_line_command(&mut self, command: CommandLineCommand) -> Redraw {
-        if self.holds_input() {
-            return self.hold_input(HeldInput::CommandLine(command));
-        }
-        self.run_parsed_command_line(command, PathSyntax::Literal)
-    }
-
-    /// Runs one parsed command line.
-    fn run_command_line(&mut self, line: &str) -> Redraw {
-        let command = match CommandLineCommand::parse(line) {
-            Ok(command) => command,
-            Err(error) => {
-                self.set_message(error.to_string(), MessageLevel::Error);
-                return Redraw::Needed;
-            }
-        };
-        self.run_parsed_command_line(command, PathSyntax::Typed)
-    }
-
-    /// Returns the path that one command names, or reports the refusal.
-    fn command_path(
-        &mut self,
-        syntax: PathSyntax,
-        given: &Path,
-        verb: &str,
-    ) -> Result<PathBuf, Redraw> {
-        // The parser builds every path of a typed line from its text.
-        let (PathSyntax::Typed, Some(typed)) = (syntax, given.to_str()) else {
-            return Ok(given.to_path_buf());
-        };
-        let paths = self.path_context();
-        expand_path(
-            typed,
-            paths.current.as_deref(),
-            paths.home.as_deref(),
-            paths.variable,
-        )
-        .map_err(|error| {
-            self.set_message(
-                format!("cannot {verb} {typed}: {error}"),
-                MessageLevel::Error,
-            );
-            Redraw::Needed
-        })
-    }
-
-    /// Returns the values that a typed path expands with.
-    fn path_context(&self) -> PathContext {
-        let root = self.root.as_path().to_path_buf();
-        let current = self
-            .active_buffer()
-            .path()
-            .map(|path| path.strip_prefix(&root).unwrap_or(path).to_path_buf());
-        PathContext {
-            root,
-            current,
-            home: self.home_directory.clone(),
-            variable: self.variables,
-        }
-    }
-
-    /// Runs `:x`, which writes a modified buffer only and then acts as `:q`.
-    fn exit_active(&mut self, intent: SaveIntent) -> Redraw {
-        if self.active_buffer().is_modified() {
-            return self.save_active(self.close_after_save(), intent);
-        }
-        self.close_window(UnsavedChanges::Protect)
-    }
-
-    fn run_parsed_command_line(
-        &mut self,
-        command: CommandLineCommand,
-        syntax: PathSyntax,
-    ) -> Redraw {
-        match command {
-            CommandLineCommand::Write => {
-                return self.save_active(AfterSave::Stay, SaveIntent::Checked);
-            }
-            CommandLineCommand::WriteForce => {
-                return self.save_active(AfterSave::Stay, SaveIntent::Force);
-            }
-            CommandLineCommand::WriteTo(path) => {
-                return self.save_to(path, syntax, SaveIntent::Checked, AfterSave::Stay);
-            }
-            CommandLineCommand::WriteToForce(path) => {
-                return self.save_to(path, syntax, SaveIntent::Force, AfterSave::Stay);
-            }
-            CommandLineCommand::WriteQuit => {
-                return self.save_active(self.close_after_save(), SaveIntent::Checked);
-            }
-            CommandLineCommand::WriteQuitTo(path) => {
-                let then = self.close_after_save();
-                return self.save_to(path, syntax, SaveIntent::Checked, then);
-            }
-            CommandLineCommand::WriteQuitForce => {
-                return self.save_active(self.close_after_save(), SaveIntent::Force);
-            }
-            CommandLineCommand::WriteQuitForceTo(path) => {
-                let then = self.close_after_save();
-                return self.save_to(path, syntax, SaveIntent::Force, then);
-            }
-            CommandLineCommand::Exit => return self.exit_active(SaveIntent::Checked),
-            CommandLineCommand::ExitForce => return self.exit_active(SaveIntent::Force),
-            CommandLineCommand::WriteAll => {
-                return self.save_all_buffers(SaveIntent::Checked, RunEnd::Stay);
-            }
-            CommandLineCommand::WriteAllForce => {
-                return self.save_all_buffers(SaveIntent::Force, RunEnd::Stay);
-            }
-            CommandLineCommand::WriteQuitAll => {
-                return self.save_all_buffers(SaveIntent::Checked, RunEnd::Quit);
-            }
-            CommandLineCommand::Edit(typed) => return self.open_typed(typed, syntax),
-            CommandLineCommand::Reload => return self.reload_active(UnsavedChanges::Protect),
-            CommandLineCommand::ReloadDiscard => {
-                return self.reload_active(UnsavedChanges::Discard);
-            }
-            CommandLineCommand::Recover => return self.recover_active(),
-            CommandLineCommand::Log => return self.open_log(),
-            CommandLineCommand::Diagnostics => return self.open_diagnostics(),
-            CommandLineCommand::Quit => return self.close_window(UnsavedChanges::Protect),
-            CommandLineCommand::QuitDiscard => {
-                return self.close_window(UnsavedChanges::Discard);
-            }
-            CommandLineCommand::QuitAll => return self.quit_all(UnsavedChanges::Protect),
-            CommandLineCommand::QuitAllDiscard => return self.quit_all(UnsavedChanges::Discard),
-            CommandLineCommand::GoToLine(line) => {
-                // `:<number>` is a jump, so the line under the command line
-                // joins the list before the cursor leaves it.
-                self.record_jump();
-                let target = usize::try_from(line.get()).unwrap_or(usize::MAX);
-                self.place_cursor(target - 1, 0);
-            }
-        }
-        Redraw::Needed
     }
 
     /// Opens one generated text in a new buffer of the named window.
@@ -8975,20 +7988,6 @@ impl Session {
         *state = state.showing_new_buffer();
     }
 
-    /// Closes the open prompt and restores the editor mode.
-    ///
-    /// A picker owns its own prompt, so the closed prompt also closes the
-    /// picker. The editor state below the overlay never changed, so the
-    /// previous view returns exactly as it was.
-    fn close_prompt(&mut self) {
-        self.prompt = None;
-        self.picker = None;
-        // The completion belongs to the command line, so its walk and its files
-        // leave the session with it and fill no list of a later line.
-        self.completion_walk = CompletionWalk::Unasked;
-        self.sync_context();
-    }
-
     /// Moves input to the owner that holds the keys.
     ///
     /// Three owners can be open at the same time, and they own the keys in one
@@ -9055,11 +8054,6 @@ impl Session {
             *slot = slot.resized(height, width).reconciled(text, &display);
         }
     }
-}
-
-/// The lookup of a session whose host passed none, which names no variable.
-fn no_variable(_name: &str) -> Option<OsString> {
-    None
 }
 
 /// The message that a refused unload shows.
@@ -9262,6 +8256,8 @@ const HOVER_TITLE: &str = " Hover ";
 /// The title band of the diagnostic float.
 const DIAGNOSTIC_TITLE: &str = " Diagnostics ";
 
+mod command_line;
+mod confirm;
 mod files;
 mod held_input;
 mod language_state;
@@ -9269,6 +8265,7 @@ mod language_wait;
 mod messages;
 mod pickers;
 mod pointer;
+mod prompt;
 mod question;
 mod recovery;
 mod recovery_question;
@@ -9279,24 +8276,26 @@ mod tree_change;
 mod types;
 mod waiting;
 
+use command_line::{PathSyntax, no_variable};
+pub(crate) use confirm::ConfirmedAction;
+use confirm::{Confirmation, ConfirmationRequest, OpenQuestion, YesNo, dialog_key};
 pub use files::FileReach;
 pub(crate) use held_input::HELD_INPUTS_MAX;
 #[cfg(test)]
 pub(crate) use held_input::{HELD_FILE_FULL_NOTE, HELD_INPUT_FULL_NOTE};
 use held_input::{HeldInput, InputHold};
 use language_wait::{OlderFindings, PositionQuestion};
-use messages::clip_message_line;
 pub use messages::{MESSAGE_CHARS_MAX, Message, MessageLevel};
 use pickers::CompletionWalk;
 use pointer::{BorderDragState, PointerDragState, PointerScrollTarget, SidebarClickState};
-use question::{Answers, QuestionFace, QuestionInput};
+pub(crate) use prompt::PromptLine;
+use question::QuestionInput;
 use recovery::Recovery;
 pub use recovery::{
     RecoveryCheckpointResult, RecoveryDecision, RecoveryDecisionError, RecoveryIdentity,
     RecoveryOutcome, RecoveryRefused, RecoveryStatus,
 };
 pub(crate) use recovery::{RecoveryLane, RecoverySubmissionFailure};
-pub(crate) use recovery_question::RecoveryQuestion;
 use search::ActiveSearch;
 pub use types::{
     EditorDiagnosticSummary, EditorFormatterStatus, EditorStatus, FileRequestFailure,
