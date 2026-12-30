@@ -17,25 +17,12 @@ use thiserror::Error;
 use kvim_core::{CharPosition, LineIndex, SourceColumn, TextBuffer};
 use kvim_settings::{CaseSensitivity, SearchSettings};
 
-/// The largest search query that kvim accepts, in characters.
-///
-/// The bound keeps one prompt line usable.
-pub const SEARCH_QUERY_CHARS_MAX: usize = 256;
-
 /// A rejected search query.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum SearchError {
     /// The query holds no character.
     #[error("the search query is empty")]
     Empty,
-    /// The query is longer than [`SEARCH_QUERY_CHARS_MAX`].
-    #[error("the search query holds {chars} characters; the limit is {max} characters")]
-    TooLong {
-        /// The length of the rejected query, in characters.
-        chars: usize,
-        /// The accepted maximum, in characters.
-        max: usize,
-    },
     /// The query holds a line break.
     #[error("the search query holds a line break; one query matches inside one line")]
     MultipleLines,
@@ -113,19 +100,15 @@ impl SearchQuery {
     ///
     /// # Errors
     ///
-    /// Returns [`SearchError::Empty`] for a query without a character,
-    /// [`SearchError::TooLong`] beyond [`SEARCH_QUERY_CHARS_MAX`], and
+    /// Returns [`SearchError::Empty`] for a query without a character, and
     /// [`SearchError::MultipleLines`] for a query that holds a line break.
+    ///
+    /// The length has no limit (D-022). Neovim bounds a search pattern by
+    /// memory only (D-007), and the query is prompt text or a word of the
+    /// buffer.
     pub fn new(text: &str, direction: SearchDirection) -> Result<Self, SearchError> {
-        let chars = text.chars().count();
-        if chars == 0 {
+        if text.is_empty() {
             return Err(SearchError::Empty);
-        }
-        if chars > SEARCH_QUERY_CHARS_MAX {
-            return Err(SearchError::TooLong {
-                chars,
-                max: SEARCH_QUERY_CHARS_MAX,
-            });
         }
         if text.contains('\n') || text.contains('\r') {
             return Err(SearchError::MultipleLines);

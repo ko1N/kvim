@@ -13,13 +13,6 @@ use super::cursor::Cursor;
 use super::grapheme;
 use super::motion::CharClass;
 
-/// The largest number of characters that one delimiter scan reads in one
-/// direction.
-///
-/// A balanced pair matches across lines, so the scan needs an explicit stop. A
-/// pair that does not close inside this bound names no object.
-pub const TEXT_OBJECT_SCAN_CHARS_MAX: usize = 1024 * 1024;
-
 /// How much of one text object the caller takes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TextObjectScope {
@@ -410,6 +403,10 @@ fn enclosing_pair(
 }
 
 /// Scans backward for the open delimiter that no closer inside the run matched.
+///
+/// The scan has no limit of its own (D-022): it stops at the first character
+/// of the buffer, so the buffer bound covers it. A pair that does not open
+/// names no object.
 pub(super) fn scan_backward(
     reader: &mut CharReader<'_>,
     from: usize,
@@ -418,7 +415,7 @@ pub(super) fn scan_backward(
 ) -> Option<usize> {
     let mut depth = 0usize;
     let mut position = from;
-    for _ in 0..TEXT_OBJECT_SCAN_CHARS_MAX {
+    loop {
         let character = reader.char_at(position)?;
         if character == close {
             depth += 1;
@@ -430,10 +427,13 @@ pub(super) fn scan_backward(
         }
         position = position.checked_sub(1)?;
     }
-    None
 }
 
 /// Scans forward for the close delimiter that no opener inside the run matched.
+///
+/// The scan has no limit of its own (D-022): it stops at the last character of
+/// the buffer, so the buffer bound covers it. A pair that does not close names
+/// no object.
 pub(super) fn scan_forward(
     reader: &mut CharReader<'_>,
     len_chars: usize,
@@ -442,8 +442,7 @@ pub(super) fn scan_forward(
     close: char,
 ) -> Option<usize> {
     let mut depth = 0usize;
-    let last = len_chars.min(from.saturating_add(TEXT_OBJECT_SCAN_CHARS_MAX));
-    for position in from..last {
+    for position in from..len_chars {
         let character = reader.char_at(position)?;
         if character == open {
             depth += 1;

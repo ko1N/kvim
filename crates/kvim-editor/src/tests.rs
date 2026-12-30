@@ -984,7 +984,7 @@ fn insert_mode_allows_one_more_column_than_the_other_modes() {
 }
 
 #[test]
-fn a_query_stays_bounded_and_holds_one_line() {
+fn a_query_holds_one_line_and_has_no_length_bound() {
     assert_eq!(
         SearchQuery::new("", SearchDirection::Forward).unwrap_err(),
         SearchError::Empty
@@ -993,15 +993,20 @@ fn a_query_stays_bounded_and_holds_one_line() {
         SearchQuery::new("a\nb", SearchDirection::Forward).unwrap_err(),
         SearchError::MultipleLines
     );
-    let long = "a".repeat(super::SEARCH_QUERY_CHARS_MAX + 1);
-    assert_eq!(
-        SearchQuery::new(&long, SearchDirection::Forward).unwrap_err(),
-        SearchError::TooLong {
-            chars: super::SEARCH_QUERY_CHARS_MAX + 1,
-            max: super::SEARCH_QUERY_CHARS_MAX,
-        }
-    );
-    assert!(SearchQuery::new(&long[..1], SearchDirection::Forward).is_ok());
+    // The earlier cap of 256 characters refused this query.
+    let long = "a".repeat(1_000);
+    let query = SearchQuery::new(&long, SearchDirection::Forward).expect("no length bound");
+    let text = buffer(&format!("b\nb{long}\n"));
+    let start = text.char_position(0).expect("the position exists");
+    let found = query
+        .find(
+            &text,
+            start,
+            SearchDirection::Forward,
+            &SearchSettings::default(),
+        )
+        .expect("the long query matches");
+    assert_eq!(found.get(), 3);
 }
 
 #[test]

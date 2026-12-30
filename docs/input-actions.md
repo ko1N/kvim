@@ -1278,9 +1278,9 @@ or `}`. It then moves to the partner of that bracket. The pair table of the text
 objects names these three pairs, so one table serves both the jump and the
 objects. The angle brackets stay out of it, because `<` and `>` are comparison
 operators in most languages. The walk counts the nested pairs of the same
-delimiter and crosses lines inside the text-object scan bound. Two cases reach
+delimiter and crosses lines to the buffer ends. Two cases reach
 no partner and report no match: a line that holds no bracket at or after the
-cursor, and a bracket without a partner inside that bound. The cursor then stays
+cursor, and a bracket without a partner in the buffer. The cursor then stays
 where it stands.
 
 `%` matches by text alone. kvim holds no comment region and no string region at
@@ -1424,7 +1424,7 @@ column, as in Neovim.
 
 A register holds at most `COPIED_TEXT_BYTES_MAX` bytes of
 [`clipboard.md`](clipboard.md#bounds). A paste, a delete, a change, or a yank
-whose result would pass it changes nothing and reports the editor limit.
+whose result would pass it changes nothing and reports the buffer size limit.
 
 `.` runs the last change again: the command or the operator with its motion or
 text object, the count, the register, and the input of its Insert session. A

@@ -275,10 +275,100 @@ fn command_results_expose_only_the_current_incremental_effect() {
     let applied = session.insert_text_result("");
     assert_eq!(applied.outcome(), CommandOutcome::Applied);
     assert!(applied.transaction().is_none());
+}
 
-    let rejected = session.insert_text_result(&"x".repeat(crate::INSERT_TEXT_BYTES_MAX + 1));
+/// Returns a session whose buffer holds at most `bytes_max` bytes.
+fn bounded_session(text: &str, bytes_max: u64) -> Session {
+    let mut session = Session::new(text);
+    session.buffer = TextBuffer::from_text(
+        text,
+        kvim_core::BufferBytesMax::new(bytes_max).expect("the test bound is valid"),
+    )
+    .expect("the test text fits the bound");
+    session
+}
+
+#[test]
+fn an_insert_has_no_bound_but_the_buffer_bound() {
+    // The earlier cap of 64 KiB refused this text.
+    let text = "x".repeat(64 * 1024 + 1);
+    let mut session = Session::new("\n");
+    session.enter_insert();
+    let inserted = session.insert_text_result(&text);
+    assert_eq!(inserted.outcome(), CommandOutcome::Changed);
+    assert_eq!(session.text(), format!("{text}\n"));
+
+    let mut session = bounded_session("ab\n", 8);
+    session.enter_insert();
+    assert_eq!(session.insert_text("12345"), CommandOutcome::Changed);
+    let rejected = session.insert_text_result("6");
     assert_eq!(rejected.outcome(), CommandOutcome::Rejected);
     assert!(rejected.transaction().is_none());
+    assert_eq!(session.text(), "12345ab\n");
+}
+
+#[test]
+fn a_shift_of_more_lines_than_the_earlier_cap_changes_every_line() {
+    // `ggVG>` over more than 4,096 lines changed nothing and reported no
+    // refusal (TXT-12).
+    let lines = 5_000;
+    let mut session = Session::new(&"a\n".repeat(lines));
+    session.apply(Command::EnterVisualLine, None);
+    session.apply(Command::MoveDown, count(lines as u32));
+    assert_eq!(
+        session.apply(Command::ShiftSelectionRight, None),
+        CommandOutcome::Changed
+    );
+    assert_eq!(session.text(), "    a\n".repeat(lines));
+}
+
+#[test]
+fn a_shift_keeps_an_indent_wider_than_the_earlier_cap() {
+    // `>` cut an indent of 300 cells to 256 (TXT-24).
+    let mut session = Session::new(&format!("{}a\n", " ".repeat(300)));
+    session.apply(Command::EnterVisualLine, None);
+    assert_eq!(
+        session.apply(Command::ShiftSelectionRight, None),
+        CommandOutcome::Changed
+    );
+    assert_eq!(session.text(), format!("{}a\n", " ".repeat(304)));
+}
+
+#[test]
+fn a_shift_past_the_buffer_bound_is_refused_and_changes_nothing() {
+    let mut session = bounded_session("a\nb\n", 8);
+    session.apply(Command::EnterVisualLine, None);
+    session.apply(Command::MoveDown, None);
+    assert_eq!(
+        session.apply(Command::ShiftSelectionRight, None),
+        CommandOutcome::Rejected
+    );
+    assert_eq!(session.text(), "a\nb\n");
+}
+
+#[test]
+fn a_pair_scan_reads_to_the_buffer_ends() {
+    // The earlier scan stopped after 1,048,576 characters in each direction.
+    let body = format!("{}\n", "x".repeat(999)).repeat(1_200);
+    let mut session = Session::new(&format!("({body})\n"));
+    assert_eq!(
+        session.apply(Command::MoveMatchingBracket, None),
+        CommandOutcome::Applied
+    );
+    assert_eq!(session.position(), (1_200, 0));
+    assert_eq!(
+        session.apply(Command::MoveMatchingBracket, None),
+        CommandOutcome::Applied
+    );
+    assert_eq!(session.position(), (0, 0));
+
+    place(&mut session, 600, 0);
+    session.apply(Command::DeleteOverMotion, None);
+    assert_eq!(
+        session.apply(Command::SelectInnerParen, None),
+        CommandOutcome::Changed
+    );
+    assert_eq!(session.text(), "()\n");
 }
 
 #[test]

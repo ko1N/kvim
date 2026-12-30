@@ -53,14 +53,6 @@ use super::window::WindowState;
 /// repeat more often than the resolver accepts.
 pub const MOTION_COUNT_MAX: usize = COUNT_MAX as usize;
 
-/// The largest text that one call of [`EditingState::insert_text`] inserts, in
-/// bytes.
-///
-/// The bound keeps one typed or pasted insert transaction bounded. A count, a
-/// block insert, and `.` run the same text again, and the buffer byte limit
-/// bounds them.
-pub const INSERT_TEXT_BYTES_MAX: usize = 64 * 1024;
-
 /// Everything that one read-only command reads beside the editing state.
 ///
 /// The context holds borrowed values only, so the caller keeps the buffer, the
@@ -174,7 +166,8 @@ pub enum CommandOutcome {
     /// The command names a search or a bracket jump, but no query is active and
     /// no match exists.
     SearchMissed,
-    /// The input passes a bound of this module.
+    /// The result would pass the buffer byte limit or the register byte
+    /// limit, so the command changed nothing.
     Rejected,
     /// The command names no behavior of this module.
     Unhandled,
@@ -734,11 +727,11 @@ impl EditingState {
     /// a block insert shows it at once, and the end of the session writes it
     /// into the other rows.
     ///
-    /// The text that the plan inserts stays at or below
-    /// [`INSERT_TEXT_BYTES_MAX`]. A larger text returns
-    /// [`CommandOutcome::Rejected`] and changes nothing. A CRLF buffer rewrites
-    /// each `\n` of the supplied text to `\r\n`, so the bound applies after
-    /// that rewrite.
+    /// The text has no limit of its own (D-022), as in Neovim (D-007). The
+    /// buffer byte limit refuses a text that the buffer cannot hold: the call
+    /// returns [`CommandOutcome::Rejected`] and changes nothing. A CRLF buffer
+    /// rewrites each `\n` of the supplied text to `\r\n`, and the buffer
+    /// limit applies after that rewrite.
     pub fn insert_text(
         &mut self,
         context: &mut EditContext<'_>,
@@ -748,13 +741,6 @@ impl EditingState {
         self.applied = None;
         let outcome = if text.is_empty() {
             CommandOutcome::Applied
-        } else if plan_replacement_bytes(&edit::plan_insert_text(
-            context.buffer,
-            window.cursor,
-            text,
-        )) > INSERT_TEXT_BYTES_MAX
-        {
-            CommandOutcome::Rejected
         } else {
             self.type_action(
                 context,
@@ -1915,22 +1901,6 @@ impl EditingState {
 enum HistoryStep {
     Undo,
     Redo,
-}
-
-/// Returns the total bytes that one plan's transaction inserts or replaces.
-///
-/// [`EditingState::insert_text`] checks this against
-/// [`INSERT_TEXT_BYTES_MAX`], because a CRLF buffer rewrite can grow the
-/// supplied text past the bound after the caller already checked the
-/// supplied text alone.
-fn plan_replacement_bytes(plan: &EditPlan) -> usize {
-    plan.transaction.as_ref().map_or(0, |transaction| {
-        transaction
-            .changes()
-            .iter()
-            .map(|change| change.replacement().len())
-            .sum()
-    })
 }
 
 /// Reports whether a count of lines cannot move down from the cursor line.

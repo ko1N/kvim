@@ -190,7 +190,10 @@ impl Session {
                 Redraw::Needed
             }
             CommandOutcome::Rejected => {
-                self.set_message("the input passes an editor limit", MessageLevel::Error);
+                self.set_message(
+                    "the result would pass the buffer size limit; nothing changed",
+                    MessageLevel::Error,
+                );
                 Redraw::Needed
             }
             CommandOutcome::Changed | CommandOutcome::Applied => Redraw::Needed,

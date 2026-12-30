@@ -192,10 +192,8 @@ pub(super) fn move_matching_bracket(
 /// partner and counts the nested pairs of the same delimiter, so an inner pair
 /// never ends the walk.
 ///
-/// The walk crosses lines inside
-/// [`TEXT_OBJECT_SCAN_CHARS_MAX`](super::text_object::TEXT_OBJECT_SCAN_CHARS_MAX),
-/// the bound that the bracket text objects already use, because both read the
-/// same nesting.
+/// The walk crosses lines and stops at the buffer ends, as the scan of the
+/// bracket text objects does, because both read the same nesting.
 ///
 /// The search reads text alone. This crate holds no comment and no string
 /// region, so a bracket inside a comment or a string literal matches like every

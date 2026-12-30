@@ -81,15 +81,13 @@ pub use register::{
     NAMED_REGISTERS_MAX, REGISTER_BYTES_MAX, RegisterShape, RegisterValue, RegisterValueError,
     Registers,
 };
-pub use search::{SEARCH_QUERY_CHARS_MAX, SearchDirection, SearchError, SearchQuery};
+pub use search::{SearchDirection, SearchError, SearchQuery};
 pub use selection::{AnchorPoint, ModeState, Selection};
 pub use state::{
-    CommandContext, CommandOutcome, CommandResult, EditContext, EditingState,
-    INSERT_TEXT_BYTES_MAX, MOTION_COUNT_MAX,
+    CommandContext, CommandOutcome, CommandResult, EditContext, EditingState, MOTION_COUNT_MAX,
 };
 pub use text_object::{
-    Delimiter, DelimiterShape, TEXT_OBJECT_SCAN_CHARS_MAX, TextObject, TextObjectKind,
-    TextObjectScope, WordKind,
+    Delimiter, DelimiterShape, TextObject, TextObjectKind, TextObjectScope, WordKind,
 };
 pub use viewport::{Viewport, ViewportAlignment};
 pub use window::WindowState;
