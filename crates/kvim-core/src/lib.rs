@@ -43,11 +43,14 @@ mod tests;
 pub use buffer::{
     BUFFER_BYTES_MAX, BufferBytesMax, BufferBytesMaxError, BufferGeneration, BufferRevision,
     BufferVersion, COPIED_TEXT_BYTES_MAX, EditError, LineEnding, LineSplice, LoadError, TextBuffer,
+    TextSplice,
 };
 pub use coordinates::{
     ByteOffset, CharPosition, CoordinateError, LineIndex, SourceColumn, TerminalColumn,
 };
-pub use history::{UNDO_HISTORY_BYTES_MAX, UNDO_HISTORY_ENTRIES_MAX, UndoStepId};
+pub use history::{
+    HistoryMove, HistoryState, UNDO_HISTORY_BYTES_MAX, UNDO_HISTORY_ENTRIES_MAX, UndoStepId,
+};
 pub use indent::{INDENT_COLUMNS_MAX, IndentPolicy, LineIndent, ShiftDirection};
 pub use transaction::{
     CharRange, EditTransaction, TRANSACTION_CHANGES_MAX, TextChange, TransactionError,

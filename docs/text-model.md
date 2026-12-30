@@ -89,6 +89,19 @@ inserted as `LineSplice` values. A loaded or replaced text holds none. The
 editor uses them to move the positions of other windows. See
 [`windows.md`](windows.md).
 
+Each transaction, undo, and redo also records the character ranges that it
+replaced as `TextSplice` values. One value names the range of the text before
+the change and the range of the text after it. A loaded text, a replaced text,
+and a snapshot hold none.
+
+The history names each text state with a `HistoryState`. A transaction produces
+a state with a greater value, and an undo and a redo return to a state with the
+value that it had before. `TextBuffer::history_move` gives the state that the
+last change left, the state that it reached, the state below its undo step, and
+the state below the oldest step. A caller that keeps data for each undo step
+uses these values to find the data again, and to drop the data of a step that
+left the history.
+
 ## Undo And Redo
 
 Undo and redo operate on undo steps, not on individual keystrokes. A step holds

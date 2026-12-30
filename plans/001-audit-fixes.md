@@ -188,11 +188,18 @@ Target workflow: agent-orchestration
   Depends on: 16
   Parallel: no - session.rs and the language session
 
-- [ ] Slice 16c: Let findings follow the edits
+- [x] Slice 16c: Name the replaced ranges and the history states of a change
+  Goal: Each transaction, undo, and redo of a buffer names the character ranges that it replaced, and the state of the undo history that it left and reached. This is the first part of the former slice 16c, which grew above 300 changed lines.
+  Acceptance: `TextBuffer::text_splices` and `TextBuffer::history_move` hold for a transaction, a joined undo step, an undo, a redo, and a history that drops its oldest step.
+  Verification: Tests of `kvim-core`.
+  Depends on: 16b
+  Parallel: yes - kvim-core
+
+- [ ] Slice 16c2: Let findings follow the edits
   Goal: A finding keeps its text while the user edits other lines, as in Neovim, until its server reports again.
   Acceptance: A line that the user adds or removes above a finding moves its mark, its float, and its jump target. Undo moves it back.
   Verification: Session tests, and a comparison with Neovim.
-  Depends on: 16b
+  Depends on: 16c
   Parallel: no - session.rs and the finding index
 
 - [ ] Slice 17: Make language processes robust

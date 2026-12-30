@@ -2,7 +2,8 @@
 
 use super::{
     BufferBytesMax, CharRange, CoordinateError, EditError, EditTransaction, LineEnding, LineSplice,
-    LoadError, TextBuffer, TextChange, UNDO_HISTORY_BYTES_MAX, UNDO_HISTORY_ENTRIES_MAX,
+    LoadError, TextBuffer, TextChange, TextSplice, UNDO_HISTORY_BYTES_MAX,
+    UNDO_HISTORY_ENTRIES_MAX,
 };
 
 fn buffer(text: &str) -> TextBuffer {
@@ -683,4 +684,103 @@ fn a_saved_state_inside_a_step_is_not_reachable_again() {
     assert!(buffer.is_modified(), "the file holds the `a`");
     buffer.undo();
     assert!(buffer.is_modified());
+}
+
+#[test]
+fn each_change_names_the_ranges_that_it_replaced_in_both_texts() {
+    let mut text = buffer("ab\ncd\n");
+    let at = |text: &TextBuffer, position| text.char_position(position).expect("inside the text");
+    // Both texts hold every position of the test.
+    let whole = text.snapshot();
+    let range = |start, end| range(&whole, start, end);
+    let changes = vec![
+        TextChange::insert(at(&text, 0), "> "),
+        TextChange::replace(range(3, 5), "x"),
+    ];
+    let transaction = EditTransaction::new(at(&text, 0), changes).expect("the changes ascend");
+    text.apply(transaction).expect("the edit fits");
+    assert_eq!(text.to_string(), "> ab\nx\n");
+    let forward = [
+        TextSplice {
+            removed: range(0, 0),
+            inserted: range(0, 2),
+        },
+        TextSplice {
+            removed: range(3, 5),
+            inserted: range(5, 6),
+        },
+    ];
+    assert_eq!(text.text_splices(), forward);
+
+    text.undo();
+    let back: Vec<TextSplice> = forward
+        .iter()
+        .map(|splice| TextSplice {
+            removed: splice.inserted,
+            inserted: splice.removed,
+        })
+        .collect();
+    assert_eq!(text.text_splices(), back);
+    text.redo();
+    assert_eq!(text.text_splices(), forward);
+    assert!(text.snapshot().text_splices().is_empty());
+}
+
+#[test]
+fn the_history_names_each_text_state_and_returns_to_its_name() {
+    let mut text = buffer("");
+    assert_eq!(text.history_move(), None);
+    replace(&mut text, 0, 0, "a");
+    let first = text.history_move().expect("the text changed");
+    assert_eq!((first.step, first.oldest), (first.left, first.left));
+    assert!(first.reached > first.left);
+
+    // Two transactions of one step lead from the state inside the step, and
+    // both name the state below the step.
+    let mut step = None;
+    let mut joined = Vec::new();
+    for position in [1, 2] {
+        let at = text.char_position(position).expect("inside the text");
+        let typed = EditTransaction::single(at, TextChange::insert(at, "b"));
+        step = Some(text.apply_step(typed, step).expect("the text fits"));
+        joined.push(text.history_move().expect("the text changed"));
+    }
+    assert_eq!(joined[0].left, first.reached);
+    assert_eq!(joined[1].left, joined[0].reached);
+    assert_eq!(joined[1].step, first.reached);
+    assert!(joined[1].reached > joined[0].reached);
+
+    // One undo crosses the complete step, and the redo returns above it.
+    text.undo();
+    let undone = text.history_move().expect("the text changed");
+    assert_eq!(
+        (undone.left, undone.reached, undone.step),
+        (joined[1].reached, first.reached, first.reached)
+    );
+    text.redo();
+    let redone = text.history_move().expect("the text changed");
+    assert_eq!(
+        (redone.left, redone.reached, redone.step),
+        (first.reached, joined[1].reached, first.reached)
+    );
+
+    // A new transaction after an undo reaches a state that no earlier one had.
+    text.undo();
+    replace(&mut text, 0, 0, "c");
+    let branched = text.history_move().expect("the text changed");
+    assert_eq!(branched.left, first.reached);
+    assert!(branched.reached > joined[1].reached);
+    assert_eq!(branched.oldest, first.left);
+}
+
+#[test]
+fn the_oldest_state_follows_the_steps_that_leave_the_history() {
+    let mut text = buffer("");
+    replace(&mut text, 0, 0, "a");
+    let first = text.history_move().expect("the text changed");
+    for _ in 0..UNDO_HISTORY_ENTRIES_MAX {
+        replace(&mut text, 0, 0, "a");
+    }
+    let last = text.history_move().expect("the text changed");
+    assert_eq!(last.oldest, first.reached);
 }

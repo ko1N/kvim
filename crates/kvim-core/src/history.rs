@@ -49,6 +49,34 @@ pub struct UndoStepId {
     pub(super) serial: u64,
 }
 
+/// The identity of one text state of the undo history of one buffer.
+///
+/// Each transaction produces a state with a greater value. An undo and a redo
+/// return to a text that the buffer held before, and they name it with the
+/// value that it had then. The reference editor names such a state by its
+/// change number.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct HistoryState(u64);
+
+/// The states that the last change of a buffer led from and to.
+///
+/// A transaction and a redo reach a greater state, and an undo reaches a
+/// smaller one. A caller that keeps data for each undo step uses the move to
+/// name the step.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HistoryMove {
+    /// The state that the buffer left.
+    pub left: HistoryState,
+    /// The state that the buffer holds now.
+    pub reached: HistoryState,
+    /// The state below the undo step that the change belongs to. It differs
+    /// from both other states for a transaction that joined an open step,
+    /// because an undo of that step returns below its first transaction.
+    pub step: HistoryState,
+    /// The state below the oldest undo step. No undo reaches a smaller one.
+    pub oldest: HistoryState,
+}
+
 /// One undo step: the net change and the cursor position on both sides of it.
 ///
 /// A step of one transaction holds its changes. A step that several
@@ -63,6 +91,9 @@ pub(super) struct AppliedTransaction {
     pub(super) lines_after: BufferLines,
     /// The serial of a step that can take further changes.
     pub(super) serial: Option<u64>,
+    /// The states below and above the step. The history sets both.
+    pub(super) below: HistoryState,
+    pub(super) above: HistoryState,
 }
 
 impl AppliedTransaction {
@@ -83,6 +114,12 @@ pub(super) struct UndoHistory {
     saved_position: Option<usize>,
     /// The serial of the newest step that can take further changes.
     serial: u64,
+    /// The number of text states that the transactions produced.
+    states: u64,
+    /// The state that the buffer holds.
+    state: HistoryState,
+    /// The move of the last change.
+    crossed: Option<HistoryMove>,
 }
 
 impl UndoHistory {
@@ -93,11 +130,39 @@ impl UndoHistory {
             retained_bytes: 0,
             saved_position: Some(0),
             serial: 0,
+            states: 0,
+            state: HistoryState::default(),
+            crossed: None,
         }
     }
 
+    /// Returns the move of the last change.
+    pub(super) const fn crossed(&self) -> Option<HistoryMove> {
+        self.crossed
+    }
+
+    /// Moves to one state and records the move.
+    fn cross(&mut self, reached: HistoryState, step: HistoryState) {
+        self.crossed = Some(HistoryMove {
+            left: self.state,
+            reached,
+            step,
+            oldest: self.entries.front().map_or(reached, |entry| entry.below),
+        });
+        self.state = reached;
+    }
+
+    /// Names the text state that a new transaction produced.
+    fn next_state(&mut self) -> HistoryState {
+        self.states += 1;
+        HistoryState(self.states)
+    }
+
     /// Records one applied transaction and discards the redo entries above it.
-    pub(super) fn push(&mut self, entry: AppliedTransaction) {
+    pub(super) fn push(&mut self, mut entry: AppliedTransaction) {
+        entry.below = self.state;
+        entry.above = self.next_state();
+        let (below, above) = (entry.below, entry.above);
         if self
             .saved_position
             .is_some_and(|saved| saved > self.position)
@@ -118,6 +183,7 @@ impl UndoHistory {
         self.entries.push_back(entry);
         self.position = self.entries.len();
         self.enforce_bounds();
+        self.cross(above, below);
     }
 
     /// Returns the serial for a new step that can take further changes.
@@ -144,15 +210,19 @@ impl UndoHistory {
         if self.saved_position == Some(self.position) {
             self.saved_position = None;
         }
+        let above = self.next_state();
         let entry = self
             .entries
             .back_mut()
             .expect("an open step is the newest entry");
+        entry.above = above;
+        let below = entry.below;
         self.retained_bytes -= entry.retained_bytes();
         compose(&mut entry.changes, next.changes);
         entry.lines_after = next.lines_after;
         self.retained_bytes += entry.retained_bytes();
         self.enforce_bounds();
+        self.cross(above, below);
     }
 
     /// Returns every applied step as one combined change, in order.
@@ -169,14 +239,18 @@ impl UndoHistory {
     /// Moves one step back and returns the transaction to reverse.
     pub(super) fn step_back(&mut self) -> Option<&AppliedTransaction> {
         self.position = self.position.checked_sub(1)?;
+        let below = self.entries[self.position].below;
+        self.cross(below, below);
         Some(&self.entries[self.position])
     }
 
     /// Moves one step forward and returns the transaction to replay.
     pub(super) fn step_forward(&mut self) -> Option<&AppliedTransaction> {
         let entry = self.entries.get(self.position)?;
+        let (below, above) = (entry.below, entry.above);
         self.position += 1;
-        Some(entry)
+        self.cross(above, below);
+        Some(&self.entries[self.position - 1])
     }
 
     /// Marks the current position as the saved state.

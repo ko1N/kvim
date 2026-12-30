@@ -19,7 +19,9 @@ use ropey::{Rope, RopeSlice};
 use thiserror::Error;
 
 use super::coordinates::{ByteOffset, CharPosition, CoordinateError, LineIndex, SourceColumn};
-use super::history::{AppliedChange, AppliedTransaction, UndoHistory, UndoStepId};
+use super::history::{
+    AppliedChange, AppliedTransaction, HistoryMove, HistoryState, UndoHistory, UndoStepId,
+};
 use super::transaction::{CharRange, EditTransaction, TextChange, TransactionError};
 
 /// The default and largest supported text-buffer size, in bytes.
@@ -365,6 +367,42 @@ pub struct TextBuffer {
     /// The lines that the last transaction, undo, or redo removed and inserted.
     /// [`TRANSACTION_CHANGES_MAX`](crate::TRANSACTION_CHANGES_MAX) bounds it.
     line_splices: Vec<LineSplice>,
+    /// The ranges that the last transaction, undo, or redo replaced, with the
+    /// same bound.
+    text_splices: Vec<TextSplice>,
+}
+
+/// One range of the previous text and the range that replaced it.
+///
+/// The splices of one change ascend. `removed` names the text before the
+/// change, and `inserted` names the text after the complete change.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TextSplice {
+    /// The replaced range of the previous text.
+    pub removed: CharRange,
+    /// The range of the present text that replaced it.
+    pub inserted: CharRange,
+}
+
+/// Returns the splices of one history step, or of its reversal.
+fn text_splices(entry: &AppliedTransaction, reversed: bool) -> Vec<TextSplice> {
+    let range = |start: usize, chars: usize| {
+        CharRange::new(
+            CharPosition::from_validated(start),
+            CharPosition::from_validated(start + chars),
+        )
+        .expect("a range of a start and a length ascends")
+    };
+    entry
+        .changes
+        .iter()
+        .map(|change| {
+            let old = range(change.start, change.removed_chars);
+            let new = range(change.new_start, change.inserted_chars);
+            let (removed, inserted) = if reversed { (new, old) } else { (old, new) };
+            TextSplice { removed, inserted }
+        })
+        .collect()
 }
 
 /// The whole lines that one change removed and inserted.
@@ -441,6 +479,7 @@ impl TextBuffer {
             version: BufferVersion(0),
             history: UndoHistory::new(),
             line_splices: Vec::new(),
+            text_splices: Vec::new(),
         })
     }
 
@@ -562,6 +601,8 @@ impl TextBuffer {
         );
         replacement.generation = self.generation.next();
         replacement.version = BufferVersion::default();
+        // No change relates the replacement to the text that it replaces.
+        replacement.text_splices = Vec::new();
         *self = replacement;
     }
 
@@ -607,6 +648,7 @@ impl TextBuffer {
             version: self.version,
             history: UndoHistory::new(),
             line_splices: Vec::new(),
+            text_splices: Vec::new(),
         }
     }
 
@@ -992,6 +1034,8 @@ impl TextBuffer {
             lines_before: self.lines,
             lines_after,
             serial: None,
+            below: HistoryState::default(),
+            above: HistoryState::default(),
         };
         let mut staged_rope = self.rope.clone();
         replay(&mut staged_rope, &entry);
@@ -1020,6 +1064,7 @@ impl TextBuffer {
                 .iter()
                 .map(|change| (change.new_start, &*change.removed, &*change.inserted)),
         );
+        self.text_splices = text_splices(&entry, false);
         self.rope = staged_rope;
         self.lines = lines_after;
         self.lone_carriage_returns = OnceLock::new();
@@ -1039,9 +1084,11 @@ impl TextBuffer {
             version,
             history,
             line_splices: splices,
+            text_splices: replaced,
             ..
         } = self;
         let entry = history.step_back()?;
+        *replaced = text_splices(entry, true);
         for change in entry.changes.iter().rev() {
             let start = change.new_start;
             rope.remove(start..start + change.inserted_chars);
@@ -1077,9 +1124,11 @@ impl TextBuffer {
             version,
             history,
             line_splices: splices,
+            text_splices: replaced,
             ..
         } = self;
         let entry = history.step_forward()?;
+        *replaced = text_splices(entry, false);
         replay(rope, entry);
         *splices = line_splices(
             rope,
@@ -1106,6 +1155,23 @@ impl TextBuffer {
     #[must_use]
     pub fn line_splices(&self) -> &[LineSplice] {
         &self.line_splices
+    }
+
+    /// Returns the ranges that the last transaction, undo, or redo replaced.
+    ///
+    /// A newly loaded text, a replacement text, and a snapshot hold none.
+    #[must_use]
+    pub fn text_splices(&self) -> &[TextSplice] {
+        &self.text_splices
+    }
+
+    /// Returns the history states that the last transaction, undo, or redo
+    /// led from and to.
+    ///
+    /// A newly loaded text and a snapshot made no move.
+    #[must_use]
+    pub const fn history_move(&self) -> Option<HistoryMove> {
+        self.history.crossed()
     }
 
     fn line_slice(&self, line: LineIndex) -> RopeSlice<'_> {
