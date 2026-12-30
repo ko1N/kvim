@@ -299,6 +299,84 @@ fn a_carriage_return_is_lone_only_without_a_line_feed() {
     assert_eq!(found(&long), [3 * lines + 1]);
 }
 
+/// Reads the lone carriage returns from the complete text.
+fn lone_carriage_returns_by_scan(buffer: &TextBuffer) -> Vec<usize> {
+    let text: Vec<char> = buffer.to_string().chars().collect();
+    (0..text.len())
+        .filter(|&at| text[at] == '\r' && text.get(at + 1) != Some(&'\n'))
+        .collect()
+}
+
+#[test]
+fn the_lone_carriage_returns_follow_each_edit_undo_and_redo() {
+    let mut buffer = buffer("a\rb\r\nc\r\r\nd\n\r\re");
+    let held = |buffer: &TextBuffer| {
+        buffer
+            .lone_carriage_returns()
+            .iter()
+            .map(|position| position.get())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(held(&buffer), lone_carriage_returns_by_scan(&buffer));
+
+    // A fixed generator, so each run makes the same edits.
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = |bound: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state % bound as u64).expect("the bound fits")
+    };
+    let pieces = [
+        "", "\r", "\n", "\r\n", "x", "\r\r", "\n\r", "x\ry", "\u{e9}\r",
+    ];
+    for round in 0..600 {
+        match next(8) {
+            0 => {
+                buffer.undo();
+            }
+            1 => {
+                buffer.redo();
+            }
+            _ => {
+                // The final terminator stays, so a range ends in front of it.
+                let limit = buffer.to_string().chars().count() - 1;
+                let mut bounds = [
+                    next(limit + 1),
+                    next(limit + 1),
+                    next(limit + 1),
+                    next(limit + 1),
+                ];
+                bounds.sort_unstable();
+                let cursor = buffer.char_position(bounds[0]).expect("the cursor exists");
+                let first = TextChange::replace(
+                    range(&buffer, bounds[0], bounds[1].min(bounds[0] + 3)),
+                    pieces[next(pieces.len())],
+                );
+                let mut changes = vec![first];
+                // Two changes in one transaction, which can touch each other.
+                if bounds[2] >= bounds[1].min(bounds[0] + 3) && next(2) == 0 {
+                    changes.push(TextChange::replace(
+                        range(&buffer, bounds[2], bounds[3].min(bounds[2] + 3)),
+                        pieces[next(pieces.len())],
+                    ));
+                }
+                let transaction =
+                    EditTransaction::new(cursor, changes).expect("the changes ascend");
+                buffer
+                    .apply(transaction)
+                    .expect("the ranges fit the buffer");
+            }
+        }
+        assert_eq!(
+            held(&buffer),
+            lone_carriage_returns_by_scan(&buffer),
+            "round {round}: {:?}",
+            buffer.to_string()
+        );
+    }
+}
+
 #[test]
 fn both_line_endings_survive_load_and_line_access() {
     let unix = buffer("one\ntwo\n");

@@ -37,6 +37,41 @@ pub(super) struct AppliedChange {
     pub(super) inserted_chars: usize,
 }
 
+/// One replaced range, in the text before and in the text after a step.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Replaced {
+    /// The first character of the range in the text before the step.
+    pub(super) old_start: usize,
+    /// The length of the range in the text before the step.
+    pub(super) old_chars: usize,
+    /// The first character of the range in the text after the step.
+    pub(super) new_start: usize,
+    /// The length of the range in the text after the step.
+    pub(super) new_chars: usize,
+}
+
+impl AppliedChange {
+    /// Returns the range that an apply or a redo of this change replaces.
+    pub(super) const fn forward(&self) -> Replaced {
+        Replaced {
+            old_start: self.start,
+            old_chars: self.removed_chars,
+            new_start: self.new_start,
+            new_chars: self.inserted_chars,
+        }
+    }
+
+    /// Returns the range that an undo of this change replaces.
+    pub(super) const fn backward(&self) -> Replaced {
+        Replaced {
+            old_start: self.new_start,
+            old_chars: self.inserted_chars,
+            new_start: self.start,
+            new_chars: self.removed_chars,
+        }
+    }
+}
+
 /// The identity of one undo step that can still take further changes.
 ///
 /// [`TextBuffer::apply_step`](crate::TextBuffer::apply_step) returns it. A

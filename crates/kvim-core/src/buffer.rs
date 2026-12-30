@@ -13,14 +13,13 @@
 
 use std::borrow::Cow;
 use std::fmt;
-use std::sync::OnceLock;
 
 use ropey::{Rope, RopeSlice};
 use thiserror::Error;
 
 use super::coordinates::{ByteOffset, CharPosition, CoordinateError, LineIndex, SourceColumn};
 use super::history::{
-    AppliedChange, AppliedTransaction, HistoryMove, HistoryState, UndoHistory, UndoStepId,
+    AppliedChange, AppliedTransaction, HistoryMove, HistoryState, Replaced, UndoHistory, UndoStepId,
 };
 use super::transaction::{CharRange, EditTransaction, TextChange, TransactionError};
 
@@ -357,9 +356,10 @@ pub struct TextBuffer {
     /// held without one.
     added_line_ending: Option<LineEnding>,
     lines: BufferLines,
-    /// The position of each carriage return that no line feed follows. The
-    /// first read of one text state computes it.
-    lone_carriage_returns: OnceLock<Vec<CharPosition>>,
+    /// The position of each carriage return that no line feed follows, in
+    /// ascending order. The load reads the complete text for it one time. Each
+    /// later change updates it from the changed ranges alone.
+    lone_carriage_returns: Vec<CharPosition>,
     bytes_max: BufferBytesMax,
     generation: BufferGeneration,
     version: BufferVersion,
@@ -468,12 +468,13 @@ impl TextBuffer {
         if !text.ends_with('\n') {
             rope.insert(rope.len_chars(), line_ending.as_str());
         }
+        let lone_carriage_returns = lone_carriage_returns_of(&rope);
         Ok(Self {
             rope,
             line_ending,
             added_line_ending,
             lines,
-            lone_carriage_returns: OnceLock::new(),
+            lone_carriage_returns,
             bytes_max,
             generation: BufferGeneration::default(),
             version: BufferVersion(0),
@@ -846,29 +847,7 @@ impl TextBuffer {
     /// line end converts its lines with these positions.
     #[must_use]
     pub fn lone_carriage_returns(&self) -> &[CharPosition] {
-        self.lone_carriage_returns.get_or_init(|| {
-            let mut found = Vec::new();
-            let mut chunk_start = 0;
-            // This runs after each edit, and a CRLF file holds one carriage
-            // return on each line. Thus it reads the next byte from the chunk,
-            // not with one rope lookup for each carriage return.
-            let mut chunks = self.rope.chunks().peekable();
-            while let Some(chunk) = chunks.next() {
-                for (index, _) in chunk.match_indices('\r') {
-                    let next = chunk.as_bytes().get(index + 1).or_else(|| {
-                        chunks
-                            .peek()
-                            .and_then(|following| following.as_bytes().first())
-                    });
-                    if next != Some(&b'\n') {
-                        let at = chunk_start + index;
-                        found.push(CharPosition::from_validated(self.rope.byte_to_char(at)));
-                    }
-                }
-                chunk_start += chunk.len();
-            }
-            found
-        })
+        &self.lone_carriage_returns
     }
 
     /// Applies one transaction as one state change and records it for undo.
@@ -1067,7 +1046,11 @@ impl TextBuffer {
         self.text_splices = text_splices(&entry, false);
         self.rope = staged_rope;
         self.lines = lines_after;
-        self.lone_carriage_returns = OnceLock::new();
+        self.lone_carriage_returns = lone_carriage_returns_after(
+            &self.lone_carriage_returns,
+            &self.rope,
+            entry.changes.iter().map(AppliedChange::forward),
+        );
         self.version = self.version.next();
         Ok(entry)
     }
@@ -1107,7 +1090,11 @@ impl TextBuffer {
             "undo restores a state with a final rope terminator"
         );
         *lines = entry.lines_before;
-        *lone_carriage_returns = OnceLock::new();
+        *lone_carriage_returns = lone_carriage_returns_after(
+            lone_carriage_returns,
+            rope,
+            entry.changes.iter().map(AppliedChange::backward),
+        );
         *version = version.next();
         Some(cursor)
     }
@@ -1142,7 +1129,11 @@ impl TextBuffer {
             "redo restores a state with a final rope terminator"
         );
         *lines = entry.lines_after;
-        *lone_carriage_returns = OnceLock::new();
+        *lone_carriage_returns = lone_carriage_returns_after(
+            lone_carriage_returns,
+            rope,
+            entry.changes.iter().map(AppliedChange::forward),
+        );
         let cursor = entry.cursor_after;
         *version = version.next();
         Some(cursor)
@@ -1241,6 +1232,84 @@ fn assert_rope_line_ends() {
         1,
         "kvim needs ropey without its `cr_lines` and `unicode_lines` features"
     );
+}
+
+/// Returns the position of each carriage return that no line feed follows.
+///
+/// The function reads the complete text, so only a load calls it.
+fn lone_carriage_returns_of(rope: &Rope) -> Vec<CharPosition> {
+    let mut found = Vec::new();
+    let mut chunk_start = 0;
+    // A CRLF file holds one carriage return on each line. Thus the scan reads
+    // the next byte from the chunk, not with one rope lookup for each one.
+    let mut chunks = rope.chunks().peekable();
+    while let Some(chunk) = chunks.next() {
+        for (index, _) in chunk.match_indices('\r') {
+            let next = chunk.as_bytes().get(index + 1).or_else(|| {
+                chunks
+                    .peek()
+                    .and_then(|following| following.as_bytes().first())
+            });
+            if next != Some(&b'\n') {
+                let at = chunk_start + index;
+                found.push(CharPosition::from_validated(rope.byte_to_char(at)));
+            }
+        }
+        chunk_start += chunk.len();
+    }
+    found
+}
+
+/// Returns the lone carriage returns of the text after one set of changes.
+///
+/// `before` holds the positions in the text before the changes, and `rope`
+/// holds the text after them. The changes ascend. The function reads only the
+/// replacement of each change and the one character in front of it, because a
+/// change can give that character a different successor. It never reads the
+/// rest of the text, so the cost of one edit follows the size of the edit.
+fn lone_carriage_returns_after(
+    before: &[CharPosition],
+    rope: &Rope,
+    changes: impl Iterator<Item = Replaced>,
+) -> Vec<CharPosition> {
+    let mut after: Vec<CharPosition> = Vec::with_capacity(before.len());
+    let mut kept = before.iter().map(|position| position.get()).peekable();
+    // The distance between a position behind the last change and its position
+    // in the text after the changes.
+    let mut grown = 0_usize;
+    let mut shrunk = 0_usize;
+    for change in changes {
+        // The character in front of the change keeps its position, but its
+        // successor can differ, so the scan below decides it again.
+        while let Some(position) = kept.next_if(|position| position + 1 < change.old_start) {
+            after.push(CharPosition::from_validated(position + grown - shrunk));
+        }
+        while kept
+            .next_if(|position| *position < change.old_start + change.old_chars)
+            .is_some()
+        {}
+        let first = change.new_start.saturating_sub(1);
+        let end = change.new_start + change.new_chars;
+        let mut chars = rope.chars_at(first).peekable();
+        for position in first..end {
+            let Some(character) = chars.next() else {
+                break;
+            };
+            let lone = character == '\r' && chars.peek() != Some(&'\n');
+            // Two changes that touch share the character between them.
+            if lone && after.last().is_none_or(|last| last.get() < position) {
+                after.push(CharPosition::from_validated(position));
+            }
+        }
+        grown = end;
+        shrunk = change.old_start + change.old_chars;
+    }
+    after.extend(kept.map(|position| CharPosition::from_validated(position + grown - shrunk)));
+    debug_assert!(
+        after.windows(2).all(|pair| pair[0] < pair[1]),
+        "the kept positions and the scanned ranges both ascend"
+    );
+    after
 }
 
 /// Applies one recorded transaction to the rope.
