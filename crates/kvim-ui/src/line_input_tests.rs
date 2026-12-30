@@ -194,3 +194,24 @@ fn the_right_edge_splits_no_notation() {
     assert_eq!(cursor, Position::new(0, 0));
     assert_eq!(row(&target, area), "ab  ");
 }
+
+#[test]
+fn a_text_and_a_prefix_above_the_former_bounds_clip_at_the_field_width() {
+    // The former bounds were 64 prefix characters and 4,096 text characters.
+    let area = Rect::new(0, 0, 8, 1);
+    let mut target = Buffer::empty(area);
+    let prefix = "p".repeat(65);
+    let text = format!("{}end", "x".repeat(4_097));
+
+    let cursor = LineInput::render(&mut target, area, &prefix, &text, text.len(), styles())
+        .expect("a long line is valid");
+
+    assert_eq!(cursor, Position::new(7, 0));
+    assert_eq!(row(&target, area), "xxxxend ");
+
+    let cursor = LineInput::render(&mut target, area, &prefix, &text, 0, styles())
+        .expect("a long line is valid");
+
+    assert_eq!(cursor, Position::new(7, 0));
+    assert_eq!(row(&target, area), "pppppppx");
+}

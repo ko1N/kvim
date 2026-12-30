@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
-use super::{COMMAND_LINE_CHARS_MAX, CommandLineCommand, CommandLineError, NAMES};
+use super::{CommandLineCommand, CommandLineError, NAMES};
 
 fn line(value: u32) -> CommandLineCommand {
     CommandLineCommand::GoToLine(NonZeroU32::new(value).expect("the test line is not zero"))
@@ -236,17 +236,9 @@ fn the_name_source_offers_a_full_name_that_the_parser_accepts() {
 
 #[test]
 fn every_other_line_is_a_typed_rejection() {
-    let long = "w".repeat(COMMAND_LINE_CHARS_MAX + 1);
     let cases = [
         ("", CommandLineError::Empty),
         ("   ", CommandLineError::Empty),
-        (
-            long.as_str(),
-            CommandLineError::TooLong {
-                chars: COMMAND_LINE_CHARS_MAX + 1,
-                chars_max: COMMAND_LINE_CHARS_MAX,
-            },
-        ),
         (
             "0",
             CommandLineError::LineNumberOutOfRange { max: u32::MAX },
@@ -308,4 +300,22 @@ fn every_other_line_is_a_typed_rejection() {
             "`:{input}` must be rejected"
         );
     }
+}
+
+#[test]
+fn a_line_above_the_former_length_bound_parses() {
+    // The former bound was 1,024 characters. Neovim bounds a command line by
+    // memory only.
+    let path = "d/".repeat(600);
+    let line = format!("edit {path}");
+    assert!(line.chars().count() > 1_024);
+    assert_eq!(
+        CommandLineCommand::parse(&line),
+        Ok(CommandLineCommand::Edit(PathBuf::from(&path)))
+    );
+    let unknown = "w".repeat(1_025);
+    assert_eq!(
+        CommandLineCommand::parse(&unknown),
+        Err(CommandLineError::Unknown(unknown.clone()))
+    );
 }

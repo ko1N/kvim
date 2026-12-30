@@ -159,10 +159,7 @@ pub use guides::{
     sidebar_guides,
 };
 pub use layout::{BorderId, BorderPlacement, Region, RegionKind, WindowLayout};
-pub use line_input::{
-    LINE_INPUT_PREFIX_CHARS_MAX, LINE_INPUT_TEXT_CHARS_MAX, LineInput, LineInputError,
-    LineInputStyles,
-};
+pub use line_input::{LineInput, LineInputError, LineInputStyles};
 pub use list::{
     LIST_VIEWPORT_LINES_MAX, ListItem, ListMotion, ListPlacement, ListViewport, ListWindow,
 };

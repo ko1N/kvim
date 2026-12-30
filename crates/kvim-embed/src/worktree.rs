@@ -1020,7 +1020,7 @@ pub enum EditorCommandSessionError {
     /// The command line belongs to an earlier or another session.
     #[error("the host command session is stale")]
     StaleSession,
-    /// The line is not a bounded contained-path completion request.
+    /// The line is not a contained-path completion request.
     #[error("the command line does not request contained-path completion")]
     InvalidCompletion,
 }
@@ -3944,9 +3944,7 @@ impl WorktreeEditor {
         if !self.inner().host_command_session_is_current(session.get()) {
             return Err(EditorCommandSessionError::StaleSession);
         }
-        if CommandLineCommand::path_argument(line).is_none()
-            || line.chars().count() > kvim_input::COMMAND_LINE_CHARS_MAX
-        {
+        if CommandLineCommand::path_argument(line).is_none() {
             return Err(EditorCommandSessionError::InvalidCompletion);
         }
         let queued =

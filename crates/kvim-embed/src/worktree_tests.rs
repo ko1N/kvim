@@ -1742,10 +1742,11 @@ fn host_completion_errors_distinguish_session_identity_from_invalid_lines() {
         editor.request_command_completion(session, request, "write"),
         Err(EditorCommandSessionError::InvalidCompletion)
     );
-    let oversized = format!("edit {}", "x".repeat(kvim_input::COMMAND_LINE_CHARS_MAX));
+    // A command line has no length bound, so a long line queues as each other.
+    let long = format!("edit {}", "x".repeat(1_024));
     assert_eq!(
-        editor.request_command_completion(session, request, &oversized),
-        Err(EditorCommandSessionError::InvalidCompletion)
+        editor.request_command_completion(session, request, &long),
+        Ok(())
     );
     editor.close_command_session(session).unwrap();
     assert_eq!(

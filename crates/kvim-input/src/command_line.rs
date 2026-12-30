@@ -23,12 +23,6 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
-/// The largest command line that kvim accepts, in characters.
-///
-/// The bound keeps one rejected paste from growing the prompt without limit. A
-/// path far below this length still fits every supported filesystem.
-pub const COMMAND_LINE_CHARS_MAX: usize = 1024;
-
 /// One accepted command line.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CommandLineCommand {
@@ -90,14 +84,6 @@ pub enum CommandLineError {
     /// The line held no command.
     #[error("the command line is empty")]
     Empty,
-    /// The line was longer than [`COMMAND_LINE_CHARS_MAX`].
-    #[error("the command line holds {chars} characters, but the maximum is {chars_max}")]
-    TooLong {
-        /// The number of characters in the rejected line.
-        chars: usize,
-        /// The accepted maximum.
-        chars_max: usize,
-    },
     /// The line number was zero, or it did not fit an unsigned 32-bit value.
     #[error("the line number must be between 1 and {max}")]
     LineNumberOutOfRange {
@@ -403,13 +389,14 @@ impl CommandLineCommand {
     /// Parses one command line.
     ///
     /// The `line` holds the text after the `:` prompt character, because `:`
-    /// opens the prompt and is not part of the command.
+    /// opens the prompt and is not part of the command. The line has no length
+    /// bound, as a Neovim command line has none. A path argument meets the
+    /// path bound of the workspace where the command runs.
     ///
     /// # Errors
     ///
-    /// Returns [`CommandLineError`] for an empty line, a line above
-    /// [`COMMAND_LINE_CHARS_MAX`], a line number outside its range, and every
-    /// line that matches no accepted command.
+    /// Returns [`CommandLineError`] for an empty line, a line number outside
+    /// its range, and every line that matches no accepted command.
     ///
     /// ```
     /// use std::num::NonZeroU32;
@@ -451,13 +438,6 @@ impl CommandLineCommand {
     /// );
     /// ```
     pub fn parse(line: &str) -> Result<Self, CommandLineError> {
-        let chars = line.chars().count();
-        if chars > COMMAND_LINE_CHARS_MAX {
-            return Err(CommandLineError::TooLong {
-                chars,
-                chars_max: COMMAND_LINE_CHARS_MAX,
-            });
-        }
         let trimmed = line.trim();
         if trimmed.is_empty() {
             return Err(CommandLineError::Empty);

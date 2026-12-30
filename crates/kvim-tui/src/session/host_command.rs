@@ -8,7 +8,7 @@ use std::mem;
 use std::sync::Arc;
 
 use kvim_core::TextBuffer;
-use kvim_input::{COMMAND_LINE_CHARS_MAX, CommandLineCommand};
+use kvim_input::CommandLineCommand;
 use kvim_ui::WindowId;
 use kvim_workspace::{BUFFERS_MAX, FileBuffer, PickerRequest};
 
@@ -82,7 +82,6 @@ impl Session {
             || session != self.host_command_session
             || request == 0
             || CommandLineCommand::path_argument(line).is_none()
-            || line.chars().count() > COMMAND_LINE_CHARS_MAX
         {
             return false;
         }

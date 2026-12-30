@@ -19,11 +19,6 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::layout::fits;
 
-/// The largest number of characters in one input-field prefix.
-pub const LINE_INPUT_PREFIX_CHARS_MAX: usize = 64;
-/// The largest number of characters in one input-field text.
-pub const LINE_INPUT_TEXT_CHARS_MAX: usize = 4_096;
-
 /// The semantic styles of one [`LineInput`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LineInputStyles {
@@ -38,18 +33,6 @@ pub struct LineInputStyles {
 /// The reason that a one-line input field could not be painted.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum LineInputError {
-    /// The prefix passed its character bound.
-    #[error("an input prefix holds at most {max} characters, and the caller supplied more")]
-    PrefixChars {
-        /// The inclusive character bound.
-        max: usize,
-    },
-    /// The edited text passed its character bound.
-    #[error("an input text holds at most {max} characters, and the caller supplied more")]
-    TextChars {
-        /// The inclusive character bound.
-        max: usize,
-    },
     /// The cursor byte offset is after the edited text.
     #[error("cursor byte offset {cursor} is after the input text of {bytes} bytes")]
     CursorOutOfBounds {
@@ -94,6 +77,11 @@ pub enum LineInputError {
 /// A control character draws in caret notation, as in Neovim: a tab is `^I`, a
 /// line break is `^J`, and `U+0085` is `<85>`. The cursor position counts these
 /// cells, and no notation is split at an edge of the field.
+///
+/// The prefix and the text have no length bound, as a Neovim command line has
+/// none. The painter writes only the cells of the field: it measures the text
+/// before the cursor, and it stops at the right edge. A longer text clips at
+/// the width of the field and stays reachable through the cursor.
 ///
 /// All validation finishes before the first buffer mutation. An error leaves
 /// `target` unchanged.
@@ -161,9 +149,8 @@ impl LineInput {
     ///
     /// # Errors
     ///
-    /// Returns [`LineInputError`] for content above a bound, an
-    /// invalid cursor byte offset, invalid one-row geometry, or an area outside
-    /// the target buffer.
+    /// Returns [`LineInputError`] for an invalid cursor byte offset, invalid
+    /// one-row geometry, or an area outside the target buffer.
     pub fn render(
         target: &mut Buffer,
         area: Rect,
@@ -172,7 +159,7 @@ impl LineInput {
         cursor_offset: usize,
         styles: LineInputStyles,
     ) -> Result<Position, LineInputError> {
-        validate_content(prefix, text, cursor_offset)?;
+        validate_cursor(text, cursor_offset)?;
         validate_area(area, *target.area())?;
 
         let cursor_cells = text_width(prefix).saturating_add(text_width(&text[..cursor_offset]));
@@ -193,17 +180,7 @@ impl LineInput {
     }
 }
 
-fn validate_content(prefix: &str, text: &str, cursor_offset: usize) -> Result<(), LineInputError> {
-    if prefix.chars().take(LINE_INPUT_PREFIX_CHARS_MAX + 1).count() > LINE_INPUT_PREFIX_CHARS_MAX {
-        return Err(LineInputError::PrefixChars {
-            max: LINE_INPUT_PREFIX_CHARS_MAX,
-        });
-    }
-    if text.chars().take(LINE_INPUT_TEXT_CHARS_MAX + 1).count() > LINE_INPUT_TEXT_CHARS_MAX {
-        return Err(LineInputError::TextChars {
-            max: LINE_INPUT_TEXT_CHARS_MAX,
-        });
-    }
+fn validate_cursor(text: &str, cursor_offset: usize) -> Result<(), LineInputError> {
     if cursor_offset > text.len() {
         return Err(LineInputError::CursorOutOfBounds {
             cursor: cursor_offset,

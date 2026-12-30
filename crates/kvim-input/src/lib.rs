@@ -65,9 +65,7 @@ mod registry;
 mod resolver;
 
 pub use command::{Command, CommandAuthority, CommandGroup, Operator};
-pub use command_line::{
-    COMMAND_LINE_CHARS_MAX, CommandLineCommand, CommandLineError, CommandPathArgument,
-};
+pub use command_line::{CommandLineCommand, CommandLineError, CommandPathArgument};
 pub use edited_line::{EditedLine, EditedLineError, LineChange};
 pub use kvim_keymap::{Chord, Key, KeyCode, KeyLabel, KeySequence};
 pub use kvim_keymap::{

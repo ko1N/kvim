@@ -5,9 +5,7 @@
 
 use std::path::Path;
 
-use kvim_input::{
-    COMMAND_LINE_CHARS_MAX, EditedLine, LineChange, PromptEdit, PromptKind, TreePrompt,
-};
+use kvim_input::{EditedLine, LineChange, PromptEdit, PromptKind, TreePrompt};
 use kvim_path::WORKTREE_PATH_BYTES_MAX;
 use kvim_ui::ListViewport;
 use kvim_workspace::{PICKER_QUERY_CHARS_MAX, TREE_SEARCH_CHARS_MAX};
@@ -88,7 +86,10 @@ impl PromptSeed {
 /// `docs/files.md`.
 pub(super) const fn prompt_chars_max(kind: PromptKind) -> usize {
     match kind {
-        PromptKind::CommandLine => COMMAND_LINE_CHARS_MAX,
+        // A command line has no length bound, as in Neovim (D-022). The field
+        // clips at its width, and a path argument meets the path bound where
+        // the command runs.
+        PromptKind::CommandLine => usize::MAX,
         // A search query has no limit (D-022, Neovim: memory only).
         PromptKind::Search => usize::MAX,
         PromptKind::Tree(TreePrompt::Search) => TREE_SEARCH_CHARS_MAX,

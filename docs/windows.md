@@ -1246,8 +1246,9 @@ caret notation is also completely visible or completely outside.
 The painter rejects an empty area, an area whose height is not one row, and an
 area outside the supplied buffer. It validates all content and geometry before
 it changes the buffer. Every error therefore leaves the buffer unchanged.
-`LINE_INPUT_PREFIX_CHARS_MAX` and `LINE_INPUT_TEXT_CHARS_MAX` bound validation
-and painting work.
+The prefix and the text have no length bound, as a Neovim command line has
+none (D-022). The painter writes only the cells of the field, so a longer text
+clips at the width of the field and stays reachable through the cursor.
 
 Kvim's message-line prompts and picker query use this primitive. They supply
 their prompt marker, `EditedLine` text, cursor offset, and theme roles. The
