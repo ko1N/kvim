@@ -410,14 +410,14 @@ fn check(
     state_directory: Option<&Path>,
 ) -> Result<ReloadOutcome, OpenError> {
     let current = file::identity(&target.target)?;
-    if current.is_none() {
-        // A file that no longer exists carries no text to read. The buffer holds
-        // the only remaining copy, so it keeps its text and stays editable.
-        return Ok(ReloadOutcome::Missing);
-    }
     let change = match target.trigger {
+        // A file that does not exist carries no text to read. The buffer holds
+        // the only copy, so it keeps its text and stays editable.
+        ReloadTrigger::Read if current.is_none() => FileChange::Missing,
         // The user asked for the read, so no comparison decides it.
         ReloadTrigger::Read => FileChange::Changed,
+        // The comparison also answers for a path without a file. A buffer of a
+        // new file that is not saved yet recorded no file, so it is unchanged.
         ReloadTrigger::Refresh(recorded) | ReloadTrigger::Compare(recorded) => {
             FileIdentity::compare(recorded, current)
         }
@@ -661,3 +661,7 @@ fn write_recorded(request: SaveRequest, undo: UndoFile) -> DurableOutcome<SavedB
         revision: request.revision,
     })
 }
+
+#[cfg(test)]
+#[path = "request_tests.rs"]
+mod tests;

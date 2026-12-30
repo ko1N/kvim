@@ -59,6 +59,24 @@ pub struct FileIdentity {
     pub len_bytes: u64,
     /// The modification time, or `None` when the platform reports none.
     pub modified: Option<SystemTime>,
+    /// The device and the file number that name the file on its host.
+    ///
+    /// Another file at the same path has another number while both exist. A
+    /// file that replaces this one is therefore another file, also with an
+    /// equal size and an equal time, as a copy that keeps the time gives.
+    pub node: FileNode,
+}
+
+/// The device and the file number of one file.
+///
+/// The pair names one file among the files that exist at one time. A write in
+/// place keeps the pair, and a rename over the path gives another one.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FileNode {
+    /// The device that holds the file.
+    pub device: u64,
+    /// The number of the file on that device.
+    pub inode: u64,
 }
 
 impl FileIdentity {
@@ -68,6 +86,10 @@ impl FileIdentity {
         Self {
             len_bytes: metadata.len(),
             modified: metadata.modified().ok().map(|time| time.into_std()),
+            node: FileNode {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            },
         }
     }
 
@@ -76,19 +98,25 @@ impl FileIdentity {
     /// The save asks this question before it overwrites a file, and the reload
     /// asks it before it replaces a buffer, so one rule answers both
     /// directions. kvim reads no file content for the comparison, so the check
-    /// stays cheap for a large file. See `docs/files.md`.
+    /// stays cheap for a large file. Another file at the path counts as
+    /// changed, also with an equal size and time. See `docs/files.md`.
     ///
     /// # Examples
     ///
     /// ```
-    /// use kvim_workspace::{FileChange, FileIdentity};
+    /// use kvim_workspace::{FileChange, FileIdentity, FileNode};
     ///
-    /// let recorded = FileIdentity { len_bytes: 12, modified: None };
-    /// let grown = FileIdentity { len_bytes: 20, modified: None };
+    /// let node = FileNode { device: 1, inode: 7 };
+    /// let recorded = FileIdentity { len_bytes: 12, modified: None, node };
+    /// let grown = FileIdentity { len_bytes: 20, modified: None, node };
+    /// let replaced = FileIdentity { node: FileNode { device: 1, inode: 8 }, ..recorded };
     ///
     /// assert_eq!(FileIdentity::compare(Some(recorded), Some(recorded)), FileChange::Unchanged);
     /// assert_eq!(FileIdentity::compare(Some(recorded), Some(grown)), FileChange::Changed);
+    /// assert_eq!(FileIdentity::compare(Some(recorded), Some(replaced)), FileChange::Changed);
     /// assert_eq!(FileIdentity::compare(Some(recorded), None), FileChange::Missing);
+    /// // A path that held no file, and still holds none, did not change.
+    /// assert_eq!(FileIdentity::compare(None, None), FileChange::Unchanged);
     /// // A path that held no file, and holds one now, changed.
     /// assert_eq!(FileIdentity::compare(None, Some(grown)), FileChange::Changed);
     /// ```
