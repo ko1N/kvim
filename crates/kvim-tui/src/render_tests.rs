@@ -768,6 +768,47 @@ fn a_search_highlights_every_match_and_marks_the_current_one() {
 }
 
 #[test]
+fn a_search_marks_a_match_behind_the_first_4096() {
+    // 5,000 matches: the removed match list held 4,096 (TXT-13).
+    let mut session = with_lines(30, 8, 5_000);
+    type_keys(&mut session, "/line");
+    press_code(&mut session, KeyCode::Enter);
+    type_keys(&mut session, "G");
+
+    // The last line is the last text row, and the row above it holds an
+    // ordinary match.
+    assert_eq!(session.cursor().line().get(), 4_999);
+    let rows = (1..7)
+        .filter(|y| style_at(&session, 8, *y).bg == Some(SEARCH))
+        .count();
+    assert!(rows >= 4, "the rows above the cursor line mark their match");
+
+    // `n` on the last match wraps to the first, and `N` returns.
+    type_keys(&mut session, "n");
+    assert_eq!(session.cursor().line().get(), 0);
+    type_keys(&mut session, "N");
+    assert_eq!(session.cursor().line().get(), 4_999);
+    type_keys(&mut session, "N");
+    assert_eq!(session.cursor().line().get(), 4_998);
+}
+
+#[test]
+fn the_marks_of_a_search_follow_an_edit() {
+    let mut session = with_lines(30, 8, 3);
+    type_keys(&mut session, "/line");
+    press_code(&mut session, KeyCode::Enter);
+    assert_eq!(style_at(&session, 5, 1).bg, Some(SEARCH));
+
+    // Two typed characters in front of the first match move its mark.
+    type_keys(&mut session, "ggiab");
+    press_code(&mut session, KeyCode::Esc);
+    assert_ne!(style_at(&session, 5, 1).bg, Some(SEARCH));
+    assert_eq!(style_at(&session, 7, 1).bg, Some(SEARCH));
+    assert_eq!(style_at(&session, 10, 1).bg, Some(SEARCH));
+    assert_ne!(style_at(&session, 11, 1).bg, Some(SEARCH));
+}
+
+#[test]
 fn esc_and_ctrl_c_both_end_the_buffer_search() {
     for end in [Key::plain(KeyCode::Esc), Key::ctrl(KeyCode::Char('c'))] {
         let mut session = with_lines(30, 8, 3);

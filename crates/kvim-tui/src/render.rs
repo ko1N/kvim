@@ -93,11 +93,10 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
     // A focused sidebar owns the keys, so its selected row wins the one cursor
     // cell that a frame reports.
     let mut sidebar_cursor = None;
-    let matches = view.search.map_or(&[][..], |search| &search.matches);
-    let match_chars = view
+    let marked = view
         .search
         .filter(|_| view.settings.search.highlight_matches)
-        .map_or(0, |search| search.query.text().chars().count());
+        .map(|search| (&search.query, &view.settings.search));
     for region in view.windows.layout().regions() {
         match region.kind {
             RegionKind::Surface => {
@@ -125,7 +124,6 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
                 // selection only while it holds that focus. See
                 // `docs/windows.md`.
                 // The active search belongs to the active buffer only.
-                let searched = id == view.active && match_chars > 0;
                 let presentation = view.source_presentation.filter(|presentation| {
                     id == view.active
                         && file.target().is_some_and(|target| {
@@ -188,8 +186,7 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
                         RegionFocus::Focused => view.editing.selection(text, &state),
                         RegionFocus::Unfocused => None,
                     },
-                    matches: if searched { matches } else { &[] },
-                    match_chars: if searched { match_chars } else { 0 },
+                    search: marked.filter(|_| id == view.active),
                     highlights: view.highlights(id),
                     diagnostics: &diagnostics,
                     removed: &removed,

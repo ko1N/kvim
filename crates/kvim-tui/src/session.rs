@@ -1432,16 +1432,14 @@ pub(super) enum ConfirmationRequest {
     Refused,
 }
 
-/// The accepted search query and the matches that it produced.
+/// The accepted search query.
 ///
-/// The matches follow one buffer version. A later edit makes them obsolete, and
-/// the session recomputes them before the next frame.
+/// The session keeps no list of matches, so an edit costs no search work. Each
+/// frame reads the matches of its visible lines, and `n` reads the lines up to
+/// the next match. See `docs/responsiveness.md`.
 #[derive(Clone, Debug)]
 pub(super) struct ActiveSearch {
     pub(super) query: SearchQuery,
-    pub(super) matches: Vec<CharPosition>,
-    buffer: BufferId,
-    revision: BufferRevision,
 }
 
 /// Everything that one frame reads.
@@ -3631,10 +3629,9 @@ impl Session {
 
     /// Restores every derived value after one transition.
     ///
-    /// The overlay rows, the search matches, and the viewports all follow the
-    /// state that the transition produced, so the next frame is consistent.
+    /// The overlay rows and the viewports follow the state that the transition
+    /// produced, so the next frame is consistent.
     fn settle(&mut self, now: Duration) -> Redraw {
-        self.refresh_search();
         let target = self.pointer_scrolled.take();
         self.reconcile_viewports(match target {
             Some(PointerScrollTarget::Window(window)) => Some(window),
@@ -4557,7 +4554,7 @@ impl Session {
             .map(FileTarget::location);
         self.events.note_active_file(path);
 
-        // The recorded matches belong to the previous buffer.
+        // The search belongs to the previous buffer.
         self.search = None;
         // The key context follows the reset mode in the same step, so the shown
         // mode and the key resolution always agree.
@@ -9612,7 +9609,6 @@ impl Session {
         ) {
             self.pointer_drag = PointerDragState::Idle;
         }
-        self.refresh_search();
         self.reconcile_viewports(None);
     }
 
@@ -10345,8 +10341,6 @@ impl Session {
             debug_assert!(false, "the session always keeps the active buffer loaded");
             return Redraw::Skipped;
         };
-        let matches = query.matches(active.text(), &self.settings.search);
-        let revision = active.text().revision();
         let window = self.windows.focused_window();
         let Some(mut state) = self.windows.state(window) else {
             debug_assert!(false, "the layout always keeps the focused window visible");
@@ -10361,12 +10355,7 @@ impl Session {
         if let Some(slot) = self.windows.state_mut(window) {
             *slot = state;
         }
-        self.search = Some(ActiveSearch {
-            query,
-            matches,
-            buffer: self.active,
-            revision,
-        });
+        self.search = Some(ActiveSearch { query });
         if outcome == CommandOutcome::SearchMissed {
             self.set_message("no match", MessageLevel::Warning);
         }
@@ -10487,27 +10476,6 @@ impl Session {
         } else {
             Redraw::Skipped
         }
-    }
-
-    /// Recomputes the search matches after the buffer changed.
-    ///
-    /// The scan is bounded by the search limits of the `editor` module, so it
-    /// stays inside the event-loop budget.
-    fn refresh_search(&mut self) {
-        let Some(active) = self.buffers.get(self.active) else {
-            debug_assert!(false, "the session always keeps the active buffer loaded");
-            return;
-        };
-        let revision = active.text().revision();
-        let Some(search) = self.search.as_mut() else {
-            return;
-        };
-        if search.buffer == self.active && search.revision == revision {
-            return;
-        }
-        search.matches = search.query.matches(active.text(), &self.settings.search);
-        search.buffer = self.active;
-        search.revision = revision;
     }
 
     /// Resizes every visible viewport to its text area and follows its cursor.

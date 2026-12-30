@@ -106,13 +106,6 @@ fn assert_positions_inside(session: &Session, reached: &mut BTreeSet<Reached>) {
             "the view of {window:?} left its text"
         );
     }
-    if let Some(search) = &session.search {
-        let length = session.buffer().len_chars();
-        assert!(
-            search.matches.iter().all(|found| found.get() < length),
-            "a search match left the text"
-        );
-    }
     if let PointerDragState::Dragging { buffer, anchor, .. } = session.pointer_drag {
         reached.insert(Reached::Drag);
         let text = session

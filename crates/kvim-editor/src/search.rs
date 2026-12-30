@@ -1,31 +1,26 @@
-//! Bounded literal search over the buffer text.
+//! Literal search over the buffer text.
 //!
 //! The first release matches literal text, not a regular expression. The query
 //! holds one line, so a match never crosses a line terminator. The search is
 //! deterministic: equal buffer text, equal query, and equal settings produce
 //! equal matches in ascending order.
+//!
+//! No search keeps a list of matches, as in Neovim. A move to the next match
+//! reads the lines from the cursor to that match and stops there. A window
+//! asks for the matches of the lines that it shows. Thus an edit costs no
+//! search work, and no match is out of reach.
+
+use std::ops::ControlFlow;
 
 use thiserror::Error;
 
-use kvim_core::{CharPosition, TextBuffer};
+use kvim_core::{CharPosition, LineIndex, SourceColumn, TextBuffer};
 use kvim_settings::{CaseSensitivity, SearchSettings};
 
 /// The largest search query that kvim accepts, in characters.
 ///
-/// The bound keeps one prompt line usable and keeps the match scan short.
+/// The bound keeps one prompt line usable.
 pub const SEARCH_QUERY_CHARS_MAX: usize = 256;
-
-/// The largest number of matches that one search collects.
-///
-/// A common query in a large file matches many times. The bound keeps the match
-/// list small enough for highlighting and for repeated `n` and `N` movement.
-pub const SEARCH_MATCHES_MAX: usize = 4_096;
-
-/// The largest number of buffer bytes that one search reads.
-///
-/// The value is the maximum file size, so a search reads a complete buffer that
-/// the file limit already accepted, and no more.
-pub const SEARCH_SCAN_BYTES_MAX: usize = 4 * 1024 * 1024;
 
 /// A rejected search query.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
@@ -153,48 +148,24 @@ impl SearchQuery {
         self.direction
     }
 
-    /// Collects the match positions, in ascending order.
+    /// Collects every match position, in ascending order.
     ///
-    /// The list holds at most [`SEARCH_MATCHES_MAX`] entries, and the scan reads
-    /// at most [`SEARCH_SCAN_BYTES_MAX`] bytes. Matches may overlap, like Vim.
+    /// The call reads the complete text, so the terminal event loop never
+    /// makes it. [`SearchQuery::find`] and [`SearchQuery::line_matches`] serve
+    /// the editor. Matches may overlap, like Vim.
     #[must_use]
     pub fn matches(&self, buffer: &TextBuffer, settings: &SearchSettings) -> Vec<CharPosition> {
-        let needle: Vec<char> = self.text.chars().collect();
-        debug_assert!(
-            !needle.is_empty(),
-            "the constructor rejects an empty query, so the window length is not zero"
-        );
-        let case = self.match_case(settings);
+        let mut scan = Scan::new(self, buffer, settings);
         let mut found = Vec::new();
-        let mut scanned_bytes = 0usize;
-
         for index in 0..buffer.line_count() {
-            if found.len() >= SEARCH_MATCHES_MAX || scanned_bytes >= SEARCH_SCAN_BYTES_MAX {
-                break;
-            }
             let line = buffer
                 .line_index(index)
                 .expect("the loop counts the buffer lines");
-            let text = buffer.line_text(line);
-            scanned_bytes = scanned_bytes.saturating_add(text.len());
-            let haystack: Vec<char> = text.chars().collect();
-            if haystack.len() < needle.len() {
-                continue;
-            }
-            for start in 0..=haystack.len() - needle.len() {
-                if !equal_at(&haystack[start..], &needle, case) {
-                    continue;
-                }
-                let column = buffer
-                    .source_column(line, start)
-                    .expect("the window start indexes the line characters");
-                found.push(buffer.column_to_char(line, column));
-                if found.len() >= SEARCH_MATCHES_MAX {
-                    break;
-                }
-            }
+            scan.each_column(line, |column| {
+                found.push(scan_position(buffer, line, column));
+                ControlFlow::Continue(())
+            });
         }
-
         debug_assert!(
             found.windows(2).all(|pair| pair[0] < pair[1]),
             "the scan reads ascending lines and ascending columns"
@@ -202,8 +173,54 @@ impl SearchQuery {
         found
     }
 
+    /// Returns the column of each match that starts in one line, in ascending
+    /// order.
+    ///
+    /// A window calls this for each line that it shows, so the highlight of the
+    /// matches costs the visible lines alone.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kvim_core::TextBuffer;
+    /// use kvim_editor::{SearchDirection, SearchQuery};
+    /// use kvim_settings::SearchSettings;
+    ///
+    /// let buffer = TextBuffer::from_text("one\nfoo foo\n", kvim_core::BufferBytesMax::default())
+    ///     .expect("the text is small");
+    /// let query = SearchQuery::new("foo", SearchDirection::Forward)
+    ///     .expect("the query holds one short line");
+    /// let line = buffer.line_index(1).expect("the second line exists");
+    /// let columns: Vec<usize> = query
+    ///     .line_matches(&buffer, line, &SearchSettings::default())
+    ///     .into_iter()
+    ///     .map(|column| column.get())
+    ///     .collect();
+    /// assert_eq!(columns, [0, 4]);
+    /// ```
+    #[must_use]
+    pub fn line_matches(
+        &self,
+        buffer: &TextBuffer,
+        line: LineIndex,
+        settings: &SearchSettings,
+    ) -> Vec<SourceColumn> {
+        let mut found = Vec::new();
+        Scan::new(self, buffer, settings).each_column(line, |column| {
+            found.push(
+                buffer
+                    .source_column(line, column)
+                    .expect("a match starts inside its line"),
+            );
+            ControlFlow::Continue(())
+        });
+        found
+    }
+
     /// Returns the next match after a position, and wraps at the buffer limit.
     ///
+    /// The scan starts at the line of the position and stops at the first
+    /// match, so it reads the complete text only when no nearer match exists.
     /// Returns `None` when the buffer holds no match.
     #[must_use]
     pub fn find(
@@ -213,20 +230,37 @@ impl SearchQuery {
         direction: SearchDirection,
         settings: &SearchSettings,
     ) -> Option<CharPosition> {
-        let matches = self.matches(buffer, settings);
-        match direction {
-            SearchDirection::Forward => matches
-                .iter()
-                .copied()
-                .find(|position| *position > from)
-                .or_else(|| matches.first().copied()),
-            SearchDirection::Backward => matches
-                .iter()
-                .rev()
-                .copied()
-                .find(|position| *position < from)
-                .or_else(|| matches.last().copied()),
-        }
+        let mut scan = Scan::new(self, buffer, settings);
+        let found = scan.step(from, direction);
+        debug_assert!(
+            scan.lines_read <= buffer.line_count() + 1,
+            "one move reads each line one time, and the first line two times"
+        );
+        found
+    }
+
+    /// Returns the match that `repeat` moves from a position reach.
+    ///
+    /// The moves visit the matches in a cycle. As soon as the scan arrives at
+    /// its first match again, it knows the number of matches, and it drops each
+    /// complete round of the rest. Thus the call reads each line at most three
+    /// times, for every count. Returns `None` when the buffer holds no match.
+    #[must_use]
+    pub fn find_nth(
+        &self,
+        buffer: &TextBuffer,
+        from: CharPosition,
+        direction: SearchDirection,
+        repeat: usize,
+        settings: &SearchSettings,
+    ) -> Option<CharPosition> {
+        let mut scan = Scan::new(self, buffer, settings);
+        let found = scan.step_nth(from, direction, repeat);
+        debug_assert!(
+            scan.lines_read <= 3 * (buffer.line_count() + 1),
+            "the moves read the text at most three times"
+        );
+        found
     }
 
     /// Resolves the configured case rule against this query.
@@ -248,13 +282,235 @@ impl SearchQuery {
     }
 }
 
-/// Compares the query against the start of a character window.
+/// One scan of buffer lines for one query.
+///
+/// The scan counts the lines that it reads, so a test can state how much text
+/// one search touched.
+struct Scan<'a> {
+    buffer: &'a TextBuffer,
+    needle: &'a str,
+    needle_chars: Vec<char>,
+    case: MatchCase,
+    lines_read: usize,
+}
+
+impl<'a> Scan<'a> {
+    fn new(query: &'a SearchQuery, buffer: &'a TextBuffer, settings: &SearchSettings) -> Self {
+        let needle_chars: Vec<char> = query.text.chars().collect();
+        debug_assert!(
+            !needle_chars.is_empty(),
+            "the constructor rejects an empty query, so the window length is not zero"
+        );
+        Self {
+            buffer,
+            needle: &query.text,
+            needle_chars,
+            case: query.match_case(settings),
+            lines_read: 0,
+        }
+    }
+
+    /// Calls `visit` with the character column of each match that starts in
+    /// one line, in ascending order, until `visit` breaks.
+    fn each_column(&mut self, line: LineIndex, visit: impl FnMut(usize) -> ControlFlow<()>) {
+        self.lines_read += 1;
+        let text = self.buffer.line_text(line);
+        let _ = match self.case {
+            MatchCase::Sensitive => each_exact(&text, self.needle, visit),
+            MatchCase::Insensitive if text.is_ascii() && self.needle.is_ascii() => {
+                each_ascii_folded(text.as_bytes(), self.needle.as_bytes(), visit)
+            }
+            MatchCase::Insensitive => each_folded(&text, &self.needle_chars, visit),
+        };
+    }
+
+    /// Returns the first match of one line at or after a column.
+    fn first_from(&mut self, line: LineIndex, column_min: usize) -> Option<usize> {
+        let mut found = None;
+        self.each_column(line, |column| {
+            if column < column_min {
+                return ControlFlow::Continue(());
+            }
+            found = Some(column);
+            ControlFlow::Break(())
+        });
+        found
+    }
+
+    /// Returns the last match of one line before a column.
+    fn last_before(&mut self, line: LineIndex, column_end: usize) -> Option<usize> {
+        let mut found = None;
+        self.each_column(line, |column| {
+            if column >= column_end {
+                return ControlFlow::Break(());
+            }
+            found = Some(column);
+            ControlFlow::Continue(())
+        });
+        found
+    }
+
+    /// Moves one match away from a position, and wraps at the buffer limit.
+    ///
+    /// The order of the lines is: the rest of the line of the position, each
+    /// other line in the direction of the move, and then the part of the first
+    /// line that the move started behind.
+    fn step(&mut self, from: CharPosition, direction: SearchDirection) -> Option<CharPosition> {
+        let buffer = self.buffer;
+        let count = buffer.line_count();
+        let start = buffer.char_to_line(from);
+        let column = buffer.char_to_column(from).get();
+        let line_at = |index: usize| {
+            buffer
+                .line_index(index % count)
+                .expect("the remainder indexes a buffer line")
+        };
+        let found = match direction {
+            SearchDirection::Forward => self
+                .first_from(start, column + 1)
+                .map(|found| (start, found))
+                .or_else(|| {
+                    (1..count)
+                        .map(|offset| line_at(start.get() + offset))
+                        .find_map(|line| self.first_from(line, 0).map(|found| (line, found)))
+                })
+                .or_else(|| self.first_from(start, 0).map(|found| (start, found))),
+            SearchDirection::Backward => self
+                .last_before(start, column)
+                .map(|found| (start, found))
+                .or_else(|| {
+                    (1..count)
+                        .map(|offset| line_at(start.get() + count - offset))
+                        .find_map(|line| {
+                            self.last_before(line, usize::MAX)
+                                .map(|found| (line, found))
+                        })
+                })
+                .or_else(|| {
+                    self.last_before(start, usize::MAX)
+                        .map(|found| (start, found))
+                }),
+        };
+        found.map(|(line, column)| scan_position(buffer, line, column))
+    }
+
+    /// Makes `repeat` moves and drops each complete round over the matches.
+    fn step_nth(
+        &mut self,
+        from: CharPosition,
+        direction: SearchDirection,
+        repeat: usize,
+    ) -> Option<CharPosition> {
+        let mut position = from;
+        let mut first = None;
+        let mut step = 0;
+        let mut left = repeat;
+        while left > 0 {
+            position = self.step(position, direction)?;
+            step += 1;
+            left -= 1;
+            match first {
+                None => first = Some(position),
+                // The moves from the first match came back to it, so the
+                // buffer holds `step - 1` matches. A complete round changes
+                // nothing. The rest is shorter than one round, so the first
+                // match does not come again.
+                Some(seen) if seen == position => left %= step - 1,
+                Some(_) => {}
+            }
+        }
+        Some(position)
+    }
+}
+
+/// Returns the buffer position of one match column.
+fn scan_position(buffer: &TextBuffer, line: LineIndex, column: usize) -> CharPosition {
+    let column = buffer
+        .source_column(line, column)
+        .expect("a match starts inside its line");
+    buffer.column_to_char(line, column)
+}
+
+/// Visits each match of a query that compares the case.
+///
+/// A match of valid UTF-8 text starts and ends at a character border, so the
+/// scan compares bytes. It counts the characters in front of each match one
+/// time.
+fn each_exact(
+    text: &str,
+    needle: &str,
+    mut visit: impl FnMut(usize) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    let first_len = needle.chars().next().map_or(1, char::len_utf8);
+    let mut from = 0;
+    let mut counted_bytes = 0;
+    let mut counted_chars = 0;
+    while let Some(offset) = text[from..].find(needle) {
+        let at = from + offset;
+        counted_chars += text[counted_bytes..at].chars().count();
+        counted_bytes = at;
+        visit(counted_chars)?;
+        // Matches may overlap, so the next one can start one character later.
+        from = at + first_len;
+    }
+    ControlFlow::Continue(())
+}
+
+/// Visits each match of an ASCII query in an ASCII line, without the case.
+///
+/// Each byte is one character there, so the byte offset is the column.
+fn each_ascii_folded(
+    text: &[u8],
+    needle: &[u8],
+    mut visit: impl FnMut(usize) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    let Some(last_start) = text.len().checked_sub(needle.len()) else {
+        return ControlFlow::Continue(());
+    };
+    let lower = needle[0].to_ascii_lowercase();
+    let upper = needle[0].to_ascii_uppercase();
+    for start in 0..=last_start {
+        let byte = text[start];
+        if (byte == lower || byte == upper)
+            && text[start..start + needle.len()].eq_ignore_ascii_case(needle)
+        {
+            visit(start)?;
+        }
+    }
+    ControlFlow::Continue(())
+}
+
+/// Visits each match of a query in a line with other characters, without the
+/// case.
+fn each_folded(
+    text: &str,
+    needle: &[char],
+    mut visit: impl FnMut(usize) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    let haystack: Vec<char> = text.chars().collect();
+    let Some(last_start) = haystack.len().checked_sub(needle.len()) else {
+        return ControlFlow::Continue(());
+    };
+    for start in 0..=last_start {
+        if folded_equal_at(&haystack[start..], needle) {
+            visit(start)?;
+        }
+    }
+    ControlFlow::Continue(())
+}
+
+/// Compares the query against the start of a character window, without the
+/// case.
 ///
 /// The comparison runs over characters, never over bytes, so a multi-byte
 /// character stays one position.
-fn equal_at(haystack: &[char], needle: &[char], case: MatchCase) -> bool {
-    haystack.iter().zip(needle).all(|(left, right)| match case {
-        MatchCase::Sensitive => left == right,
-        MatchCase::Insensitive => left == right || left.to_lowercase().eq(right.to_lowercase()),
-    })
+fn folded_equal_at(haystack: &[char], needle: &[char]) -> bool {
+    haystack
+        .iter()
+        .zip(needle)
+        .all(|(left, right)| left == right || left.to_lowercase().eq(right.to_lowercase()))
 }
+
+#[cfg(test)]
+#[path = "search_tests.rs"]
+mod tests;

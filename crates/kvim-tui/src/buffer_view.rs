@@ -13,10 +13,10 @@ use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 
-use kvim_core::{CharPosition, LineIndex, TextBuffer};
-use kvim_editor::{Cursor, Delimiter, DelimiterShape, Selection, matching_bracket};
+use kvim_core::{LineIndex, TextBuffer};
+use kvim_editor::{Cursor, Delimiter, DelimiterShape, SearchQuery, Selection, matching_bracket};
 use kvim_language::{Diagnostic, DiagnosticSeverity, HighlightSpan, SyntaxRole};
-use kvim_settings::{DisplaySettings, SignColumn};
+use kvim_settings::{DisplaySettings, SearchSettings, SignColumn};
 use kvim_ui::{BandRank, BandSegment, ChromeBand};
 use kvim_workspace::ExternalChange;
 
@@ -227,10 +227,9 @@ pub(super) struct WindowView<'a> {
     pub(super) cursor: Cursor,
     /// The selection of the active Visual mode.
     pub(super) selection: Option<Selection>,
-    /// The matches of the active search query, in ascending order.
-    pub(super) matches: &'a [CharPosition],
-    /// The number of characters that one match holds.
-    pub(super) match_chars: usize,
+    /// The active search query whose matches the window marks, with the search
+    /// settings that decide its case rule. `None` marks nothing.
+    pub(super) search: Option<(&'a SearchQuery, &'a SearchSettings)>,
     /// The highlight spans of the newest accepted analysis, in ascending order.
     ///
     /// The list is empty while no language adapter serves the buffer, and while
@@ -1102,30 +1101,40 @@ fn selected_columns(
     (first_column <= last_column).then_some((first_column, last_column))
 }
 
-/// Collects the search matches that fall inside the visible lines.
+/// Collects the search matches that start inside the visible lines.
 ///
-/// The scan reads the bounded match list once for each window, so its cost
-/// stays independent of the buffer length.
+/// The scan reads the visible lines alone, so its cost is independent of the
+/// buffer length and of the number of matches in the buffer.
 fn match_spans(view: &WindowView<'_>, rows: u16) -> Vec<MatchSpan> {
-    if view.match_chars == 0 || view.matches.is_empty() {
+    let Some((query, settings)) = view.search else {
         return Vec::new();
-    }
-    let last_line = view.first_line.saturating_add(usize::from(rows));
-    let cursor = view.cursor.position(view.buffer).get();
+    };
+    let match_chars = query.text().chars().count();
+    let last_line = view
+        .first_line
+        .saturating_add(usize::from(rows))
+        .min(view.buffer.line_count());
+    let cursor = view.cursor.position(view.buffer);
+    let cursor_line = view.buffer.char_to_line(cursor).get();
+    let cursor_column = view.buffer.char_to_column(cursor).get();
     let mut spans = Vec::new();
-    for &position in view.matches {
-        let line = view.buffer.char_to_line(position).get();
-        if line < view.first_line || line >= last_line {
-            continue;
+    for line in view.first_line..last_line {
+        let Ok(index) = view.buffer.line_index(line) else {
+            debug_assert!(false, "the loop stops at the line count");
+            break;
+        };
+        for column in query.line_matches(view.buffer, index, settings) {
+            let first_column = column.get();
+            let last_column = first_column + match_chars - 1;
+            spans.push(MatchSpan {
+                line,
+                first_column,
+                last_column,
+                current: line == cursor_line
+                    && cursor_column >= first_column
+                    && cursor_column <= last_column,
+            });
         }
-        let first_column = view.buffer.char_to_column(position).get();
-        let end = position.get() + view.match_chars;
-        spans.push(MatchSpan {
-            line,
-            first_column,
-            last_column: first_column + view.match_chars - 1,
-            current: cursor >= position.get() && cursor < end,
-        });
     }
     spans
 }

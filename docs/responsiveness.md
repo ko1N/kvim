@@ -187,7 +187,7 @@ Each request carries editor instance identity and `BufferId` where applicable.
 Text-derived work also carries one `BufferRevision`, which combines the
 replacement generation and edit version. Analysis and syntax reuse, external
 and server formatting, diagnostics, hover, definition, language
-synchronization, reload checks, saves, and active-search caches use this
+synchronization, reload checks, and saves use this
 complete identity. The one analysis request that reads no buffer is the
 highlight of a picker preview. It carries the preview key of its row as its
 complete identity, and it shares the analysis slot with the buffer highlight.
@@ -310,6 +310,22 @@ and the missing `git` command all reach it, so the `MESSAGE` entry beside them
 already holds the report. The editor also records no failed Git status read,
 because that failure names a directory outside a repository and a timeout with
 one value, and such an entry would name no outcome that a reader can act on.
+
+## Buffer Search
+
+The search keeps no list of matches, as in Neovim. An edit therefore costs no
+search work, and no bound hides a match.
+
+- A frame reads the matches of the lines that each window shows.
+- `/`, `n`, and `N` read the lines from the cursor to the next match and stop
+  there. They read the complete text one time only when no nearer match exists.
+- A count reads the text at most three times. When the moves arrive at their
+  first match again, the number of matches is known, and each complete round
+  drops out.
+
+The move runs on the event loop, as in Neovim. Its longest case is one pass
+over a text of the file limit. The plan for large files moves that pass to a
+worker, or lets `Ctrl-C` stop it.
 
 ## Latency Budgets
 

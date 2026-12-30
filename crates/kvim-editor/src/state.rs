@@ -1904,10 +1904,8 @@ impl EditingState {
         repeat: usize,
     ) -> Option<Cursor> {
         let buffer = context.buffer;
-        let mut position = window.cursor.position(buffer);
-        for _ in 0..repeat {
-            position = query.find(buffer, position, direction, &context.settings.search)?;
-        }
+        let from = window.cursor.position(buffer);
+        let position = query.find_nth(buffer, from, direction, repeat, &context.settings.search)?;
         Some(Cursor::at_position(buffer, position, self.column_limit()))
     }
 }
