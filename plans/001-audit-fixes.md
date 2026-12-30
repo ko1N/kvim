@@ -251,19 +251,35 @@ Target workflow: agent-orchestration
   Depends on: 17e
   Parallel: no - session.rs and the language session
 
-- [ ] Slice 18: Move search and analysis off the event loop
+- [x] Slice 18: Move search and analysis off the event loop
   Goal: One edit never scans the whole text on the event loop. A failed analysis does not repeat. `n` reaches every match.
   Acceptance: Every finding is fixed: ARCH-1, TXT-13, TXT-14, TUI-6, LANG-15.
   Verification: Tests that count scanned lines, and one measurement at 4 MiB.
   Depends on: 5, 9
   Parallel: no - session.rs
+  Parts, each with its own commit:
+  - [x] The list of lone carriage returns follows each change (5e74b65).
+  - [x] ARCH-1, TXT-13, TXT-14: no match list. `n` scans from the cursor, and a window marks
+    its visible lines (a079c85).
+  - [x] TUI-6: a failed analysis is final for its revision. The worker copies the text
+    (91e2f5d).
+  - [x] LANG-15: the highlight reads the tree of the analysis (D-033, a4dce65).
+  Measurement at 4 MiB (release build, one machine, 53,771 lines of Rust; it sets no limit):
+  one typed character with an active search takes 0.03 ms, the request for the analysis
+  2 ms, and a frame 0.4 ms. `n` to a match on the next line takes 0.01 ms, and `200n` 0.7 ms.
+  `n` for a query without a near match reads the text one time, in about 20 ms. One
+  analysis took 0.9 s with three parses. Now a full one takes about 0.75 s and one after a
+  small edit about 0.65 s: 0.27 s for the incremental parse and 0.35 s for the query walk.
 
-- [ ] Slice 19: Correct the file watcher and change detection
+- [x] Slice 19: Correct the file watcher and change detection
   Goal: A recreated directory is watched. A new file is not reported as deleted. Ignore rules match by path component. The check for a changed file also finds a replaced file with an equal size and modification time, for example after a copy over an open file that `Ctrl-C` released.
   Acceptance: Every finding is fixed: WS-4, WS-7, WS-9, WS-16, FLOW-10.
   Verification: Runtime and workspace tests.
   Depends on: 12
   Parallel: yes - watch.rs, walk.rs, request.rs
+  Done in the commits 5784a69 to 723f5bd. The closeout slice runs the watcher tests on
+  macOS, because the watch of a returned directory and the lost-event report depend on the
+  platform.
 
 - [x] Slice 20: Remove the diff view
   Goal: The diff view, its keys, its Git capture, and its public interfaces are gone (D-030). It runs before slice 16c, because each later slice then changes less code.
@@ -464,9 +480,6 @@ Target workflow: agent-orchestration
   answer. The protocol says that such a column means the line end. A column that points
   behind the line end characters is read as the next line. Repair it in the slice "Correct
   language requests".
-- `TextBuffer::lone_carriage_returns` reads the complete text after each edit, on the event
-  loop. The slice "Move search and analysis off the event loop" updates the list from the
-  change, or moves the work.
 - An external formatter that returns no text changes nothing and shows a failure.
 - Diagnostics from `rust-analyzer` (part of the slice "Correct language requests"): an
   empty pull answer counts as final before the `rustc` findings arrive. The server also
@@ -513,11 +526,11 @@ Target workflow: agent-orchestration
 - The recovery question in one line needs 92 columns for `a.txt`, and up to 119 for a changed
   file. A narrower, short window gets the "too small" message. Wrap the question over more
   rows together with the wrap of long messages (D-016).
-- An open of a file that does not exist shows `a.txt is gone from disk; the buffer keeps the
-  only copy`. Neovim shows `"a.txt" [New]`. The first watch batch starts a reload check, and
-  `reload_target` returns `Missing` for each absent file, also when the file was absent
-  before. A discard relies on `Missing` in the `Read` case. Correct this with the open and
-  save rules.
+- An open of a file that does not exist does not show the Neovim message `"a.txt" [New]`.
+  Slice 19 fixed the watch-reload part: a file that was absent before is no longer reported
+  as `gone from disk`. Add the message with the open and save rules.
+- `.gitignore` character classes (`[a-z]`) and backslash escapes are unsupported in the
+  ignore patterns of the walk.
 - A rename of a directory moves the recovery records of loaded files only. The records of
   other files below it stay under the old path, and kvim does not find them. A fix scans the
   recovery directory, which can need a limit (D-022).
@@ -564,9 +577,22 @@ Target workflow: agent-orchestration
   to the servers (KG-4), and the language identifiers (KG-8) need a design first.
 - Language parity with the user's Neovim setup: Dockerfile, Ansible, and `jsonc` are
   missing, and `cargo.features = all` for `rust-analyzer`.
-- `gap-syntax.md` in the audit directory compares the syntax code with Maschine. The slice
-  "Move search and analysis off the event loop" uses it: one analysis parses the text three
-  times, and the third parse ignores a cancel.
+- `gap-syntax.md` in the audit directory compares the syntax code with Maschine. Slice 18
+  used it: one analysis now parses one time (D-033). Its rule for broken trees is open:
+  accept an incremental tree only when it has no error.
+- Left from slice 18, for the plan "Remove the remaining limits":
+  - `n` without a near match reads the complete text on the event loop, one time (about
+    20 ms at 4 MiB on one machine). Neovim does the same and stops at `Ctrl-C`. A larger
+    file limit needs a worker or a `Ctrl-C` check for this pass.
+  - The query walk of an analysis visits the complete tree after each edit, on the worker.
+    Restrict it to the changed ranges of the tree, or to the visible lines.
+  - `ANALYSIS_DEADLINE` (2 s) and `ANALYSIS_SOURCE_LINES_MAX` have no anchor (D-022, D-023).
+    A job that passes the deadline is now final for its text, so it does not repeat.
+  - A formatter run and the open of a document at a language server copy the complete text
+    on the event loop, one time for each save or open.
+  - `SEARCH_QUERY_CHARS_MAX` (256) has no anchor.
+  - `Grammar::injections_query` and `Grammar::locals_query` are public fields that no code
+    reads (D-033). Remove them with the next change of that interface.
 - Wrong colors: Go functions, Python methods, Zig names, and GLSL functions. The tests check
   only that a line has some color. The repair needs corrected queries and exact tests.
 - Syntax parity: Dockerfile, `jsonc`, and code inside Markdown and HTML have no colors.
@@ -579,9 +605,6 @@ Target workflow: agent-orchestration
   with a filter can pass the 8 MiB bound of the review. In the review, one submodule that
   passes a bound stops the complete capture. Remove these bounds with the streamed process
   output before a release.
-- The watcher slice must check this case: a newer status request restarts the complete
-  read, also in the middle of the submodules. Continuous file events must not keep the marks
-  old forever.
 - The guarded read already knows the changed files inside a submodule. The tree can mark
   them without a further process. Decide with the user in the Neovim parity plan.
 - kvim shows a change inside a submodule also when `submodule.<name>.ignore` or
