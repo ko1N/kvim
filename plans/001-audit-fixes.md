@@ -311,12 +311,13 @@ Target workflow: agent-orchestration
   Depends on: 12, 16b
   Parallel: no - session.rs and the public interfaces
 
-- [ ] Slice 21: Correct the pickers
+- [x] Slice 21: Correct the pickers
   Goal: A large result shows its first part and says so. The selection follows its entry.
   Acceptance: Every finding is fixed: WS-6, WS-22, EMB-19.
   Verification: Picker and selector tests.
   Depends on: 18
   Parallel: no - session.rs
+  Done: 8208f9e, 4408bc1 (D-034). Closeout: the public changes `ProcessRequest::output_overflow`, `ProcessOutput::truncated`, `OutputOverflow`, and the `R: PartialEq` bound of `Selector::set_candidates` need the external consumers and the feature matrix. A truncated output carries the exit code of a killed command; a caller must not read it as a failure.
 
 - [x] Slice 22: Correct the terminal lifecycle
   Goal: `Ctrl-Z` works. Skipped events never end the editor. A worker panic never leaves a broken screen.
