@@ -12,8 +12,10 @@ use std::time::{Duration, SystemTime};
 use kvim_language::{FormatterFailure, FormatterRequest};
 use kvim_workspace::{FileBuffer, WorkspaceRequest};
 
+use crate::session::pointer::PointerDragState;
+use crate::session::{BlockingFile, PendingFile, StoppedWork};
+
 use super::*;
-use crate::session::{BlockingFile, PendingFile, PointerDragState, StoppedWork};
 
 /// The number of seeds of the complete run. It is the bound of the crate audit
 /// of this session, which the user approved for this test.
