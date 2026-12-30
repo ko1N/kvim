@@ -280,8 +280,14 @@ because the renderer draws only after a visible state change and runs no
 unconditional frame loop.
 
 One read runs at a time. The sidebar holds one queued request, so a newer
-trigger replaces the request that it supersedes. The publication gate cancels
-the read that a newer one replaces and rejects the result of an obsolete one.
+trigger replaces a request that did not start yet. A trigger during a read does
+not start that read again. One read takes several commands, and more for each
+submodule. Continuous file events, for example from a build, arrive faster than
+one read, so a restart at each event would keep the marks old without an end.
+The read that runs finishes and publishes its marks. One further read then
+follows it, whatever the number of triggers during the first one. The marks are
+therefore at most one read behind the newest event. The publication gate rejects
+the result of an obsolete read.
 The sidebar rejects a snapshot a second time from its visible state, by the
 workspace root that the snapshot names.
 

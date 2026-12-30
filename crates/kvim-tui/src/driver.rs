@@ -690,9 +690,8 @@ const CLIPBOARD_SLOT: RequestSlot = RequestSlot::new(6);
 
 /// The publication slot of the Git status of the workspace.
 ///
-/// The file tree runs one status read at a time, so a newer trigger cancels the
-/// read that it replaces and the gate rejects the obsolete result. See
-/// `docs/git.md`.
+/// The file tree runs one status read at a time. A newer trigger waits for the
+/// read that runs and starts its own read after it. See `docs/git.md`.
 const GIT_SLOT: RequestSlot = RequestSlot::new(7);
 
 /// The publication slot of the external formatter of one buffer.

@@ -346,12 +346,18 @@ pub(super) struct TreeSidebar {
     pending: Option<PendingWorkspace>,
     /// The Git status read that the event loop must submit.
     ///
-    /// One read runs at a time. A newer trigger replaces the queued request, so
-    /// the sidebar never asks for two reads of one workspace. See
-    /// `docs/git.md`.
+    /// One read runs at a time. A newer trigger replaces a queued first
+    /// request, and it waits for a read that already runs, so the sidebar
+    /// never asks for two reads of one workspace. See `docs/git.md`.
     git_outbox: Option<GitStatusRequest>,
     /// The step of the submitted read in case its command produces no output.
     git_after_failure: Option<GitStatusRead>,
+    /// Whether one command of a read runs and its result did not arrive yet.
+    git_running: bool,
+    /// Whether a trigger arrived after the read that runs started.
+    ///
+    /// That read then finishes, and one further read follows it.
+    git_stale: bool,
     /// The policy that controls every Git status request for this session.
     git_status: GitStatusPolicy,
     /// The published Git state of the workspace, while one read produced it.
@@ -379,6 +385,8 @@ impl TreeSidebar {
             pending: None,
             git_outbox: None,
             git_after_failure: None,
+            git_running: false,
+            git_stale: false,
             git_status: GitStatusPolicy::Enabled,
             git: None,
             home: None,
@@ -443,6 +451,8 @@ impl TreeSidebar {
         self.git_status = GitStatusPolicy::Disabled;
         self.git_outbox = None;
         self.git_after_failure = None;
+        self.git_running = false;
+        self.git_stale = false;
         self.git = None;
     }
 
@@ -459,13 +469,23 @@ impl TreeSidebar {
     pub(super) fn take_git_request(&mut self) -> Option<GitStatusRequest> {
         let request = self.git_outbox.take()?;
         self.git_after_failure = request.after_failure();
+        self.git_running = true;
         Some(request)
     }
 
-    /// Returns how the submitted read continues after a command without output.
+    /// Records that the result of the submitted command arrived, and returns
+    /// how the read continues after a command without output.
     ///
     /// Only the read of one submodule continues. See `docs/git.md`.
+    ///
+    /// The read ends here unless [`TreeSidebar::resume_git_status`] follows. A
+    /// trigger that arrived during the read therefore queues its own read now,
+    /// and a read that continues replaces that request with its next command.
     pub(super) fn take_git_after_failure(&mut self) -> Option<GitStatusRead> {
+        self.git_running = false;
+        if std::mem::take(&mut self.git_stale) {
+            self.request_git_status();
+        }
         self.git_after_failure.take()
     }
 
@@ -475,8 +495,17 @@ impl TreeSidebar {
     /// workspace-watch burst, and the refresh command each reach this entry
     /// point, and no timer does, because the renderer runs no unconditional
     /// frame loop. See `docs/git.md`.
+    ///
+    /// A trigger during a read does not start that read again. One read takes
+    /// several commands, so triggers that arrive faster than one read would
+    /// otherwise keep the marks old without an end. The read that runs
+    /// finishes and publishes, and one further read follows it.
     pub(super) fn request_git_status(&mut self) {
         if self.git_status == GitStatusPolicy::Disabled {
+            return;
+        }
+        if self.git_running {
+            self.git_stale = true;
             return;
         }
         self.git_outbox = Some(GitStatusRequest::new(Arc::clone(&self.root)));
@@ -484,12 +513,16 @@ impl TreeSidebar {
 
     /// Queues the next command of one status read that needs a further step.
     ///
-    /// A newer refresh replaces the queued request, exactly as a new trigger
-    /// does, so the sidebar still runs one read at a time. See `docs/git.md`.
+    /// The read continues to its end, so the sidebar still runs one read at a
+    /// time. See `docs/git.md`.
     pub(super) fn resume_git_status(&mut self, request: GitStatusRequest) {
         if self.git_status == GitStatusPolicy::Disabled {
             return;
         }
+        // A request that waits here belongs to a trigger during this read (see
+        // `take_git_after_failure`). It waits until the read ends.
+        self.git_stale |= self.git_outbox.is_some();
+        self.git_running = true;
         self.git_outbox = Some(request);
     }
 

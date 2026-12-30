@@ -3051,6 +3051,7 @@ fn a_save_asks_for_the_repository_state_again() {
     );
     drain(&mut session);
     let _opening_read = session.take_git_request();
+    let _ = session.apply_git_result(Err(GitStatusFailure::Unavailable));
 
     session.open_path(path);
     refuse_language_requests(&mut session);
@@ -3220,6 +3221,58 @@ fn a_submodule_read_without_output_marks_only_that_submodule() {
         "no submodule waits for a read"
     );
     assert_eq!(git_mark(&session, 2), "?", "the submodule is not checked");
+}
+
+#[test]
+fn a_trigger_during_a_status_read_lets_that_read_finish_and_starts_one_more() {
+    let (dir, mut session) = git_workspace();
+    dir.file("src/.git", "gitdir: elsewhere\n");
+    let burst = watch_batch(&dir.path, &dir.join("new.rs"), WatchKind::Modified);
+    let mut request = session
+        .take_git_request()
+        .expect("the sidebar asks for one status read");
+    // The prefix, the drivers, the tracked entries, the records, and the
+    // command of the submodule. A burst arrives during each command.
+    let tracked: &[u8] = b"160000 1111111111111111111111111111111111111111 0\tsrc\0";
+    let answers = [b"\n".as_slice(), b"", tracked, b"? new.rs\0", b""];
+    for (index, answer) in answers.iter().enumerate() {
+        let _ = session.apply_watch_batch(&burst);
+        assert!(
+            session.take_git_request().is_none(),
+            "a burst during command {index} starts no command"
+        );
+        let output = ProcessOutput {
+            status_code: Some(0),
+            stdout: answer.to_vec(),
+            stderr: Vec::new(),
+        };
+        let result = request.publish(&output);
+        let last = matches!(result, Ok(GitStatusRead::Published(_)));
+        assert_eq!(last, index + 1 == answers.len(), "command {index}");
+        let redraw = session.apply_git_result(result);
+        if last {
+            assert_eq!(redraw, Redraw::Needed, "the read publishes its marks");
+        }
+        request = session
+            .take_git_request()
+            .expect("the read continues, and one more read follows it");
+    }
+    assert_eq!(git_mark(&session, 4), "□", "the marks follow the read");
+
+    // The read that the bursts asked for runs once, without a further one.
+    for answer in answers {
+        let output = ProcessOutput {
+            status_code: Some(0),
+            stdout: answer.to_vec(),
+            stderr: Vec::new(),
+        };
+        let _ = session.apply_git_result(request.publish(&output));
+        match session.take_git_request() {
+            Some(next) => request = next,
+            None => return,
+        }
+    }
+    panic!("the second read ends after its last command");
 }
 
 #[test]
