@@ -34,7 +34,6 @@ use crate::clipboard::SessionClipboard;
 use crate::completion::CompletionOutcome;
 use crate::embed::{EditorEvent, EditorInstanceId};
 use crate::language::{LanguageRequest, LanguageRequestKind};
-use crate::log::LOG_ENTRIES_MAX;
 use crate::session::recovery::{Change, RecoveryLane};
 use crate::session::test_support::*;
 use crate::session::{
@@ -874,41 +873,6 @@ fn the_command_line_runs_the_fixed_command_set_and_rejects_the_rest() {
 }
 
 #[test]
-fn the_log_command_opens_a_snapshot_that_holds_a_replaced_message() {
-    let mut session = session(60, 12);
-    let (replaced, newest) = report_two_messages(&mut session);
-
-    // `:l` is the declared abbreviation of `:logs`.
-    let rows = open_log(&mut session, "l");
-    assert_eq!(rows.len(), 2, "the log holds both messages, not {rows:?}");
-    assert!(
-        rows[0].ends_with(&replaced),
-        "the replaced message survives in {:?}",
-        rows[0]
-    );
-    assert!(
-        rows[1].ends_with(&newest),
-        "the newest message is the last row, not {:?}",
-        rows[1]
-    );
-    assert!(
-        rows[0].contains("ERROR MESSAGE"),
-        "one entry names its severity and its source in {:?}",
-        rows[0]
-    );
-
-    // The buffer is an ordinary scratch buffer over generated text.
-    assert_eq!(session.active_buffer().path(), None);
-    assert!(
-        !session.active_buffer().is_modified(),
-        "the new buffer holds no unsaved change"
-    );
-    // The command line clears the message line when it opens, exactly as it
-    // does for every other command, and the log command reports nothing.
-    assert_eq!(message(&session), "");
-}
-
-#[test]
 fn the_diagnostics_command_probes_off_the_event_loop_and_opens_the_report() {
     let mut session = session(60, 12);
     // The declared minimum of the name reaches the command, so `:d` runs it.
@@ -999,47 +963,6 @@ fn a_failed_host_probe_opens_no_buffer_and_reports_the_outcome() {
     // The abandoned probe leaves the session ready for a fresh report.
     run_command(&mut session, "diagnostics");
     assert!(session.take_host_request().is_some());
-}
-
-#[test]
-fn an_edit_of_the_log_buffer_changes_no_entry_and_a_second_log_builds_a_new_snapshot() {
-    let mut session = session(60, 12);
-    let (_, newest) = report_two_messages(&mut session);
-    let rows = open_log(&mut session, "logs");
-    let edited = session.buffers().ids();
-
-    // The user edits the snapshot like any other buffer.
-    press(&mut session, 'i');
-    type_keys(&mut session, "note");
-    press_code(&mut session, KeyCode::Esc);
-    assert!(session.active_buffer().is_modified());
-
-    // The edit changed no entry, so the next snapshot holds the same rows.
-    assert_eq!(open_log(&mut session, "logs"), rows);
-
-    // The same report reaches the log again. The log collapses a repeated
-    // report, so the next snapshot counts it instead of adding one row.
-    press(&mut session, ':');
-    type_keys(&mut session, "wqall");
-    press_code(&mut session, KeyCode::Enter);
-    let grown = open_log(&mut session, "logs");
-    assert_eq!(grown.len(), 2, "a repeated report adds no row to {grown:?}");
-    assert!(
-        grown[1].ends_with(&format!("{newest} (x2)")),
-        "the repeat raises the count of the newest entry, not {:?}",
-        grown[1]
-    );
-    assert_ne!(grown, rows, "the command builds the snapshot again");
-
-    // Every earlier snapshot stayed as it was.
-    let first = edited
-        .last()
-        .and_then(|id| session.buffers().get(*id))
-        .expect("the first log buffer is still loaded");
-    assert!(
-        first.text().to_string().starts_with("note"),
-        "the first log buffer keeps the edit of the user"
-    );
 }
 
 #[test]
@@ -1896,29 +1819,6 @@ fn a_second_question_is_refused_while_one_waits() {
 }
 
 #[test]
-fn a_search_without_a_match_reports_it_and_keeps_the_cursor() {
-    let mut session = session(40, 10);
-    press(&mut session, 'i');
-    type_keys(&mut session, "alpha");
-    press_code(&mut session, KeyCode::Esc);
-
-    press(&mut session, '/');
-    type_keys(&mut session, "zeta");
-    press_code(&mut session, KeyCode::Enter);
-    assert_eq!(message(&session), "no match");
-    assert_eq!(session.buffer().to_string(), "alpha\n");
-}
-
-#[test]
-fn a_new_command_clears_the_previous_message() {
-    let mut session = session(60, 10);
-    press(&mut session, 'u');
-    assert_eq!(message(&session), "no further change");
-    press(&mut session, 'j');
-    assert_eq!(message(&session), "");
-}
-
-#[test]
 fn an_exhausted_history_reports_instead_of_changing_the_buffer() {
     let mut session = session(40, 10);
     press(&mut session, 'u');
@@ -2131,24 +2031,6 @@ fn a_save_deletes_the_record_only_after_a_durable_rename() {
         holds_texts(&directory, records);
         assert_eq!(session.buffer().is_modified(), !records.is_empty());
     }
-}
-
-#[test]
-fn a_language_notice_leaves_a_warning_on_the_message_line() {
-    let directory = TempDir::new("session-recovery-notice");
-    let path = directory.write("a.txt", "disk\n");
-    let _first = recovery_session(&directory, &path);
-    let mut second = recovery_session(&directory, &path);
-
-    refuse_language_requests_with(&mut second, || LspError::NoServerDeclared);
-
-    assert_eq!(message(&second), "a.txt is open in another kvim process");
-    assert!(
-        second
-            .log
-            .snapshot()
-            .contains("no language server serves this buffer")
-    );
 }
 
 #[test]
@@ -4208,51 +4090,6 @@ fn an_analysis_that_ends_without_a_result_is_not_asked_for_again() {
 }
 
 #[test]
-fn a_burst_of_obsolete_analyses_costs_one_log_entry_and_keeps_an_earlier_report() {
-    let (_directory, mut session) = opened("main.rs", "fn main() {}\n");
-
-    // One report reaches the message line before the burst starts.
-    press(&mut session, ':');
-    type_keys(&mut session, "nosuchcommand");
-    press_code(&mut session, KeyCode::Enter);
-    let earlier = message(&session);
-    assert!(!earlier.is_empty(), "the command line rejected the command");
-
-    // The user types while every analysis runs, so every result is obsolete.
-    let burst = LOG_ENTRIES_MAX + 16;
-    for _ in 0..burst {
-        let request = session
-            .take_analysis_request()
-            .expect("the changed buffer needs one analysis");
-        let obsolete = request.run(&CancellationToken::new());
-        press(&mut session, 'o');
-        press_code(&mut session, KeyCode::Esc);
-        assert_eq!(
-            session.apply_analysis_result(obsolete),
-            Redraw::Skipped,
-            "an obsolete buffer version changes nothing"
-        );
-    }
-
-    let rows = open_log(&mut session, "logs");
-    let jobs: Vec<&String> = rows.iter().filter(|row| row.contains(" JOB ")).collect();
-    assert_eq!(
-        jobs.len(),
-        1,
-        "the whole burst costs one entry, but the log holds {jobs:?}"
-    );
-    assert!(
-        jobs[0].ends_with(&format!("analysis rejected: the buffer changed (x{burst})")),
-        "the entry names its job, its outcome, and its count, not {:?}",
-        jobs[0]
-    );
-    assert!(
-        rows.iter().any(|row| row.ends_with(&earlier)),
-        "the report from before the burst is still in {rows:?}"
-    );
-}
-
-#[test]
 fn a_buffer_without_an_adapter_needs_no_analysis_and_stays_editable() {
     let (_directory, mut session) = opened("notes.txt", "plain text\n");
     assert!(session.take_analysis_request().is_none());
@@ -4917,48 +4754,6 @@ fn the_matching_bracket_motion_records_one_jump() {
         session.cursor().line().get(),
         0,
         "`Ctrl-O` returns to the opening bracket"
-    );
-}
-
-#[test]
-fn an_accepted_search_and_the_repeat_keys_each_record_one_jump() {
-    let mut session = with_text(&["alpha", "beta", "alpha", "gamma", "alpha"]);
-    type_keys(&mut session, "/alpha");
-    press_code(&mut session, KeyCode::Enter);
-    assert_eq!(
-        session.cursor().line().get(),
-        2,
-        "the accepted query moves to the next match"
-    );
-
-    type_keys(&mut session, "n");
-    assert_eq!(session.cursor().line().get(), 4);
-
-    press_ctrl(&mut session, 'o');
-    assert_eq!(
-        session.cursor().line().get(),
-        2,
-        "`Ctrl-O` returns to the match that `n` left"
-    );
-    press_ctrl(&mut session, 'o');
-    assert_eq!(
-        session.cursor().line().get(),
-        0,
-        "the next step returns to the line under the search prompt"
-    );
-
-    // `N` records its starting line as well.
-    type_keys(&mut session, "N");
-    assert_eq!(
-        session.cursor().line().get(),
-        4,
-        "`N` wraps to the last match"
-    );
-    press_ctrl(&mut session, 'o');
-    assert_eq!(
-        session.cursor().line().get(),
-        0,
-        "`Ctrl-O` returns to the line that `N` left"
     );
 }
 

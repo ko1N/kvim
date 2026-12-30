@@ -1,0 +1,238 @@
+//! The message line and the editor log of the session.
+//!
+//! Each report reaches the message line and the bounded log. The log also takes
+//! the reports that reach no message line. See `docs/windows.md`.
+
+use kvim_editor::CommandOutcome;
+use kvim_language::{LanguageServerId, ServerReport};
+
+use super::Session;
+use super::types::Redraw;
+use crate::log::{LOG_BUFFER_NAME, LogSource};
+
+/// The largest message that the message line keeps, in characters.
+///
+/// Every message comes from a bounded label or from a typed error, so the bound
+/// only protects the line against an unexpectedly long path.
+pub const MESSAGE_CHARS_MAX: usize = 512;
+
+/// The severity of one message-line entry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MessageLevel {
+    /// The editor rejected a command.
+    Error,
+    /// The command succeeded, but the result needs attention.
+    Warning,
+    /// The message reports a normal result.
+    Info,
+}
+
+/// Clips one text to the [`MESSAGE_CHARS_MAX`] characters accepted internally.
+pub(super) fn clip_message_line(text: impl Into<String>) -> String {
+    let text = text.into();
+    if text.chars().count() <= MESSAGE_CHARS_MAX {
+        return text;
+    }
+    text.chars().take(MESSAGE_CHARS_MAX).collect()
+}
+
+/// One message-line entry.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Message {
+    /// The text of the message, bounded by [`MESSAGE_CHARS_MAX`].
+    pub(crate) text: String,
+    /// The severity of the message.
+    pub(crate) level: MessageLevel,
+    /// Whether the message reports a finished save, which a normal language
+    /// state never replaces.
+    pub(super) save_report: bool,
+    /// Whether this is an error that no key followed yet.
+    pub(super) unread: bool,
+    /// Whether the message names a running wait, and ends with it.
+    pub(super) wait_notice: bool,
+}
+
+impl Message {
+    /// Creates a message and clips it to [`MESSAGE_CHARS_MAX`] characters.
+    fn new(text: impl Into<String>, level: MessageLevel) -> Self {
+        Self {
+            text: clip_message_line(text),
+            level,
+            save_report: false,
+            unread: level == MessageLevel::Error,
+            wait_notice: false,
+        }
+    }
+
+    pub(super) const fn is_unread(&self) -> bool {
+        self.unread
+    }
+
+    pub(super) const fn is_wait_notice(&self) -> bool {
+        self.wait_notice
+    }
+
+    /// Returns the text of the message.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Returns the severity of the message.
+    #[must_use]
+    pub const fn level(&self) -> MessageLevel {
+        self.level
+    }
+}
+
+impl Session {
+    /// Returns the last message, or `None` while the line is empty.
+    #[must_use]
+    pub fn message(&self) -> Option<&Message> {
+        self.message.as_ref()
+    }
+
+    /// Opens one snapshot of the editor log in a new buffer.
+    ///
+    /// The snapshot is a value, so the buffer never changes while it is open,
+    /// and an edit of that buffer changes no entry. A second call opens a
+    /// second buffer that holds the log of that later moment. The call reads
+    /// editor state only, so it performs no filesystem work. See
+    /// `docs/windows.md`.
+    pub(super) fn open_log(&mut self) -> Redraw {
+        let snapshot = self.log.snapshot();
+        self.open_generated(LOG_BUFFER_NAME, &snapshot, self.windows.focused_window())
+    }
+
+    /// Records one report about the server process in the editor log.
+    ///
+    /// The report changes no visible state, so it needs no redraw. The message
+    /// line reports exactly what it reports without the log. See
+    /// `docs/windows.md`.
+    pub(super) fn record_server_report(
+        &mut self,
+        server: LanguageServerId,
+        report: &ServerReport,
+    ) -> Redraw {
+        match report {
+            ServerReport::Started => self.record_server(server, MessageLevel::Info, "started"),
+            // A healthy server writes notes while it runs, so its text is no
+            // failure by itself. The lifecycle entry beside it carries the
+            // severity of the state.
+            ServerReport::Output(text) => self.record_server(server, MessageLevel::Info, text),
+            ServerReport::OutputBound => self.record_server(
+                server,
+                MessageLevel::Warning,
+                "wrote more than the editor records; the log holds no further output of this attempt",
+            ),
+            ServerReport::CleanupFailed(error) => {
+                self.record_server(server, MessageLevel::Warning, &error.to_string())
+            }
+        }
+        Redraw::Skipped
+    }
+
+    /// Records one language-server entry in the editor log.
+    ///
+    /// The entry names the adapter and the server, because one language runs
+    /// several servers and a reader must know which server made the report.
+    pub(super) fn record_server(
+        &mut self,
+        server: LanguageServerId,
+        level: MessageLevel,
+        text: &str,
+    ) {
+        self.log.record(
+            self.clock,
+            LogSource::LanguageServer,
+            level,
+            &format!("{}/{} {text}", server.adapter(), server.server()),
+        );
+    }
+
+    /// Writes one warning of the host into the editor log.
+    pub(crate) fn record_warning(&mut self, message: &str) {
+        self.log.record(
+            self.clock,
+            LogSource::MessageLine,
+            MessageLevel::Warning,
+            message,
+        );
+    }
+
+    /// Records the outcome of one background job in the editor log.
+    ///
+    /// The job reached no message line, so the log is the one place that holds
+    /// the outcome. The entry names the job first and the outcome second, and
+    /// it stays one line. See `docs/responsiveness.md`.
+    pub(crate) fn record_job(&mut self, job: &str, level: MessageLevel, outcome: &str) {
+        self.log.record(
+            self.clock,
+            LogSource::BackgroundJob,
+            level,
+            &format!("{job} {outcome}"),
+        );
+    }
+
+    /// Reports one command outcome on the message line.
+    pub(super) fn report(&mut self, outcome: CommandOutcome) -> Redraw {
+        match outcome {
+            CommandOutcome::RegisterEmpty => {
+                self.set_message("the register is empty", MessageLevel::Warning);
+                Redraw::Needed
+            }
+            CommandOutcome::HistoryExhausted => {
+                self.set_message("no further change", MessageLevel::Warning);
+                Redraw::Needed
+            }
+            CommandOutcome::SearchMissed => {
+                self.set_message("no match", MessageLevel::Warning);
+                Redraw::Needed
+            }
+            CommandOutcome::Rejected => {
+                self.set_message("the input passes an editor limit", MessageLevel::Error);
+                Redraw::Needed
+            }
+            CommandOutcome::Changed | CommandOutcome::Applied => Redraw::Needed,
+            // An aborted operator and an unhandled command leave the visible
+            // state as it was.
+            CommandOutcome::OperatorAborted | CommandOutcome::Unhandled => Redraw::Skipped,
+        }
+    }
+
+    /// Replaces the message line.
+    /// Sets the report of a finished save.
+    pub(super) fn set_save_report(&mut self, text: impl Into<String>, level: MessageLevel) {
+        self.set_message(text, level);
+        if let Some(message) = &mut self.message {
+            message.save_report = true;
+        }
+    }
+
+    pub(super) fn set_message(&mut self, text: impl Into<String>, level: MessageLevel) {
+        // The message line and the statusline own every editor report. The
+        // notification overlay carries language server progress alone, so an
+        // ordinary report never reaches a second surface. See
+        // `docs/language-services.md`.
+        let message = Message::new(text, level);
+        // Every message reaches the message line through this one call, so the
+        // log holds every message, including one that another message replaces.
+        // See `docs/windows.md`.
+        self.log
+            .record(self.clock, LogSource::MessageLine, level, message.text());
+        self.message = Some(message);
+    }
+
+    /// Empties the message line and reports whether it held a message.
+    pub(super) fn clear_message(&mut self) -> Redraw {
+        if self.message.take().is_some() {
+            Redraw::Needed
+        } else {
+            Redraw::Skipped
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "messages_tests.rs"]
+mod tests;

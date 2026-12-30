@@ -45,9 +45,9 @@ use tokio_util::sync::CancellationToken;
 use kvim_clipboard::{ClipboardFailure, ClipboardNotice, ClipboardRead};
 use kvim_core::{BufferRevision, EditTransaction, LineIndex, TextBuffer};
 use kvim_editor::{
-    AutoIndent, ColumnLimit, CommandContext, CommandOutcome, Cursor, EditContext, EditingState,
-    MOTION_COUNT_MAX, MoveDirection, RegisterValue, Registers, SEARCH_QUERY_CHARS_MAX,
-    SearchDirection, SearchQuery, Selection, Viewport, WindowState, selection_move_indent_line,
+    AutoIndent, ColumnLimit, CommandOutcome, Cursor, EditContext, EditingState, MOTION_COUNT_MAX,
+    MoveDirection, RegisterValue, Registers, SEARCH_QUERY_CHARS_MAX, SearchDirection, Selection,
+    Viewport, WindowState, selection_move_indent_line,
 };
 use kvim_input::{
     BindingScope, COMMAND_LINE_CHARS_MAX, Command, CommandAuthority, CommandLineCommand,
@@ -58,8 +58,8 @@ use kvim_language::{
     Analysis, AnalysisError, AnalysisInput, BufferSyntax, DiagnosticSet, DocumentPosition,
     FormatEdits, FormattedDocument, FormatterFailure, FormatterRequest, HighlightSpan,
     LanguageAdapter, LanguageEvent, LanguageFormatter, LanguageOutcome, LanguageRegistry,
-    LanguageRequestId, LanguageServerId, LspError, Publication, ServerReport, SyntaxHighlighter,
-    SyntaxTree, buffer_position, content_changes, document_position,
+    LanguageRequestId, LanguageServerId, LspError, Publication, SyntaxHighlighter, SyntaxTree,
+    buffer_position, content_changes, document_position,
 };
 use kvim_path::{FileLocation, WORKTREE_PATH_BYTES_MAX, WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{ProcessOutput, ProcessRequest, WatchBatch, WatchCoverage, watch_limit_setting};
@@ -106,7 +106,7 @@ use super::language::{
     LanguageQuery, LanguageRequest, LanguageRequestKind, LanguageState, NamedPath, Origin, OwnSave,
     PendingPosition, PendingQuery, QueryPurpose, QueryState, Refusal as LanguageRefusal, formatter,
 };
-use super::log::{EditorLog, LOG_BUFFER_NAME, LogSource};
+use super::log::{EditorLog, LogSource};
 use super::notify::NotificationBoard;
 use super::overlay::WhichKeyView;
 use super::picker::PickerState;
@@ -127,12 +127,6 @@ use super::window::{WindowOutcome, Windows};
 pub(crate) use waiting::StoppedWork;
 use waiting::{SaveWait, Wait};
 pub use waiting::{UnconfirmedWrite, WAIT_NOTICE_DELAY};
-
-/// The largest message that the message line keeps, in characters.
-///
-/// Every message comes from a bounded label or from a typed error, so the bound
-/// only protects the line against an unexpectedly long path.
-pub const MESSAGE_CHARS_MAX: usize = 512;
 
 /// Converts one terminal-neutral Kvim key to the dialog vocabulary.
 fn dialog_key(key: Key) -> DialogKey {
@@ -890,26 +884,6 @@ impl BufferAnalysis {
     }
 }
 
-/// The severity of one message-line entry.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MessageLevel {
-    /// The editor rejected a command.
-    Error,
-    /// The command succeeded, but the result needs attention.
-    Warning,
-    /// The message reports a normal result.
-    Info,
-}
-
-/// Clips one text to the [`MESSAGE_CHARS_MAX`] characters accepted internally.
-fn clip_message_line(text: impl Into<String>) -> String {
-    let text = text.into();
-    if text.chars().count() <= MESSAGE_CHARS_MAX {
-        return text;
-    }
-    text.chars().take(MESSAGE_CHARS_MAX).collect()
-}
-
 /// Reports whether one operation can replace the entry of a destination.
 ///
 /// A create writes one new entry, and a delete names no destination, so neither
@@ -919,55 +893,6 @@ fn replaces_an_entry(operation: &FileOperation) -> bool {
         operation,
         FileOperation::Rename { .. } | FileOperation::Transfer { .. }
     )
-}
-
-/// One message-line entry.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Message {
-    /// The text of the message, bounded by [`MESSAGE_CHARS_MAX`].
-    pub(super) text: String,
-    /// The severity of the message.
-    pub(super) level: MessageLevel,
-    /// Whether the message reports a finished save, which a normal language
-    /// state never replaces.
-    save_report: bool,
-    /// Whether this is an error that no key followed yet.
-    unread: bool,
-    /// Whether the message names a running wait, and ends with it.
-    wait_notice: bool,
-}
-
-impl Message {
-    /// Creates a message and clips it to [`MESSAGE_CHARS_MAX`] characters.
-    fn new(text: impl Into<String>, level: MessageLevel) -> Self {
-        Self {
-            text: clip_message_line(text),
-            level,
-            save_report: false,
-            unread: level == MessageLevel::Error,
-            wait_notice: false,
-        }
-    }
-
-    pub(super) const fn is_unread(&self) -> bool {
-        self.unread
-    }
-
-    pub(super) const fn is_wait_notice(&self) -> bool {
-        self.wait_notice
-    }
-
-    /// Returns the text of the message.
-    #[must_use]
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-
-    /// Returns the severity of the message.
-    #[must_use]
-    pub const fn level(&self) -> MessageLevel {
-        self.level
-    }
 }
 
 /// The text and the cursor position that one new prompt line starts with.
@@ -1315,16 +1240,6 @@ pub(super) enum ConfirmationRequest {
     Opened,
     /// Another confirmation waits already, so the editor opened none.
     Refused,
-}
-
-/// The accepted search query.
-///
-/// The session keeps no list of matches, so an edit costs no search work. Each
-/// frame reads the matches of its visible lines, and `n` reads the lines up to
-/// the next match. See `docs/responsiveness.md`.
-#[derive(Clone, Debug)]
-pub(super) struct ActiveSearch {
-    pub(super) query: SearchQuery,
 }
 
 /// The host probe that the `:diagnostics` command asked for.
@@ -2984,12 +2899,6 @@ impl Session {
         self.reconcile_tree();
         self.note_redraw(Redraw::Needed);
         outcome
-    }
-
-    /// Returns the last message, or `None` while the line is empty.
-    #[must_use]
-    pub fn message(&self) -> Option<&Message> {
-        self.message.as_ref()
     }
 
     /// Reports whether the editor keeps reading terminal events.
@@ -4673,18 +4582,6 @@ impl Session {
         Redraw::Needed
     }
 
-    /// Opens one snapshot of the editor log in a new buffer.
-    ///
-    /// The snapshot is a value, so the buffer never changes while it is open,
-    /// and an edit of that buffer changes no entry. A second call opens a
-    /// second buffer that holds the log of that later moment. The call reads
-    /// editor state only, so it performs no filesystem work. See
-    /// `docs/windows.md`.
-    fn open_log(&mut self) -> Redraw {
-        let snapshot = self.log.snapshot();
-        self.open_generated(LOG_BUFFER_NAME, &snapshot, self.windows.focused_window())
-    }
-
     /// Opens one generated text in a new buffer of the named window.
     ///
     /// The buffer is an ordinary scratch buffer that carries no path, so the
@@ -5283,67 +5180,6 @@ impl Session {
             }
             LanguageOutcome::Reported(report) => self.record_server_report(server, &report),
         }
-    }
-
-    /// Records one report about the server process in the editor log.
-    ///
-    /// The report changes no visible state, so it needs no redraw. The message
-    /// line reports exactly what it reports without the log. See
-    /// `docs/windows.md`.
-    fn record_server_report(&mut self, server: LanguageServerId, report: &ServerReport) -> Redraw {
-        match report {
-            ServerReport::Started => self.record_server(server, MessageLevel::Info, "started"),
-            // A healthy server writes notes while it runs, so its text is no
-            // failure by itself. The lifecycle entry beside it carries the
-            // severity of the state.
-            ServerReport::Output(text) => self.record_server(server, MessageLevel::Info, text),
-            ServerReport::OutputBound => self.record_server(
-                server,
-                MessageLevel::Warning,
-                "wrote more than the editor records; the log holds no further output of this attempt",
-            ),
-            ServerReport::CleanupFailed(error) => {
-                self.record_server(server, MessageLevel::Warning, &error.to_string())
-            }
-        }
-        Redraw::Skipped
-    }
-
-    /// Records one language-server entry in the editor log.
-    ///
-    /// The entry names the adapter and the server, because one language runs
-    /// several servers and a reader must know which server made the report.
-    fn record_server(&mut self, server: LanguageServerId, level: MessageLevel, text: &str) {
-        self.log.record(
-            self.clock,
-            LogSource::LanguageServer,
-            level,
-            &format!("{}/{} {text}", server.adapter(), server.server()),
-        );
-    }
-
-    /// Writes one warning of the host into the editor log.
-    pub(super) fn record_warning(&mut self, message: &str) {
-        self.log.record(
-            self.clock,
-            LogSource::MessageLine,
-            MessageLevel::Warning,
-            message,
-        );
-    }
-
-    /// Records the outcome of one background job in the editor log.
-    ///
-    /// The job reached no message line, so the log is the one place that holds
-    /// the outcome. The entry names the job first and the outcome second, and
-    /// it stays one line. See `docs/responsiveness.md`.
-    pub(super) fn record_job(&mut self, job: &str, level: MessageLevel, outcome: &str) {
-        self.log.record(
-            self.clock,
-            LogSource::BackgroundJob,
-            level,
-            &format!("{job} {outcome}"),
-        );
     }
 
     /// Returns the open request of one buffer, with its exact current text.
@@ -9139,65 +8975,6 @@ impl Session {
         *state = state.showing_new_buffer();
     }
 
-    /// Runs one accepted search query.
-    fn run_search(&mut self, text: &str) -> Redraw {
-        let query = match SearchQuery::new(text, SearchDirection::Forward) {
-            Ok(query) => query,
-            Err(error) => {
-                self.set_message(error.to_string(), MessageLevel::Error);
-                return Redraw::Needed;
-            }
-        };
-        // The query is valid, so the search moves the cursor to its first
-        // match. Vim treats that move as a jump, so the position under the
-        // search prompt joins the list before the move. A query that finds no
-        // match records the line that the cursor already holds, which the list
-        // folds into the entry that names it.
-        self.record_jump();
-        let Some(active) = self.buffers.get(self.active) else {
-            debug_assert!(false, "the session always keeps the active buffer loaded");
-            return Redraw::Skipped;
-        };
-        let window = self.windows.focused_window();
-        let Some(mut state) = self.windows.state(window) else {
-            debug_assert!(false, "the layout always keeps the focused window visible");
-            return Redraw::Needed;
-        };
-        let context = CommandContext {
-            buffer: active.text(),
-            settings: &self.settings,
-            search: Some(&query),
-        };
-        let outcome = self.editing.search(&context, &mut state, &query);
-        if let Some(slot) = self.windows.state_mut(window) {
-            *slot = state;
-        }
-        self.search = Some(ActiveSearch { query });
-        if outcome == CommandOutcome::SearchMissed {
-            self.set_message("no match", MessageLevel::Warning);
-        }
-        Redraw::Needed
-    }
-
-    /// Ends the active buffer search.
-    ///
-    /// The highlighted matches disappear, and the cursor stays where the last
-    /// move left it. `Esc` and `Ctrl-C` both reach this entry point.
-    fn end_search(&mut self) -> Redraw {
-        if self.search.take().is_none() {
-            return Redraw::Skipped;
-        }
-        Redraw::Needed
-    }
-
-    /// Moves the file-tree selection to the next or the previous match.
-    fn select_tree_match(&mut self, direction: SearchDirection) -> Redraw {
-        if self.tree.select_match(direction) == TreeMatchOutcome::Missed {
-            self.set_message("no match", MessageLevel::Warning);
-        }
-        Redraw::Needed
-    }
-
     /// Closes the open prompt and restores the editor mode.
     ///
     /// A picker owns its own prompt, so the closed prompt also closes the
@@ -9235,64 +9012,6 @@ impl Session {
             below
         };
         self.resolver.set_context(context);
-    }
-
-    /// Reports one command outcome on the message line.
-    fn report(&mut self, outcome: CommandOutcome) -> Redraw {
-        match outcome {
-            CommandOutcome::RegisterEmpty => {
-                self.set_message("the register is empty", MessageLevel::Warning);
-                Redraw::Needed
-            }
-            CommandOutcome::HistoryExhausted => {
-                self.set_message("no further change", MessageLevel::Warning);
-                Redraw::Needed
-            }
-            CommandOutcome::SearchMissed => {
-                self.set_message("no match", MessageLevel::Warning);
-                Redraw::Needed
-            }
-            CommandOutcome::Rejected => {
-                self.set_message("the input passes an editor limit", MessageLevel::Error);
-                Redraw::Needed
-            }
-            CommandOutcome::Changed | CommandOutcome::Applied => Redraw::Needed,
-            // An aborted operator and an unhandled command leave the visible
-            // state as it was.
-            CommandOutcome::OperatorAborted | CommandOutcome::Unhandled => Redraw::Skipped,
-        }
-    }
-
-    /// Replaces the message line.
-    /// Sets the report of a finished save.
-    fn set_save_report(&mut self, text: impl Into<String>, level: MessageLevel) {
-        self.set_message(text, level);
-        if let Some(message) = &mut self.message {
-            message.save_report = true;
-        }
-    }
-
-    fn set_message(&mut self, text: impl Into<String>, level: MessageLevel) {
-        // The message line and the statusline own every editor report. The
-        // notification overlay carries language server progress alone, so an
-        // ordinary report never reaches a second surface. See
-        // `docs/language-services.md`.
-        let message = Message::new(text, level);
-        // Every message reaches the message line through this one call, so the
-        // log holds every message, including one that another message replaces.
-        // See `docs/windows.md`.
-        self.log
-            .record(self.clock, LogSource::MessageLine, level, message.text());
-        self.message = Some(message);
-    }
-
-    /// Empties the message line and reports whether it held a message.
-    fn clear_message(&mut self) -> Redraw {
-        if self.message.take().is_some() {
-            Redraw::Needed
-        } else {
-            Redraw::Skipped
-        }
     }
 
     /// Resizes every visible viewport to its text area and follows its cursor.
@@ -9547,11 +9266,13 @@ mod files;
 mod held_input;
 mod language_state;
 mod language_wait;
+mod messages;
 mod pickers;
 mod pointer;
 mod question;
 mod recovery;
 mod recovery_question;
+mod search;
 #[cfg(test)]
 mod test_support;
 mod tree_change;
@@ -9564,6 +9285,8 @@ pub(crate) use held_input::HELD_INPUTS_MAX;
 pub(crate) use held_input::{HELD_FILE_FULL_NOTE, HELD_INPUT_FULL_NOTE};
 use held_input::{HeldInput, InputHold};
 use language_wait::{OlderFindings, PositionQuestion};
+use messages::clip_message_line;
+pub use messages::{MESSAGE_CHARS_MAX, Message, MessageLevel};
 use pickers::CompletionWalk;
 use pointer::{BorderDragState, PointerDragState, PointerScrollTarget, SidebarClickState};
 use question::{Answers, QuestionFace, QuestionInput};
@@ -9574,6 +9297,7 @@ pub use recovery::{
 };
 pub(crate) use recovery::{RecoveryLane, RecoverySubmissionFailure};
 pub(crate) use recovery_question::RecoveryQuestion;
+use search::ActiveSearch;
 pub use types::{
     EditorDiagnosticSummary, EditorFormatterStatus, EditorStatus, FileRequestFailure,
     HostProbeFailure, Redraw, RunState,

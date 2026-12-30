@@ -18,7 +18,8 @@ use kvim_ui::Direction;
 use kvim_workspace::{BufferId, Buffers, FileTarget};
 
 use super::language_wait::OlderFindings;
-use super::{ActiveSearch, BufferAnalysis, Message, OpenQuestion, PromptLine};
+use super::search::ActiveSearch;
+use super::{BufferAnalysis, Message, OpenQuestion, PromptLine};
 use crate::embed::{CursorShape, EditorAccess, EditorInstanceId, EditorPresentation};
 use crate::findings::FindingIndex;
 use crate::language::{Float, FormatOnSave, LanguageState, formatter};
