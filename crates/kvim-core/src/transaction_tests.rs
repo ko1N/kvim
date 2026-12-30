@@ -80,3 +80,24 @@ fn two_insertions_at_one_position_stay_valid() {
     .expect("empty ranges at one position do not overlap");
     assert_eq!(transaction.changes().len(), 2);
 }
+
+#[test]
+fn a_transaction_holds_more_changes_than_the_earlier_cap() {
+    // The earlier cap of 4,096 changes refused an edit of more lines (TXT-12).
+    let lines = 5_000;
+    let mut buffer = TextBuffer::from_text(&"a\n".repeat(lines), BufferBytesMax::default())
+        .expect("the test text is small");
+    let cursor = buffer.char_position(0).expect("the position exists");
+    let changes = (0..lines)
+        .map(|line| {
+            let start = buffer.char_position(line * 2).expect("the position exists");
+            TextChange::insert(start, ">")
+        })
+        .collect();
+    let transaction = EditTransaction::new(cursor, changes).expect("the changes ascend");
+    assert_eq!(transaction.changes().len(), lines);
+    buffer
+        .apply(transaction)
+        .expect("the result fits the buffer");
+    assert_eq!(buffer.to_string(), ">a\n".repeat(lines));
+}

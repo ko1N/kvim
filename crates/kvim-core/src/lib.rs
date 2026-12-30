@@ -51,7 +51,5 @@ pub use coordinates::{
 pub use history::{
     HistoryMove, HistoryState, UNDO_HISTORY_BYTES_MAX, UNDO_HISTORY_ENTRIES_MAX, UndoStepId,
 };
-pub use indent::{INDENT_COLUMNS_MAX, IndentPolicy, LineIndent, ShiftDirection};
-pub use transaction::{
-    CharRange, EditTransaction, TRANSACTION_CHANGES_MAX, TextChange, TransactionError,
-};
+pub use indent::{IndentPolicy, LineIndent, ShiftDirection};
+pub use transaction::{CharRange, EditTransaction, TextChange, TransactionError};

@@ -9,12 +9,6 @@ use thiserror::Error;
 
 use super::coordinates::CharPosition;
 
-/// The largest number of changes that one transaction holds.
-///
-/// A Visual Block edit produces one change for each selected line. The bound
-/// keeps one transaction and its history entry bounded.
-pub const TRANSACTION_CHANGES_MAX: usize = 4_096;
-
 /// A rejected transaction or range.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum TransactionError {
@@ -38,12 +32,6 @@ pub enum TransactionError {
         start: usize,
         /// The end position of the previous change.
         previous_end: usize,
-    },
-    /// The transaction holds more than [`TRANSACTION_CHANGES_MAX`] changes.
-    #[error("the transaction holds {count} changes; the limit is {TRANSACTION_CHANGES_MAX}")]
-    TooManyChanges {
-        /// The number of requested changes.
-        count: usize,
     },
 }
 
@@ -255,10 +243,16 @@ impl EditTransaction {
     ///
     /// # Errors
     ///
-    /// Returns [`TransactionError::Empty`] for an empty change list,
-    /// [`TransactionError::TooManyChanges`] above [`TRANSACTION_CHANGES_MAX`],
-    /// and [`TransactionError::OverlappingChanges`] when the changes do not
+    /// Returns [`TransactionError::Empty`] for an empty change list, and
+    /// [`TransactionError::OverlappingChanges`] when the changes do not
     /// ascend or when two changes overlap.
+    ///
+    /// The number of changes has no limit of its own (D-022). The changes are
+    /// disjoint ranges of one buffer, so the buffer bound
+    /// ([`BufferBytesMax`](crate::BufferBytesMax)) covers their count: a
+    /// change that removes text needs one character of the buffer, and
+    /// [`TextBuffer::apply`](crate::TextBuffer::apply) refuses a result
+    /// above the bound.
     ///
     /// # Examples
     ///
@@ -286,11 +280,6 @@ impl EditTransaction {
     ) -> Result<Self, TransactionError> {
         if changes.is_empty() {
             return Err(TransactionError::Empty);
-        }
-        if changes.len() > TRANSACTION_CHANGES_MAX {
-            return Err(TransactionError::TooManyChanges {
-                count: changes.len(),
-            });
         }
 
         let mut previous_end = 0;

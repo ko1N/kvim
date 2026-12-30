@@ -1,6 +1,6 @@
 use std::num::NonZeroU8;
 
-use super::{INDENT_COLUMNS_MAX, IndentPolicy, ShiftDirection};
+use super::{IndentPolicy, ShiftDirection};
 
 fn cells(value: u8) -> NonZeroU8 {
     NonZeroU8::new(value).expect("the test value is not zero")
@@ -52,12 +52,16 @@ fn a_left_shift_stops_at_zero() {
 }
 
 #[test]
-fn rendering_and_shifting_stay_bounded() {
+fn a_wide_indent_renders_and_shifts_without_a_cap() {
+    // The earlier cap of 256 cells cut a wider indent (TXT-24).
     let policy = default_policy();
-    assert_eq!(policy.render(usize::MAX).len(), INDENT_COLUMNS_MAX);
+    assert_eq!(policy.render(300).len(), 300);
+    assert_eq!(policy.shift_columns(300, ShiftDirection::Right), 304);
+    assert_eq!(policy.measure(&" ".repeat(300)).columns, 300);
     assert_eq!(
         policy.shift_columns(usize::MAX, ShiftDirection::Right),
-        INDENT_COLUMNS_MAX
+        usize::MAX,
+        "the sum saturates and does not wrap"
     );
 }
 

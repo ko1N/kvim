@@ -365,7 +365,7 @@ pub struct TextBuffer {
     version: BufferVersion,
     history: UndoHistory,
     /// The lines that the last transaction, undo, or redo removed and inserted.
-    /// [`TRANSACTION_CHANGES_MAX`](crate::TRANSACTION_CHANGES_MAX) bounds it.
+    /// It holds one entry for each change, so the buffer bound covers it.
     line_splices: Vec<LineSplice>,
     /// The ranges that the last transaction, undo, or redo replaced, with the
     /// same bound.
@@ -927,9 +927,8 @@ impl TextBuffer {
     ///
     /// # Errors
     ///
-    /// Returns [`TransactionError::TooManyChanges`] when the combined change
-    /// holds more than
-    /// [`TRANSACTION_CHANGES_MAX`](crate::TRANSACTION_CHANGES_MAX) parts.
+    /// Returns a [`TransactionError`] when the combined change is not a valid
+    /// transaction. The number of its parts has no limit.
     pub fn applied_transaction(&self) -> Result<Option<EditTransaction>, TransactionError> {
         let Some(entry) = self.history.combined() else {
             return Ok(None);

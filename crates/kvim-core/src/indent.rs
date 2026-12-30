@@ -9,12 +9,6 @@
 
 use std::num::NonZeroU8;
 
-/// The largest indent width that [`IndentPolicy::render`] produces, in cells.
-///
-/// The bound keeps a wrong measurement or a damaged line from allocating an
-/// unbounded indent.
-pub const INDENT_COLUMNS_MAX: usize = 256;
-
 /// The direction of one shift step.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShiftDirection {
@@ -111,7 +105,8 @@ impl IndentPolicy {
     /// Renders indent text of the wanted width.
     ///
     /// The text uses spaces while the settings expand the tab key. The width
-    /// stays at or below [`INDENT_COLUMNS_MAX`].
+    /// has no limit of its own (D-022): an indent is part of a line, so the
+    /// buffer bound refuses the edit that would hold a too large one.
     ///
     /// # Examples
     ///
@@ -126,7 +121,6 @@ impl IndentPolicy {
     /// ```
     #[must_use]
     pub fn render(self, columns: usize) -> String {
-        let columns = columns.min(INDENT_COLUMNS_MAX);
         if self.expand_tab {
             return " ".repeat(columns);
         }
@@ -146,13 +140,14 @@ impl IndentPolicy {
 
     /// Moves an indent width by one shift step.
     ///
-    /// A left shift below zero stops at zero, like Vim.
+    /// A left shift below zero stops at zero, like Vim. A right shift has no
+    /// limit of its own (D-022); the buffer bound refuses a too large line.
     #[must_use]
     pub fn shift_columns(self, columns: usize, direction: ShiftDirection) -> usize {
         let step = usize::from(self.shift_width.get());
         match direction {
             ShiftDirection::Left => columns.saturating_sub(step),
-            ShiftDirection::Right => columns.saturating_add(step).min(INDENT_COLUMNS_MAX),
+            ShiftDirection::Right => columns.saturating_add(step),
         }
     }
 }
