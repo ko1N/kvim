@@ -244,6 +244,9 @@ pub(super) struct WindowView<'a> {
     /// and no cursor position. The list is empty while no language server
     /// published one. See `docs/language-services.md`.
     pub(super) diagnostics: &'a [&'a Diagnostic],
+    /// The findings of the visible lines whose text the user removed. Each one
+    /// keeps its sign and marks no text, as in Neovim.
+    pub(super) removed: &'a [&'a Diagnostic],
     /// All settled-change ranges, inclusive and zero-based.
     pub(super) source_change_emphasis: &'a [SourceChangeRange],
     /// One selected generic source line range, inclusive and zero-based.
@@ -688,7 +691,11 @@ impl RowPainter<'_> {
             target.set_style(area, self.theme.style(ThemeRole::SignColumn));
             // The strictest severity of one line owns its sign, so a warning
             // never hides an error on the same line.
-            if let Some(severity) = line_severity(self.view.diagnostics, line) {
+            let severity = line_severity(self.view.diagnostics, line)
+                .into_iter()
+                .chain(line_severity(self.view.removed, line))
+                .min();
+            if let Some(severity) = severity {
                 let sign = RowSign::Diagnostic(severity);
                 target.set_stringn(
                     area.x,

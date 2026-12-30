@@ -4,7 +4,9 @@
 //! input, no output, and no state change, so a frame is a pure function of the
 //! session. See `docs/responsiveness.md`.
 
-use kvim_language::{Diagnostic, buffer_span, document_position};
+use kvim_language::{buffer_span, document_position};
+
+use super::finding_moves::{Finding, MarkedText};
 use ratatui::Frame;
 use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::{Position, Rect};
@@ -147,23 +149,31 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
                     server_line(text, first.saturating_add(usize::from(region.area.height))),
                 );
                 // The renderer marks buffer lines, and a server counts its own.
-                let moved: Vec<Diagnostic> = if text.lone_carriage_returns().is_empty() {
+                let moved: Vec<Finding> = if text.lone_carriage_returns().is_empty() {
                     Vec::new()
                 } else {
                     found
                         .iter()
-                        .map(|&diagnostic| {
-                            let mut moved = diagnostic.clone();
-                            moved.span = buffer_span(moved.span, text);
+                        .map(|&finding| {
+                            let mut moved = finding.clone();
+                            moved.diagnostic.span = buffer_span(moved.diagnostic.span, text);
                             moved
                         })
                         .collect()
                 };
-                let diagnostics = if moved.is_empty() {
+                let found = if moved.is_empty() {
                     found
                 } else {
                     moved.iter().collect()
                 };
+                // A finding of removed text keeps its sign and marks no text.
+                let (mut diagnostics, mut removed) = (Vec::new(), Vec::new());
+                for finding in found {
+                    match finding.text {
+                        MarkedText::Held => diagnostics.push(&finding.diagnostic),
+                        MarkedText::Removed => removed.push(&finding.diagnostic),
+                    }
+                }
                 let window = WindowView {
                     buffer: text,
                     name: file.name(),
@@ -182,6 +192,7 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
                     match_chars: if searched { match_chars } else { 0 },
                     highlights: view.highlights(id),
                     diagnostics: &diagnostics,
+                    removed: &removed,
                     source_change_emphasis: emphasis.map_or(&[][..], |emphasis| emphasis.ranges()),
                     source_presentation: presentation.map(|presentation| {
                         let annotation = presentation.selected();

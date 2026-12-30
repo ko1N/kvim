@@ -105,6 +105,7 @@ use super::file_sidebar::{
     FileSidebarClipboardRefusal, FileSidebarInput, FileSidebarOperation,
     FileSidebarOperationOutcome, FileSidebarOutcome,
 };
+use super::finding_moves::Replaced;
 use super::findings::FindingIndex;
 use super::jumps::{JumpDirection, JumpEntry, JumpStep};
 use super::language::{
@@ -1495,7 +1496,9 @@ impl EditorStatus<'_> {
     }
 }
 
-pub(super) fn diagnostic_summary(diagnostics: &[Diagnostic]) -> EditorDiagnosticSummary {
+pub(super) fn diagnostic_summary<'a>(
+    diagnostics: impl IntoIterator<Item = &'a Diagnostic>,
+) -> EditorDiagnosticSummary {
     let mut summary = EditorDiagnosticSummary::default();
     for diagnostic in diagnostics {
         let count = match diagnostic.severity {
@@ -1566,7 +1569,7 @@ impl Visible<'_> {
 
     /// Returns the diagnostics of one buffer, in ascending position order.
     #[cfg(test)]
-    pub(super) fn diagnostics(&self, buffer: BufferId) -> &[Diagnostic] {
+    pub(super) fn diagnostics(&self, buffer: BufferId) -> Vec<&Diagnostic> {
         self.language.diagnostics(buffer)
     }
 
@@ -4814,10 +4817,37 @@ impl Session {
                     self.source_presentation = None;
                 }
             }
+            self.move_findings(buffer, &before);
             self.text_changed(buffer, owner);
             self.queue_recovery_checkpoint(buffer);
         }
         outcome
+    }
+
+    /// Moves the findings of one buffer over the change that it just took.
+    ///
+    /// A transaction, an undo, and a redo all name the ranges that they
+    /// replaced, so the findings follow each one. The cost follows the number
+    /// of findings and of replaced ranges, and not the size of the text.
+    fn move_findings(&mut self, buffer: BufferId, before: &TextBuffer) {
+        if self.language.findings(buffer).is_empty() {
+            return;
+        }
+        let Some(file) = self.buffers.get(buffer) else {
+            debug_assert!(false, "the caller names a loaded buffer");
+            return;
+        };
+        let text = file.text();
+        let Some(crossed) = text.history_move() else {
+            return;
+        };
+        if text.version().get() != before.version().get() + 1 {
+            // The buffer names the ranges of its last change alone.
+            debug_assert!(false, "one command changes the text of a buffer once");
+            return;
+        }
+        self.language
+            .follow_edit(buffer, &Replaced::by_last_change(before, text), crossed);
     }
 
     /// Sends the applied transaction of one buffer to its server.

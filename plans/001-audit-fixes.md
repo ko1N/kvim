@@ -195,7 +195,7 @@ Target workflow: agent-orchestration
   Depends on: 16b
   Parallel: yes - kvim-core
 
-- [ ] Slice 16c2: Let findings follow the edits
+- [x] Slice 16c2: Let findings follow the edits
   Goal: A finding keeps its text while the user edits other lines, as in Neovim, until its server reports again.
   Acceptance: A line that the user adds or removes above a finding moves its mark, its float, and its jump target. Undo moves it back.
   Verification: Session tests, and a comparison with Neovim.
@@ -607,4 +607,6 @@ Target workflow: agent-orchestration
   while the user types, and the highlight stays until the user saw it.
   The mode can also show each change since the last commit, with the same highlights and
   keys, in place of the removed diff view (D-030). The user agreed to this direction.
+- Known gap of slice 16c2: a finding set that arrives after an undo step began has no record
+  for that step, so an undo of that step moves its findings by the replaced ranges only.
 - Review `smallvec` 1.16 (D-011).

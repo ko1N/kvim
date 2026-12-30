@@ -1410,6 +1410,38 @@ The editor indexes the merged findings of one buffer by their lines when a set
 arrives. A frame reads the findings of its visible lines, and a jump searches by
 position, so neither one reads the complete list.
 
+### Findings Follow the Edits
+
+A finding keeps the text that it marks while the user edits, until its server
+sends a newer set. The sign, the underline, the float, the jump target, and the
+count all read the moved place. The rules are those of the extmark that Neovim
+0.12.7 sets for each diagnostic (D-007):
+
+- An added or removed line above a finding moves it down or up. Text that
+  arrives or leaves in front of it on its own line moves its columns.
+- Text that arrives inside a finding widens it, and text that leaves it narrows
+  it. Text that arrives exactly at its start moves it, and text that arrives
+  exactly at its end stays outside.
+- An edit that removes or replaces the complete text of a finding leaves the
+  finding at that place without text. Its sign, its float, and its count stay,
+  and `]d` and `[d` pass it. `dd` on the line of a finding therefore leaves the
+  sign on the line that moves up.
+- An undo and a redo put each finding back where it was on that side of the
+  undo step, also a finding whose text the step removed.
+
+Each change of a buffer names the ranges that it replaced. See
+[`text-model.md`](text-model.md). The editor moves each finding by those ranges
+with one binary search, so a move costs time by the number of findings and
+replaced ranges, and it reads no buffer text. The replaced ranges alone cannot
+restore a finding that an edit touched. For each undo step since the set
+arrived, the editor therefore keeps the place of each touched finding on both
+sides of the step. The undo history bounds the number of steps, and a step that
+leaves the history leaves this record too. A newer set of the server replaces
+the findings and the record.
+
+A step that began before the set arrived has no such record. Its undo moves the
+findings by its replaced ranges alone.
+
 ### Retried Pulls
 
 A server can give up a pull with `ServerCancelled` or `ContentModified`. The

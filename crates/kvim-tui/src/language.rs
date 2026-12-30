@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use kvim_core::BufferRevision;
+use kvim_core::{BufferRevision, HistoryMove};
 use kvim_language::{
     ContentChange, Diagnostic, DiagnosticSet, DiagnosticSeverity, DocumentPosition, FormatEdits,
     FormatterRequest, LANGUAGE_SERVERS_MAX, LanguageFormatter, LanguageRegistry, LanguageRequestId,
@@ -28,6 +28,7 @@ use kvim_ui::WindowId;
 use kvim_workspace::FilePath;
 use kvim_workspace::{BufferId, SaveIntent};
 
+use super::finding_moves::{Finding, MovedFindings, Replaced};
 use super::findings::FindingIndex;
 
 /// The requests that the session holds for the event loop.
@@ -1033,7 +1034,7 @@ pub(super) enum DiagnosticSource {
 #[derive(Debug, Default)]
 struct BufferDiagnostics {
     /// The newest accepted set of each server, in declaration order.
-    servers: BTreeMap<LanguageServerId, DiagnosticSet>,
+    servers: BTreeMap<LanguageServerId, ServerFindings>,
     /// The merged findings, indexed by their lines.
     merged: FindingIndex,
     /// The servers whose last pull failed, so each one owes a report although
@@ -1041,16 +1042,35 @@ struct BufferDiagnostics {
     failed: BTreeSet<LanguageServerId>,
 }
 
+/// The newest accepted set of one server.
+#[derive(Debug)]
+struct ServerFindings {
+    /// The set as the server reported it, which names the text that it covers.
+    set: DiagnosticSet,
+    /// The findings of the set, at the places that the later edits moved them
+    /// to. The next set of the server replaces them.
+    moved: MovedFindings,
+}
+
 impl BufferDiagnostics {
     /// Replaces the set of one server and merges the sets again.
     fn publish(&mut self, server: LanguageServerId, set: DiagnosticSet) {
-        self.servers.insert(server, set);
+        let moved = MovedFindings::reported(set.diagnostics());
+        self.servers.insert(server, ServerFindings { set, moved });
         debug_assert!(
             self.servers.len() <= LANGUAGE_SERVERS_MAX,
             "only the servers of one adapter describe one buffer"
         );
         self.merged = FindingIndex::new(merge(&self.servers));
         self.failed.remove(&server);
+    }
+
+    /// Moves the findings of every server over one edit and merges them again.
+    fn follow_edit(&mut self, replaced: &[Replaced], crossed: HistoryMove) {
+        for server in self.servers.values_mut() {
+            server.moved.follow(replaced, crossed);
+        }
+        self.merged = FindingIndex::new(merge(&self.servers));
     }
 }
 
@@ -1061,12 +1081,13 @@ impl BufferDiagnostics {
 /// merge keeps the diagnostic of the earlier declaration and drops the later
 /// duplicate. The result ascends by position, which keeps diagnostic navigation
 /// deterministic. See `docs/language-services.md`.
-fn merge(servers: &BTreeMap<LanguageServerId, DiagnosticSet>) -> Vec<Diagnostic> {
+fn merge(servers: &BTreeMap<LanguageServerId, ServerFindings>) -> Vec<Finding> {
     let mut seen = BTreeSet::new();
-    let mut merged: Vec<Diagnostic> = servers
+    let mut merged: Vec<Finding> = servers
         .values()
-        .flat_map(DiagnosticSet::diagnostics)
-        .filter(|diagnostic| {
+        .flat_map(|server| server.moved.list())
+        .filter(|finding| {
+            let diagnostic = &finding.diagnostic;
             seen.insert((
                 diagnostic.span.start,
                 diagnostic.span.end,
@@ -1078,6 +1099,7 @@ fn merge(servers: &BTreeMap<LanguageServerId, DiagnosticSet>) -> Vec<Diagnostic>
     // The sort is stable, so two diagnostics that share the complete key keep
     // the declaration order of their servers.
     merged.sort_by(|left, right| {
+        let (left, right) = (&left.diagnostic, &right.diagnostic);
         (left.span.start, left.span.end, left.severity)
             .cmp(&(right.span.start, right.span.end, right.severity))
             .then_with(|| left.message.cmp(&right.message))
@@ -1265,8 +1287,24 @@ impl LanguageState {
     /// order.
     #[must_use]
     #[cfg(test)]
-    pub(super) fn diagnostics(&self, buffer: BufferId) -> &[Diagnostic] {
-        self.findings(buffer).all()
+    pub(super) fn diagnostics(&self, buffer: BufferId) -> Vec<&Diagnostic> {
+        let findings = self.findings(buffer).all();
+        findings.iter().map(|finding| &finding.diagnostic).collect()
+    }
+
+    /// Moves the findings of one buffer over one edit of its text.
+    ///
+    /// The findings then keep the text that they mark until their server
+    /// reports again, as in Neovim. See `docs/language-services.md`.
+    pub(super) fn follow_edit(
+        &mut self,
+        buffer: BufferId,
+        replaced: &[Replaced],
+        crossed: HistoryMove,
+    ) {
+        if let Some(published) = self.diagnostics.get_mut(&buffer) {
+            published.follow_edit(replaced, crossed);
+        }
     }
 
     /// Returns the indexed findings of one buffer.
@@ -1282,8 +1320,8 @@ impl LanguageState {
     /// that publishes by itself owes no report.
     pub(super) fn report_owed(&self, buffer: BufferId, revision: BufferRevision) -> bool {
         self.diagnostics.get(&buffer).is_some_and(|published| {
-            published.servers.iter().any(|(server, set)| {
-                published.failed.contains(server) || set.report().is_owed(revision)
+            published.servers.iter().any(|(server, findings)| {
+                published.failed.contains(server) || findings.set.report().is_owed(revision)
             })
         })
     }

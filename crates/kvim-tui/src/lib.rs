@@ -49,6 +49,7 @@ mod embed;
 #[cfg(feature = "editor")]
 mod file_sidebar;
 #[cfg(feature = "editor")]
+mod finding_moves;
 mod findings;
 #[cfg(feature = "editor")]
 mod highlight;

@@ -4,9 +4,13 @@
 //! a key therefore never read the complete list. The index is built once, when
 //! a set arrives, and it answers each question from the findings that the
 //! question names.
+//!
+//! A finding follows the edits of the user until its server reports again, as
+//! a Neovim diagnostic follows its extmark. See `docs/language-services.md`.
 
 use kvim_language::{Diagnostic, DocumentPosition};
 
+use crate::finding_moves::{Finding, MarkedText};
 use crate::language::{DiagnosticJump, DiagnosticSource};
 use crate::session::{EditorDiagnosticSummary, diagnostic_summary};
 
@@ -14,7 +18,7 @@ use crate::session::{EditorDiagnosticSummary, diagnostic_summary};
 #[derive(Debug, Default)]
 pub(super) struct FindingIndex {
     /// The findings, ascending by their start positions.
-    list: Vec<Diagnostic>,
+    list: Vec<Finding>,
     /// The list reads as a balanced tree whose root is its middle entry. Each
     /// value is the last line that any finding of the tree of that entry covers.
     reach: Vec<u32>,
@@ -37,16 +41,16 @@ impl FindingIndex {
     };
 
     /// Indexes one list that ascends by start position.
-    pub(super) fn new(list: Vec<Diagnostic>) -> Self {
+    pub(super) fn new(list: Vec<Finding>) -> Self {
         debug_assert!(
-            list.is_sorted_by_key(|diagnostic| diagnostic.span.start),
+            list.is_sorted_by_key(|finding| finding.diagnostic.span.start),
             "the merge orders the findings by position"
         );
         let mut reach = vec![0; list.len()];
         index(&list, &mut reach);
         Self {
             reach,
-            summary: diagnostic_summary(&list),
+            summary: diagnostic_summary(list.iter().map(|finding| &finding.diagnostic)),
             naming: naming(&list),
             list,
         }
@@ -54,8 +58,13 @@ impl FindingIndex {
 
     /// Returns every finding, ascending by start position.
     #[cfg(test)]
-    pub(super) fn all(&self) -> &[Diagnostic] {
+    pub(super) fn all(&self) -> &[Finding] {
         &self.list
+    }
+
+    /// Reports whether the buffer holds no finding.
+    pub(super) fn is_empty(&self) -> bool {
+        self.list.is_empty()
     }
 
     /// Returns the counts of the findings by severity.
@@ -69,50 +78,55 @@ impl FindingIndex {
     }
 
     /// Returns the findings that cover a line from `first` to `last`, in order.
-    pub(super) fn overlapping(&self, first: u32, last: u32) -> Vec<&Diagnostic> {
+    pub(super) fn overlapping(&self, first: u32, last: u32) -> Vec<&Finding> {
         let mut found = Vec::new();
         search(&self.list, &self.reach, (first, last), &mut found);
         found
     }
 
     /// Returns the findings whose range holds `position`, in order.
+    ///
+    /// A finding of removed text answers at the place of that text.
     pub(super) fn at(&self, position: DocumentPosition) -> Vec<&Diagnostic> {
-        let mut found = self.overlapping(position.line, position.line);
-        found.retain(|diagnostic| diagnostic.span.contains(position));
-        found
+        self.overlapping(position.line, position.line)
+            .into_iter()
+            .map(|finding| &finding.diagnostic)
+            .filter(|diagnostic| diagnostic.span.contains(position))
+            .collect()
     }
 
     /// Returns the position that one jump from `cursor` reaches.
     ///
-    /// The jump wraps at both ends, and an empty list reaches no position.
+    /// The jump wraps at both ends, and it passes each finding of removed
+    /// text. A list without any other finding reaches no position.
     pub(super) fn jump(
         &self,
         cursor: DocumentPosition,
         jump: DiagnosticJump,
     ) -> Option<DocumentPosition> {
+        let held = |finding: &&Finding| finding.text == MarkedText::Held;
         let found = match jump {
             DiagnosticJump::Next => {
-                let after = self
-                    .list
-                    .partition_point(|diagnostic| diagnostic.span.start <= cursor);
-                self.list.get(after).or_else(|| self.list.first())
+                let (before, after) = self.list.split_at(
+                    self.list
+                        .partition_point(|finding| finding.diagnostic.span.start <= cursor),
+                );
+                after.iter().chain(before).find(held)
             }
             DiagnosticJump::Previous => {
-                let before = self
-                    .list
-                    .partition_point(|diagnostic| diagnostic.span.start < cursor);
-                before
-                    .checked_sub(1)
-                    .and_then(|index| self.list.get(index))
-                    .or_else(|| self.list.last())
+                let (before, after) = self.list.split_at(
+                    self.list
+                        .partition_point(|finding| finding.diagnostic.span.start < cursor),
+                );
+                before.iter().rev().chain(after.iter().rev()).find(held)
             }
         };
-        found.map(|diagnostic| diagnostic.span.start)
+        found.map(|finding| finding.diagnostic.span.start)
     }
 }
 
 /// Fills the reach of one tree, and returns it.
-fn index(list: &[Diagnostic], reach: &mut [u32]) -> u32 {
+fn index(list: &[Finding], reach: &mut [u32]) -> u32 {
     if list.is_empty() {
         return 0;
     }
@@ -120,6 +134,7 @@ fn index(list: &[Diagnostic], reach: &mut [u32]) -> u32 {
     let (left, rest) = reach.split_at_mut(middle);
     let (own, right) = rest.split_at_mut(1);
     own[0] = list[middle]
+        .diagnostic
         .span
         .end
         .line
@@ -131,10 +146,10 @@ fn index(list: &[Diagnostic], reach: &mut [u32]) -> u32 {
 /// Collects the findings of one tree that cover a line of `lines`, and returns
 /// the number of entries that the search read.
 fn search<'a>(
-    list: &'a [Diagnostic],
+    list: &'a [Finding],
     reach: &[u32],
     lines: (u32, u32),
-    found: &mut Vec<&'a Diagnostic>,
+    found: &mut Vec<&'a Finding>,
 ) -> usize {
     let (first, last) = lines;
     if list.is_empty() {
@@ -146,13 +161,13 @@ fn search<'a>(
         return 1;
     }
     let mut read = 1 + search(&list[..middle], &reach[..middle], lines, found);
-    let diagnostic = &list[middle];
+    let finding = &list[middle];
     // The middle entry and every later one start behind the last line.
-    if diagnostic.span.start.line > last {
+    if finding.diagnostic.span.start.line > last {
         return read;
     }
-    if diagnostic.span.end.line >= first {
-        found.push(diagnostic);
+    if finding.diagnostic.span.end.line >= first {
+        found.push(finding);
     }
     read += search(&list[middle + 1..], &reach[middle + 1..], lines, found);
     read
@@ -162,10 +177,10 @@ fn search<'a>(
 ///
 /// The names count, not the servers: one server reports under more than one
 /// name when it separates its own tools. An empty name names nothing.
-fn naming(list: &[Diagnostic]) -> DiagnosticSource {
+fn naming(list: &[Finding]) -> DiagnosticSource {
     let mut names = list
         .iter()
-        .map(|diagnostic| diagnostic.source.as_str())
+        .map(|finding| finding.diagnostic.source.as_str())
         .filter(|name| !name.is_empty());
     let Some(first) = names.next() else {
         return DiagnosticSource::Hidden;

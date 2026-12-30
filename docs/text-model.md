@@ -100,7 +100,8 @@ value that it had before. `TextBuffer::history_move` gives the state that the
 last change left, the state that it reached, the state below its undo step, and
 the state below the oldest step. A caller that keeps data for each undo step
 uses these values to find the data again, and to drop the data of a step that
-left the history.
+left the history. The findings of a language server use both records. See
+[`language-services.md`](language-services.md).
 
 ## Undo And Redo
 

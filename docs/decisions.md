@@ -236,6 +236,13 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
 - Amendment (2026-12-27, user): kvim keeps both engines. Tree-sitter colors the smaller
   files, and `syntect` colors the large files and the files that still load. The design
   names the rule that picks the engine.
+- Amendment (2026-12-27, user): kvim does not load a very large file completely. It reads
+  the parts that it shows or searches, and the edits lie over the unchanged file. The user
+  said: "for very large files we should not load the complete file but rather stream it
+  (mem mapped file maybe) like sublime did." The design chooses between a memory map and
+  paged reads. A memory map ends kvim with SIGBUS when another program shortens the file,
+  and follow mode watches exactly such changes, so the design must exclude that failure.
+  The size above which a file counts as large needs an anchor (D-022).
 - Owning architecture section: [Text Model](text-model.md)
 
 **D-027 - kvim opens and saves every file that the user names**

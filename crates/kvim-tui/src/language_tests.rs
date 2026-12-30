@@ -973,6 +973,88 @@ async fn diagnostic_navigation_wraps_and_an_empty_set_moves_no_cursor() {
     assert_eq!(editor.cursor(), (0, 0));
 }
 
+/// Returns the buffer lines whose frame row carries a sign.
+fn signed_lines(editor: &Editor) -> Vec<String> {
+    let (rows, _) = editor.frame();
+    rows.iter()
+        .filter(|row| !row.starts_with(' '))
+        .filter_map(|row| row.split_whitespace().find(|word| word.starts_with("row")))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn findings_follow_the_edits_of_other_lines_and_undo_moves_them_back() {
+    let mut editor = Editor::start(
+        "language-follow",
+        &[("main.rs", "row0\nrow1 word\nrow2\nrow3\n")],
+    )
+    .await;
+    let uri = editor.uri("main.rs");
+    editor
+        .server
+        .send(&diagnostics_notification(
+            &uri,
+            json!([
+                { "range": span(1, 5, 9), "severity": 1, "message": "on the word" },
+                { "range": span(3, 0, 4), "severity": 2, "message": "on the last row" },
+            ]),
+        ))
+        .await;
+    editor.publish().await;
+    assert_eq!(signed_lines(&editor), ["row1", "row3"]);
+
+    // A new line above moves the mark, the jump target, and the float.
+    editor.press("Onew");
+    editor.press_code(KeyCode::Esc);
+    assert_eq!(signed_lines(&editor), ["row1", "row3"]);
+    editor.press("gg]d");
+    assert_eq!(editor.cursor(), (2, 5));
+    editor.press(" e");
+    assert_eq!(editor.float_rows(), vec!["on the word".to_owned()]);
+    editor.press("]d");
+    assert_eq!(editor.cursor(), (4, 0));
+
+    // Undo moves each finding back, and a removed line above moves it up.
+    editor.press("u");
+    assert_eq!(signed_lines(&editor), ["row1", "row3"]);
+    editor.press("gg]d");
+    assert_eq!(editor.cursor(), (1, 5));
+    editor.press("ggdd]d");
+    assert_eq!(editor.cursor(), (0, 5));
+    editor.press("u");
+
+    // The line of a finding goes. The sign and the float stay at that place,
+    // and a jump passes the finding, as in Neovim.
+    editor.press("ggjdd");
+    assert_eq!(signed_lines(&editor), ["row2", "row3"]);
+    editor.press(" e");
+    assert_eq!(editor.float_rows(), vec!["on the word".to_owned()]);
+    editor.press("gg]d");
+    assert_eq!(editor.cursor(), (2, 0));
+    editor.press("]d");
+    assert_eq!(
+        editor.cursor(),
+        (2, 0),
+        "the jump wraps past the removed text"
+    );
+
+    // Undo restores the exact range of the finding.
+    editor.press("u");
+    assert_eq!(signed_lines(&editor), ["row1", "row3"]);
+    editor.press("gg]d");
+    assert_eq!(editor.cursor(), (1, 5));
+    editor.press("lll e");
+    assert_eq!(editor.float_rows(), vec!["on the word".to_owned()]);
+    editor.press("0");
+    editor.press("llll e");
+    assert_eq!(editor.message(), "no diagnostic at the cursor");
+    assert_eq!(
+        editor.session.buffer().to_string(),
+        "row0\nrow1 word\nrow2\nrow3\n"
+    );
+}
+
 #[tokio::test]
 async fn the_diagnostic_float_shows_the_diagnostics_at_the_cursor() {
     let mut editor = Editor::start("language-float", &[("main.rs", "let x = 1;\n")]).await;
