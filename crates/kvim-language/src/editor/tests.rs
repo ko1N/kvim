@@ -364,6 +364,33 @@ fn an_incremental_reparse_reuses_the_unchanged_part_of_the_tree() {
 }
 
 #[test]
+fn one_analysis_parses_its_text_one_time() {
+    // The node of the first item keeps its identity only while no second
+    // parse builds the tree again, so the highlight read the reused tree
+    // (LANG-15). The spans prove that the highlight ran.
+    let mut text = buffer("fn first() {}\nfn second() {\n}\n");
+    let first = analyze(&text);
+    let moved = insert(&mut text, first.tree(), 28, "    let value = 1;\n");
+    let reused = moved.0.root_node().child(0).expect("two items").id();
+    let analysis = rust()
+        .analyze(
+            &AnalysisInput::new(text.version(), Arc::from(text.to_string())).reusing(moved),
+            &mut SyntaxHighlighter::new(),
+            &CancellationToken::new(),
+        )
+        .expect("the source stays inside every bound");
+    assert_eq!(analysis.tree().0.root_node().child(0).unwrap().id(), reused);
+    assert!(
+        analysis
+            .highlights()
+            .iter()
+            .any(|span| span.line == 2 && span.role == SyntaxRole::Number),
+        "the inserted line has its spans: {:?}",
+        analysis.highlights()
+    );
+}
+
+#[test]
 fn malformed_syntax_still_produces_spans() {
     let analysis = analyze(&buffer("fn main( {\n    let = ;\n}\n"));
 

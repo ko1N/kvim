@@ -278,6 +278,25 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   must move with it. The macOS jobs must pass before the merge.
 - Owning architecture section: [Dependency Ledger](architecture.md#dependency-ledger)
 
+**D-033 - `kvim-syntax` runs the highlight query itself**
+- Status: Accepted
+- Decision: `kvim-syntax` walks the captures of the highlight query over a syntax tree
+  with its own code. `SyntaxHighlighter::highlight_tree` accepts a tree that the caller
+  parsed. `tree-sitter-highlight` stays as a development dependency, and a test compares
+  both walks for each bundled grammar.
+- Alternatives considered: Keep `tree-sitter-highlight`, which parses the text again for
+  each request and cannot take a tree. Patch that crate, which adds an owned copy of an
+  outside crate.
+- Rationale: One analysis parsed its text three times, so the incremental parse saved
+  nothing (LANG-15). The walk is about 150 lines, because no bundled grammar has an
+  injection query or a local-variable query. Fable decided this by the amendment of D-022
+  of 2026-12-27.
+- Consequences/constraints: The public interface of `kvim-syntax` gets one new function,
+  and nothing changes for a present caller. A grammar that needs injections or local
+  variables needs that part of the walk first. The fields `injections_query` and
+  `locals_query` of `Grammar` stay, and the walk ignores them.
+- Owning architecture section: [Syntax Highlighting](language-services.md#syntax-highlighting)
+
 **D-016 - The quit messages, and long messages wrap**
 - Status: Accepted
 - Decision: The four texts for a refused quit in `docs/neovim-parity.md` are approved. A

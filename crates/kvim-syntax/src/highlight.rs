@@ -1,8 +1,9 @@
 //! The bounded fragment highlighter.
 //! Adapted from ReviewGraph (MIT), src/analysis.rs.
 //!
-//! [`SyntaxHighlighter`] owns one parser and one compiled query for each
-//! language that it has highlighted. The cache is bounded, and dropping the
+//! [`SyntaxHighlighter`] owns one compiled query for each language that it has
+//! highlighted. It parses a fragment one time, and it parses nothing for a
+//! caller that passes its own tree to [`SyntaxHighlighter::highlight_tree`]. The cache is bounded, and dropping the
 //! highlighter releases every compiled query with it.
 //!
 //! [`SyntaxHighlighter::highlight`] is synchronous processor work. It creates
@@ -13,9 +14,12 @@
 //! `crates/kvim-syntax/examples/highlight.rs` is the dedicated example of this
 //! feature. It highlights one Rust fragment and prints the role of each range.
 
-use tree_sitter::{ParseOptions, ParseState, Parser, Tree};
-use tree_sitter_highlight::{
-    Error as HighlightError, HighlightConfiguration, HighlightEvent, Highlighter,
+use std::collections::HashSet;
+use std::ops::ControlFlow;
+
+use tree_sitter::{
+    Node, ParseOptions, ParseState, Parser, Query, QueryCaptures, QueryCursor, StreamingIterator,
+    Tree,
 };
 
 use crate::catalog::LanguageCatalogEntry;
@@ -217,7 +221,7 @@ pub struct SyntaxHighlighter {
     /// The compiled query of each language that this highlighter served.
     ///
     /// The newest entry stands last, so the eviction drops the first one.
-    cache: Vec<(&'static str, HighlightConfiguration)>,
+    cache: Vec<(&'static str, Query)>,
 }
 
 impl core::fmt::Debug for SyntaxHighlighter {
@@ -280,13 +284,72 @@ impl SyntaxHighlighter {
         }
 
         let tree = parse(entry, source, limits, cancellation)?;
+        self.highlight_tree(entry, &tree, source, limits, cancellation)
+    }
+
+    /// Highlights one fragment that the caller already parsed.
+    ///
+    /// The call parses nothing. A caller that keeps the syntax tree of a text,
+    /// for example for an incremental parse after each edit, passes that tree
+    /// and pays for the query walk alone. `tree` must be the tree of `source`
+    /// in the grammar of `entry`. The parser bounds of `limits` do not apply,
+    /// because the caller parsed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[cfg(feature = "grammar-rust")] {
+    /// use kvim_syntax::{HighlightLimits, NeverCancelled, SyntaxHighlighter};
+    ///
+    /// let entry = kvim_syntax::language("rust").expect("the feature bundles Rust");
+    /// let source = "fn main() {}\n";
+    /// let mut parser = tree_sitter::Parser::new();
+    /// parser
+    ///     .set_language(&(entry.grammar().language)())
+    ///     .expect("the grammar loads");
+    /// let tree = parser.parse(source, None).expect("the parser returns a tree");
+    ///
+    /// let mut highlighter = SyntaxHighlighter::new();
+    /// let limits = HighlightLimits::default();
+    /// let from_tree = highlighter
+    ///     .highlight_tree(entry, &tree, source, &limits, &NeverCancelled)
+    ///     .expect("the fragment stays inside every bound");
+    /// let from_text = highlighter
+    ///     .highlight(entry, source, &limits, &NeverCancelled)
+    ///     .expect("the fragment stays inside every bound");
+    /// assert_eq!(from_tree, from_text);
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HighlightFailure`] for a fragment above the source bound, a
+    /// grammar that does not compile, a cancelled request, and a tree that
+    /// names a range outside the fragment.
+    pub fn highlight_tree(
+        &mut self,
+        entry: &'static LanguageCatalogEntry,
+        tree: &Tree,
+        source: &str,
+        limits: &HighlightLimits,
+        cancellation: &dyn CancellationSignal,
+    ) -> Result<Highlighted, HighlightFailure> {
+        if source.len() > limits.source_bytes_max() {
+            return Err(HighlightFailure::SourceTooLarge {
+                bytes: source.len(),
+                max_bytes: limits.source_bytes_max(),
+            });
+        }
         if cancellation.is_cancelled() {
             return Err(HighlightFailure::Cancelled);
         }
-        let (errors, error_truncation) = collect_errors(&tree, source, limits);
+        if tree.root_node().end_byte() > source.len() {
+            return Err(HighlightFailure::MalformedRanges);
+        }
+        let (errors, error_truncation) = collect_errors(tree, source, limits);
 
-        let configuration = self.configuration(entry)?;
-        let (spans, span_truncation) = collect_spans(configuration, source, limits, cancellation)?;
+        let query = self.query(entry)?;
+        let (spans, span_truncation) = collect_spans(query, tree, source, limits, cancellation)?;
 
         Ok(Highlighted {
             spans,
@@ -300,20 +363,17 @@ impl SyntaxHighlighter {
     }
 
     /// Returns the compiled query of one language, compiling it when needed.
-    fn configuration(
-        &mut self,
-        entry: &'static LanguageCatalogEntry,
-    ) -> Result<&HighlightConfiguration, HighlightFailure> {
+    fn query(&mut self, entry: &'static LanguageCatalogEntry) -> Result<&Query, HighlightFailure> {
         if let Some(index) = self.cache.iter().position(|(id, _)| *id == entry.id()) {
             return Ok(&self.cache[index].1);
         }
-        let configuration = compile(entry)?;
+        let query = compile(entry)?;
         if self.cache.len() >= HIGHLIGHT_CACHE_ENTRIES_MAX {
             // The cache is bounded, so the oldest entry leaves and its language
             // compiles again on a later request.
             self.cache.remove(0);
         }
-        self.cache.push((entry.id(), configuration));
+        self.cache.push((entry.id(), query));
         let last = self
             .cache
             .last()
@@ -323,54 +383,34 @@ impl SyntaxHighlighter {
 }
 
 /// Compiles the highlight query of one language.
-fn compile(entry: &LanguageCatalogEntry) -> Result<HighlightConfiguration, HighlightFailure> {
+///
+/// The walk reads the highlight query alone. No bundled grammar carries an
+/// injection query or a local-variable query.
+fn compile(entry: &LanguageCatalogEntry) -> Result<Query, HighlightFailure> {
     let grammar = entry.grammar();
-    let mut configuration = HighlightConfiguration::new(
-        (grammar.language)(),
-        entry.id(),
-        grammar.highlights_query,
-        grammar.injections_query,
-        grammar.locals_query,
-    )
-    .map_err(|_| HighlightFailure::GrammarSetup)?;
-    disable_captures_without_a_role(&mut configuration);
-    // The identity mapping keeps every capture name, so the role lookup reads
-    // the name that the query of the grammar defines.
-    let names: Vec<String> = configuration
-        .names()
-        .iter()
-        .map(|name| (*name).to_owned())
-        .collect();
-    configuration.configure(&names);
-    Ok(configuration)
+    let mut query = Query::new(&(grammar.language)(), grammar.highlights_query)
+        .map_err(|_| HighlightFailure::GrammarSetup)?;
+    disable_captures_without_a_role(&mut query);
+    Ok(query)
 }
 
 /// Turns off every capture of one query that carries no role.
 ///
-/// The highlighter keeps the last capture of one node and reads the role of
-/// that capture alone. Several grammars mark one node twice, for example
+/// The walk keeps the last capture of one node and reads the role of that
+/// capture alone. Several grammars mark one node twice, for example
 /// `(comment) @comment @spell`, where the second name is a decoration marker of
 /// another editor. The marker would take the place of the role and leave the
-/// node plain, so the configuration turns every such capture off. A turned-off
-/// capture never reaches a match, and the capture indices keep their order.
-///
-/// The function keeps the injection and the local captures, because the
-/// highlighter reads those names itself and never asks for their role.
-fn disable_captures_without_a_role(configuration: &mut HighlightConfiguration) {
-    let disabled: Vec<String> = configuration
-        .query
+/// node plain, so the query turns every such capture off. A turned-off capture
+/// never reaches a match, and the capture indices keep their order.
+fn disable_captures_without_a_role(query: &mut Query) {
+    let disabled: Vec<String> = query
         .capture_names()
         .iter()
-        .filter(|name| {
-            let owner = name.split('.').next().unwrap_or(name);
-            !matches!(owner, "injection" | "local")
-                && highlight_role(name, &[]).is_none()
-                && !name.is_empty()
-        })
+        .filter(|name| highlight_role(name, &[]).is_none() && !name.is_empty())
         .map(|name| (*name).to_owned())
         .collect();
     for name in &disabled {
-        configuration.query.disable_capture(name);
+        query.disable_capture(name);
     }
 }
 
@@ -490,71 +530,196 @@ fn syntax_error(
     })
 }
 
-/// Collects the bounded highlight spans of one fragment.
+/// One capture of the highlight query, copied out of the query cursor.
+#[derive(Clone, Copy)]
+struct Captured<'tree> {
+    node: Node<'tree>,
+    /// The index of the capture name in the query.
+    name: u32,
+    /// The identity of the match that holds the capture.
+    owner: u32,
+}
+
+/// The captures of one query over one tree, with one capture of lookahead.
+struct CaptureStream<'query, 'tree, 'source> {
+    captures: QueryCaptures<'query, 'tree, &'source [u8], &'source [u8]>,
+    /// The matches that a later pattern replaced. The stream drops each
+    /// further capture of such a match. The number of captures of one tree
+    /// bounds the set.
+    replaced: HashSet<u32>,
+    ahead: Option<Option<Captured<'tree>>>,
+}
+
+impl<'tree> CaptureStream<'_, 'tree, '_> {
+    /// Returns the next capture and keeps it in the stream.
+    fn peek(&mut self) -> Option<Captured<'tree>> {
+        if let Some(ahead) = self.ahead {
+            return ahead;
+        }
+        let pulled = self.pull();
+        self.ahead = Some(pulled);
+        pulled
+    }
+
+    /// Returns the next capture and removes it from the stream.
+    fn take(&mut self) -> Option<Captured<'tree>> {
+        let taken = self.peek();
+        self.ahead = None;
+        taken
+    }
+
+    fn pull(&mut self) -> Option<Captured<'tree>> {
+        loop {
+            let (found, index) = self.captures.next()?;
+            if self.replaced.contains(&found.id()) {
+                continue;
+            }
+            let capture = found.captures.get(*index)?;
+            return Some(Captured {
+                node: capture.node,
+                name: capture.index,
+                owner: found.id(),
+            });
+        }
+    }
+}
+
+/// Collects the bounded highlight spans of one parsed fragment.
 ///
-/// The highlighter reports one flat, ordered sequence of ranges with an active
-/// capture stack, so the innermost capture decides the role of a range.
+/// The walk runs the highlight query over the tree that the caller parsed, so
+/// it parses nothing. The captures arrive in ascending order. A capture stays
+/// active to the end of its node, and the innermost active capture decides the
+/// role of a range. When several patterns capture one node, the last pattern
+/// wins, and the other captures of a replaced match leave the walk. These
+/// rules are the rules of `tree-sitter-highlight`, whose walk this function
+/// replaced, because that crate parses the text again for each request.
 fn collect_spans(
-    configuration: &HighlightConfiguration,
+    query: &Query,
+    tree: &Tree,
     source: &str,
     limits: &HighlightLimits,
     cancellation: &dyn CancellationSignal,
 ) -> Result<(Vec<HighlightSpan>, Truncation), HighlightFailure> {
-    let names = configuration.names();
+    let names = query.capture_names();
     let bytes = source.as_bytes();
-    let mut highlighter = Highlighter::new();
-    let events = highlighter
-        .highlight(configuration, bytes, None, |_| None)
-        .map_err(map_highlight_error)?;
+    let mut cursor = QueryCursor::new();
+    let mut stream = CaptureStream {
+        captures: cursor.captures(query, tree.root_node(), bytes),
+        replaced: HashSet::new(),
+        ahead: None,
+    };
 
-    let mut spans = Vec::new();
-    let mut active: Vec<usize> = Vec::new();
-    let mut lines = LineCursor::default();
-    for event in events {
+    let mut walk = SpanWalk {
+        bytes,
+        names,
+        limits,
+        spans: Vec::new(),
+        active: Vec::new(),
+        lines: LineCursor::default(),
+        painted: 0,
+    };
+    loop {
         if cancellation.is_cancelled() {
             return Err(HighlightFailure::Cancelled);
         }
-        match event.map_err(map_highlight_error)? {
-            HighlightEvent::HighlightStart(highlight) => {
-                if active.len() + 1 > limits.capture_depth_max() {
-                    return Ok((
-                        spans,
-                        Truncation::Truncated {
-                            limit: LimitKind::CaptureDepth,
-                        },
-                    ));
-                }
-                active.push(highlight.0);
+        let Some(next) = stream.peek() else {
+            // No capture is left, so each active capture ends in turn.
+            let Some(end) = walk.active.last().map(|(end, _)| *end) else {
+                break;
+            };
+            if walk.paint_to(end)?.is_break() {
+                return Ok(walk.truncated(LimitKind::Spans));
             }
-            HighlightEvent::HighlightEnd => {
-                active.pop().ok_or(HighlightFailure::MalformedRanges)?;
+            walk.active.pop();
+            continue;
+        };
+        let start = next.node.start_byte();
+        if let Some(end) = walk.active.last().map(|(end, _)| *end)
+            && end <= start
+        {
+            if walk.paint_to(end)?.is_break() {
+                return Ok(walk.truncated(LimitKind::Spans));
             }
-            HighlightEvent::Source { start, end } => {
-                if start > end || end > bytes.len() {
-                    return Err(HighlightFailure::MalformedRanges);
-                }
-                let Some(role) = active.iter().rev().find_map(|index| {
-                    names
-                        .get(*index)
-                        .and_then(|name| highlight_role(name, &bytes[start..end]))
-                }) else {
-                    continue;
-                };
-                if push_spans(bytes, &mut lines, start, end, role, limits, &mut spans).is_err() {
-                    return Ok((
-                        spans,
-                        Truncation::Truncated {
-                            limit: LimitKind::Spans,
-                        },
-                    ));
-                }
-            }
+            walk.active.pop();
+            continue;
         }
+        let mut capture = next;
+        let _ = stream.take();
+        // A later pattern for the same node replaces the earlier one.
+        while let Some(following) = stream.peek() {
+            if following.node != capture.node {
+                break;
+            }
+            let _ = stream.take();
+            stream.replaced.insert(capture.owner);
+            capture = following;
+        }
+        if walk.paint_to(start)?.is_break() {
+            return Ok(walk.truncated(LimitKind::Spans));
+        }
+        if walk.active.len() + 1 > limits.capture_depth_max() {
+            return Ok(walk.truncated(LimitKind::CaptureDepth));
+        }
+        walk.active.push((capture.node.end_byte(), capture.name));
     }
-    if !active.is_empty() {
-        return Err(HighlightFailure::MalformedRanges);
+    Ok((walk.spans, Truncation::Complete))
+}
+
+/// The state of one span walk.
+struct SpanWalk<'a> {
+    bytes: &'a [u8],
+    names: &'a [&'a str],
+    limits: &'a HighlightLimits,
+    spans: Vec<HighlightSpan>,
+    /// The end byte and the capture name of each active capture, innermost
+    /// last.
+    active: Vec<(usize, u32)>,
+    lines: LineCursor,
+    /// The byte offset up to which the walk painted the fragment.
+    painted: usize,
+}
+
+impl SpanWalk<'_> {
+    /// Paints the range from the painted offset to `end` in the role of the
+    /// innermost active capture that carries one.
+    ///
+    /// Returns `Break` when the span bound stopped the walk.
+    fn paint_to(&mut self, end: usize) -> Result<ControlFlow<()>, HighlightFailure> {
+        if end > self.bytes.len() {
+            return Err(HighlightFailure::MalformedRanges);
+        }
+        if self.painted >= end {
+            return Ok(ControlFlow::Continue(()));
+        }
+        let start = self.painted;
+        self.painted = end;
+        let text = &self.bytes[start..end];
+        let Some(role) = self.active.iter().rev().find_map(|(_, name)| {
+            self.names
+                .get(*name as usize)
+                .and_then(|name| highlight_role(name, text))
+        }) else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        let pushed = push_spans(
+            self.bytes,
+            &mut self.lines,
+            start,
+            end,
+            role,
+            self.limits,
+            &mut self.spans,
+        );
+        Ok(match pushed {
+            Ok(()) => ControlFlow::Continue(()),
+            Err(SpanBoundReached) => ControlFlow::Break(()),
+        })
     }
-    Ok((spans, Truncation::Complete))
+
+    /// Returns the spans that the walk kept and the bound that stopped it.
+    fn truncated(self, limit: LimitKind) -> (Vec<HighlightSpan>, Truncation) {
+        (self.spans, Truncation::Truncated { limit })
+    }
 }
 
 /// Reports that one span bound stopped the walk.
@@ -640,11 +805,6 @@ impl LineCursor {
     }
 }
 
-/// Maps one highlighter failure onto a typed outcome.
-fn map_highlight_error(error: HighlightError) -> HighlightFailure {
-    match error {
-        HighlightError::Cancelled => HighlightFailure::Cancelled,
-        HighlightError::InvalidLanguage => HighlightFailure::GrammarSetup,
-        HighlightError::Unknown => HighlightFailure::MalformedRanges,
-    }
-}
+#[cfg(test)]
+#[path = "highlight_tests.rs"]
+mod tests;

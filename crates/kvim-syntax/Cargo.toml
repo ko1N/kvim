@@ -11,7 +11,6 @@ thiserror.workspace = true
 
 # Parsing
 tree-sitter.workspace = true
-tree-sitter-highlight.workspace = true
 
 # Grammars. Each one belongs to the feature of its language, so a consumer
 # compiles only the languages that it enables.
@@ -39,6 +38,10 @@ tree-sitter-typescript = { workspace = true, optional = true }
 tree-sitter-xml = { workspace = true, optional = true }
 tree-sitter-yaml = { workspace = true, optional = true }
 tree-sitter-zig = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Parsing. The reference of the span walk in `src/highlight_tests.rs`.
+tree-sitter-highlight.workspace = true
 
 [features]
 # No grammar is bundled by default, so a consumer pays for the languages that

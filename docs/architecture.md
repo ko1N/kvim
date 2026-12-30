@@ -983,9 +983,10 @@ These dependencies run only on the bounded worker service.
     query and the next incremental reparse also read.
   - Cost: compile time, native code, and bounded parse memory for each buffer.
 - `tree-sitter-highlight`
-  - Replaces: local highlight-query execution and capture mapping.
-  - May run: in `kvim-syntax` through the same bounded worker path.
-  - Cost: small addition over `tree-sitter`.
+  - Replaces: nothing in the product. It is the reference of the span walk in the
+    tests of `kvim-syntax` (D-033).
+  - May run: in the tests of `kvim-syntax` only. It is a development dependency.
+  - Cost: none for a consumer.
 - `tree-sitter-rust`
   - Replaces: a local Rust grammar and local highlight queries.
   - May run: in `kvim-syntax` when its Cargo grammar feature is enabled.

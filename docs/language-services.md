@@ -443,10 +443,19 @@ assert_eq!(profile.id(), "rust");
 
 ## Syntax Highlighting
 
-`SyntaxHighlighter` owns a bounded parser and query cache. Dropping it releases
-that state. Its `highlight` operation accepts source text, a language hint,
+`SyntaxHighlighter` owns a bounded query cache. Dropping it releases that
+state. Its `highlight` operation accepts source text, a language hint,
 explicit bounds, and cancellation. It returns zero-based byte ranges and
 theme-independent `SyntaxRole` values.
+
+`highlight` parses the text one time. `highlight_tree` accepts a syntax tree
+that the caller already parsed, and it parses nothing. Both run the highlight
+query over the tree in `kvim-syntax` itself (D-033). The rules of the walk are
+those of `tree-sitter-highlight`: a capture is active to the end of its node,
+the innermost active capture gives the role, and the last pattern wins for one
+node. A test compares the spans of both walks for each bundled grammar. The walk
+reads no injection query and no local-variable query, and no bundled grammar
+carries one.
 
 The result distinguishes unsupported language, malformed syntax, cancellation,
 and truncation. A malformed fragment can return useful spans and bounded syntax
@@ -460,7 +469,13 @@ driver uses the caller-supplied worker spawner. No host event loop calls the
 synchronous highlighter directly.
 
 The standalone language adapter reparses buffer content incrementally after an
-edit transaction, so a small change does not reparse the complete buffer.
+edit transaction, so a small change does not reparse the complete buffer. The
+highlight of that analysis reads the same tree through `highlight_tree`, so one
+analysis parses one time. The query walk still visits the complete tree.
+
+A failed analysis of one buffer revision is final. The editor shows that
+revision as plain text and asks again only after the text changed. A cancelled
+analysis is not a failure, and the editor asks again.
 
 Parsing and highlighting run only on a bounded worker service. They never run
 on a host event loop.

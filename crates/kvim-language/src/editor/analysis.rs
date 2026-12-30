@@ -40,7 +40,8 @@ pub(super) fn buffer_limits() -> HighlightLimits {
 /// Parses one buffer version and collects its bounded highlight spans.
 ///
 /// The parse reuses the moved tree of the previous version when the caller
-/// supplies one, so a small change does not reparse the complete buffer.
+/// supplies one, so a small change does not reparse the complete buffer. The
+/// highlight walk reads the same tree and parses nothing.
 ///
 /// The caller owns `highlighter`, which keeps the compiled query of each
 /// language that it served. One analysis runs at a time, so one highlighter
@@ -71,8 +72,10 @@ where
         BoundMeasure::Nodes,
     )?;
 
+    // The highlighter reads the tree of the parse above, so one analysis
+    // parses one time, and a small change parses only what it touched.
     let highlighted = highlighter
-        .highlight(entry, source, &buffer_limits(), &|| {
+        .highlight_tree(entry, &tree, source, &buffer_limits(), &|| {
             cancellation.is_cancelled()
         })
         .map_err(AnalysisError::from)?;
