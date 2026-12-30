@@ -271,7 +271,7 @@ Target workflow: agent-orchestration
   analysis took 0.9 s with three parses. Now a full one takes about 0.75 s and one after a
   small edit about 0.65 s: 0.27 s for the incremental parse and 0.35 s for the query walk.
 
-- [ ] Slice 18b: Split session.rs into files (pure moves)
+- [x] Slice 18b: Split session.rs into files (pure moves)
   Goal: The `impl Session` blocks and their tests live in files under
   `crates/kvim-tui/src/session/`, one file for each part. No type and no behavior changes.
   Slices 30 to 32 then give each part its own state type.
@@ -283,6 +283,14 @@ Target workflow: agent-orchestration
   kvim-embed library tests with `worktree`, one time.
   Depends on: 18
   Parallel: no - session.rs
+  Done in the commits 153dd83 to 1a87ffa. `session.rs` holds 1,683 lines. The test list
+  kept its 942 tests (947 with all grammars) and each test name. The moves changed only
+  imports, visibility (`pub(super)`, `pub(in crate::session)`, `pub(crate)`), two paths
+  through `super`, and the line breaks that rustfmt sets for a longer signature.
+  `test_support.rs` holds the shared fixtures. `file_ops/open.rs` absorbed `files.rs`.
+  `language_state.rs`, `language_wait.rs`, `tree_change.rs`, and `question.rs` stay
+  separate files, because a join is no verbatim move of one file. `session_tests.rs`
+  keeps 37 tests of the root: modes, which-key, windows, deadlines, and operators.
 
 - [x] Slice 19: Correct the file watcher and change detection
   Goal: A recreated directory is watched. A new file is not reported as deleted. Ignore rules match by path component. The check for a changed file also finds a replaced file with an equal size and modification time, for example after a copy over an open file that `Ctrl-C` released.
