@@ -615,16 +615,55 @@ async fn the_source_ends_with_the_stream() {
     assert!(source.next_event().await.is_none());
 }
 
+/// The count of Shift-motion reports that ended the editor (WS-12).
+const SKIPPED_EVENTS: usize = 768;
+
+fn shift_motions() -> Vec<CrosstermEvent> {
+    (0..SKIPPED_EVENTS)
+        .map(|_| mouse(MouseEventKind::Moved, 1, 1, KeyModifiers::SHIFT))
+        .collect()
+}
+
+fn escape() -> CrosstermEvent {
+    CrosstermEvent::Key(KeyEvent::new(CrosstermKeyCode::Esc, KeyModifiers::NONE))
+}
+
 #[tokio::test]
-async fn the_source_reports_a_burst_of_unmapped_events() {
-    let unmapped = (0..=UNMAPPED_EVENT_SKIP_MAX)
-        .map(|_| CrosstermEvent::FocusGained)
-        .collect();
-    let mut source = source(unmapped);
+async fn any_number_of_skipped_events_is_no_failure() {
+    let mut events = shift_motions();
+    events.push(escape());
+    let mut source = source(events);
 
     assert!(matches!(
         source.next_event().await,
-        Some(Err(TerminalError::UnmappedEventBurst))
+        Some(Ok(TerminalEvent::Key(key))) if key == Key::plain(KeyCode::Esc)
+    ));
+    assert!(source.next_event().await.is_none());
+}
+
+#[tokio::test]
+async fn a_skipped_event_yields_to_the_other_arms_of_a_select() {
+    let mut source = source(shift_motions());
+    let mut read = pin!(source.next_event());
+
+    let first_poll = poll_fn(|context| Poll::Ready(read.as_mut().poll(context).is_pending())).await;
+
+    assert!(
+        first_poll,
+        "a read that holds the task through every skipped event starves a termination signal"
+    );
+    assert!(read.await.is_none(), "the read continues after its yield");
+}
+
+#[tokio::test]
+async fn a_ready_read_finds_the_key_behind_skipped_events() {
+    let mut events = shift_motions();
+    events.push(escape());
+    let mut source = source(events);
+
+    assert!(matches!(
+        source.ready_event().await,
+        Some(Ok(TerminalEvent::Key(key))) if key == Key::plain(KeyCode::Esc)
     ));
 }
 

@@ -36,7 +36,7 @@ use thiserror::Error;
 pub use events::{
     CellPosition, EventRejection, EventSource, POINTER_EVENTS_COALESCE_MAX, PointerAction,
     PointerButton, PointerEvent, PointerModifiers, PointerWheel, PointerWheelDirection,
-    PointerWheelError, TerminalEvent, UNMAPPED_EVENT_SKIP_MAX,
+    PointerWheelError, TerminalEvent,
 };
 pub use key::{KeyRejection, UnsupportedModifier, normalize_key_event};
 pub use kvim_keymap::{Chord, Key, KeyCode, PASTE_BYTES_MAX, PasteError, PasteText};
@@ -52,8 +52,4 @@ pub enum TerminalError {
     /// Reading the terminal event stream failed.
     #[error("the terminal event read failed")]
     Read(#[source] io::Error),
-    /// The terminal sent [`UNMAPPED_EVENT_SKIP_MAX`] consecutive events without
-    /// a normalized form. The source stays usable, so the caller may read again.
-    #[error("the terminal sent too many events without a normalized form")]
-    UnmappedEventBurst,
 }

@@ -1,4 +1,4 @@
-//! Normalized terminal events and the bounded terminal event source.
+//! Normalized terminal events and the terminal event source.
 
 use std::future::{Future, poll_fn};
 use std::io;
@@ -17,10 +17,6 @@ use thiserror::Error;
 use super::TerminalError;
 use crate::key::{KeyRejection, normalize_key_event};
 
-/// The maximum number of consecutive terminal events without a normalized form
-/// that one read attempt skips. The bound keeps a read attempt finite when a
-/// terminal sends unsupported events continuously.
-pub const UNMAPPED_EVENT_SKIP_MAX: usize = 64;
 pub use kvim_keymap::{
     CellPosition, POINTER_EVENTS_COALESCE_MAX, PointerAction, PointerButton, PointerEvent,
     PointerModifiers, PointerWheel, PointerWheelDirection, PointerWheelError,
@@ -193,7 +189,7 @@ impl TerminalEvent {
     }
 }
 
-/// A bounded source of normalized terminal events.
+/// A source of normalized terminal events.
 ///
 /// The source is generic over the crossterm event stream, so a test drives
 /// normalization without a terminal. [`EventSource::from_terminal`] supplies the
@@ -293,18 +289,29 @@ where
 
     /// Returns an event that waits now, without a wait.
     ///
-    /// `None` means that no event waits or that the stream ended.
+    /// `None` means that no event waits or that the stream ended. The call
+    /// passes every waiting event without a normalized form, so a key that
+    /// waits behind a key release is still found.
     pub async fn ready_event(&mut self) -> Option<Result<TerminalEvent, TerminalError>> {
-        // Poll with this task's waker. EventStream keeps one wake task active,
-        // so a no-op waker here can prevent the next read from waking.
-        let mut next = pin!(self.next_event());
-        poll_fn(|context| {
-            Poll::Ready(match next.as_mut().poll(context) {
-                Poll::Ready(event) => event,
-                Poll::Pending => None,
-            })
-        })
-        .await
+        loop {
+            // Poll with this task's waker. EventStream keeps one wake task
+            // active, so a no-op waker here can prevent the next read from
+            // waking.
+            let read = {
+                let mut next = pin!(self.next_read());
+                poll_fn(|context| {
+                    Poll::Ready(match next.as_mut().poll(context) {
+                        Poll::Ready(read) => read,
+                        Poll::Pending => None,
+                    })
+                })
+                .await
+            };
+            match read? {
+                Read::Event(event) => return Some(event),
+                Read::Skipped => {}
+            }
+        }
     }
 
     /// Returns the next normalized terminal event.
@@ -322,40 +329,70 @@ where
     /// and neither merges across. It retains the first incompatible event for
     /// the next call.
     ///
-    /// The function skips up to [`UNMAPPED_EVENT_SKIP_MAX`] such events and
-    /// then reports [`TerminalError::UnmappedEventBurst`]. The source stays
-    /// usable after either error, so the caller may read again.
+    /// A skipped event is no failure, and the function skips any number of
+    /// them. It yields to its caller once after each one, so a terminal that
+    /// sends such events without a pause cannot keep the other arms of a
+    /// `select` from running. A skipped event holds no input, so the
+    /// operation stays cancel safe at that yield.
     pub async fn next_event(&mut self) -> Option<Result<TerminalEvent, TerminalError>> {
-        for _ in 0..UNMAPPED_EVENT_SKIP_MAX {
-            let event = match self.next_raw().await? {
-                Ok(event) => event,
-                Err(error) => return Some(Err(TerminalError::Read(error))),
-            };
-            match TerminalEvent::from_crossterm(event) {
-                Ok(TerminalEvent::Pointer(pointer)) => {
-                    return Some(Ok(TerminalEvent::Pointer(
-                        self.coalesce_pointer(pointer).await,
-                    )));
-                }
-                Ok(normalized) => return Some(Ok(normalized)),
-                // A key release is the other half of a press that already
-                // reported its input. `REPORT_EVENT_TYPES` makes a terminal
-                // send one after every key, so reporting it as unsupported
-                // would clear the pending sequence between the two presses of
-                // every multi-key binding.
-                Err(
-                    EventRejection::Key(KeyRejection::Release)
-                    | EventRejection::Focus
-                    | EventRejection::MouseShift
-                    | EventRejection::Paste(PasteError::Empty),
-                ) => continue,
-                Err(EventRejection::Key(_) | EventRejection::Paste(PasteError::TooLong { .. })) => {
-                    return Some(Ok(TerminalEvent::Unsupported));
-                }
+        loop {
+            match self.next_read().await? {
+                Read::Event(event) => return Some(event),
+                Read::Skipped => yield_once().await,
             }
         }
-        Some(Err(TerminalError::UnmappedEventBurst))
     }
+
+    /// Reads one raw event and normalizes it.
+    async fn next_read(&mut self) -> Option<Read> {
+        let event = match self.next_raw().await? {
+            Ok(event) => event,
+            Err(error) => return Some(Read::Event(Err(TerminalError::Read(error)))),
+        };
+        Some(match TerminalEvent::from_crossterm(event) {
+            Ok(TerminalEvent::Pointer(pointer)) => Read::Event(Ok(TerminalEvent::Pointer(
+                self.coalesce_pointer(pointer).await,
+            ))),
+            Ok(normalized) => Read::Event(Ok(normalized)),
+            // A key release is the other half of a press that already
+            // reported its input. `REPORT_EVENT_TYPES` makes a terminal
+            // send one after every key, so reporting it as unsupported
+            // would clear the pending sequence between the two presses of
+            // every multi-key binding.
+            Err(
+                EventRejection::Key(KeyRejection::Release)
+                | EventRejection::Focus
+                | EventRejection::MouseShift
+                | EventRejection::Paste(PasteError::Empty),
+            ) => Read::Skipped,
+            Err(EventRejection::Key(_) | EventRejection::Paste(PasteError::TooLong { .. })) => {
+                Read::Event(Ok(TerminalEvent::Unsupported))
+            }
+        })
+    }
+}
+
+/// What one raw terminal event became.
+enum Read {
+    /// A normalized event, or a failure of the read.
+    Event(Result<TerminalEvent, TerminalError>),
+    /// An event that names no input.
+    Skipped,
+}
+
+/// Returns control to the caller of the task once, and asks for the next poll
+/// at once.
+async fn yield_once() {
+    let mut yielded = false;
+    poll_fn(|context| {
+        if yielded {
+            return Poll::Ready(());
+        }
+        yielded = true;
+        context.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
 }
 
 #[cfg(test)]
