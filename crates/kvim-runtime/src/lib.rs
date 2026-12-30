@@ -1187,6 +1187,9 @@ async fn execute_process(process: ProcessRequest) -> Result<ProcessOutput, Runti
             written = write => written,
             () = exited.cancelled() => Ok(()),
         };
+        // Only the drop closes the pipe, and a command that reads to the end
+        // of its input waits for that.
+        drop(stdin);
         match written {
             // The command ended or closed its input before it read all of it.
             // Its exit status and its error text say why, so they are the

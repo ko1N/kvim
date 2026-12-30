@@ -805,3 +805,15 @@ async fn a_process_that_a_command_leaves_behind_holds_no_result() {
     assert_eq!(output.stdout, b"done\n");
     assert_eq!(output.stderr, b"note\n");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_that_reads_to_the_end_of_its_input_gets_that_end() {
+    let mut process = ProcessRequest::new("tr");
+    process.args = vec!["a-z".into(), "A-Z".into()];
+    process.stdin = b"text\n".to_vec();
+    process.deadline = None;
+
+    let output = run(process).await.expect("the command ended");
+
+    assert_eq!(output.stdout, b"TEXT\n");
+}
