@@ -271,6 +271,19 @@ Target workflow: agent-orchestration
   analysis took 0.9 s with three parses. Now a full one takes about 0.75 s and one after a
   small edit about 0.65 s: 0.27 s for the incremental parse and 0.35 s for the query walk.
 
+- [ ] Slice 18b: Split session.rs into files (pure moves)
+  Goal: The `impl Session` blocks and their tests live in files under
+  `crates/kvim-tui/src/session/`, one file for each part. No type and no behavior changes.
+  Slices 30 to 32 then give each part its own state type.
+  Acceptance: Each step is one commit of verbatim moves. `session.rs` keeps the struct,
+  the constructors, `handle_event`, `tick`, `draw`, `dispatch_command`, `settle`, and the
+  accessors.
+  Verification: `cargo check -p kvim-tui --all-targets` without a warning after each step,
+  and an equal number of listed tests. At the end, the kvim-tui library tests and the
+  kvim-embed library tests with `worktree`, one time.
+  Depends on: 18
+  Parallel: no - session.rs
+
 - [x] Slice 19: Correct the file watcher and change detection
   Goal: A recreated directory is watched. A new file is not reported as deleted. Ignore rules match by path component. The check for a changed file also finds a replaced file with an equal size and modification time, for example after a copy over an open file that `Ctrl-C` released.
   Acceptance: Every finding is fixed: WS-4, WS-7, WS-9, WS-16, FLOW-10.
@@ -473,6 +486,8 @@ Target workflow: agent-orchestration
 - Work from top to bottom. Most slices touch `crates/kvim-tui/src/session.rs`, so few can
   run in parallel.
 - A slice that grows above about 300 changed lines is split before the work continues.
+  A verbatim move counts as zero changed lines for this rule. Verify a move with
+  `git diff --color-moved=zebra`.
 - The reproductions in the audit directories are throwaway code. Rewrite them as proper
   tests.
 - `/tmp` holds the reproductions and is cleared on reboot.
