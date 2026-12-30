@@ -411,6 +411,13 @@ fn enqueue_notify_result(
             return;
         }
     };
+    if event.need_rescan() {
+        // The platform lost events and names no path. Linux reports a full
+        // kernel queue this way, with a kind that carries no change.
+        dropped.fetch_add(1, Ordering::Relaxed);
+        let _ = events.try_send(RawWatchEvent::Dropped);
+        return;
+    }
     let Some(kind) = classify(event.kind) else {
         return;
     };
@@ -613,6 +620,72 @@ fn refusal(error: &notify::Error) -> WatchCoverage {
     }
 }
 
+/// Reports whether a watch of the platform follows the path that it names.
+///
+/// A watch of Linux follows the directory itself. It ends with a removed
+/// directory, and it stays on a renamed one under the old name. A directory
+/// that returns at a path therefore needs a new watch. The event stream of
+/// macOS names paths, so a directory that returns at its path is covered
+/// already, and a rebuilt stream would lose the events of its rebuild.
+const WATCH_FOLLOWS_PATH: bool = cfg!(target_os = "macos");
+
+/// What the events of one burst ask of the registration.
+///
+/// The value comes from the platform events themselves, before any bound of
+/// [`WatchBatch`], so a burst that names more directories than the consumer
+/// receives still places every watch.
+#[derive(Debug, Default, Eq, PartialEq)]
+struct RegistrationChange {
+    /// The directories whose listing may have changed.
+    changed: BTreeSet<PathBuf>,
+    /// The paths that were removed, renamed, or changed in an unnamed way.
+    ///
+    /// A watched directory among them is gone, or it is another directory now.
+    replaced: BTreeSet<PathBuf>,
+    /// Whether the platform or a queue lost at least one event.
+    ///
+    /// The lost event can be the removal of any directory, so no watch of the
+    /// registration can then be trusted.
+    lost: bool,
+}
+
+impl RegistrationChange {
+    /// Reads the request of one burst from its platform events.
+    ///
+    /// One burst holds at most [`WATCH_BURST_EVENTS_MAX`] events, which bounds
+    /// both sets.
+    fn of(events: &[RawWatchEvent], queue_dropped: bool) -> Self {
+        let mut change = Self {
+            lost: queue_dropped,
+            ..Self::default()
+        };
+        for event in events {
+            match event {
+                RawWatchEvent::Dropped => change.lost = true,
+                RawWatchEvent::Event { path, kind } => {
+                    if !kind.changes_listing() {
+                        continue;
+                    }
+                    if let Some(parent) = path.parent()
+                        && !change.changed.contains(parent)
+                    {
+                        change.changed.insert(parent.to_path_buf());
+                    }
+                    if *kind != WatchKind::Created && !change.replaced.contains(path) {
+                        change.replaced.insert(path.clone());
+                    }
+                }
+            }
+        }
+        change
+    }
+
+    /// Reports whether the burst asks nothing of the registration.
+    fn is_empty(&self) -> bool {
+        !self.lost && self.changed.is_empty()
+    }
+}
+
 /// The values that one registration needs, before that registration runs.
 ///
 /// [`FileWatcher::start`] builds the value and hands it to the coalescing task,
@@ -680,18 +753,25 @@ impl Registration {
             watcher,
         };
         let mut coverage = registration
-            .add(&walk.directories)
+            .apply(&BTreeSet::new(), &walk.directories)
             .map_err(WatchError::Start)?;
         coverage.truncated |= walk.truncated;
         Ok((registration, coverage))
     }
 
-    /// Adds one watch for each kept directory that appeared below `changed`.
+    /// Makes the watches follow the directories that one burst changed.
     ///
     /// A watch covers one directory alone, so a directory that appeared after
     /// the last walk carries no watch and reports no change inside it. The call
     /// reads every directory that the burst named, walks each new subtree, and
     /// adds every new directory in one batch.
+    ///
+    /// The call first forgets each watched directory that the burst removed or
+    /// renamed, together with every directory below it. A directory that
+    /// returns at the same path, as after a branch switch, is then new to the
+    /// walk and gets a watch again. A burst that lost events forgets every
+    /// directory below the root and walks the workspace again, because the
+    /// lost event can be any removal.
     ///
     /// The registration stays at or below [`WATCH_DIRECTORIES_MAX`]
     /// directories, and the walk reaches at most [`WATCH_DEPTH_MAX`] levels
@@ -703,13 +783,21 @@ impl Registration {
     ///
     /// Returns the part of this batch that carries no watch, so the burst of
     /// the same window names every gap that the batch left.
-    fn extend(&mut self, changed: &[PathBuf]) -> WatchCoverage {
+    fn follow(&mut self, change: &RegistrationChange) -> WatchCoverage {
         let mut coverage = WatchCoverage::default();
+        let released = self.forget(change);
+        let root_path = [self.root.as_path().to_path_buf()];
+        let changed: Vec<&PathBuf> = if change.lost {
+            root_path.iter().collect()
+        } else {
+            change.changed.iter().collect()
+        };
         let mut additions: Vec<WorktreeDirectoryPath> = Vec::new();
         let mut known = self.directories.clone();
         for directory in changed {
             let Some(directory) = directory_path(&self.root, directory) else {
-                coverage.truncated = true;
+                // The directory above the root, which no workspace watch
+                // covers. The platform names it when the root itself changes.
                 continue;
             };
             let limit = WATCH_DIRECTORIES_MAX.saturating_sub(known.len());
@@ -726,9 +814,21 @@ impl Registration {
                 }
             }
         }
+        let (release, additions) = if WATCH_FOLLOWS_PATH {
+            // The watch of a path covers the directory that returned there.
+            let (kept, additions): (Vec<_>, Vec<_>) = additions
+                .into_iter()
+                .partition(|directory| released.contains(directory));
+            let kept: BTreeSet<_> = kept.into_iter().collect();
+            let release = released.difference(&kept).cloned().collect();
+            self.directories.extend(kept);
+            (release, additions)
+        } else {
+            (released, additions)
+        };
         // A failed batch adds no directory to the set, so the next burst that
         // names the same parent tries again.
-        let Ok(refused) = self.add(&additions) else {
+        let Ok(refused) = self.apply(&release, &additions) else {
             // The platform refused the whole batch, so every directory of this
             // batch stays without a watch.
             coverage.refused = coverage.refused.saturating_add(additions.len());
@@ -738,7 +838,49 @@ impl Registration {
         coverage
     }
 
+    /// Removes each directory that the burst replaced from the covered set,
+    /// with every directory below it, and returns the removed ones.
+    ///
+    /// The root stays. A removed root ends every watch, and the platform then
+    /// reports nothing further.
+    fn forget(&mut self, change: &RegistrationChange) -> BTreeSet<WorktreeDirectoryPath> {
+        let mut released = BTreeSet::new();
+        if change.lost {
+            released = std::mem::take(&mut self.directories);
+            if released.remove(&WorktreeDirectoryPath::Root) {
+                self.directories.insert(WorktreeDirectoryPath::Root);
+            }
+            return released;
+        }
+        for path in &change.replaced {
+            let Some(WorktreeDirectoryPath::Relative(gone)) = directory_path(&self.root, path)
+            else {
+                continue;
+            };
+            if !self
+                .directories
+                .contains(&WorktreeDirectoryPath::Relative(gone.clone()))
+            {
+                // A file, or a directory that an earlier path already released.
+                continue;
+            }
+            self.directories.retain(|directory| {
+                let below = directory
+                    .relative_path()
+                    .is_some_and(|held| held.as_path().starts_with(gone.as_path()));
+                if below {
+                    released.insert(directory.clone());
+                }
+                !below
+            });
+        }
+        released
+    }
+
     /// Applies one batch of watches and records the directories that it covers.
+    ///
+    /// The call first ends the watch of each directory in `release`, so a watch
+    /// that stayed on a renamed directory reports nothing under the old name.
     ///
     /// The call adds every path in one batch and applies the batch once, because
     /// a platform that keeps one event stream stops that stream while the batch
@@ -752,15 +894,22 @@ impl Registration {
     ///
     /// Returns the error of the root, because a root without a watch reports no
     /// change at all, and the error of the applied batch.
-    fn add(
+    fn apply(
         &mut self,
+        release: &BTreeSet<WorktreeDirectoryPath>,
         directories: &[WorktreeDirectoryPath],
     ) -> Result<WatchCoverage, notify::Error> {
         let mut coverage = WatchCoverage::default();
-        if directories.is_empty() {
+        if directories.is_empty() && release.is_empty() {
             return Ok(coverage);
         }
         let mut paths = self.watcher.paths_mut();
+        for directory in release {
+            // The platform already ended the watch of a removed directory, and
+            // it never held the watch of a refused one. Both report an error
+            // that changes nothing.
+            let _ = paths.remove(&directory.display_path(&self.root));
+        }
         let mut recorded = Vec::with_capacity(directories.len());
         for directory in directories {
             if matches!(directory, WorktreeDirectoryPath::Relative(_)) {
@@ -1089,7 +1238,9 @@ async fn register(
 /// a consumer that cancels its wait loses no collected event.
 ///
 /// The task also owns the registration, so it adds the watches of a directory
-/// that appeared after the start. It adds them before it publishes the burst
+/// that appeared after the start, and it ends the watches of a directory that
+/// is gone. It reads both from the platform events, not from the published
+/// burst, so a bound of that burst hides no directory. It adds them before it publishes the burst
 /// that named the parent of that directory. The consumer then reads the parent
 /// while the new watch already runs, so no change escapes both the read and the
 /// watch. The burst carries the coverage of that batch, so a later registration
@@ -1132,6 +1283,7 @@ async fn coalesce(
             }
         }
         let queue_dropped = dropped.swap(0, Ordering::Relaxed) > 0;
+        let change = RegistrationChange::of(&events, queue_dropped);
         let event_root = Arc::clone(&registration.root);
         let Ok(mut batch) = tokio::task::spawn_blocking(move || {
             validate_events(event_root, events, batch_fidelity, queue_dropped)
@@ -1141,12 +1293,11 @@ async fn coalesce(
             return;
         };
 
-        let changed = batch.directories();
-        if !changed.is_empty() {
+        if !change.is_empty() {
             // The walk and the platform call both block, so they run on a
             // blocking thread. The terminal event loop performs neither.
             let Ok((next, coverage)) = tokio::task::spawn_blocking(move || {
-                let coverage = registration.extend(&changed);
+                let coverage = registration.follow(&change);
                 (registration, coverage)
             })
             .await
