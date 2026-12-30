@@ -443,3 +443,62 @@ fn a_failed_repair_leaves_the_session_suspended() {
         "the control undid its own steps, so no restore runs again"
     );
 }
+
+#[test]
+fn a_stop_runs_between_the_restore_and_the_setup() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut session = TerminalSession::enter(FakeControl::new(&log)).expect("the setup succeeds");
+    log.borrow_mut().clear();
+    let mut stopped_after = None;
+
+    session
+        .stop_with(|| {
+            stopped_after = Some(steps(&log));
+            Ok(())
+        })
+        .expect("the restore and the setup succeed");
+
+    assert_eq!(
+        stopped_after,
+        Some(vec![ControlStep::Restore, ControlStep::HookRemoved]),
+        "the shell must get a restored terminal while the editor is stopped"
+    );
+    assert_eq!(
+        steps(&log),
+        vec![
+            ControlStep::Restore,
+            ControlStep::HookRemoved,
+            ControlStep::Setup,
+            ControlStep::HookInstalled,
+        ]
+    );
+}
+
+#[test]
+fn a_failed_restore_stops_nothing() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut session = TerminalSession::enter(FakeControl::new(&log)).expect("the setup succeeds");
+    session.control.restore_fails = true;
+    let mut stopped = false;
+
+    let outcome = session.stop_with(|| {
+        stopped = true;
+        Ok(())
+    });
+
+    assert!(outcome.is_err());
+    assert!(!stopped, "a stop would leave the shell in raw mode");
+}
+
+#[test]
+fn a_stop_that_fails_still_sets_the_terminal_up_again() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut session = TerminalSession::enter(FakeControl::new(&log)).expect("the setup succeeds");
+    log.borrow_mut().clear();
+
+    session
+        .stop_with(|| Err(io::Error::other("the stop failed")))
+        .expect("the editor keeps running");
+
+    assert_eq!(steps(&log).last(), Some(&ControlStep::HookInstalled));
+}

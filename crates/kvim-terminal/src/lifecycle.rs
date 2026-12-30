@@ -107,16 +107,15 @@ impl RestoreStep {
     /// Writes the setup sequence of the step to the process terminal.
     ///
     /// The cursor shape has no setup sequence, because the editor requests a
-    /// shape with each mode. `keyboard_enhancement` says whether the terminal
-    /// answered that it holds the flag stack. Another terminal gets no push.
-    fn enter(self, keyboard_enhancement: bool) -> io::Result<()> {
+    /// shape with each mode. The caller writes the keyboard step only to a
+    /// terminal that holds the flag stack.
+    fn enter(self) -> io::Result<()> {
         match self {
             Self::CursorShape => Ok(()),
-            Self::KeyboardEnhancement if keyboard_enhancement => execute!(
+            Self::KeyboardEnhancement => execute!(
                 stdout(),
                 PushKeyboardEnhancementFlags(KEYBOARD_ENHANCEMENT_FLAGS)
             ),
-            Self::KeyboardEnhancement => Ok(()),
             // Bracketed paste turns one paste into one event instead of a run
             // of key presses, so one paste becomes one edit transaction and
             // one undo unit. A terminal that ignores the sequence sends the
@@ -377,6 +376,13 @@ pub struct CrosstermControl {
     completed: [bool; RestoreStep::COUNT],
     panic_restore: PanicRestore,
     damage: TerminalDamage,
+    /// Whether the terminal holds the keyboard flag stack, after the first
+    /// setup asked it.
+    ///
+    /// The question reads the answer from the terminal input. A later setup
+    /// runs beside the event stream, which reads the same input, so it must
+    /// not ask again.
+    keyboard_enhancement: Option<bool>,
 }
 
 impl CrosstermControl {
@@ -419,12 +425,13 @@ impl CrosstermControl {
 
 impl TerminalControl for CrosstermControl {
     fn setup(&mut self) -> io::Result<()> {
-        let mut keyboard_enhancement = false;
         for step in SETUP_STEPS {
             if step == RestoreStep::KeyboardEnhancement {
                 // The question needs raw mode, which the first step applied.
-                keyboard_enhancement = matches!(supports_keyboard_enhancement(), Ok(true));
-                if !keyboard_enhancement {
+                let supported = *self
+                    .keyboard_enhancement
+                    .get_or_insert_with(|| matches!(supports_keyboard_enhancement(), Ok(true)));
+                if !supported {
                     continue;
                 }
             }
@@ -436,7 +443,7 @@ impl TerminalControl for CrosstermControl {
             // the sequence and then fail to flush it. Raw mode is the
             // exception: a failed call changed nothing.
             self.record(step, step != RestoreStep::RawMode);
-            if let Err(error) = step.enter(keyboard_enhancement) {
+            if let Err(error) = step.enter() {
                 let _ = self.cleanup();
                 return Err(error);
             }
@@ -599,6 +606,29 @@ impl<C: TerminalControl> TerminalSession<C> {
         self.control.install_panic_hook();
         self.state = SessionState::Active;
         Ok(())
+    }
+
+    /// Restores the terminal, runs `stop`, and applies the setup steps again.
+    ///
+    /// `stop` stops the process and returns when the process runs again, see
+    /// [`stop_process`](crate::stop_process). A session that is already
+    /// suspended stays restored during `stop` and is active after it. The
+    /// caller draws a complete frame after the call.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TerminalError`] when the restore fails; `stop` did not run
+    /// then, because the shell would get a terminal in raw mode. It also
+    /// returns the error of a failed setup, and the session is suspended
+    /// then. A failure of `stop` is no error: the process did not stop, and
+    /// the terminal is set up again.
+    pub fn stop_with(
+        &mut self,
+        stop: impl FnOnce() -> io::Result<()>,
+    ) -> Result<(), TerminalError> {
+        self.suspend()?;
+        let _ = stop();
+        self.resume()
     }
 
     /// Returns the source that reports a restore by the panic hook.

@@ -21,10 +21,13 @@
 //! aborts without running a destructor on some platforms. [`TerminationSource`]
 //! covers the remaining exit path: it reports each termination signal of the
 //! process, so the event loop leaves and the ordinary restore runs.
+//! [`JobControlSource`] reports the stop and continue signals, so the loop
+//! restores the terminal before the process stops.
 //! [`EventSource`] delivers normalized events. This crate produces events only.
 //! The event loop in `tui` consumes them.
 
 mod events;
+mod job;
 mod key;
 mod lifecycle;
 mod signal;
@@ -38,6 +41,7 @@ pub use events::{
     PointerButton, PointerEvent, PointerModifiers, PointerWheel, PointerWheelDirection,
     PointerWheelError, TerminalEvent,
 };
+pub use job::{JobControlSource, JobSignal, request_stop, stop_can_end, stop_process};
 pub use key::{KeyRejection, UnsupportedModifier, normalize_key_event};
 pub use kvim_keymap::{Chord, Key, KeyCode, PASTE_BYTES_MAX, PasteError, PasteText};
 pub use lifecycle::{

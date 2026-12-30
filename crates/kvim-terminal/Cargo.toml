@@ -18,3 +18,7 @@ futures-util.workspace = true
 
 # Runtime
 tokio.workspace = true
+
+# The stop of the process
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
