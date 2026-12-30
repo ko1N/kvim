@@ -243,11 +243,6 @@ struct PanicRestore {
 }
 
 impl PanicRestore {
-    /// Creates a record that holds no installed hook.
-    const fn new() -> Self {
-        Self { previous: None }
-    }
-
     /// Reports whether one hook of this record is installed.
     const fn is_installed(&self) -> bool {
         self.previous.is_some()

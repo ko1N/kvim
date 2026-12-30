@@ -318,7 +318,7 @@ fn the_hook_record_installs_once_and_removes_repeatably() {
     // The hook of this test writes nothing, so the process terminal stays
     // unchanged while the record drives its own state.
     let _hook = PROCESS_HOOK.lock().expect("no test panics under the lock");
-    let mut record = PanicRestore::new();
+    let mut record = PanicRestore::default();
     assert!(!record.is_installed());
 
     let damage = TerminalDamage::new();
@@ -373,7 +373,7 @@ async fn a_panic_of_another_thread_reports_the_restore_to_the_live_editor() {
     // The hook of this test writes nothing to the process terminal.
     let _hook = PROCESS_HOOK.lock().expect("no test panics under the lock");
     let damage = TerminalDamage::new();
-    let mut record = PanicRestore::new();
+    let mut record = PanicRestore::default();
     record.install(|| {}, &damage);
 
     let worker = thread::spawn(|| panic!("a worker fails"));
