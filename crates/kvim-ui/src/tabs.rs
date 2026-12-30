@@ -21,6 +21,8 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use thiserror::Error;
 
+use crate::cells::text_cells;
+
 /// The largest number of tabs that one strip holds.
 ///
 /// A strip that a reader walks with one key stays readable, and a host that
@@ -312,9 +314,11 @@ impl<T> fmt::Display for TabStrip<T> {
 }
 
 /// Returns the number of cells that one tab occupies.
+///
+/// The label is measured in terminal cells, so a wide character takes two.
 fn tab_cells(label: &str) -> u16 {
-    let characters = u16::try_from(label.chars().count()).unwrap_or(u16::MAX);
-    characters.saturating_add(TAB_PADDING_CELLS.saturating_mul(2))
+    let cells = u16::try_from(text_cells(label)).unwrap_or(u16::MAX);
+    cells.saturating_add(TAB_PADDING_CELLS.saturating_mul(2))
 }
 
 #[cfg(test)]

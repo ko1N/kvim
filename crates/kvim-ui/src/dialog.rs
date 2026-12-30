@@ -324,7 +324,8 @@ pub enum DialogError {
     /// A focus request names no choice.
     #[error("the dialog choice identity names no choice")]
     UnknownChoice,
-    /// A focus request names more than one choice.
+    /// Two choices of a request share one identity, or a focus request names
+    /// more than one choice.
     #[error("the dialog choice identity names more than one choice")]
     AmbiguousChoice,
     /// The supplied body rectangle has coordinates that cannot form a valid edge.
@@ -481,7 +482,7 @@ impl<Id: Eq> Dialog<Id> {
     /// Validates and opens one dialog with focus on its safe default choice.
     ///
     /// The default and cancel identities may name the same choice. Each must
-    /// name exactly one choice.
+    /// name exactly one choice, and no two choices share one identity.
     ///
     /// # Errors
     ///
@@ -566,6 +567,17 @@ impl<Id: Eq> Dialog<Id> {
         );
         let default = choice_index(&choices, &default).map_err(role_error_default)?;
         let cancel = choice_index(&choices, &cancel).map_err(role_error_cancel)?;
+        // One identity names one choice. A pointer and a focus request both
+        // address a choice by its identity, so a second choice with the same
+        // identity could never be reached.
+        for (index, choice) in choices.iter().enumerate() {
+            if choices[..index]
+                .iter()
+                .any(|earlier| earlier.identity == choice.identity)
+            {
+                return Err(DialogError::AmbiguousChoice);
+            }
+        }
         Ok(Self {
             question,
             body,

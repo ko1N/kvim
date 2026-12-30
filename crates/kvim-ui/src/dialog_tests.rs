@@ -249,6 +249,23 @@ fn rejects_empty_and_invalid_choice_roles() {
         ),
         Err(DialogError::AmbiguousCancel)
     );
+    // A duplicate that is neither the default nor the cancel choice is
+    // refused too. A pointer over it could name no single choice.
+    let duplicated = [
+        DialogChoice::new(Id::Keep, "Keep"),
+        DialogChoice::new(Id::Other, "One"),
+        DialogChoice::new(Id::Other, "Two"),
+    ];
+    assert_eq!(
+        Dialog::new(
+            "q",
+            std::iter::empty::<&str>(),
+            duplicated,
+            Id::Keep,
+            Id::Keep,
+        ),
+        Err(DialogError::AmbiguousChoice)
+    );
 }
 
 #[test]

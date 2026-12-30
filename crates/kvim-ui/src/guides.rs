@@ -94,11 +94,18 @@ pub fn sidebar_guides<R>(rows: &[SidebarRow<R>], index: usize) -> String {
 /// `index` names a visible row, so the parent is open. A row that a collapsed
 /// row hides always sits deeper than its ancestor, so it never holds exactly
 /// `level`. A collapsed subtree therefore cannot make one level look open.
+///
+/// The scan also stops at the first row of another section. A section restarts
+/// the tree, so no row of it is a sibling of a row above the boundary, also
+/// when the host starts the section below depth 0.
 fn level_continues<R>(rows: &[SidebarRow<R>], index: usize, level: usize) -> bool {
+    let Some(section) = rows.get(index).map(SidebarRow::section) else {
+        return false;
+    };
     rows.get(index.saturating_add(1)..)
         .unwrap_or_default()
         .iter()
-        .take_while(|row| row.depth() >= level)
+        .take_while(|row| row.section() == section && row.depth() >= level)
         .any(|row| row.depth() == level)
 }
 

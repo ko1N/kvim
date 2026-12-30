@@ -148,3 +148,25 @@ fn a_collapsed_subtree_changes_no_guide_of_a_visible_row() {
         format!("{SIDEBAR_GUIDE_TRUNK}{SIDEBAR_GUIDE_ELBOW}"),
     );
 }
+
+#[test]
+fn a_section_boundary_closes_every_level_of_the_section_above() {
+    // The second section starts below depth 0. Its first row is no sibling of
+    // the last row of the first section, so that row closes with an elbow.
+    let rows = vec![
+        row("a", 0),
+        row("a/x", 1),
+        row("a/y", 2),
+        row("B/z", 1).with_section(1),
+        row("B/w", 1).with_section(1),
+    ];
+
+    assert_eq!(sidebar_guides(&rows, 1), SIDEBAR_GUIDE_ELBOW);
+    assert_eq!(
+        sidebar_guides(&rows, 2),
+        format!("{SIDEBAR_GUIDE_BLANK}{SIDEBAR_GUIDE_ELBOW}"),
+    );
+    // Inside the second section the rule is unchanged.
+    assert_eq!(sidebar_guides(&rows, 3), SIDEBAR_GUIDE_TRUNK);
+    assert_eq!(sidebar_guides(&rows, 4), SIDEBAR_GUIDE_ELBOW);
+}

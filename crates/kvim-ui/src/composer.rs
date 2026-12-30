@@ -1178,12 +1178,16 @@ where
                 area,
                 context,
             } => {
-                self.remember(surface.clone(), context);
+                // The new overlay takes the place of an open one. The replaced
+                // surface leaves first, so the context list never holds more
+                // than the addressed surfaces.
                 self.overlay = Some(Overlay {
-                    surface,
+                    surface: surface.clone(),
                     scope,
                     area,
                 });
+                self.forget_unaddressed();
+                self.remember(surface, context);
                 LayoutChange::Changed
             }
             Transition::CloseOverlay => {

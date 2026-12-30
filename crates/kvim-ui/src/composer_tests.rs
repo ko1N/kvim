@@ -1325,3 +1325,33 @@ fn the_idle_list_reads_the_scopes_that_answer_the_next_key() {
         }
     );
 }
+
+#[test]
+fn a_replaced_overlay_leaves_the_composer_with_its_context() {
+    let mut composer = workspace();
+    let before = composer.contexts.len();
+    // Far more overlays than the composer may hold contexts for.
+    let names = ["first", "second", "third", "fourth"];
+    for round in 0..crate::COMPOSED_SURFACES_MAX {
+        for name in names {
+            let effect = composer.open_overlay(name, Table::Palette, AREA, idle(Table::Palette));
+            assert_eq!(effect, CompositionEffect::Applied, "round {round}");
+            assert_eq!(composer.overlay_owner(), Some((&name, Table::Palette)));
+            assert!(composer.context(&name).is_some());
+            assert_eq!(
+                composer.contexts.len(),
+                before + 1,
+                "only the open overlay adds a context"
+            );
+        }
+    }
+    assert!(
+        composer.context(&"first").is_none(),
+        "a replaced overlay is shown nowhere"
+    );
+
+    // An overlay over a surface that a window shows keeps that context.
+    composer.open_overlay(EDITOR, Table::Palette, AREA, idle(Table::Palette));
+    composer.open_overlay(PALETTE, Table::Palette, AREA, idle(Table::Palette));
+    assert!(composer.context(&EDITOR).is_some());
+}

@@ -202,3 +202,16 @@ fn the_render_callback_draws_every_visible_tab() {
         .collect();
     assert!(drawn.starts_with(" Chat  Editor  Review "), "{drawn:?}");
 }
+
+#[test]
+fn a_tab_with_wide_characters_takes_the_cells_of_its_label() {
+    let mut tabs = TabStrip::default();
+    tabs.open(Surface::Chat, "漢字表")
+        .expect("the label is short");
+    tabs.open(Surface::Editor, "b").expect("the label is short");
+
+    // Three wide characters take six cells, and the padding takes two more.
+    let placements = tabs.placements(Rect::new(0, 0, 30, 1));
+    assert_eq!(placements[0].area, Rect::new(0, 0, 8, 1));
+    assert_eq!(placements[1].area, Rect::new(8, 0, 3, 1));
+}
