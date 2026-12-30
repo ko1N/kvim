@@ -643,8 +643,7 @@ Target workflow: agent-orchestration
   for that step, so an undo of that step moves its findings by the replaced ranges only.
 - Review `smallvec` 1.16 (D-011).
 - Left from the slice "Make language processes robust": a file outside the workspace that the
-  user opens by name (`:e`) has no language server. Neovim starts one for it. A close and a
-  fresh open of one path in the same step reach the server as open, then close. The headless
+  user opens by name (`:e`) has no language server. Neovim starts one for it. The headless
   hub fills a failed slot with `Cancelled`, which does not name the failure. The session
   totals `LSP_INPUT_BYTES_MAX`, `LSP_OUTPUT_BYTES_MAX`, `LSP_REQUESTS_MAX`, and
   `LSP_MESSAGES_MAX`, the envelope queue, and the shutdown and cleanup deadlines keep their
