@@ -882,22 +882,59 @@ fn formatting_edits_reject_an_obsolete_buffer_version() {
 }
 
 #[test]
-fn formatting_edits_reject_a_range_outside_the_buffer() {
-    let text = buffer("fn main() {}\n");
+fn a_formatting_range_behind_the_text_ends_at_the_end_of_the_text() {
+    // `fish-lsp` names the whole document with the largest position of the
+    // protocol as its end.
+    let text = buffer("if true\necho a\nend\n");
+    let far = DocumentPosition::new(2_147_483_647, 2_147_483_647);
     let edits = crate::FormatEdits::new(
         PathBuf::from(DOCUMENT),
         text.version(),
         vec![crate::TextEdit {
-            span: SourceSpan::new(DocumentPosition::new(0, 2), DocumentPosition::new(5, 0)),
-            text: " ".to_owned(),
+            span: SourceSpan::new(DocumentPosition::new(0, 0), far),
+            text: "if true\n    echo a\nend\n".to_owned(),
         }],
     );
     let cursor = text.char_position(0).expect("the position exists");
 
-    let error = edits
+    let transaction = edits
         .transaction(&text, cursor)
-        .expect_err("the buffer holds no such line");
-    assert!(matches!(error, LspError::MalformedResponse));
+        .expect("the range ends at the end of the text")
+        .expect("the format changes the text");
+    let mut formatted = text.clone();
+    formatted.apply(transaction).expect("the edit fits");
+    assert_eq!(formatted.to_string(), "if true\n    echo a\nend\n");
+
+    // A start behind the text is an insert at its end, as in Neovim.
+    let appended = crate::FormatEdits::new(
+        PathBuf::from(DOCUMENT),
+        text.version(),
+        vec![crate::TextEdit {
+            span: SourceSpan::new(far, far),
+            text: "# end\n".to_owned(),
+        }],
+    );
+    let transaction = appended
+        .transaction(&text, cursor)
+        .expect("the range is the end of the text")
+        .expect("the format changes the text");
+    let mut longer = text.clone();
+    longer.apply(transaction).expect("the edit fits");
+    assert_eq!(longer.to_string(), "if true\necho a\nend\n# end\n");
+
+    // A descending range stays refused.
+    let descending = crate::FormatEdits::new(
+        PathBuf::from(DOCUMENT),
+        text.version(),
+        vec![crate::TextEdit {
+            span: SourceSpan::new(far, DocumentPosition::new(0, 0)),
+            text: String::new(),
+        }],
+    );
+    assert!(matches!(
+        descending.transaction(&text, cursor),
+        Err(LspError::MalformedResponse)
+    ));
 }
 
 #[tokio::test]
@@ -1325,31 +1362,39 @@ async fn rejects_a_document_outside_the_workspace_root() {
 }
 
 #[tokio::test]
-async fn rejects_more_open_documents_than_the_bound_allows() {
+async fn every_buffer_of_a_language_has_its_document_at_the_server() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
-    for index in 0..=LSP_OPEN_DOCUMENTS_MAX {
+    // The former bound was 64 documents, and the editor holds up to 128
+    // buffers.
+    let documents = 2 * LSP_OPEN_DOCUMENTS_MAX + 1;
+    for index in 0..documents {
         let path = PathBuf::from(format!("{ROOT}/src/file{index}.rs"));
         harness
             .handle()
             .open(&path, buffer("\n").version(), Arc::from("\n"))
             .expect("the queue holds one request");
-        if index < LSP_OPEN_DOCUMENTS_MAX {
-            server.expect("textDocument/didOpen").await;
-        }
+        let opened = server.expect("textDocument/didOpen").await;
+        assert_eq!(
+            opened["params"]["textDocument"]["uri"],
+            format!("file://{ROOT}/src/file{index}.rs")
+        );
     }
 
-    assert!(matches!(
-        harness.next().await,
-        LanguageOutcome::Refused {
-            error: LspError::Bounds {
-                measure: LspBound::OpenDocuments,
-                limit: LSP_OPEN_DOCUMENTS_MAX,
-                ..
-            },
-            ..
-        }
-    ));
+    // The last document answers a question, so the session holds it.
+    let last = PathBuf::from(format!("{ROOT}/src/file{}.rs", documents - 1));
+    let asked = harness
+        .handle()
+        .hover(&last, buffer("\n").version(), DocumentPosition::new(0, 0))
+        .expect("the queue is empty");
+    let sent = server.expect("textDocument/hover").await;
+    server
+        .respond(&sent["id"], json!({ "contents": "held" }))
+        .await;
+    let LanguageOutcome::Hover { request, .. } = harness.next().await else {
+        panic!("no refusal reaches the editor");
+    };
+    assert_eq!(request, asked);
 }
 
 #[tokio::test]

@@ -365,15 +365,21 @@ pub fn document_position(buffer: &TextBuffer, position: CharPosition) -> Documen
 ///
 /// # Errors
 ///
-/// Returns [`LspError::MalformedResponse`] when the buffer holds no such line
-/// or when the column falls inside a character. A column behind the end of its
-/// line means that end, in front of the line ending, as the protocol defines.
+/// Returns [`LspError::MalformedResponse`] when the column falls inside a
+/// character. A column behind the end of its line means that end, in front of
+/// the line ending, as the protocol defines. A line behind the text means the
+/// end of the text, as in Neovim: some servers name the whole document with an
+/// end far behind it.
 pub fn buffer_position(
     position: DocumentPosition,
     buffer: &TextBuffer,
 ) -> Result<CharPosition, LspError> {
     let index = usize::try_from(position.line).map_err(|_| LspError::MalformedResponse)?;
-    let (start_byte, end_byte) = protocol_line(buffer, index).ok_or(LspError::MalformedResponse)?;
+    let Some((start_byte, end_byte)) = protocol_line(buffer, index) else {
+        return buffer
+            .char_position(buffer.len_chars())
+            .map_err(|_| LspError::MalformedResponse);
+    };
     let column = usize::try_from(position.byte_column).map_err(|_| LspError::MalformedResponse)?;
     // The column stays inside its own line, so a large column cannot address
     // the line ending or the following lines.
@@ -386,13 +392,13 @@ pub fn buffer_position(
 
 /// Converts one protocol range into a validated buffer range.
 ///
-/// The conversion rejects a range that the exact buffer text does not hold, so
-/// a wrong or hostile answer cannot address text outside the buffer.
+/// Each position stays inside the buffer text, so a wrong or hostile answer
+/// cannot address text outside the buffer.
 ///
 /// # Errors
 ///
 /// Returns [`LspError::MalformedResponse`] for a descending range or for a
-/// position that the buffer does not hold.
+/// column inside a character.
 pub fn buffer_range(span: SourceSpan, buffer: &TextBuffer) -> Result<CharRange, LspError> {
     let start = buffer_position(span.start, buffer)?;
     let end = buffer_position(span.end, buffer)?;

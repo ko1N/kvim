@@ -354,6 +354,12 @@ the path is down after a failure.
 
 ### Process launch
 
+An editor session no longer refuses a document above `LSP_OPEN_DOCUMENTS_MAX`.
+A host that opens documents through `LanguageServerHandle::open` bounds them
+itself. A received line behind the document now means the end of the document
+in `DocumentMapping::to_document` and `buffer_position`, where it was
+`LspError::InvalidPosition` and `LspError::MalformedResponse` before.
+
 `FormatterRequest::in_directory` is new. `RuntimeError::ProcessWrite` no longer
 reports a command that closed its input early; the result then holds the exit
 status. The `initialize` request sends the process number of the client.
@@ -1710,8 +1716,8 @@ The mirror records the start of each line, so one conversion costs the length of
 its line and never a walk over the document. One list of diagnostics therefore
 stays linear in the text that it marks. Each open document stays below the
 maximum file size of [`text-model.md`](text-model.md), and
-`LSP_OPEN_DOCUMENTS_MAX` bounds the documents, so the mirrors of one session
-stay bounded. The same two bounds hold for the mirror of a full session.
+the buffer list of the editor bounds the documents, so the mirrors of one
+session stay bounded. The same two bounds hold for the mirror of a full session.
 
 The conversion covers both directions.
 
@@ -1726,9 +1732,16 @@ convert.
 Two rules bound a column that its line does not hold. A column above the end of
 its line becomes the end of that line, which is the rule that the protocol
 defines. A column inside a character is a typed failure, because an edit at such
-a column would split that character and corrupt the buffer. A line index that
-the document does not hold is the same typed failure. kvim publishes no partial
-result, so one rejected position rejects the complete answer that carries it.
+a column would split that character and corrupt the buffer. kvim publishes no
+partial result, so one rejected position rejects the complete answer that
+carries it.
+
+A received line behind the document means the end of the document, as in
+Neovim. `fish-lsp` names the whole document with the end
+(2147483647, 2147483647), and other servers name one line too many. A start
+behind the document is therefore an insert at its end. The mirror of a UTF-16
+session and `buffer_position` both apply the rule. A position that kvim sends
+must name a line of the text, so a wrong line there stays a typed failure.
 
 A definition target can name a document that the session does not hold open. No
 mirrored text then holds the line that the column indexes, so the target keeps
@@ -1885,7 +1898,7 @@ row below must always agree.
 | Session output | `LSP_OUTPUT_BYTES_MAX` | 512 MiB | The cumulative bytes that one session reads. The value matches the input budget, so neither direction can grow without limit. |
 | Session requests | `LSP_REQUESTS_MAX` | 1,000,000 requests | One keystroke starts at most one request, so this budget covers a long session and still bounds a request loop. |
 | Session messages | `LSP_MESSAGES_MAX` | 4,000,000 messages | A server sends progress and diagnostics without a request, so the message budget is larger than the request budget. |
-| Open documents | `LSP_OPEN_DOCUMENTS_MAX` | 64 documents | The editor opens one document for each visible or recently used buffer. Sixty-four exceeds normal practice and still bounds the server memory. |
+| Open documents of one headless project | `LSP_OPEN_DOCUMENTS_MAX` | 64 documents | The documents that one project reserves from its manager. An editor session has no such count: it holds one document for each loaded buffer of its language, as Neovim does, and the buffer list of the editor bounds them. |
 | Request queue | `LSP_REQUEST_QUEUE_CAPACITY` | 64 requests | The queue absorbs one burst of editor requests. A full queue returns a saturated result instead of waiting on the event loop. |
 | Result queue | `LSP_EVENT_QUEUE_CAPACITY` | 256 results | The queue matches the runtime result queue of [`responsiveness.md`](responsiveness.md), so one slow frame does not stall a session. |
 | Content changes | `LSP_CONTENT_CHANGES_MAX` | 4,096 changes | The transaction bound of [`text-model.md`](text-model.md). Every transaction that the buffer accepts can therefore synchronize. |
@@ -1914,7 +1927,7 @@ A diagnostic set, a list of definition locations, and a hover text have no
 count of their own. Each one arrives in one message, so
 `LSP_MESSAGE_BYTES_MAX` bounds what the session reads and holds. The requests
 that wait are bounded by their structure: one of each query kind of the editor,
-and one pull for each of the `LSP_OPEN_DOCUMENTS_MAX` documents.
+and one pull for each open document.
 
 Session bounds apply to one session. Manager and project configuration also
 bound projects, aggregate processes, aggregate documents, and aggregate queue

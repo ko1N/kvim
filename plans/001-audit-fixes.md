@@ -237,7 +237,7 @@ Target workflow: agent-orchestration
   Depends on: 17c
   Parallel: no - the process code
 
-- [ ] Slice 17e: Serve each buffer, and read a range behind the text
+- [x] Slice 17e: Serve each buffer, and read a range behind the text
   Goal: Each loaded buffer has a document at its server. An end position behind the document means the end of the document.
   Acceptance: LANG-10 and LANG-11 are fixed.
   Verification: Tests of `kvim-lsp` and `kvim-language`.

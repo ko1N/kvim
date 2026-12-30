@@ -46,14 +46,13 @@ use tokio_util::sync::CancellationToken;
 use kvim_core::BufferRevision;
 use kvim_lsp::{
     ArrayBudget, Attempt, AttemptEnd, ContentChange, Diagnostic, DiagnosticsModel, DocumentMapping,
-    DocumentPosition, Envelopes, Handshake, LSP_CONTENT_MODIFIED, LSP_OPEN_DOCUMENTS_MAX,
-    LSP_RESULT_ID_BYTES_MAX, LSP_SERVER_CANCELLED, LspBound, LspError, PositionEncoding,
-    ProjectEvent, ProjectEvents, ProjectId, ProtocolSpan, ProtocolWriter, RawDiagnostic,
-    RawTextEdit, RpcEnvelope, RpcId, SERVER_STATUS_METHOD, SaveNotification, ServerConversation,
-    ServerEvent, ServerId, ServerInput, ServerReport, ServerRequest, ServerSupervisor,
-    SessionGeneration, SourceLocation, SynchronizationMode, TextEdit, TransportFactory,
-    WorkspaceRoot, answer_server, deserialize_bounded_array, enforce, file_uri_path,
-    server_is_ready,
+    DocumentPosition, Envelopes, Handshake, LSP_CONTENT_MODIFIED, LSP_RESULT_ID_BYTES_MAX,
+    LSP_SERVER_CANCELLED, LspBound, LspError, PositionEncoding, ProjectEvent, ProjectEvents,
+    ProjectId, ProtocolSpan, ProtocolWriter, RawDiagnostic, RawTextEdit, RpcEnvelope, RpcId,
+    SERVER_STATUS_METHOD, SaveNotification, ServerConversation, ServerEvent, ServerId, ServerInput,
+    ServerReport, ServerRequest, ServerSupervisor, SessionGeneration, SourceLocation,
+    SynchronizationMode, TextEdit, TransportFactory, WorkspaceRoot, answer_server,
+    deserialize_bounded_array, enforce, file_uri_path, server_is_ready,
 };
 use kvim_settings::IndentSettings;
 use kvim_syntax::SyntaxHighlighter;
@@ -1168,11 +1167,9 @@ impl Session<'_> {
             // first and the revision starts again.
             self.close(&path).await?;
         }
-        enforce(
-            self.documents.len().saturating_add(1),
-            LSP_OPEN_DOCUMENTS_MAX,
-            LspBound::OpenDocuments,
-        )?;
+        // The session holds one document for each loaded buffer of its
+        // language, as Neovim does, so the buffer list of the editor bounds
+        // the documents and the session adds no count of its own.
         self.writer
             .notify(
                 "textDocument/didOpen",

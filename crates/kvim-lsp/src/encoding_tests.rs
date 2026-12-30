@@ -182,3 +182,35 @@ fn a_utf16_mapping_converts_the_line_that_the_position_names() {
         DocumentPosition::new(0, 2)
     );
 }
+
+#[test]
+fn a_received_line_behind_the_document_means_its_end() {
+    // The last line holds one character of two UTF-8 bytes.
+    let mapping = DocumentMapping::new(
+        PositionEncoding::Utf16,
+        TextMirroring::Absent,
+        "one\ntw\u{e9}",
+    );
+    let far = ProtocolPosition::new(2_147_483_647, 2_147_483_647);
+    assert_eq!(
+        mapping.to_document(far).expect("the position clamps"),
+        DocumentPosition::new(1, 4)
+    );
+    assert_eq!(
+        mapping
+            .to_document(ProtocolPosition::new(2, 0))
+            .expect("the position clamps"),
+        DocumentPosition::new(1, 4)
+    );
+    // A text that ends with a line end holds one empty line behind it.
+    let ended = DocumentMapping::new(PositionEncoding::Utf16, TextMirroring::Absent, "one\n");
+    assert_eq!(
+        ended.to_document(far).expect("the position clamps"),
+        DocumentPosition::new(1, 0)
+    );
+    // A position that kvim sends must name a line of the text.
+    assert!(matches!(
+        mapping.to_protocol(DocumentPosition::new(2, 0)),
+        Err(LspError::InvalidPosition)
+    ));
+}

@@ -204,7 +204,11 @@ impl DocumentMapping {
                 Ok(DocumentPosition::new(position.line, position.character))
             }
             Self::Utf16(mirror) => {
-                let line = mirror.line(position.line)?;
+                // A line behind the document means the end of the document.
+                // Some servers name the whole text with an end far behind it.
+                let Ok(line) = mirror.line(position.line) else {
+                    return Ok(mirror.end());
+                };
                 let column = byte_column(line, position.character)?;
                 Ok(DocumentPosition::new(position.line, column))
             }
@@ -274,6 +278,20 @@ impl DocumentMirror {
             None => self.text.len(),
         };
         Ok(start..end)
+    }
+
+    /// Returns the end of the document: the end of its last line.
+    fn end(&self) -> DocumentPosition {
+        let last = self.line_starts.len() - 1;
+        let column = self.text.len() - self.line_starts[last];
+        debug_assert!(
+            u32::try_from(last).is_ok() && u32::try_from(column).is_ok(),
+            "the file size bound of settings keeps every offset below 32 bits"
+        );
+        DocumentPosition::new(
+            u32::try_from(last).unwrap_or(u32::MAX),
+            u32::try_from(column).unwrap_or(u32::MAX),
+        )
     }
 
     /// Returns the text of one line, without its line end.
