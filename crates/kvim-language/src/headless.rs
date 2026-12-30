@@ -226,7 +226,7 @@ impl ServerLauncher for BoxedLauncher {
 /// [`HeadlessDiagnosticsProject::open`] invokes the launcher factory only for
 /// ungated declarations of the selected profile. It invokes each factory once,
 /// in declaration order. The returned launcher serves the first attempt and all
-/// bounded restarts. The host runs the returned driver and keeps the opened
+/// later attempts. The host runs the returned driver and keeps the opened
 /// value for warm changed-file requests. See
 /// `examples/headless_diagnostics.rs`.
 ///
@@ -275,7 +275,7 @@ impl HeadlessDiagnosticsProject {
     ///
     /// Realization does not call the factory. `open` calls it once for each
     /// ungated declaration of only the selected profile, in declaration order.
-    /// Each returned launcher serves the first attempt and all bounded restarts.
+    /// Each returned launcher serves the first attempt and each later one.
     pub fn with_launchers(
         registry: DiagnosticsRegistry,
         root: PathBuf,

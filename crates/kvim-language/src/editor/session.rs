@@ -12,7 +12,7 @@
 //!
 //! `kvim-lsp` owns the neutral half of that work: the child process, the
 //! bounded transport, the standard-error recorder, the handshake, the shutdown
-//! sequence, and the bounded restart of a failed attempt. This file owns the
+//! sequence, and the next attempt after a failed one. This file owns the
 //! editor half: the open documents, the buffer versions, the pending requests,
 //! the diagnostic pulls, and the hover markup. It also translates every neutral
 //! [`ProjectEvent`] of the supervisor into one editor [`LanguageOutcome`].
@@ -21,7 +21,7 @@
 //! produced its input. A result for an obsolete revision is rejected before
 //! publication and never applied.
 //!
-//! A definition, a hover, and a diagnostic pull have no deadline. The editor
+//! A definition, a hover, a format, and a diagnostic pull have no deadline. The editor
 //! withdraws a request, and a newer request of the same kind replaces it. A
 //! newer pull replaces the pull of its document. Each request that ends this way
 //! receives `$/cancelRequest`, and its later answer is dropped. The session
@@ -72,9 +72,6 @@ pub const LSP_CONTENT_CHANGES_MAX: usize = 4_096;
 
 /// The edits of one formatting answer.
 pub const LSP_FORMAT_EDITS_MAX: usize = 4_096;
-
-/// The deadline of one document formatting request.
-pub const LSP_FORMAT_DEADLINE: Duration = Duration::from_secs(10);
 
 /// The delay after which a change settles and the session pulls again.
 ///
@@ -195,7 +192,8 @@ pub enum LanguageOutcome {
     /// The state is normal. The editor stays fully usable, and the session
     /// reports the state once.
     Unavailable,
-    /// The session restarted after a server failure.
+    /// A new attempt of the server answered its handshake, after a failure
+    /// or a missing program.
     ///
     /// The new server holds no document. The caller must open its buffers
     /// again.
@@ -248,22 +246,13 @@ impl Query {
             Self::Diagnostics => DIAGNOSTIC_PULL_METHOD,
         }
     }
-
-    /// Returns the deadline of this query, when it has one.
-    ///
-    /// Only a format has a deadline. Every other query runs until the server
-    /// answers it or the session withdraws it.
-    const fn deadline(self) -> Option<Duration> {
-        match self {
-            Self::Format => Some(LSP_FORMAT_DEADLINE),
-            Self::Definition(_) | Self::Hover(_) | Self::Diagnostics => None,
-        }
-    }
 }
 
 /// One message from the editor to one session.
 #[derive(Debug)]
 enum SessionRequest {
+    /// Start the server again when it is down.
+    Revive,
     /// Open one document with its exact content.
     Open {
         path: PathBuf,
@@ -446,6 +435,23 @@ impl LanguageServerHandle {
             .send_modify(|through| *through = (*through).max(request.get()));
     }
 
+    /// Starts the server again when it failed or its program was missing.
+    ///
+    /// A server that failed stays down until this call, so a server that fails
+    /// at each start cannot start in a loop. The editor calls it when the user
+    /// opens a file of the language, which is the moment at which Neovim
+    /// starts a server (D-007). A running server ignores the call. The request
+    /// keeps its place in the queue, so each later request reaches the new
+    /// attempt.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LspError::Saturated`] when the queue is full and
+    /// [`LspError::Stopped`] after the session ended.
+    pub fn revive(&self) -> Result<(), LspError> {
+        self.send(SessionRequest::Revive)
+    }
+
     /// Cancels the session and every request that it holds.
     pub fn cancel(&self) {
         self.cancellation.cancel();
@@ -615,8 +621,6 @@ struct PendingRequest {
     buffer_revision: BufferRevision,
     /// The question that the request asked.
     query: Query,
-    /// The moment after which the request is a timeout, when it has one.
-    deadline: Option<Instant>,
 }
 
 /// Starts one session and returns its editor handle.
@@ -650,7 +654,7 @@ pub(super) fn start(
     (handle, task)
 }
 
-/// Runs the bounded restart loop of `kvim-lsp` over one editor session.
+/// Runs the attempt loop of `kvim-lsp` over one editor session.
 ///
 /// `kvim-lsp` owns the process, the handshake, the shutdown, and the restart
 /// bounds. This function supplies the editor conversation and the translation of
@@ -678,6 +682,7 @@ async fn supervise(
             events: &events,
             requests: &mut requests,
             withdrawn,
+            cancellation: &cancellation,
         },
         events: LanguageEvents {
             server,
@@ -782,6 +787,7 @@ struct LanguageConversation<'a> {
     events: &'a mpsc::Sender<LanguageEvent>,
     requests: &'a mut mpsc::Receiver<SessionRequest>,
     withdrawn: watch::Receiver<u64>,
+    cancellation: &'a CancellationToken,
 }
 
 impl ServerConversation for LanguageConversation<'_> {
@@ -818,6 +824,24 @@ impl ServerConversation for LanguageConversation<'_> {
             end_stopped(self.events, self.config.id, request, attempt.cancellation).await;
         }
         end
+    }
+
+    /// Waits for the editor to ask for a server that is down.
+    ///
+    /// No server holds a document meanwhile, so each synchronization goes
+    /// away, and each question ends. The editor opens its buffers again when
+    /// the next attempt reports its start.
+    async fn wanted(&mut self) -> bool {
+        loop {
+            match self.requests.recv().await {
+                None => return false,
+                Some(SessionRequest::Revive) => return true,
+                Some(SessionRequest::Query { id, .. }) => {
+                    end_stopped(self.events, self.config.id, id, self.cancellation).await;
+                }
+                Some(_) => {}
+            }
+        }
     }
 }
 
@@ -876,7 +900,7 @@ impl Session<'_> {
         cancellation: &CancellationToken,
     ) -> AttemptEnd {
         loop {
-            let deadline = self.next_deadline();
+            let due = self.next_pull();
             let step = tokio::select! {
                 biased;
                 () = cancellation.cancelled() => return AttemptEnd::Stopped,
@@ -892,7 +916,8 @@ impl Session<'_> {
                     Some(request) => self.handle(request).await,
                     None => return AttemptEnd::Stopped,
                 },
-                () = sleep_until(deadline), if deadline.is_some() => self.expire().await,
+                // The step below sends each pull that is due.
+                () = sleep_until(due), if due.is_some() => Ok(()),
             };
             if let Err(error) = step {
                 return AttemptEnd::Failed(error);
@@ -1049,6 +1074,8 @@ impl Session<'_> {
     /// Applies one editor request.
     async fn handle(&mut self, request: SessionRequest) -> Result<(), LspError> {
         match request {
+            // The server runs.
+            SessionRequest::Revive => Ok(()),
             SessionRequest::Open {
                 path,
                 revision,
@@ -1312,7 +1339,6 @@ impl Session<'_> {
                 path,
                 buffer_revision: revision,
                 query,
-                deadline: query.deadline().map(|deadline| Instant::now() + deadline),
             },
         );
         Ok(())
@@ -1704,7 +1730,6 @@ impl Session<'_> {
                 path: path.to_path_buf(),
                 buffer_revision,
                 query: Query::Diagnostics,
-                deadline: None,
             },
         );
         if let Some(document) = self.documents.get_mut(path) {
@@ -1713,44 +1738,12 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// Fails every request that passed its deadline.
-    ///
-    /// Only a format of the editor has a deadline.
-    async fn expire(&mut self) -> Result<(), LspError> {
-        let now = Instant::now();
-        let expired: Vec<u64> = self
-            .pending
-            .iter()
-            .filter(|(_, pending)| pending.deadline.is_some_and(|deadline| deadline <= now))
-            .map(|(protocol_id, _)| *protocol_id)
-            .collect();
-        for protocol_id in expired {
-            let Some(pending) = self.pending.remove(&protocol_id) else {
-                continue;
-            };
-            // The server keeps working unless the client withdraws the request.
-            self.writer
-                .notify("$/cancelRequest", json!({ "id": protocol_id }))
-                .await?;
-            if let Some(request) = pending.id {
-                self.publish(LanguageOutcome::Failed {
-                    request: Some(request),
-                    error: LspError::Timeout,
-                })
-                .await?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Returns the earliest deadline of the waiting requests and the due pulls.
-    fn next_deadline(&self) -> Option<Instant> {
-        let requests = self.pending.values().filter_map(|pending| pending.deadline);
-        let pulls = self
-            .documents
+    /// Returns the moment of the earliest due pull.
+    fn next_pull(&self) -> Option<Instant> {
+        self.documents
             .values()
-            .filter_map(|document| document.pull_due);
-        requests.chain(pulls).min()
+            .filter_map(|document| document.pull_due)
+            .min()
     }
 
     /// Publishes one value, or reports the typed failure of one request.

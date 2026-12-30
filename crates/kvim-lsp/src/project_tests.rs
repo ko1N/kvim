@@ -18,8 +18,8 @@ use tokio::time;
 use tokio_util::sync::CancellationToken;
 
 use crate::process::{
-    LSP_RESTARTS_MAX, LaunchedServer, ServerLaunchError, ServerLaunchRequest, ServerLauncher,
-    ServerProcessHandle, ServerTerminate, ServerWait, Transport, TransportFactory,
+    LaunchedServer, ServerLaunchError, ServerLaunchRequest, ServerLauncher, ServerProcessHandle,
+    ServerTerminate, ServerWait, Transport, TransportFactory,
 };
 use crate::protocol::{LSP_OUTPUT_BYTES_MAX, LspBound, LspError, RpcId, read_frame};
 
@@ -364,14 +364,56 @@ fn supervisor(
     }
 }
 
+/// A conversation that asks for its server a fixed number of times.
+struct WantingConversation {
+    wanted: usize,
+}
+
+impl ServerConversation for WantingConversation {
+    async fn serve(&mut self, _: Attempt<'_>) -> AttemptEnd {
+        panic!("a failed handshake never starts the conversation")
+    }
+
+    async fn wanted(&mut self) -> bool {
+        let again = self.wanted > 0;
+        self.wanted = self.wanted.saturating_sub(1);
+        again
+    }
+}
+
+/// The attempts that the tests below ask for after the first one. The value
+/// is above the former restart bound of three.
+const WANTED: usize = 5;
+
+/// Builds a supervisor whose conversation asks for [`WANTED`] more attempts.
+fn wanting_supervisor(
+    launcher: impl ServerLauncher + 'static,
+    events: mpsc::Sender<ProjectEvent>,
+) -> ServerSupervisor<
+    'static,
+    WantingConversation,
+    mpsc::Sender<ProjectEvent>,
+    impl Fn(crate::process::ServerReport) + Clone + Send + 'static,
+> {
+    let plain = supervisor(launcher, events);
+    ServerSupervisor {
+        address: plain.address,
+        factory: plain.factory,
+        handshake: plain.handshake,
+        conversation: WantingConversation { wanted: WANTED },
+        events: plain.events,
+        report: plain.report,
+    }
+}
+
 #[tokio::test]
-async fn every_restart_reuses_one_launcher_and_the_exact_request() {
+async fn a_failed_server_starts_again_only_when_its_conversation_asks() {
     let expected = launch_request();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let active = Arc::new(AtomicUsize::new(0));
     let terminated = Arc::new(AtomicUsize::new(0));
     let waited = Arc::new(AtomicUsize::new(0));
-    let launcher = RecordingProjectLauncher {
+    let launcher = || RecordingProjectLauncher {
         expected: expected.clone(),
         requests: requests.clone(),
         launch_signal: None,
@@ -381,42 +423,48 @@ async fn every_restart_reuses_one_launcher_and_the_exact_request() {
         terminated: terminated.clone(),
         waited: waited.clone(),
     };
-    let (events, mut received) = mpsc::channel(32);
 
-    supervisor(launcher, events)
+    // A conversation that does not ask gets one attempt.
+    let (events, mut received) = mpsc::channel(32);
+    supervisor(launcher(), events)
         .run(&CancellationToken::new())
         .await;
+    assert_eq!(requests.lock().expect("request record lock").len(), 1);
+    assert!(matches!(
+        received.try_recv().map(|event| event.event),
+        Ok(ServerEvent::Failed(_))
+    ));
+    assert!(matches!(
+        received.try_recv().map(|event| event.event),
+        Ok(ServerEvent::Stopped)
+    ));
 
+    // Each request of the conversation gets one attempt, with the same
+    // launcher and the exact request, and no count ends the server.
+    requests.lock().expect("request record lock").clear();
+    let (events, mut received) = mpsc::channel(32);
+    wanting_supervisor(launcher(), events)
+        .run(&CancellationToken::new())
+        .await;
     assert_eq!(
         *requests.lock().expect("request record lock"),
-        vec![expected; LSP_RESTARTS_MAX + 1],
-        "one caller-owned launcher receives every bounded attempt"
+        vec![expected; WANTED + 1],
     );
     let mut recorded = Vec::new();
     while let Ok(event) = received.try_recv() {
         recorded.push(event.event);
     }
-    assert_eq!(recorded.len(), LSP_RESTARTS_MAX * 2 + 2);
-    for restart in 0..LSP_RESTARTS_MAX {
-        assert!(
-            matches!(recorded[restart * 2], ServerEvent::Failed(_)),
-            "a transport failure precedes restart: {:?}",
-            recorded[restart * 2]
-        );
-        assert!(matches!(
-            recorded[restart * 2 + 1],
-            ServerEvent::Restarted { generation }
-                if generation.get() == u64::try_from(restart + 1).expect("the bound fits")
-        ));
-    }
-    assert!(matches!(
-        recorded[LSP_RESTARTS_MAX * 2],
-        ServerEvent::Failed(_)
-    ));
+    assert_eq!(recorded.len(), WANTED + 2, "{recorded:?}");
+    assert!(
+        recorded[..=WANTED]
+            .iter()
+            .all(|event| matches!(event, ServerEvent::Failed(_))),
+        "an attempt that never answers its handshake reports no restart: {recorded:?}"
+    );
     assert!(matches!(recorded.last(), Some(ServerEvent::Stopped)));
     assert_eq!(active.load(Ordering::Relaxed), 0);
-    assert_eq!(terminated.load(Ordering::Relaxed), LSP_RESTARTS_MAX + 1);
-    assert_eq!(waited.load(Ordering::Relaxed), LSP_RESTARTS_MAX + 1);
+    assert_eq!(terminated.load(Ordering::Relaxed), WANTED + 2);
+    assert_eq!(waited.load(Ordering::Relaxed), WANTED + 2);
 }
 
 struct UnavailableLauncher {
@@ -448,10 +496,10 @@ impl ServerLauncher for StartFailingLauncher {
 }
 
 #[tokio::test]
-async fn restartable_launch_failure_keeps_its_typed_source_and_bound() {
+async fn a_launch_failure_keeps_its_typed_source_at_each_attempt() {
     let calls = Arc::new(AtomicUsize::new(0));
     let (events, mut received) = mpsc::channel(16);
-    supervisor(
+    wanting_supervisor(
         StartFailingLauncher {
             calls: calls.clone(),
         },
@@ -460,17 +508,13 @@ async fn restartable_launch_failure_keeps_its_typed_source_and_bound() {
     .run(&CancellationToken::new())
     .await;
 
-    assert_eq!(calls.load(Ordering::Relaxed), LSP_RESTARTS_MAX + 1);
-    for attempt in 0..=LSP_RESTARTS_MAX {
+    assert_eq!(calls.load(Ordering::Relaxed), WANTED + 1);
+    for _ in 0..=WANTED {
         let event = received.recv().await.expect("the attempt records failure");
         let ServerEvent::Failed(LspError::Spawn(source)) = event.event else {
-            panic!("the restartable launch failure stays typed")
+            panic!("the launch failure stays typed")
         };
         assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
-        if attempt < LSP_RESTARTS_MAX {
-            let restart = received.recv().await.expect("the attempt records restart");
-            assert!(matches!(restart.event, ServerEvent::Restarted { .. }));
-        }
     }
     assert!(matches!(
         received.recv().await.map(|event| event.event),
@@ -479,10 +523,10 @@ async fn restartable_launch_failure_keeps_its_typed_source_and_bound() {
 }
 
 #[tokio::test]
-async fn unavailable_launcher_is_terminal_without_a_restart() {
+async fn a_missing_program_is_looked_for_again_when_its_conversation_asks() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let (events, mut received) = mpsc::channel(4);
-    supervisor(
+    let (events, mut received) = mpsc::channel(16);
+    wanting_supervisor(
         UnavailableLauncher {
             calls: calls.clone(),
         },
@@ -491,12 +535,18 @@ async fn unavailable_launcher_is_terminal_without_a_restart() {
     .run(&CancellationToken::new())
     .await;
 
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    // The user can install the program while kvim runs.
+    assert_eq!(calls.load(Ordering::Relaxed), WANTED + 1);
+    for _ in 0..=WANTED {
+        assert!(matches!(
+            received.recv().await.map(|event| event.event),
+            Some(ServerEvent::Unavailable)
+        ));
+    }
     assert!(matches!(
         received.recv().await.map(|event| event.event),
-        Some(ServerEvent::Unavailable)
+        Some(ServerEvent::Stopped)
     ));
-    assert!(received.try_recv().is_err());
 }
 
 #[tokio::test]

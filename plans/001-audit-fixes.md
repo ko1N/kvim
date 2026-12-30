@@ -223,7 +223,7 @@ Target workflow: agent-orchestration
   Depends on: 17a
   Parallel: no - the language session
 
-- [ ] Slice 17c: Start a stopped server again
+- [x] Slice 17c: Start a stopped server again
   Goal: A server that stopped or that was missing starts again at the next open of a document of its language, as in Neovim. The restart count and the handshake deadline go away.
   Acceptance: KG-1 is fixed.
   Verification: Tests of `kvim-lsp`, `kvim-language`, and `kvim-tui`.

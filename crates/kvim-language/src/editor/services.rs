@@ -53,9 +53,23 @@ enum LanguageService {
         handle: LanguageServerHandle,
         /// The task that owns the server process.
         task: JoinHandle<()>,
+        /// Whether the server serves. A server that is down gets no request
+        /// until [`LanguageServices::revive`] starts it again.
+        state: ServerState,
     },
-    /// The server has no service, and kvim reported the state once.
-    Unavailable,
+    /// The session ended, which only the end of these services causes.
+    Stopped,
+}
+
+/// Whether the server of one session serves.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ServerState {
+    /// The server starts or runs.
+    Up,
+    /// The program was missing at the last start.
+    Missing,
+    /// The last attempt failed.
+    Failed,
 }
 
 /// One persistent language-server session for each declared server.
@@ -189,9 +203,10 @@ impl LanguageServices {
     /// Returns [`LspError::UnsupportedPath`] when no adapter owns the path,
     /// [`LspError::NoServerDeclared`] when the adapter declares no server,
     /// [`LspError::UnusedInWorkspace`] when the workspace holds no root marker
-    /// of any declared server, [`LspError::NotInstalled`] after every declared
-    /// server proved missing, and [`LspError::Bounds`] when the session limit
-    /// refuses a new language.
+    /// of any declared server, [`LspError::NotInstalled`] while no server runs
+    /// and a program is missing, [`LspError::Stopped`] while no server runs and
+    /// none is missing, and [`LspError::Bounds`] when the session limit refuses
+    /// a new language.
     pub fn sessions(&mut self, path: &Path) -> Result<Vec<&LanguageServerHandle>, LspError> {
         // An unsupported path and an ambiguous path both mean that no one
         // adapter owns the path, so neither starts a session.
@@ -231,15 +246,25 @@ impl LanguageServices {
         let indent =
             FormatIndent::for_language(&self.settings.indent, Some(adapter.indent_rule().width));
         self.start_missing(&used, indent)?;
-        let running: Vec<&LanguageServerHandle> = used
-            .iter()
-            .filter_map(|(id, _)| match self.services.get(id) {
-                Some(LanguageService::Running { handle, .. }) => Some(handle),
-                Some(LanguageService::Unavailable) | None => None,
-            })
+        let states = || {
+            used.iter()
+                .filter_map(|(id, _)| match self.services.get(id) {
+                    Some(LanguageService::Running { handle, state, .. }) => Some((handle, *state)),
+                    Some(LanguageService::Stopped) | None => None,
+                })
+        };
+        let running: Vec<&LanguageServerHandle> = states()
+            .filter_map(|(handle, state)| (state == ServerState::Up).then_some(handle))
             .collect();
         if running.is_empty() {
-            return Err(LspError::NotInstalled);
+            // A missing program names the state that the user can repair.
+            let missing = states().any(|(_, state)| state == ServerState::Missing);
+            let stopped = states().any(|(_, state)| state == ServerState::Failed);
+            return Err(if stopped && !missing {
+                LspError::Stopped
+            } else {
+                LspError::NotInstalled
+            });
         }
         Ok(running)
     }
@@ -320,13 +345,17 @@ impl LanguageServices {
             self.events.clone(),
             self.cancellation.child_token(),
         );
-        LanguageService::Running { handle, task }
+        LanguageService::Running {
+            handle,
+            task,
+            state: ServerState::Up,
+        }
     }
 
     /// Takes one ready result without waiting.
     ///
-    /// The call also records a server that proved unavailable or that stopped,
-    /// so no later request starts that server again.
+    /// The call also records a server that is down, so no request reaches it
+    /// until [`LanguageServices::revive`] starts it again.
     pub fn try_recv(&mut self) -> Option<LanguageEvent> {
         let event = self.results.try_recv().ok()?;
         self.record(&event);
@@ -355,17 +384,51 @@ impl LanguageServices {
         }
     }
 
-    /// Records a session that stopped, so the editor starts no new server.
+    /// Starts each server of one path again that stopped or was missing.
+    ///
+    /// The editor calls this when the user opens a file, as Neovim starts a
+    /// server at that moment (D-007). A program that the user installed
+    /// meanwhile is found then, and a server that failed gets a new attempt.
+    /// A running server ignores the call, and no count ends a server for the
+    /// run. The requests of the path reach the new attempt from this call on.
+    /// An attempt that answers its handshake reports
+    /// [`LanguageOutcome::Restarted`], and the editor then opens its buffers
+    /// again.
+    pub fn revive(&mut self, path: &Path) {
+        let Ok(adapter) = self.registry.adapter(path) else {
+            return;
+        };
+        for (id, service) in &mut self.services {
+            let LanguageService::Running { handle, state, .. } = service else {
+                continue;
+            };
+            // A full queue keeps the server down, and the next open asks again.
+            if id.adapter() == adapter.id() && *state != ServerState::Up && handle.revive().is_ok()
+            {
+                *state = ServerState::Up;
+            }
+        }
+    }
+
+    /// Records the state of one session that an event names.
     ///
     /// The record names one server, never one language. A language that runs
     /// several servers therefore keeps every server that still answers.
     fn record(&mut self, event: &LanguageEvent) {
-        match event.outcome {
-            LanguageOutcome::Unavailable | LanguageOutcome::Stopped => {
-                self.services
-                    .insert(event.server, LanguageService::Unavailable);
+        let next = match event.outcome {
+            LanguageOutcome::Unavailable => ServerState::Missing,
+            LanguageOutcome::Failed { request: None, .. } => ServerState::Failed,
+            // An older failure can arrive after the call that started this
+            // attempt, so the start of the attempt decides.
+            LanguageOutcome::Restarted => ServerState::Up,
+            LanguageOutcome::Stopped => {
+                self.services.insert(event.server, LanguageService::Stopped);
+                return;
             }
-            _ => {}
+            _ => return,
+        };
+        if let Some(LanguageService::Running { state, .. }) = self.services.get_mut(&event.server) {
+            *state = next;
         }
     }
 }

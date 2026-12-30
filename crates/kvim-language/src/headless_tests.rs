@@ -729,7 +729,7 @@ async fn unavailable_launcher_reaches_the_public_typed_outcome_without_source_te
 }
 
 #[tokio::test]
-async fn stderr_is_operator_report_only_across_bounded_restarts() {
+async fn stderr_of_a_failed_attempt_is_an_operator_report_only() {
     let launches = Arc::new(AtomicUsize::new(0));
     let requests = Arc::new(Mutex::new(Vec::new()));
     let cleanup = Arc::new(AtomicUsize::new(0));
@@ -770,7 +770,7 @@ async fn stderr_is_operator_report_only_across_bounded_restarts() {
         )),
     )
     .await
-    .expect("bounded restarts reach a terminal diagnostics outcome")
+    .expect("a failed attempt gives a terminal diagnostics outcome")
     .unwrap();
     assert!(!format!("{outcome:?}").contains(STDERR_SENTINEL));
 
@@ -785,19 +785,14 @@ async fn stderr_is_operator_report_only_across_bounded_restarts() {
         saw_stderr,
         "the bounded operator report sink receives stderr"
     );
-    assert_eq!(
-        launches.load(Ordering::Relaxed),
-        kvim_lsp::LSP_RESTARTS_MAX + 1
-    );
+    // One request starts one attempt, and a failure starts none.
+    assert_eq!(launches.load(Ordering::Relaxed), 1);
     handle.close().await;
     time::timeout(Duration::from_secs(5), task)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        cleanup.load(Ordering::Relaxed),
-        kvim_lsp::LSP_RESTARTS_MAX + 1
-    );
+    assert_eq!(cleanup.load(Ordering::Relaxed), 1);
     assert_eq!(manager.projects(), 0);
 }
 

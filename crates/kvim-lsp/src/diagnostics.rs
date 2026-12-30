@@ -1045,20 +1045,30 @@ enum ServerLiveness {
     Starting,
     /// The server answered its handshake, so its conversation serves.
     Serving,
-    /// The declared program is not installed.
+    /// The declared program was not installed at the last attempt.
     Unavailable,
+    /// The last attempt failed.
+    Failed,
     /// The supervisor accepts no further attempt of this server.
     Stopped,
 }
 
 impl ServerLiveness {
-    /// Returns the outcome that this liveness already decides.
+    /// Returns the outcome that this liveness gives to the request that runs.
     fn terminal(self) -> Option<SlotOutcome> {
         match self {
             Self::Starting | Self::Serving => None,
             Self::Unavailable => Some(SlotOutcome::Unavailable),
-            Self::Stopped => Some(SlotOutcome::Cancelled),
+            Self::Failed | Self::Stopped => Some(SlotOutcome::Cancelled),
         }
+    }
+
+    /// Reports whether a later request starts the server again.
+    ///
+    /// A program that was missing can be installed meanwhile, and a server
+    /// that failed can work again, so neither state is permanent.
+    const fn starts_again(self) -> bool {
+        matches!(self, Self::Unavailable | Self::Failed)
     }
 }
 
@@ -1139,7 +1149,11 @@ impl Shared {
             .map(|server| JobSlot {
                 index: server.index,
                 server: server.id,
-                outcome: server.liveness.terminal(),
+                outcome: if server.liveness.starts_again() {
+                    None
+                } else {
+                    server.liveness.terminal()
+                },
             })
             .collect()
     }
@@ -1548,10 +1562,9 @@ impl ServerConversation for DiagnosticsConversation {
                     // Neither publishes an outcome for this revision.
                     Ok(None) => {}
                     // A fatal failure leaves the message stream unusable.
-                    // The supervisor restarts the server, and the next
-                    // attempt serves this job again. The restart bound ends
-                    // the session, and the stopped record then fills the
-                    // slot, so the request still reaches one outcome.
+                    // The record of the failed attempt fills the slot, so
+                    // the request reaches one outcome. The next request
+                    // starts the server again.
                     Err(error) if error.is_fatal() => return AttemptEnd::Failed(error),
                     Err(error) => job.fill(index, SlotOutcome::Failed(error)),
                 }
@@ -1583,11 +1596,25 @@ impl ServerConversation for DiagnosticsConversation {
             ServerEvent::Started | ServerEvent::Restarted { .. } => ServerLiveness::Serving,
             ServerEvent::Unavailable => ServerLiveness::Unavailable,
             ServerEvent::Stopped => ServerLiveness::Stopped,
-            // A failed attempt may restart, so it decides no terminal outcome.
+            // No attempt follows by itself, so the request that met the
+            // failure ends. The next request starts the server again.
+            ServerEvent::Failed(_) => ServerLiveness::Failed,
             // A process report changes no request at all.
-            ServerEvent::Failed(_) | ServerEvent::Reported(_) => return,
+            ServerEvent::Reported(_) => return,
         };
         self.shared.record(self.index, liveness);
+    }
+
+    async fn wanted(&mut self) -> bool {
+        loop {
+            let active = self.jobs.borrow_and_update().clone();
+            if active.is_some_and(|job| job.open_slot(self.server).is_some()) {
+                return true;
+            }
+            if self.jobs.changed().await.is_err() {
+                return false;
+            }
+        }
     }
 }
 

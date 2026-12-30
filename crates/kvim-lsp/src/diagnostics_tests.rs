@@ -1793,3 +1793,51 @@ async fn a_refresh_between_two_requests_marks_the_next_empty_report() {
     drop(server.await.expect("the mock ends"));
     session.close().await;
 }
+
+#[tokio::test]
+async fn a_later_request_starts_a_server_that_failed_or_was_missing() {
+    // The first attempt finds no program, the second one dies before its
+    // handshake, and the third one serves.
+    let (working, mock) = pipe();
+    let mut working = Some(working);
+    let mut attempts = 0;
+    let transport = TransportFactory::custom(move || {
+        attempts += 1;
+        match attempts {
+            1 => Err(LspError::NotInstalled),
+            2 => {
+                let (input, _) = duplex(64);
+                let (_, output) = duplex(64);
+                Ok(Transport::new(input, output))
+            }
+            _ => {
+                let TransportFactory::Prepared(mut prepared) =
+                    working.take().expect("one working attempt")
+                else {
+                    unreachable!("the pipe is a prepared transport")
+                };
+                Ok(prepared.remove(0))
+            }
+        }
+    });
+    let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
+
+    let missing = ready(session.ask(request(1)).await);
+    assert!(matches!(
+        missing.servers()[0].outcome,
+        ServerOutcome::Unavailable
+    ));
+    // No request waits, so nothing starts the server meanwhile. The next
+    // request does, and it names the failure of that attempt.
+    let failed = ready(session.ask(request(2)).await);
+    assert!(
+        matches!(failed.servers()[0].outcome, ServerOutcome::Cancelled),
+        "{:?}",
+        failed.servers()[0].outcome
+    );
+    let server = pull_server(mock, json!([item(0, 0, 2, 1, "found")]));
+    let served = ready(session.ask(request(3)).await);
+    assert_eq!(served.diagnostics().len(), 1);
+    session.close().await;
+    server.abort();
+}

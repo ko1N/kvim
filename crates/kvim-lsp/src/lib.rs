@@ -26,7 +26,8 @@
 //! one [`ProjectHandle`] and one [`ProjectDriver`], and the host runs that
 //! driver future. The crate creates no runtime and detaches no task.
 //!
-//! [`ServerSupervisor`] owns the bounded restart loop of one server. It records
+//! [`ServerSupervisor`] owns the attempts of one server. A failed server starts again when its
+//! conversation needs it, and no count ends it. It records
 //! every step as one [`ProjectEvent`], and every event carries project identity
 //! and server identity.
 //!
@@ -87,15 +88,14 @@ pub use document::{
 pub use encoding::{DocumentMapping, DocumentMirror, PositionEncoding, TextMirroring};
 pub use process::{
     DefaultServerLauncher, DiagnosticsModel, Envelopes, Handshake, HandshakeOutcome,
-    LSP_ENVELOPE_QUEUE_CAPACITY, LSP_FORCED_CLEANUP_DEADLINE, LSP_INITIALIZE_DEADLINE,
-    LSP_RESTARTS_MAX, LSP_RESULT_ID_BYTES_MAX, LSP_SERVER_ARGUMENT_BYTES_MAX,
-    LSP_SERVER_ARGUMENTS_MAX, LSP_SERVER_COMMAND_BYTES_MAX, LSP_SERVER_PROGRAM_BYTES_MAX,
-    LSP_SHUTDOWN_DEADLINE, LSP_STDERR_BYTES_MAX, LSP_STDERR_LINE_BYTES_MAX, LaunchedServer,
-    SERVER_STATUS_METHOD, SaveNotification, ServerCapabilities, ServerCleanupError,
-    ServerCloseIntent, ServerInput, ServerLaunchError, ServerLaunchRequest, ServerLauncher,
-    ServerProcess, ServerProcessHandle, ServerReport, ServerStreams, ServerTerminate,
-    ServerTerminateError, ServerWait, ServerWaitError, SynchronizationMode, Transport,
-    TransportFactory, initialize, server_is_ready, shutdown,
+    LSP_ENVELOPE_QUEUE_CAPACITY, LSP_FORCED_CLEANUP_DEADLINE, LSP_RESULT_ID_BYTES_MAX,
+    LSP_SERVER_ARGUMENT_BYTES_MAX, LSP_SERVER_ARGUMENTS_MAX, LSP_SERVER_COMMAND_BYTES_MAX,
+    LSP_SERVER_PROGRAM_BYTES_MAX, LSP_SHUTDOWN_DEADLINE, LSP_STDERR_BYTES_MAX,
+    LSP_STDERR_LINE_BYTES_MAX, LaunchedServer, SERVER_STATUS_METHOD, SaveNotification,
+    ServerCapabilities, ServerCleanupError, ServerCloseIntent, ServerInput, ServerLaunchError,
+    ServerLaunchRequest, ServerLauncher, ServerProcess, ServerProcessHandle, ServerReport,
+    ServerStreams, ServerTerminate, ServerTerminateError, ServerWait, ServerWaitError,
+    SynchronizationMode, Transport, TransportFactory, initialize, server_is_ready, shutdown,
 };
 pub use project::{
     Attempt, AttemptEnd, LSP_EVENT_QUEUE_CAPACITY, LSP_MANAGER_DOCUMENTS_MAX,

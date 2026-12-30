@@ -1798,17 +1798,37 @@ async fn a_restart_opens_every_document_again() {
     editor.publish().await;
     assert_eq!(editor.diagnostics(), vec!["first".to_owned()]);
 
-    // The running server dies, so the session reports the failure and restarts.
+    // The running server dies, so the session reports the failure. The
+    // server stays down, and its findings go away.
     editor.crash_server();
-    editor.publish().await;
     editor.publish().await;
     assert!(
         editor.diagnostics().is_empty(),
         "every published diagnostic belongs to the server that stopped"
     );
 
-    // The new server holds no document, so the editor opens its buffer again.
+    // The load of a file of the language starts the server again.
+    editor.directory.write("other.rs", "fn other() {}\n");
+    editor.session.open_path(editor.root.join("other.rs"));
+    editor.run_file_request();
+    let start = editor
+        .session
+        .take_language_request()
+        .expect("the load asks for the servers of its language");
+    assert!(
+        matches!(&start, LanguageRequest::Start { path } if path.ends_with("other.rs")),
+        "{start:?}"
+    );
+    editor
+        .harness
+        .handle()
+        .revive()
+        .expect("the queue is empty");
+
+    // The new server holds no document, so the editor opens its buffers again.
     editor.server.handshake().await;
+    editor.publish().await;
+    editor.session.open_path(editor.root.join("main.rs"));
     editor.pump();
     let reopened = editor.expect_request("textDocument/didOpen").await;
     assert_eq!(reopened["params"]["textDocument"]["uri"], uri);
@@ -2062,6 +2082,10 @@ async fn the_log_names_the_cause_of_a_server_that_cannot_start() {
     // The event loop applies every result of the session until it stops.
     loop {
         let event = harness.next_any().await;
+        // The server stays down after its failure, so the test ends it.
+        if matches!(event.outcome, LanguageOutcome::Failed { request: None, .. }) {
+            harness.stop();
+        }
         let stopped = matches!(event.outcome, LanguageOutcome::Stopped);
         let _ = session.apply_language_event(event);
         if stopped {
@@ -2088,9 +2112,8 @@ async fn the_log_names_the_cause_of_a_server_that_cannot_start() {
         "the log names the failure of the server, not {rows:?}"
     );
     assert!(
-        rows.iter()
-            .any(|row| row.contains("WARN  SERVER") && row.contains("mock/mock restarted")),
-        "the log names every restart, not {rows:?}"
+        !rows.iter().any(|row| row.contains("mock/mock restarted")),
+        "a server that failed does not start again by itself: {rows:?}"
     );
     assert!(
         rows.iter()

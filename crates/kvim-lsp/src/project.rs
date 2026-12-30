@@ -11,10 +11,10 @@
 //! [`ProjectHandle::close`] consumes the handle and waits a bounded time for the
 //! driver to end.
 //!
-//! [`ServerSupervisor`] owns the bounded restart loop of one server: it starts
-//! the process, runs the handshake, hands the live streams to one
-//! [`ServerConversation`], ends the process, and starts at most
-//! [`LSP_RESTARTS_MAX`] further attempts. It records every step as one
+//! [`ServerSupervisor`] owns the attempts of one server: it starts the process,
+//! runs the handshake, hands the live streams to one [`ServerConversation`],
+//! and ends the process. After a failed attempt it waits until the
+//! conversation needs the server again. It records every step as one
 //! [`ProjectEvent`], and every event carries project identity and server
 //! identity. See `docs/language-services.md`.
 
@@ -30,9 +30,9 @@ use tokio::time;
 use tokio_util::sync::CancellationToken;
 
 use crate::process::{
-    Envelopes, Handshake, HandshakeOutcome, LSP_RESTARTS_MAX, LSP_SHUTDOWN_DEADLINE,
-    ServerCapabilities, ServerCloseIntent, ServerInput, ServerProcess, ServerReport, ServerStreams,
-    TransportFactory, initialize, shutdown_until,
+    Envelopes, Handshake, HandshakeOutcome, LSP_SHUTDOWN_DEADLINE, ServerCapabilities,
+    ServerCloseIntent, ServerInput, ServerProcess, ServerReport, ServerStreams, TransportFactory,
+    initialize, shutdown_until,
 };
 use crate::protocol::{LspBound, LspError, ProtocolWriter, WorkspaceRoot, enforce};
 
@@ -306,12 +306,13 @@ pub enum ServerEvent {
     Reported(ServerReport),
     /// The declared program is not installed, so this server has no service.
     ///
-    /// The state is normal. The supervisor records it once and starts no further
-    /// attempt.
+    /// The state is normal. The supervisor looks for the program again when
+    /// its conversation needs the server.
     Unavailable,
     /// One attempt failed with a typed cause.
     Failed(LspError),
-    /// The supervisor started a new attempt after a failure.
+    /// A new attempt answered its handshake, after a failure or a missing
+    /// program.
     ///
     /// The new server holds no document. The caller must open its documents
     /// again.
@@ -388,7 +389,7 @@ pub struct Attempt<'a> {
 pub enum AttemptEnd {
     /// The caller closed or cancelled the session, so no restart follows.
     Stopped,
-    /// The attempt failed, so a bounded restart may follow.
+    /// The attempt failed. The next need of the server starts another one.
     Failed(LspError),
 }
 
@@ -397,7 +398,7 @@ pub enum AttemptEnd {
 /// The implementation owns everything above the protocol: the open documents,
 /// the pending requests, the deadlines of its own queries, and the results that
 /// it publishes. [`ServerSupervisor`] owns everything below: the process, the
-/// handshake, the shutdown, and the bounded restart.
+/// handshake, the shutdown, and the next attempt.
 pub trait ServerConversation: Send {
     /// Serves one attempt until the server or the caller ends it.
     fn serve(&mut self, attempt: Attempt<'_>) -> impl Future<Output = AttemptEnd> + Send;
@@ -415,6 +416,15 @@ pub trait ServerConversation: Send {
     fn observe(&mut self, event: &ServerEvent) {
         let _ = event;
     }
+
+    /// Waits until the caller needs this server again, after an attempt that
+    /// failed or a program that was missing.
+    ///
+    /// `true` starts the next attempt. `false` ends the supervisor. The
+    /// default never starts a second attempt.
+    fn wanted(&mut self) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
 }
 
 /// Why one attempt of the supervisor ended, including the start failures.
@@ -423,11 +433,11 @@ enum AttemptOutcome {
     Stopped,
     /// The declared program is not installed.
     NotInstalled,
-    /// The attempt failed, so a bounded restart may follow.
+    /// The attempt failed. The next need of the server starts another one.
     Failed(LspError),
 }
 
-/// One server, its transport, and the bounded restart loop that owns it.
+/// One server, its transport, and the loop of its attempts.
 ///
 /// The value starts no task. The caller awaits [`ServerSupervisor::run`] inside
 /// its own future, so the supervisor ends when that future is dropped.
@@ -452,11 +462,12 @@ where
     E: ProjectEvents,
     R: Fn(ServerReport) + Clone + Send + 'static,
 {
-    /// Runs one server and restarts it a bounded number of times.
+    /// Runs one server until its caller ends it.
     ///
-    /// The call records [`ServerEvent::Unavailable`] and returns when the
-    /// program is missing, because a missing program is a normal state that no
-    /// restart repairs. Every other end records [`ServerEvent::Stopped`].
+    /// A failed attempt and a missing program each record their state. The
+    /// supervisor then waits in [`ServerConversation::wanted`], so no attempt
+    /// follows by itself and no count ends the server. The end records
+    /// [`ServerEvent::Stopped`].
     ///
     /// # Examples
     ///
@@ -506,33 +517,27 @@ where
     /// # }
     /// ```
     pub async fn run(mut self, cancellation: &CancellationToken) {
-        let mut restarts = 0_usize;
         let mut generation = SessionGeneration::FIRST;
         loop {
             match self.attempt(generation, cancellation).await {
                 AttemptOutcome::Stopped => break,
-                AttemptOutcome::NotInstalled => {
-                    self.record(ServerEvent::Unavailable).await;
-                    return;
-                }
-                AttemptOutcome::Failed(error) => {
-                    self.record(ServerEvent::Failed(error)).await;
-                    if restarts >= LSP_RESTARTS_MAX || cancellation.is_cancelled() {
-                        break;
-                    }
-                    restarts = restarts.saturating_add(1);
-                    debug_assert!(
-                        restarts <= LSP_RESTARTS_MAX,
-                        "the branch above refuses every restart past the bound"
-                    );
-                    // The new server assigns its own progress tokens and its own
-                    // request numbers, so the next attempt reports a later
-                    // generation and every record of the failed attempt is
-                    // obsolete.
-                    generation = generation.next();
-                    self.record(ServerEvent::Restarted { generation }).await;
-                }
+                AttemptOutcome::NotInstalled => self.record(ServerEvent::Unavailable).await,
+                AttemptOutcome::Failed(error) => self.record(ServerEvent::Failed(error)).await,
             }
+            // No attempt follows by itself, and no count ends the server for
+            // the run. The next use starts it again, as in Neovim (D-007).
+            let wanted = tokio::select! {
+                biased;
+                () = cancellation.cancelled() => false,
+                wanted = self.conversation.wanted() => wanted,
+            };
+            if !wanted {
+                break;
+            }
+            // The new server assigns its own progress tokens and its own
+            // request numbers, so the next attempt reports a later generation
+            // and every record of the failed attempt is obsolete.
+            generation = generation.next();
         }
         self.record(ServerEvent::Stopped).await;
     }
@@ -634,6 +639,13 @@ where
         Ok(HandshakeOutcome::Cancelled) => return AttemptOutcome::Stopped,
         Err(error) => return AttemptOutcome::Failed(error),
     };
+    // The new server holds no document of the attempt before it, so the
+    // caller opens its documents again.
+    if generation != SessionGeneration::FIRST {
+        let restarted = ServerEvent::Restarted { generation };
+        conversation.observe(&restarted);
+        events.record(ProjectEvent::new(address, restarted)).await;
+    }
     // The server answered the handshake, so it serves its documents from here.
     conversation.observe(&ServerEvent::Started);
     events
@@ -1107,7 +1119,7 @@ where
     /// Runs every declared server of this project until the project ends.
     ///
     /// The servers run together inside this one future. A server that fails
-    /// restarts inside its own bounds and leaves every other server running.
+    /// leaves every other server running.
     pub async fn run(self) {
         let Self {
             id,

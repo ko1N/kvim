@@ -274,7 +274,7 @@ owns the program, ordered arguments, and absolute workspace root.
 error, and `ServerProcessHandle`. Its `wait` operation owns the single reap.
 Its `terminate` operation requests forced termination without consuming that
 wait. Every lifecycle implementation must request best-effort termination from
-`Drop`. Kvim calls the launcher for the first attempt and each bounded restart.
+`Drop`. Kvim calls the launcher for the first attempt and each later one.
 The default `TransportFactory::process(request)` uses
 `DefaultServerLauncher`. `TransportFactory::custom` transfers streams only and
 leaves the remote lifecycle with the host. Kvim owns graceful `shutdown` and
@@ -339,6 +339,18 @@ without a version increase. Pin a tested revision and apply these migrations.
 `kvim_lsp::answer_server` and `ServerRequest` are new. `Attempt` has the new
 field `settings`, so add it to each literal. `LSP_CONFIGURATION_ITEMS_MAX` and
 `LspBound::ConfigurationItems` are removed.
+
+### Server restart
+
+`LSP_RESTARTS_MAX`, `LSP_INITIALIZE_DEADLINE`, and `LSP_FORMAT_DEADLINE` are
+removed. A failed server starts again when `ServerConversation::wanted`
+returns `true`; the default returns `false`. `ServerEvent::Restarted` now
+follows the handshake of the new attempt. `LanguageServices::revive` and
+`LanguageServerHandle::revive` start a server that is down, and
+`kvim_tui::LanguageRequest` has the new variant `Start`. A caller of
+`send_request` handles `Start` itself with `LanguageServices::revive`.
+`LanguageServices::sessions` returns `LspError::Stopped` while each server of
+the path is down after a failure.
 
 ### Process launch
 
@@ -716,10 +728,11 @@ requests best-effort cancellation: it starts the shutdown and waits for nothing.
 Every server of a dropped or cancelled project still ends through its own process
 drop, so no untracked child survives.
 
-`ServerSupervisor` owns the bounded restart loop of one server. It starts the
-process, runs the handshake, hands the live streams to one `ServerConversation`,
-runs `shutdown` and `exit`, ends the process, and starts at most
-`LSP_RESTARTS_MAX` further attempts. It records `Started`, `Unavailable`,
+`ServerSupervisor` owns the attempts of one server. It starts the process, runs
+the handshake, hands the live streams to one `ServerConversation`, runs
+`shutdown` and `exit`, and ends the process. After a failed attempt or a missing
+program it waits in `ServerConversation::wanted`, and it starts the next attempt
+when the conversation needs the server. It records `Started`, `Unavailable`,
 `Failed`, `Restarted`, and `Stopped` as neutral `ProjectEvent` values, and the
 process reporter records `Reported` without waiting. Every event carries project
 identity and server identity, so a host translates one project's records into its
@@ -796,7 +809,7 @@ The session owns:
 - cumulative session budgets for input bytes, output bytes, requests, and
   messages, all enforced by one bounds helper,
 - the child-process lifecycle, including start, `initialize`, `shutdown`,
-  `exit`, and a bounded restart after a failure,
+  `exit`, and the next attempt after a failure,
 - the standard error of the child, which one background task drains and records
   inside its bounds,
 - workspace containment for every path and every `file` URI,
@@ -833,15 +846,14 @@ termination. Async cleanup alone is not cancellation-safe.
 If an attempt fails and cleanup also fails, the attempt failure remains the
 primary failure. Kvim reports the cleanup failure separately through its typed,
 nonblocking bounded event or report path. A missing executable is typed
-unavailable and is not restarted. Other restartable failures use the existing
-bounded restart policy. No classification reads human error text.
+unavailable. No classification reads human error text.
 
 A launched process always has Kvim-owned lifecycle. A stream-only custom
 transport remains available for an embedded server or socket. Its remote
 lifecycle stays caller-owned, so Kvim does not claim that shutdown reaps a
 remote process.
 
-`kvim-lsp` also owns the bounded restart loop, because that loop names no editor
+`kvim-lsp` also owns the loop of the attempts, because that loop names no editor
 state. `kvim-language` owns the editor composition and the grammar-independent
 headless composition over that seam. The editor path owns open documents,
 buffer revisions, pending requests, diagnostic pulls, hover markup, and editor
@@ -884,8 +896,8 @@ only place in kvim that names a setting of one concrete server. See
 
 A language without a server declaration, a language whose servers the workspace
 does not use, and a language whose declared executable is not installed leave
-the editor fully usable with no diagnostics. Kvim reports the state once. A
-missing executable is an unavailable start outcome and is never restarted.
+the editor fully usable with no diagnostics. Kvim reports the state once for
+each attempt.
 
 A reload replaces the whole text of one buffer and advances its generation while
 its edit version restarts at zero. kvim therefore synchronizes a reload as one
@@ -894,9 +906,19 @@ It drops every queued change of that buffer. No obsolete revision reaches the
 server, and the server copy replaces the old copy in one step. See
 [`files.md`](files.md).
 
-A crashed server restarts a bounded number of times. The new server holds no
-document, so kvim reports the restart and opens its buffers again. The session
-does not retry a failed request. Cancellation owns child termination. Shutdown
+A server that failed, and a server whose program was missing, stays down until
+the user opens a file of its language. kvim then starts it again, as Neovim
+starts a server when a file loads (D-007). No count ends a server for the run,
+and no attempt follows a failure by itself, so a server that fails at each
+start cannot run in a loop. A program that the user installs while kvim runs is
+found at the next open. While a server is down, its findings are gone, a
+question to it ends at once, and the message line names the state once for each
+attempt. The new server holds no document, so kvim reports the restart after
+its handshake and opens its buffers again. The session does not retry a failed
+request. A headless session starts a server again at its next changed-file
+request, and the request that met the failure ends with a cancelled outcome of
+that server. The handshake has no deadline, as in Neovim (D-023): the progress
+overlay shows the start, and the end of the session ends the wait. Cancellation owns child termination. Shutdown
 follows the order in [`responsiveness.md`](responsiveness.md).
 
 ### The Markup Of One Hover Answer
@@ -1875,9 +1897,6 @@ row below must always agree.
 | Progress string | `LSP_PROGRESS_CHARS_MAX` | 128 characters | One progress token, title, or message names one operation. A longer string cannot fit on the overlay row, so the session clips it and drops a token above it. |
 | Recorded standard error | `LSP_STDERR_BYTES_MAX` | 64 KiB | The bytes of the standard error of one server attempt that the editor records. A server that fails names its cause in its first lines, so this value holds that cause and bounds a server that writes without limit. The task drains every further byte and records none. |
 | Standard error line | `LSP_STDERR_LINE_BYTES_MAX` | 1 KiB | One line of a server log names one state. The editor log clips an entry further, so this value bounds a stream that carries no line break. |
-| Restarts | `LSP_RESTARTS_MAX` | 3 restarts | A server that fails four times in one session is broken. Further restarts would loop instead of reporting the state. |
-| Handshake deadline | `LSP_INITIALIZE_DEADLINE` | 30 s | A cold server indexes a workspace before it answers `initialize`. Thirty seconds reports a stuck server without failing a normal cold start. |
-| Formatting deadline | `LSP_FORMAT_DEADLINE` | 10 s | A formatter runs a complete pass over the document, so it needs more time than a position query. The value matches the process deadline of [`responsiveness.md`](responsiveness.md). |
 | Diagnostic pull delay | `LSP_DIAGNOSTIC_PULL_DELAY` | 150 ms | The delay after which a change settles and the session pulls again. The value is `debounce_text_changes` of Neovim 0.12, so one burst of edits starts one pull. |
 | Project close deadline | `LSP_PROJECT_CLOSE_DEADLINE` | 2 s | Every server of one project ends inside its own shutdown deadline, and the servers of one project end together, so two seconds covers the scheduling of a full project. A driver that never ends cannot hold the caller past this value. |
 | Shutdown deadline | `LSP_SHUTDOWN_DEADLINE` | 250 ms | Editor exit must stay immediate. A server that does not answer `shutdown` in 250 ms is killed instead. |

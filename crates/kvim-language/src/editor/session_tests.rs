@@ -14,8 +14,8 @@ use tokio::time;
 
 use kvim_core::{BufferVersion, CharRange, EditTransaction, TextBuffer, TextChange};
 use kvim_lsp::{
-    ContentChange, DocumentPosition, LSP_RESTARTS_MAX, LSP_STDERR_BYTES_MAX,
-    LSP_STDERR_LINE_BYTES_MAX, LspBound, LspError, ServerReport, SourceSpan,
+    ContentChange, DocumentPosition, LSP_STDERR_BYTES_MAX, LSP_STDERR_LINE_BYTES_MAX, LspBound,
+    LspError, ServerReport, SourceSpan,
 };
 use kvim_settings::EditorSettings;
 
@@ -1214,31 +1214,49 @@ async fn answers_an_unsolicited_server_request() {
     drop(harness);
 }
 
-#[tokio::test]
-async fn restarts_a_bounded_number_of_times() {
+/// The attempts of the test below, which is above the former restart bound.
+const ATTEMPTS: usize = 6;
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_server_stays_down_until_the_editor_asks_for_it() {
     let mut transports = Vec::new();
-    let mut servers = Vec::new();
-    for _ in 0..=LSP_RESTARTS_MAX {
-        let (transport, server) = pipe();
-        transports.push(transport);
-        servers.push(server);
+    for _ in 0..ATTEMPTS {
+        // Each mock server closes its streams, so each attempt fails.
+        transports.push(pipe().0);
     }
     let mut harness = session(transports, true);
-    // Every mock server closes its streams, so every attempt fails.
-    servers.clear();
 
-    let mut failures = 0;
-    let mut restarts = 0;
-    loop {
-        match harness.next().await {
-            LanguageOutcome::Failed { .. } => failures += 1,
-            LanguageOutcome::Restarted => restarts += 1,
-            LanguageOutcome::Stopped => break,
-            other => panic!("unexpected outcome {other:?}"),
-        }
+    for attempt in 0..ATTEMPTS {
+        assert!(
+            matches!(
+                harness.next().await,
+                LanguageOutcome::Failed { request: None, .. }
+            ),
+            "attempt {attempt} reports its failure"
+        );
+        // No attempt follows by itself, so a server that fails at each start
+        // cannot run in a loop.
+        let quiet = time::timeout(Duration::from_secs(5), harness.next()).await;
+        assert!(quiet.is_err(), "{quiet:?}");
+        // A question meanwhile ends at once.
+        let asked = harness
+            .handle()
+            .hover(
+                Path::new(DOCUMENT),
+                buffer("x\n").version(),
+                DocumentPosition::new(0, 0),
+            )
+            .expect("the queue is empty");
+        assert!(matches!(
+            harness.next().await,
+            LanguageOutcome::Failed { request: Some(ended), error: LspError::Stopped } if ended == asked
+        ));
+        harness.handle().revive().expect("the queue is empty");
     }
-    assert_eq!(restarts, LSP_RESTARTS_MAX);
-    assert_eq!(failures, LSP_RESTARTS_MAX + 1);
+    // The prepared transports are used up, which reads as a missing program.
+    assert!(matches!(harness.next().await, LanguageOutcome::Unavailable));
+    harness.stop();
+    assert!(matches!(harness.next().await, LanguageOutcome::Stopped));
     harness.task.await.expect("the session task ends cleanly");
 }
 
@@ -1255,10 +1273,11 @@ async fn restarts_and_serves_the_reopened_document() {
         harness.next().await,
         LanguageOutcome::Failed { .. }
     ));
-    assert!(matches!(harness.next().await, LanguageOutcome::Restarted));
+    harness.handle().revive().expect("the queue is empty");
 
     // The new server holds no document, so the editor opens its buffer again.
     second_server.handshake().await;
+    assert!(matches!(harness.next().await, LanguageOutcome::Restarted));
     let text = opened(&harness, &mut second_server, "fn main() {}\n").await;
     harness
         .handle()
@@ -1704,7 +1723,38 @@ async fn one_failing_server_leaves_the_other_server_of_the_language_running() {
     assert_ne!(running[0], first);
 
     // Only after every server proves missing does the language lose its
-    // service, and no restart of the recorded servers follows.
+    // service, and no request starts a recorded server by itself.
+    next_unavailable(&mut services).await;
+    assert!(matches!(
+        services.sessions(path),
+        Err(LspError::NotInstalled)
+    ));
+}
+
+#[tokio::test]
+async fn a_missing_server_is_looked_for_again_when_a_file_of_its_language_loads() {
+    let mut services = LanguageServices::new(
+        LanguageRegistry::new(&TWO_SERVER_REGISTRY).expect("the test registry is valid"),
+        PathBuf::from(ROOT),
+        EditorSettings::default(),
+    )
+    .expect("the root is absolute");
+    let path = Path::new("/workspace/notes.two");
+    assert_eq!(services.sessions(path).expect("both start").len(), 2);
+    next_unavailable(&mut services).await;
+    next_unavailable(&mut services).await;
+    assert!(matches!(
+        services.sessions(path),
+        Err(LspError::NotInstalled)
+    ));
+    assert_eq!(services.session_count(), 2);
+
+    // The user can install a program while kvim runs, so the load of a file
+    // looks again. The requests reach the new attempts from this call on.
+    services.revive(path);
+    assert_eq!(services.sessions(path).expect("both start again").len(), 2);
+    assert_eq!(services.session_count(), 2, "no second session starts");
+    next_unavailable(&mut services).await;
     next_unavailable(&mut services).await;
     assert!(matches!(
         services.sessions(path),
@@ -2156,9 +2206,10 @@ async fn a_restart_during_progress_reports_a_later_generation() {
         harness.next().await,
         LanguageOutcome::Failed { .. }
     ));
-    assert!(matches!(harness.next().await, LanguageOutcome::Restarted));
+    harness.handle().revive().expect("the queue is empty");
 
     second_server.handshake().await;
+    assert!(matches!(harness.next().await, LanguageOutcome::Restarted));
     send_progress(
         &mut second_server,
         &json!("index"),
@@ -2537,6 +2588,8 @@ async fn recorded_output(harness: &mut Harness) -> (Vec<String>, usize) {
         match harness.next_any().await.outcome {
             LanguageOutcome::Reported(ServerReport::Output(text)) => lines.push(text),
             LanguageOutcome::Reported(ServerReport::OutputBound) => bounds += 1,
+            // The server stays down after its failure, so the test ends it.
+            LanguageOutcome::Failed { request: None, .. } => harness.stop(),
             LanguageOutcome::Stopped => return (lines, bounds),
             _ => {}
         }
@@ -2592,9 +2645,8 @@ async fn drains_a_server_that_writes_more_than_its_bound() {
 
     let (lines, bounds) = recorded_output(&mut harness).await;
     assert!(bounds >= 1, "the session reports the bound that it passed");
-    // One attempt records at most the bound, and every restart records again.
-    let attempts = LSP_RESTARTS_MAX + 1;
-    let lines_max = attempts * (LSP_STDERR_BYTES_MAX / LSP_STDERR_LINE_BYTES_MAX + 1);
+    // One attempt records at most the bound.
+    let lines_max = LSP_STDERR_BYTES_MAX / LSP_STDERR_LINE_BYTES_MAX + 1;
     assert!(
         lines.len() <= lines_max,
         "the session records at most {lines_max} lines, not {}",

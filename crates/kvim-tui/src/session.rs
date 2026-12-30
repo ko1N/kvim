@@ -6296,6 +6296,9 @@ impl Session {
     /// first, and its request carries the exact text of the current buffer
     /// version. See `docs/language-services.md`.
     pub fn take_language_request(&mut self) -> Option<LanguageRequest> {
+        if let Some(path) = self.language.take_start() {
+            return Some(LanguageRequest::Start { path });
+        }
         while let Some(buffer) = self.language.take() {
             if let Some(request) = self.open_request(buffer) {
                 return Some(request);
@@ -6420,8 +6423,13 @@ impl Session {
             } => {
                 self.language.loading.remove(&server);
                 self.record_server(server, MessageLevel::Error, &format!("failed: {error}"));
+                // The server is down until a file of its language loads, so
+                // its findings describe nothing that still runs.
+                self.language.forget_findings_of(server);
                 let redraw = self.abandon_server(server);
-                self.report_language_error(&error).or(redraw)
+                self.report_language_error(&error)
+                    .or(redraw)
+                    .or(Redraw::Needed)
             }
             LanguageOutcome::Refused { error } => {
                 self.record_server(server, MessageLevel::Warning, &format!("failed: {error}"));
@@ -6445,6 +6453,7 @@ impl Session {
             }
             LanguageOutcome::Restarted => {
                 self.language.loading.remove(&server);
+                self.language.forget_server_notices();
                 self.record_server(server, MessageLevel::Warning, "restarted");
                 self.reopen_documents()
             }
@@ -6551,11 +6560,10 @@ impl Session {
 
     /// Opens every document again after the server restarted.
     ///
-    /// The new server holds no document, so every published diagnostic belongs
-    /// to a server that no longer runs.
+    /// The new server holds no document, and the failure of the attempt
+    /// before it removed its findings.
     fn reopen_documents(&mut self) -> Redraw {
         self.language.resync_all(self.buffers.ids());
-        self.language.clear_diagnostics();
         let redraw = self.abandon_query();
         self.set_message(
             "the language server restarted; the editor opened its buffers again",
@@ -9287,6 +9295,11 @@ impl Session {
             );
             return Redraw::Needed;
         };
+        // A server of this language that failed or was missing starts again
+        // now, as Neovim starts a server when a file loads (D-007).
+        if let Some(path) = self.document_path(id) {
+            self.language.start_servers(path);
+        }
         // The language services learn about the buffer through one open that
         // carries its exact text and version.
         self.language.mark_resync(id);

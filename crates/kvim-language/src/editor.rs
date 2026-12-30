@@ -199,11 +199,11 @@ pub use javascript::JavascriptAdapter;
 pub use json::JsonAdapter;
 pub use kvim_lsp::{
     ContentChange, Diagnostic, DiagnosticSeverity, DocumentPosition, LSP_EVENT_QUEUE_CAPACITY,
-    LSP_HEADER_BYTES_MAX, LSP_INITIALIZE_DEADLINE, LSP_INPUT_BYTES_MAX, LSP_MESSAGE_BYTES_MAX,
-    LSP_MESSAGES_MAX, LSP_OPEN_DOCUMENTS_MAX, LSP_OUTPUT_BYTES_MAX, LSP_REQUESTS_MAX,
-    LSP_RESTARTS_MAX, LSP_RESULT_ID_BYTES_MAX, LSP_SESSIONS_MAX, LSP_SHUTDOWN_DEADLINE,
-    LSP_STDERR_BYTES_MAX, LSP_STDERR_LINE_BYTES_MAX, LspBound, LspError, ProjectId, ServerId,
-    ServerReport, SessionGeneration, SourceLocation, SourceSpan, TextEdit, WorkspaceRoot,
+    LSP_HEADER_BYTES_MAX, LSP_INPUT_BYTES_MAX, LSP_MESSAGE_BYTES_MAX, LSP_MESSAGES_MAX,
+    LSP_OPEN_DOCUMENTS_MAX, LSP_OUTPUT_BYTES_MAX, LSP_REQUESTS_MAX, LSP_RESULT_ID_BYTES_MAX,
+    LSP_SESSIONS_MAX, LSP_SHUTDOWN_DEADLINE, LSP_STDERR_BYTES_MAX, LSP_STDERR_LINE_BYTES_MAX,
+    LspBound, LspError, ProjectId, ServerId, ServerReport, SessionGeneration, SourceLocation,
+    SourceSpan, TextEdit, WorkspaceRoot,
 };
 pub use kvim_syntax::{
     Grammar, HighlightLimits, HighlightSpan, Highlighted, LanguageCatalogEntry, LimitKind,
@@ -231,9 +231,9 @@ pub use rust::RustAdapter;
 pub use scss::ScssAdapter;
 pub use services::LanguageServices;
 pub use session::{
-    DefinitionTargets, LSP_CONTENT_CHANGES_MAX, LSP_DIAGNOSTIC_PULL_DELAY, LSP_FORMAT_DEADLINE,
-    LSP_FORMAT_EDITS_MAX, LSP_REQUEST_QUEUE_CAPACITY, LanguageEvent, LanguageOutcome,
-    LanguageRequestId, LanguageServerHandle, ServerLoad,
+    DefinitionTargets, LSP_CONTENT_CHANGES_MAX, LSP_DIAGNOSTIC_PULL_DELAY, LSP_FORMAT_EDITS_MAX,
+    LSP_REQUEST_QUEUE_CAPACITY, LanguageEvent, LanguageOutcome, LanguageRequestId,
+    LanguageServerHandle, ServerLoad,
 };
 #[cfg(feature = "grammar-sql")]
 pub use sql::SqlAdapter;

@@ -74,6 +74,14 @@ const FLOAT_SOURCE_CHARS_MAX: usize = FLOAT_ROWS_MAX * FLOAT_COLUMNS_MAX;
 /// performs no protocol work.
 #[derive(Debug)]
 pub enum LanguageRequest {
+    /// Start each server of one path again that failed or was missing.
+    ///
+    /// The session asks when a file loads, which is the moment at which
+    /// Neovim starts a server (D-007).
+    Start {
+        /// The path of the loaded file.
+        path: PathBuf,
+    },
     /// Open one document with the exact text of one buffer version.
     Open {
         /// The buffer that the document belongs to.
@@ -133,7 +141,8 @@ impl LanguageRequest {
     #[must_use]
     pub fn path(&self) -> &Path {
         match self {
-            Self::Open { path, .. }
+            Self::Start { path }
+            | Self::Open { path, .. }
             | Self::Change { path, .. }
             | Self::Withdraw { path, .. }
             | Self::Close { path }
@@ -146,7 +155,8 @@ impl LanguageRequest {
     #[must_use]
     pub const fn kind(&self) -> LanguageRequestKind {
         match self {
-            Self::Open { .. }
+            Self::Start { .. }
+            | Self::Open { .. }
             | Self::Change { .. }
             | Self::Withdraw { .. }
             | Self::Close { .. }
@@ -168,7 +178,10 @@ impl LanguageRequest {
             | Self::Query { buffer, .. } => Some(*buffer),
             // A lost save notification leaves no server copy behind the
             // buffer, so no fresh open repairs anything.
-            Self::Withdraw { .. } | Self::Close { .. } | Self::Saved { .. } => None,
+            Self::Start { .. }
+            | Self::Withdraw { .. }
+            | Self::Close { .. }
+            | Self::Saved { .. } => None,
         }
     }
 
@@ -238,6 +251,11 @@ pub(super) fn send_request(
         }
         return Ok(Vec::new());
     }
+    // The owner of the sessions starts a server, because it also holds the
+    // servers that are down and that this list leaves out.
+    if matches!(request, LanguageRequest::Start { .. }) {
+        return Ok(Vec::new());
+    }
     let mut accepted = Vec::with_capacity(handles.len());
     let mut served = 0_usize;
     let mut refused = None;
@@ -284,7 +302,8 @@ fn serves(handle: &LanguageServerHandle, request: &LanguageRequest) -> bool {
             query: LanguageQuery::Format,
             ..
         } => handle.formatting() == ServerFormatting::Enabled,
-        LanguageRequest::Open { .. }
+        LanguageRequest::Start { .. }
+        | LanguageRequest::Open { .. }
         | LanguageRequest::Change { .. }
         | LanguageRequest::Withdraw { .. }
         | LanguageRequest::Close { .. }
@@ -299,8 +318,8 @@ fn send_one(
     request: &LanguageRequest,
 ) -> Result<Option<LanguageRequestId>, LspError> {
     match request {
-        LanguageRequest::Withdraw { .. } => {
-            debug_assert!(false, "a withdrawal returns before the send of one request");
+        LanguageRequest::Start { .. } | LanguageRequest::Withdraw { .. } => {
+            debug_assert!(false, "a start and a withdrawal return before the send");
             Ok(None)
         }
         LanguageRequest::Open {
@@ -1065,6 +1084,14 @@ impl BufferDiagnostics {
         self.failed.remove(&server);
     }
 
+    /// Removes the set of one server and merges the sets again.
+    fn forget(&mut self, server: LanguageServerId) {
+        self.failed.remove(&server);
+        if self.servers.remove(&server).is_some() {
+            self.merged = FindingIndex::new(merge(&self.servers));
+        }
+    }
+
     /// Moves the findings of every server over one edit and merges them again.
     fn follow_edit(&mut self, replaced: &[Replaced], crossed: HistoryMove) {
         for server in self.servers.values_mut() {
@@ -1118,6 +1145,9 @@ pub(super) struct LanguageState {
     outbox: VecDeque<LanguageRequest>,
     /// The servers that reported that they still load.
     pub(super) loading: BTreeSet<LanguageServerId>,
+    /// The paths of loaded files whose servers start again when they are down.
+    /// One load adds one path, and the event loop takes each one.
+    starts: VecDeque<PathBuf>,
     /// The buffers that need a fresh open, after a restart or a lost change.
     resync: BTreeSet<BufferId>,
     /// The question that the editor waits for.
@@ -1150,6 +1180,23 @@ impl LanguageState {
         let buffer = *self.resync.iter().next()?;
         self.resync.remove(&buffer);
         Some(buffer)
+    }
+
+    /// Asks for the servers of one loaded file, before its open.
+    pub(super) fn start_servers(&mut self, path: PathBuf) {
+        self.starts.push_back(path);
+    }
+
+    /// Takes the next path whose servers start again.
+    pub(super) fn take_start(&mut self) -> Option<PathBuf> {
+        self.starts.pop_front()
+    }
+
+    /// Lets the editor report again that a server stopped or is missing,
+    /// after a new attempt of a server started.
+    pub(super) fn forget_server_notices(&mut self) {
+        self.reported.remove(&LanguageNotice::Stopped);
+        self.reported.remove(&LanguageNotice::NotInstalled);
     }
 
     /// Takes the next queued request.
@@ -1270,9 +1317,11 @@ impl LanguageState {
             .publish(server, set);
     }
 
-    /// Drops every published diagnostic.
-    pub(super) fn clear_diagnostics(&mut self) {
-        self.diagnostics.clear();
+    /// Drops the findings of one server in every buffer.
+    pub(super) fn forget_findings_of(&mut self, server: LanguageServerId) {
+        for published in self.diagnostics.values_mut() {
+            published.forget(server);
+        }
     }
 
     /// Drops the published diagnostics of every server of one buffer.

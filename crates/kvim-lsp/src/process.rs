@@ -85,12 +85,6 @@ pub const LSP_ENVELOPE_QUEUE_CAPACITY: usize = 256;
 /// session repeats it in every pull. See `docs/language-services.md`.
 pub const LSP_RESULT_ID_BYTES_MAX: usize = 256;
 
-/// The restarts that one session performs after a server failure.
-pub const LSP_RESTARTS_MAX: usize = 3;
-
-/// The deadline of the `initialize` handshake.
-pub const LSP_INITIALIZE_DEADLINE: Duration = Duration::from_secs(30);
-
 /// The deadline of the `shutdown` and `exit` sequence.
 pub const LSP_SHUTDOWN_DEADLINE: Duration = Duration::from_millis(250);
 
@@ -176,7 +170,7 @@ pub enum ServerReport {
 /// published program, argument, or aggregate byte bounds.
 ///
 /// The same request reaches [`ServerLauncher::launch`] for the first attempt
-/// and every bounded restart. Start failures preserve their `io::Error` source.
+/// and every later attempt. Start failures preserve their `io::Error` source.
 ///
 /// # Examples
 ///
@@ -382,7 +376,7 @@ impl LaunchedServer {
 /// Starts one validated language-server request.
 ///
 /// One launcher instance receives the exact request for the initial attempt and
-/// every restart, up to [`LSP_RESTARTS_MAX`]. It must return fresh streams and
+/// every later attempt. It must return fresh streams and
 /// lifecycle ownership on each successful call. Kvim, not the launcher, owns
 /// protocol shutdown, restart, deadlines, standard-error bounds, and reaping.
 pub trait ServerLauncher: Send {
@@ -585,7 +579,7 @@ impl Transport {
 /// `process_with(request, launcher)` transfers child lifecycle ownership to
 /// Kvim. `custom(factory)` transfers fresh streams only; the caller continues
 /// to own and stop any remote process or embedded server. One factory serves
-/// the initial attempt and every bounded restart.
+/// the initial attempt and every later one.
 pub enum TransportFactory {
     /// Start a validated request through an owned launcher.
     Process {
@@ -1136,15 +1130,13 @@ pub enum HandshakeOutcome {
 
 /// Declares the client capabilities and negotiates the position encoding.
 ///
-/// The call carries [`LSP_INITIALIZE_DEADLINE`] and `cancellation`, so a server
-/// that never answers cannot hold the session. It answers every unsolicited
-/// server request meanwhile, so an unimplemented request cannot stall the
-/// server.
+/// The call has no deadline, as in Neovim: a cold server can index a large
+/// workspace before it answers (D-023). `cancellation` ends the wait. The call
+/// answers every server request meanwhile, so no request can stall the server.
 ///
 /// # Errors
 ///
-/// Returns [`LspError::Timeout`] after the deadline,
-/// [`LspError::UnsupportedEncoding`] when the server confirms an encoding that
+/// Returns [`LspError::UnsupportedEncoding`] when the server confirms an encoding that
 /// the client never offered, [`LspError::MalformedResponse`] for another
 /// answer, and the transport failures of the streams.
 pub async fn initialize(
@@ -1156,10 +1148,7 @@ pub async fn initialize(
     let negotiation = tokio::select! {
         biased;
         () = cancellation.cancelled() => return Ok(HandshakeOutcome::Cancelled),
-        result = time::timeout(
-            LSP_INITIALIZE_DEADLINE,
-            negotiate(writer, envelopes, declaration),
-        ) => result.unwrap_or(Err(LspError::Timeout)),
+        result = negotiate(writer, envelopes, declaration) => result,
     };
     negotiation.map(HandshakeOutcome::Ready)
 }
