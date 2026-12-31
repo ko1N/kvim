@@ -417,10 +417,10 @@ impl Session {
         }
         // The press named a character of the previous text, so the drag ends.
         if matches!(
-            self.pointer_drag,
+            self.pointer.drag,
             PointerDragState::Dragging { buffer: dragged, .. } if dragged == buffer
         ) {
-            self.pointer_drag = PointerDragState::Idle;
+            self.pointer.drag = PointerDragState::Idle;
         }
         self.reconcile_viewports(None);
     }

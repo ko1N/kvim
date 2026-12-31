@@ -307,14 +307,8 @@ pub struct Session {
     embedded_which_key: bool,
     /// The progress of every language server and every mirrored message.
     notifications: NotificationBoard,
-    /// The one viewport that a wheel event moved before `settle` runs.
-    pointer_scrolled: Option<PointerScrollTarget>,
-    /// The active buffer drag, or the legal idle state.
-    pointer_drag: PointerDragState,
-    /// The active border drag, or the legal idle state.
-    border_drag: BorderDragState,
-    /// The bounded physical click sequence used for sidebar activation.
-    sidebar_click: SidebarClickState,
+    /// The pointer gestures that span several events.
+    pointer: PointerState,
     /// The elapsed time that the event loop reported last.
     ///
     /// The session reads no clock. The loop passes the elapsed time into every
@@ -450,10 +444,7 @@ impl Session {
             which_key: None,
             embedded_which_key: presentation.which_key_embedded(),
             notifications: NotificationBoard::default(),
-            pointer_scrolled: None,
-            pointer_drag: PointerDragState::Idle,
-            border_drag: BorderDragState::Idle,
-            sidebar_click: SidebarClickState::Idle,
+            pointer: PointerState::default(),
             clock: Duration::ZERO,
             run: RunState::Running,
         };
@@ -1125,8 +1116,7 @@ impl Session {
             TerminalEvent::Pointer(_) => false,
         };
         if cancels_drag {
-            self.pointer_drag = PointerDragState::Idle;
-            self.border_drag = BorderDragState::Idle;
+            self.pointer.cancel_drags();
         }
         let preserves_sidebar_click = matches!(
             &event,
@@ -1139,7 +1129,7 @@ impl Session {
                 )
         );
         if !preserves_sidebar_click {
-            self.sidebar_click = SidebarClickState::Idle;
+            self.pointer.sidebar_click = SidebarClickState::Idle;
         }
         let redraw = match event {
             TerminalEvent::Key(key) => self.handle_key(key, now),
@@ -1241,7 +1231,7 @@ impl Session {
     /// The overlay rows and the viewports follow the state that the transition
     /// produced, so the next frame is consistent.
     fn settle(&mut self, now: Duration) -> Redraw {
-        let target = self.pointer_scrolled.take();
+        let target = self.pointer.scrolled.take();
         self.reconcile_viewports(match target {
             Some(PointerScrollTarget::Window(window)) => Some(window),
             _ => None,
@@ -1659,7 +1649,7 @@ use host_command::HostProbe;
 use language_wait::{OlderFindings, PositionQuestion};
 pub use messages::{MESSAGE_CHARS_MAX, Message, MessageLevel};
 use pickers::CompletionWalk;
-use pointer::{BorderDragState, PointerDragState, PointerScrollTarget, SidebarClickState};
+use pointer::{PointerScrollTarget, PointerState, SidebarClickState};
 pub(crate) use prompt::PromptLine;
 use question::QuestionInput;
 use recovery::Recovery;

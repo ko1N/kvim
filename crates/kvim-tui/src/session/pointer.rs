@@ -19,6 +19,7 @@ use kvim_ui::{
 };
 use kvim_workspace::BufferId;
 
+use super::super::window::Windows;
 use super::Session;
 use super::confirm::dialog_pointer_event;
 use super::types::Redraw;
@@ -30,6 +31,14 @@ use crate::pointer::source_at_cell;
 use crate::tree::tree_body_geometry;
 
 impl Session {
+    /// Applies what a pointer gesture decided.
+    fn apply_pointer_effect(&mut self, effect: PointerEffect) -> Redraw {
+        match effect {
+            PointerEffect::None => Redraw::Skipped,
+            PointerEffect::Redraw => Redraw::Needed,
+        }
+    }
+
     pub(super) fn handle_pointer(&mut self, pointer: PointerEvent, now: Duration) -> Redraw {
         if self.confirmation.is_some() {
             return self.drive_confirmation_pointer(dialog_pointer_event(pointer));
@@ -39,30 +48,15 @@ impl Session {
             PointerAction::Press(PointerButton::Left) => self.handle_pointer_click(pointer, now),
             PointerAction::Drag(PointerButton::Left) => self.handle_pointer_drag(pointer),
             PointerAction::Release(PointerButton::Left) => {
-                self.pointer_drag = PointerDragState::Idle;
-                self.border_drag = BorderDragState::Idle;
-                let position = pointer.position();
-                self.sidebar_click =
-                    match std::mem::replace(&mut self.sidebar_click, SidebarClickState::Idle) {
-                        SidebarClickState::AwaitingRelease(click)
-                            if click.position == position
-                                && self.tree.selected_entry_path().as_ref()
-                                    == Some(&click.path) =>
-                        {
-                            SidebarClickState::AwaitingSecondPress(click)
-                        }
-                        SidebarClickState::Idle
-                        | SidebarClickState::AwaitingRelease(_)
-                        | SidebarClickState::AwaitingSecondPress(_) => SidebarClickState::Idle,
-                    };
+                self.pointer
+                    .release(pointer.position(), self.tree.selected_entry_path());
                 Redraw::Skipped
             }
             PointerAction::Press(PointerButton::Right | PointerButton::Middle)
             | PointerAction::Release(PointerButton::Right | PointerButton::Middle)
             | PointerAction::Drag(PointerButton::Right | PointerButton::Middle)
             | PointerAction::Motion => {
-                self.pointer_drag = PointerDragState::Idle;
-                self.border_drag = BorderDragState::Idle;
+                self.pointer.cancel_drags();
                 Redraw::Skipped
             }
         }
@@ -81,7 +75,7 @@ impl Session {
             let areas = picker_areas(self.area);
             if contains_cell(areas.results, cell) {
                 picker.scroll(rows, down, usize::from(areas.results.height));
-                self.pointer_scrolled = Some(PointerScrollTarget::Picker);
+                self.pointer.scrolled = Some(PointerScrollTarget::Picker);
                 return Redraw::Needed;
             }
             return Redraw::Skipped;
@@ -108,7 +102,7 @@ impl Session {
                 rows,
                 down,
             );
-            self.pointer_scrolled = Some(PointerScrollTarget::Completion);
+            self.pointer.scrolled = Some(PointerScrollTarget::Completion);
             return Redraw::Needed;
         }
         let overlays = self.pointer_overlays();
@@ -131,7 +125,7 @@ impl Session {
                     return Redraw::Skipped;
                 }
                 self.tree.scroll(rows, down);
-                self.pointer_scrolled = Some(PointerScrollTarget::Tree);
+                self.pointer.scrolled = Some(PointerScrollTarget::Tree);
                 Redraw::Needed
             }
             HitTarget::Surface(window) => {
@@ -150,7 +144,7 @@ impl Session {
                 } else {
                     state.scrolled_up(file.text(), rows as usize, limit, &self.settings.display)
                 };
-                self.pointer_scrolled = Some(PointerScrollTarget::Window(window));
+                self.pointer.scrolled = Some(PointerScrollTarget::Window(window));
                 if window == self.windows.focused_window() {
                     self.settle_pointer_move();
                 }
@@ -171,96 +165,10 @@ impl Session {
         }
     }
 
-    /// Holds the borders under one pressed cell, if the cell names any.
-    ///
-    /// A press can land where a vertical and a horizontal border cross, so the
-    /// capture keeps both and waits for the first movement to select one. The
-    /// return value reports whether the press belongs to a border at all.
-    fn begin_border_drag(&mut self, position: CellPosition) -> bool {
-        let cell = Cell::new(position.column(), position.row());
-        let mut vertical = None;
-        let mut horizontal = None;
-        for border in self.windows.layout().borders() {
-            if !contains_cell(border.area(), cell) {
-                continue;
-            }
-            match border.orientation() {
-                Orientation::Vertical => vertical = Some(border.id()),
-                Orientation::Horizontal => horizontal = Some(border.id()),
-            }
-        }
-        if vertical.is_none() && horizontal.is_none() {
-            return false;
-        }
-        self.border_drag = BorderDragState::Pending {
-            vertical,
-            horizontal,
-            at: position,
-        };
-        true
-    }
-
-    /// Moves the captured border to the cell that the pointer reports.
-    ///
-    /// The delta is the movement along the axis of the border since the last
-    /// reported cell, so the border follows the pointer without drift. A border
-    /// that the layout no longer publishes ends the capture.
-    fn handle_border_drag(&mut self, position: CellPosition) -> Redraw {
-        let (border, at) = match self.border_drag {
-            BorderDragState::Idle => return Redraw::Skipped,
-            BorderDragState::Capturing { border, at } => (border, at),
-            BorderDragState::Pending {
-                vertical,
-                horizontal,
-                at,
-            } => {
-                let columns = i32::from(position.column()) - i32::from(at.column());
-                let rows = i32::from(position.row()) - i32::from(at.row());
-                if columns == 0 && rows == 0 {
-                    return Redraw::Skipped;
-                }
-                // The dominant axis of the first movement selects the border. A
-                // vertical border moves across columns, so it answers a
-                // movement along that axis.
-                let chosen = if columns.abs() >= rows.abs() {
-                    vertical.or(horizontal)
-                } else {
-                    horizontal.or(vertical)
-                };
-                let Some(border) = chosen else {
-                    self.border_drag = BorderDragState::Idle;
-                    return Redraw::Skipped;
-                };
-                (border, at)
-            }
-        };
-        let Some(placement) = self.windows.layout().border(border) else {
-            self.border_drag = BorderDragState::Idle;
-            return Redraw::Skipped;
-        };
-        let delta = match placement.orientation() {
-            Orientation::Vertical => i32::from(position.column()) - i32::from(at.column()),
-            Orientation::Horizontal => i32::from(position.row()) - i32::from(at.row()),
-        };
-        self.border_drag = BorderDragState::Capturing {
-            border,
-            at: position,
-        };
-        if delta == 0 {
-            return Redraw::Skipped;
-        }
-        // The window views follow the new rectangles inside `resize_border`. A
-        // border move changes no focus, so no other state follows it.
-        match self.windows.resize_border(border, delta) {
-            LayoutChange::Changed => Redraw::Needed,
-            LayoutChange::Unchanged => Redraw::Skipped,
-        }
-    }
-
     fn handle_pointer_click(&mut self, pointer: PointerEvent, now: Duration) -> Redraw {
-        self.pointer_drag = PointerDragState::Idle;
+        self.pointer.drag = PointerDragState::Idle;
         let previous_sidebar_click =
-            std::mem::replace(&mut self.sidebar_click, SidebarClickState::Idle);
+            std::mem::replace(&mut self.pointer.sidebar_click, SidebarClickState::Idle);
         let cell = Cell::new(pointer.position().column(), pointer.position().row());
         if let Some(picker) = self.picker.as_mut() {
             let area = picker_areas(self.area).results;
@@ -315,7 +223,11 @@ impl Session {
         let target = hit_test(&surfaces, &overlays, cell);
         // A border lies inside a published region, so it takes the press before
         // that region. An interactive overlay still outranks it.
-        if !matches!(target, HitTarget::Overlay(())) && self.begin_border_drag(pointer.position()) {
+        if !matches!(target, HitTarget::Overlay(()))
+            && self
+                .pointer
+                .begin_border_drag(&self.windows, pointer.position())
+        {
             return Redraw::Skipped;
         }
         match target {
@@ -360,7 +272,7 @@ impl Session {
                     }
                     SidebarClickState::Idle | SidebarClickState::AwaitingRelease(_) => false,
                 };
-                self.sidebar_click = if double {
+                self.pointer.sidebar_click = if double {
                     SidebarClickState::Idle
                 } else {
                     SidebarClickState::AwaitingRelease(SidebarClick {
@@ -432,7 +344,7 @@ impl Session {
                 self.editing.move_to(file.text(), state, line, column);
                 if text_press {
                     let anchor = state.cursor().position(file.text());
-                    self.pointer_drag = PointerDragState::Dragging {
+                    self.pointer.drag = PointerDragState::Dragging {
                         window,
                         buffer,
                         anchor,
@@ -443,7 +355,7 @@ impl Session {
                     self.resolver.reset();
                 }
                 self.sync_context();
-                self.sidebar_click = SidebarClickState::Idle;
+                self.pointer.sidebar_click = SidebarClickState::Idle;
                 Redraw::Needed
             }
         }
@@ -452,27 +364,30 @@ impl Session {
     fn handle_pointer_drag(&mut self, pointer: PointerEvent) -> Redraw {
         // A border capture owns every drag until the button goes up, so the
         // buffer under the pointer keeps its selection.
-        if self.border_drag != BorderDragState::Idle {
+        if self.pointer.border != BorderDragState::Idle {
             if self.picker.is_some() || self.completion_layout().is_some() {
-                self.border_drag = BorderDragState::Idle;
+                self.pointer.border = BorderDragState::Idle;
                 return Redraw::Skipped;
             }
-            return self.handle_border_drag(pointer.position());
+            let effect = self
+                .pointer
+                .handle_border_drag(PointerCx::new(&mut self.windows), pointer.position());
+            return self.apply_pointer_effect(effect);
         }
         let PointerDragState::Dragging {
             window,
             buffer,
             anchor,
-        } = self.pointer_drag
+        } = self.pointer.drag
         else {
             return Redraw::Skipped;
         };
         if self.picker.is_some() || self.completion_layout().is_some() {
-            self.pointer_drag = PointerDragState::Idle;
+            self.pointer.drag = PointerDragState::Idle;
             return Redraw::Skipped;
         }
         let Some(area) = self.windows.layout().area(window) else {
-            self.pointer_drag = PointerDragState::Idle;
+            self.pointer.drag = PointerDragState::Idle;
             return Redraw::Skipped;
         };
         if self.windows.buffer(window) != Some(buffer)
@@ -483,7 +398,7 @@ impl Session {
                 .iter()
                 .any(|region| region.id == window && region.kind == RegionKind::Surface)
         {
-            self.pointer_drag = PointerDragState::Idle;
+            self.pointer.drag = PointerDragState::Idle;
             return Redraw::Skipped;
         }
         let (source_area, panel) = self.source_area(window, area);
@@ -493,18 +408,18 @@ impl Session {
                 Cell::new(pointer.position().column(), pointer.position().row()),
             )
         }) {
-            self.pointer_drag = PointerDragState::Idle;
+            self.pointer.drag = PointerDragState::Idle;
             return Redraw::Skipped;
         }
         let Some(file) = self.buffers.get(buffer) else {
-            self.pointer_drag = PointerDragState::Idle;
+            self.pointer.drag = PointerDragState::Idle;
             return Redraw::Skipped;
         };
         let geometry = text_surface_geometry(source_area, file.text(), &self.settings.display);
         let text_top = geometry.content.y;
         let text_bottom = geometry.content.bottom();
         if geometry.content.is_empty() {
-            self.pointer_drag = PointerDragState::Idle;
+            self.pointer.drag = PointerDragState::Idle;
             return Redraw::Skipped;
         }
         let scroll_down = pointer.position().row() >= text_bottom;
@@ -512,11 +427,11 @@ impl Session {
         if scroll_up || scroll_down {
             let limit = self.scroll_limit(window);
             let Some(file) = self.buffers.get(buffer) else {
-                self.pointer_drag = PointerDragState::Idle;
+                self.pointer.drag = PointerDragState::Idle;
                 return Redraw::Skipped;
             };
             let Some(state) = self.windows.state_mut(window) else {
-                self.pointer_drag = PointerDragState::Idle;
+                self.pointer.drag = PointerDragState::Idle;
                 return Redraw::Skipped;
             };
             let rows = usize::from(self.settings.mouse.scroll_rows);
@@ -525,13 +440,13 @@ impl Session {
             } else {
                 state.scrolled_up(file.text(), rows, limit, &self.settings.display)
             };
-            self.pointer_scrolled = Some(PointerScrollTarget::Window(window));
+            self.pointer.scrolled = Some(PointerScrollTarget::Window(window));
             if window == self.windows.focused_window() {
                 self.settle_pointer_move();
             }
         }
         let Some(file) = self.buffers.get(buffer) else {
-            self.pointer_drag = PointerDragState::Idle;
+            self.pointer.drag = PointerDragState::Idle;
             return Redraw::Skipped;
         };
         let gutter = geometry.gutter;
@@ -550,7 +465,7 @@ impl Session {
             .clamp(text_top, text_bottom.saturating_sub(1));
         let cell = CellPosition::new(column, row);
         let Some(state) = self.windows.state(window) else {
-            self.pointer_drag = PointerDragState::Idle;
+            self.pointer.drag = PointerDragState::Idle;
             return Redraw::Skipped;
         };
         let Some(head) = source_at_cell(
@@ -562,7 +477,7 @@ impl Session {
             state.left_column(),
             cell,
         ) else {
-            self.pointer_drag = PointerDragState::Idle;
+            self.pointer.drag = PointerDragState::Idle;
             return Redraw::Skipped;
         };
         let anchor_line = file.text().char_to_line(anchor).get();
@@ -570,7 +485,7 @@ impl Session {
         let head_line = file.text().char_to_line(head).get();
         let head_column = file.text().char_to_column(head).get();
         let Some(state) = self.windows.state_mut(window) else {
-            self.pointer_drag = PointerDragState::Idle;
+            self.pointer.drag = PointerDragState::Idle;
             return Redraw::Skipped;
         };
         self.editing
@@ -614,8 +529,157 @@ impl Session {
     }
 }
 
+/// The pointer state that outlives one event.
+#[derive(Debug, Default)]
+pub(super) struct PointerState {
+    /// The one viewport that a wheel event moved before `settle` runs.
+    pub(super) scrolled: Option<PointerScrollTarget>,
+    /// The active buffer drag, or the legal idle state.
+    pub(super) drag: PointerDragState,
+    /// The active border drag, or the legal idle state.
+    pub(super) border: BorderDragState,
+    /// The bounded physical click sequence used for sidebar activation.
+    pub(super) sidebar_click: SidebarClickState,
+}
+
+/// The disjoint borrows that a pointer gesture needs from the session.
+pub(super) struct PointerCx<'a> {
+    windows: &'a mut Windows,
+}
+
+impl<'a> PointerCx<'a> {
+    pub(super) fn new(windows: &'a mut Windows) -> Self {
+        Self { windows }
+    }
+}
+
+/// What the session applies after a pointer gesture ran.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PointerEffect {
+    /// The gesture changed nothing visible.
+    None,
+    /// The gesture changed the layout.
+    Redraw,
+}
+
+impl PointerState {
+    /// Ends the buffer drag and the border drag.
+    pub(super) fn cancel_drags(&mut self) {
+        self.drag = PointerDragState::Idle;
+        self.border = BorderDragState::Idle;
+    }
+
+    /// Ends the drags at a button release and advances the sidebar click.
+    ///
+    /// `selected` is the path that the sidebar selects now.
+    pub(super) fn release(&mut self, position: CellPosition, selected: Option<PathBuf>) {
+        self.cancel_drags();
+        self.sidebar_click = match std::mem::take(&mut self.sidebar_click) {
+            SidebarClickState::AwaitingRelease(click)
+                if click.position == position && selected.as_ref() == Some(&click.path) =>
+            {
+                SidebarClickState::AwaitingSecondPress(click)
+            }
+            SidebarClickState::Idle
+            | SidebarClickState::AwaitingRelease(_)
+            | SidebarClickState::AwaitingSecondPress(_) => SidebarClickState::Idle,
+        };
+    }
+
+    /// Holds the borders under one pressed cell, if the cell names any.
+    ///
+    /// A press can land where a vertical and a horizontal border cross, so the
+    /// capture keeps both and waits for the first movement to select one. The
+    /// return value reports whether the press belongs to a border at all.
+    pub(super) fn begin_border_drag(&mut self, windows: &Windows, position: CellPosition) -> bool {
+        let cell = Cell::new(position.column(), position.row());
+        let mut vertical = None;
+        let mut horizontal = None;
+        for border in windows.layout().borders() {
+            if !contains_cell(border.area(), cell) {
+                continue;
+            }
+            match border.orientation() {
+                Orientation::Vertical => vertical = Some(border.id()),
+                Orientation::Horizontal => horizontal = Some(border.id()),
+            }
+        }
+        if vertical.is_none() && horizontal.is_none() {
+            return false;
+        }
+        self.border = BorderDragState::Pending {
+            vertical,
+            horizontal,
+            at: position,
+        };
+        true
+    }
+
+    /// Moves the captured border to the cell that the pointer reports.
+    ///
+    /// The delta is the movement along the axis of the border since the last
+    /// reported cell, so the border follows the pointer without drift. A border
+    /// that the layout no longer publishes ends the capture.
+    pub(super) fn handle_border_drag(
+        &mut self,
+        cx: PointerCx<'_>,
+        position: CellPosition,
+    ) -> PointerEffect {
+        let (border, at) = match self.border {
+            BorderDragState::Idle => return PointerEffect::None,
+            BorderDragState::Capturing { border, at } => (border, at),
+            BorderDragState::Pending {
+                vertical,
+                horizontal,
+                at,
+            } => {
+                let columns = i32::from(position.column()) - i32::from(at.column());
+                let rows = i32::from(position.row()) - i32::from(at.row());
+                if columns == 0 && rows == 0 {
+                    return PointerEffect::None;
+                }
+                // The dominant axis of the first movement selects the border. A
+                // vertical border moves across columns, so it answers a
+                // movement along that axis.
+                let chosen = if columns.abs() >= rows.abs() {
+                    vertical.or(horizontal)
+                } else {
+                    horizontal.or(vertical)
+                };
+                let Some(border) = chosen else {
+                    self.border = BorderDragState::Idle;
+                    return PointerEffect::None;
+                };
+                (border, at)
+            }
+        };
+        let Some(placement) = cx.windows.layout().border(border) else {
+            self.border = BorderDragState::Idle;
+            return PointerEffect::None;
+        };
+        let delta = match placement.orientation() {
+            Orientation::Vertical => i32::from(position.column()) - i32::from(at.column()),
+            Orientation::Horizontal => i32::from(position.row()) - i32::from(at.row()),
+        };
+        self.border = BorderDragState::Capturing {
+            border,
+            at: position,
+        };
+        if delta == 0 {
+            return PointerEffect::None;
+        }
+        // The window views follow the new rectangles inside `resize_border`. A
+        // border move changes no focus, so no other state follows it.
+        match cx.windows.resize_border(border, delta) {
+            LayoutChange::Changed => PointerEffect::Redraw,
+            LayoutChange::Unchanged => PointerEffect::None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum PointerDragState {
+    #[default]
     Idle,
     Dragging {
         window: WindowId,
@@ -631,9 +695,10 @@ pub(super) enum PointerDragState {
 /// the one whose orientation matches the dominant axis of that movement. The
 /// state holds at most one border for each orientation, so it stays bounded.
 /// See `docs/windows.md`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum BorderDragState {
     /// No press holds a border.
+    #[default]
     Idle,
     /// A press holds the borders under one cell, and no movement chose one.
     Pending {
