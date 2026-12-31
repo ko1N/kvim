@@ -210,6 +210,7 @@ mod pointer;
 mod prompt;
 mod question;
 mod recovery;
+mod recovery_decision;
 mod recovery_question;
 mod reduction;
 mod which_key;

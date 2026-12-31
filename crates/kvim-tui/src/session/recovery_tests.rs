@@ -9,6 +9,7 @@ use kvim_workspace::temp::TempDir;
 use kvim_workspace::{FileBuffer, load};
 
 use super::*;
+use crate::embed::EditorAccess;
 use crate::session::test_unit::{env, message_of, sinks};
 
 /// Opens one file of the workspace as the first buffer of a buffer list.
@@ -159,8 +160,13 @@ fn a_saturated_submission_returns_the_job_and_reports_once() {
 
     for _ in 0..2 {
         let job = state.take(env.instance).expect("the job waits");
-        let step = state.refuse(job, RecoverySubmissionFailure::Saturated, &mut out);
-        assert_eq!(step.redraw, Redraw::Skipped);
+        let mut cx = RecoveryCx {
+            env: &env,
+            buffers: &buffers,
+            out: &mut out,
+        };
+        let redraw = state.refuse(job, RecoverySubmissionFailure::Saturated, &mut cx);
+        assert_eq!(redraw, Redraw::Skipped);
         assert!(state.has_queued_work(), "the job returns to its lane");
     }
 
@@ -183,9 +189,13 @@ fn a_failed_job_pauses_its_lane_until_a_newer_request() {
     queue(&mut state, &env, &buffers, &mut out, id);
     let job = state.take(env.instance).expect("the job waits");
 
-    let step = state.fail(job.lane(), "passed its deadline", &mut out);
-    assert_eq!(step.redraw, Redraw::Skipped);
-    assert!(step.effects.is_empty());
+    let mut cx = RecoveryCx {
+        env: &env,
+        buffers: &buffers,
+        out: &mut out,
+    };
+    let redraw = state.fail(job.lane(), "passed its deadline", &mut cx);
+    assert_eq!(redraw, Redraw::Skipped);
     assert!(
         !state.has_queued_work(),
         "a failed step waits for a newer request"
@@ -209,7 +219,12 @@ fn a_newer_delete_runs_at_once_after_a_failed_job() {
 
     // The buffer becomes clean while the job runs, so a deletion waits behind it.
     state.close(id, &buffers);
-    let _ = state.fail(job.lane(), "passed its deadline", &mut out);
+    let mut cx = RecoveryCx {
+        env: &env,
+        buffers: &buffers,
+        out: &mut out,
+    };
+    let _ = state.fail(job.lane(), "passed its deadline", &mut cx);
 
     assert!(state.has_queued_work());
     let job = state.take(env.instance).expect("the deletion runs");
@@ -339,7 +354,7 @@ fn an_unprotected_result_warns_once_and_a_failed_change_keeps_the_step() {
 }
 
 #[test]
-fn a_scan_and_a_closed_lane_return_their_effects() {
+fn a_scan_that_finds_nothing_says_so_and_a_closed_lane_goes() {
     let directory = TempDir::new("recovery-unit-scan");
     let env = env(&directory.path);
     let (mut buffers, id) = open(&env, &directory.path, "main.rs", "disk\n");
@@ -364,14 +379,94 @@ fn a_scan_and_a_closed_lane_return_their_effects() {
         )
         .expect("the result belongs to the running job");
 
-    assert_eq!(step.effects.len(), 1);
-    assert!(matches!(
-        step.effects.drain().next(),
-        Some(RecoveryEffect::Scanned { buffer, .. }) if buffer == id
-    ));
+    assert!(step.effects.is_empty(), "a scan needs no other unit");
+    assert_eq!(step.redraw, Redraw::Needed);
+    let message = message_of(&out).expect("the scan reports").text();
+    assert_eq!(message, "main.rs holds no recovery record");
     assert!(
         !state.lanes.contains_key(&lane),
         "a closing job removes its lane"
+    );
+}
+
+#[test]
+fn a_recover_request_queues_a_scan_and_a_question_needs_a_listing() {
+    let directory = TempDir::new("recovery-unit-recover");
+    let mut env = env(&directory.path);
+    let (buffers, id) = open(&env, &directory.path, "main.rs", "disk\n");
+    let mut out = sinks();
+    let mut state = state(&directory.path);
+
+    let redraw = state.recover(
+        id,
+        &mut RecoveryCx {
+            env: &env,
+            buffers: &buffers,
+            out: &mut out,
+        },
+    );
+    assert_eq!(redraw, Redraw::Needed);
+    let pending = state.lanes[&RecoveryLane::Buffer(id)]
+        .pending
+        .as_ref()
+        .expect("the lane waits to scan");
+    assert!(pending.scan.is_some());
+    assert!(state.next_question(id, &env, &buffers).is_none());
+
+    // A view-only editor reads no record.
+    env.access = EditorAccess::ViewOnly;
+    let mut idle = RecoveryState::default();
+    let redraw = idle.recover(
+        id,
+        &mut RecoveryCx {
+            env: &env,
+            buffers: &buffers,
+            out: &mut out,
+        },
+    );
+    assert_eq!(redraw, Redraw::Needed);
+    assert!(idle.lanes.is_empty());
+    assert_eq!(
+        message_of(&out).expect("the refusal reports").text(),
+        "main.rs holds no recovery record"
+    );
+}
+
+#[test]
+fn a_decision_needs_its_own_editor_a_listed_record_and_a_lane() {
+    let directory = TempDir::new("recovery-unit-decide");
+    let env = env(&directory.path);
+    let (buffers, id) = open(&env, &directory.path, "main.rs", "disk\n");
+    let mut out = sinks();
+    let mut state = state(&directory.path);
+    let identity = |instance| RecoveryIdentity {
+        instance,
+        buffer: id,
+        serial: 1,
+        path: buffers
+            .get(id)
+            .and_then(FileBuffer::target)
+            .expect("the buffer has a target")
+            .location(),
+    };
+    let mut cx = RecoveryCx {
+        env: &env,
+        buffers: &buffers,
+        out: &mut out,
+    };
+
+    assert_eq!(
+        state.decide(
+            &identity(EditorInstanceId::allocate()),
+            RecoveryDecision::Defer,
+            &mut cx
+        ),
+        Err(RecoveryDecisionError::WrongInstance)
+    );
+    assert_eq!(
+        state.decide(&identity(env.instance), RecoveryDecision::Defer, &mut cx),
+        Err(RecoveryDecisionError::Stale),
+        "no record is listed"
     );
 }
 
@@ -404,4 +499,59 @@ fn nothing_is_announced_without_a_listed_candidate() {
     assert!(state.candidates(env.instance, &buffers).is_empty());
     state.publish_pending_events(env.instance, &buffers, &mut out);
     assert!(out.reduction.events.take().is_none());
+}
+
+#[test]
+fn an_open_without_a_claim_publishes_nothing_and_an_unprotected_one_warns() {
+    let directory = TempDir::new("recovery-unit-publish");
+    let env = env(&directory.path);
+    let (buffers, id) = open(&env, &directory.path, "main.rs", "disk\n");
+    let mut out = sinks();
+    let mut state = state(&directory.path);
+    let handle =
+        || RecoveryHandle::new(directory.path.join("state"), directory.path.join("main.rs"));
+    let mut cx = RecoveryCx {
+        env: &env,
+        buffers: &buffers,
+        out: &mut out,
+    };
+
+    assert!(!state.publish(id, None, &mut cx), "no claim, no report");
+    assert!(state.lanes.is_empty());
+
+    let scan = RecoveryScan {
+        undecided: Vec::new(),
+        open_elsewhere: true,
+        protection: Protection::Unprotected,
+    };
+    let opened = Box::new(OpenedRecovery {
+        handle: handle(),
+        scan: Ok(scan),
+    });
+    assert!(
+        state.publish(id, Some(opened), &mut cx),
+        "a message took the line"
+    );
+    assert!(state.lanes.contains_key(&RecoveryLane::Buffer(id)));
+    let log = cx.out.messages.log.snapshot();
+    assert!(
+        log.contains("main.rs is open in another kvim process"),
+        "{log}"
+    );
+    assert!(log.contains("main.rs holds"), "{log}");
+    assert!(state.lanes[&RecoveryLane::Buffer(id)].warned);
+
+    // A failed claim reports to the log and publishes nothing.
+    let failed = Box::new(OpenedRecovery {
+        handle: handle(),
+        scan: Err(io::Error::other("the lock file did not open")),
+    });
+    assert!(!state.publish(id, Some(failed), &mut cx));
+    assert!(
+        cx.out
+            .messages
+            .log
+            .snapshot()
+            .contains("the lock file did not open")
+    );
 }

@@ -456,26 +456,17 @@ pub(super) struct RecoveryCx<'a> {
     pub(super) out: &'a mut Sinks,
 }
 
-/// What a lane needs from the coordinator after one job.
+/// What the recovery state needs from the coordinator after one job.
 #[derive(Debug)]
 pub(super) enum RecoveryEffect {
-    /// A scan ended: the claim of `:recover`. The coordinator lists its records.
-    Scanned {
-        /// The buffer that the scan read.
-        buffer: BufferId,
-        /// What the scan found, or why it failed.
-        scan: io::Result<RecoveryScan>,
+    /// A restore ended its file work. The coordinator replaces the buffer text,
+    /// then calls [`RecoveryState::finish_restore`] to publish the outcome.
+    Restore {
+        /// The record that the user restores.
+        identity: RecoveryIdentity,
+        /// The record whose text replaces the buffer text.
+        record: RecoveryRecord,
     },
-    /// The job of a decision ended.
-    Decided {
-        /// The decision that waited for the job.
-        deciding: Deciding,
-        /// The outcome of the file work, or `None` when the record did not move
-        /// to the path of the buffer.
-        outcome: Option<Result<(), RecoveryRefusal>>,
-    },
-    /// The job of a decision failed, or the runtime refused it.
-    DecisionFailed(RecoveryIdentity),
 }
 
 /// Writes one failed recovery step to the log, with its causes.
@@ -744,17 +735,25 @@ impl RecoveryState {
             warn_unprotected(cx.out, &name);
             redraw = Redraw::Needed;
         }
-        let mut effects = Effects::none();
         if let Some(scan) = result.scan
             && let Some(buffer) = key.buffer()
         {
-            effects.push(RecoveryEffect::Scanned { buffer, scan });
+            redraw = redraw.or(self.finish_recover(buffer, scan, cx));
         }
+        let mut effects = Effects::none();
         if let Some(deciding) = step.decision {
-            effects.push(RecoveryEffect::Decided {
-                deciding,
-                outcome: result.decision,
-            });
+            match result.decision {
+                Some(outcome) => {
+                    let done = self.finish_decision(deciding, outcome, cx);
+                    redraw = redraw.or(done.redraw);
+                    effects = done.effects;
+                }
+                // The record did not move to the path of the buffer.
+                None => {
+                    self.settle(&deciding.identity, Err(RecoveryRefused::Failed), cx);
+                    redraw = Redraw::Needed;
+                }
+            }
         }
         Some(EffectStep { redraw, effects })
     }
@@ -786,10 +785,10 @@ impl RecoveryState {
         &mut self,
         checkpoint: RecoveryCheckpoint,
         failure: RecoverySubmissionFailure,
-        out: &mut Sinks,
-    ) -> EffectStep<RecoveryEffect> {
+        cx: &mut RecoveryCx<'_>,
+    ) -> Redraw {
         let Some(lane) = self.lanes.get_mut(&checkpoint.lane) else {
-            return EffectStep::done(Redraw::Skipped);
+            return Redraw::Skipped;
         };
         match failure {
             RecoverySubmissionFailure::Saturated => {
@@ -799,19 +798,17 @@ impl RecoveryState {
                     None => checkpoint.step,
                 });
                 if !mem::replace(&mut lane.saturation_reported, true) {
-                    out.job(
+                    cx.out.job(
                         JOB_RECOVERY,
                         MessageLevel::Warning,
                         "the worker service accepted no job",
                     );
                 }
-                EffectStep::done(Redraw::Skipped)
+                Redraw::Skipped
             }
-            RecoverySubmissionFailure::Cancelled => self.fail(
-                checkpoint.lane,
-                "the recovery checkpoint was cancelled",
-                out,
-            ),
+            RecoverySubmissionFailure::Cancelled => {
+                self.fail(checkpoint.lane, "the recovery checkpoint was cancelled", cx)
+            }
         }
     }
 
@@ -820,24 +817,23 @@ impl RecoveryState {
         &mut self,
         key: RecoveryLane,
         reason: &'static str,
-        out: &mut Sinks,
-    ) -> EffectStep<RecoveryEffect> {
+        cx: &mut RecoveryCx<'_>,
+    ) -> Redraw {
         let Some(lane) = self.lanes.get_mut(&key) else {
-            return EffectStep::done(Redraw::Skipped);
+            return Redraw::Skipped;
         };
         let Activity::Running(step) = mem::take(&mut lane.activity) else {
-            return EffectStep::done(Redraw::Skipped);
+            return Redraw::Skipped;
         };
         let decision = step.decision.clone();
         Self::retain_failed(lane, step);
-        out.job(JOB_RECOVERY, MessageLevel::Warning, reason);
+        cx.out.job(JOB_RECOVERY, MessageLevel::Warning, reason);
         let Some(deciding) = decision else {
-            return EffectStep::done(Redraw::Skipped);
+            return Redraw::Skipped;
         };
-        EffectStep {
-            redraw: Redraw::Needed,
-            effects: Effects::one(RecoveryEffect::DecisionFailed(deciding.identity)),
-        }
+        self.settle(&deciding.identity, Err(RecoveryRefused::Failed), cx);
+        cx.out.reduction.events.request_redraw();
+        Redraw::Needed
     }
 
     /// Lists every undecided record, newest first for each file.

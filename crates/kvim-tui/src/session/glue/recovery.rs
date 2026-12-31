@@ -1,34 +1,25 @@
 //! The `impl Session` part of the recovery lanes (D-039).
 //!
 //! The host entry points of the lanes, the delegates that other files call, and
-//! the applier of [`RecoveryEffect`]. The question and the decision of a record
-//! still live here until their step converts them.
+//! the applier of [`RecoveryEffect`], the replacement of the buffer text for a
+//! restore, and the recovery question, which needs the open question, the
+//! prompt, the picker, and the key owners of the coordinator.
 
-use std::error::Error;
-use std::io;
-use std::mem;
+use std::path::PathBuf;
 
 use kvim_core::{BufferBytesMax, CharRange, EditTransaction, TextBuffer, TextChange};
 use kvim_input::Mode;
-use kvim_workspace::{
-    BufferId, FileBuffer, OpenedRecovery, Protection, RecoveryRecord, RecoveryRefusal, RecoveryScan,
-};
-use std::path::PathBuf;
+use kvim_workspace::{BufferId, OpenedRecovery, RecoveryRecord};
 
 use super::super::analysis::BufferAnalysis;
 use super::super::confirm::OpenQuestion;
-use super::super::effect::Step as EffectStep;
 use super::super::question::QuestionInput;
 use super::super::recovery::{
-    Ask, Candidate, Deciding, JOB_RECOVERY, Lane, Listing, RecoveryCheckpoint,
-    RecoveryCheckpointResult, RecoveryCx, RecoveryDecision, RecoveryDecisionError, RecoveryEffect,
-    RecoveryIdentity, RecoveryLane, RecoveryOutcome, RecoveryRefused, RecoveryState,
-    RecoveryStatus, RecoverySubmissionFailure, Step, record_error, status_of, warn_unprotected,
+    JOB_RECOVERY, RecoveryCheckpoint, RecoveryCheckpointResult, RecoveryCx, RecoveryDecision,
+    RecoveryDecisionError, RecoveryEffect, RecoveryIdentity, RecoveryLane, RecoveryState,
+    RecoveryStatus, RecoverySubmissionFailure,
 };
-use super::super::recovery_question::RecoveryQuestion;
 use super::super::{MessageLevel, Redraw, RunState, Session};
-use crate::embed::{EditorAccess, EditorEvent};
-use kvim_workspace::RecoveryHandle;
 
 impl Session {
     /// Builds the context that the recovery lanes work in.
@@ -122,8 +113,8 @@ impl Session {
         checkpoint: RecoveryCheckpoint,
         failure: RecoverySubmissionFailure,
     ) -> Redraw {
-        let step = self.recovery.refuse(checkpoint, failure, &mut self.out);
-        self.finish_recovery_step(step)
+        let (state, mut cx) = self.recovery_parts();
+        state.refuse(checkpoint, failure, &mut cx)
     }
 
     /// Retains the newest step after an accepted runtime job fails.
@@ -133,41 +124,20 @@ impl Session {
         key: RecoveryLane,
         reason: &'static str,
     ) -> Redraw {
-        let step = self.recovery.fail(key, reason, &mut self.out);
-        self.finish_recovery_step(step)
+        let (state, mut cx) = self.recovery_parts();
+        state.fail(key, reason, &mut cx)
     }
 
-    /// Applies the effects of a refusal or a failure.
-    fn finish_recovery_step(&mut self, step: EffectStep<RecoveryEffect>) -> Redraw {
-        let mut redraw = step.redraw;
-        for effect in step.effects.drain() {
-            redraw = redraw.or(self.apply_recovery_effect(effect));
-        }
-        redraw
-    }
-
-    /// Applies one effect of the recovery lanes at once.
+    /// Applies one effect of the recovery state at once.
     fn apply_recovery_effect(&mut self, effect: RecoveryEffect) -> Redraw {
         match effect {
-            RecoveryEffect::Scanned { buffer, scan } => self.finish_recover(buffer, scan),
-            RecoveryEffect::Decided { deciding, outcome } => match outcome {
-                Some(outcome) => self.finish_decision(deciding, outcome),
-                // The record did not move to the path of the buffer.
-                None => {
-                    self.settle_decision(&deciding.identity, Err(RecoveryRefused::Failed));
-                    Redraw::Needed
-                }
-            },
-            RecoveryEffect::DecisionFailed(identity) => {
-                self.settle_decision(&identity, Err(RecoveryRefused::Failed));
-                self.out.reduction.events.request_redraw();
+            RecoveryEffect::Restore { identity, record } => {
+                self.restore_recovery(identity.buffer, &record);
+                let (state, mut cx) = self.recovery_parts();
+                state.finish_restore(&identity, &mut cx);
                 Redraw::Needed
             }
         }
-    }
-
-    pub(in crate::session) fn record_recovery_error(&mut self, error: &dyn Error) {
-        record_error(&mut self.out, error);
     }
 
     /// Lists every undecided record, newest first for each file.
@@ -188,145 +158,15 @@ impl Session {
         buffer: BufferId,
         opened: Option<Box<OpenedRecovery>>,
     ) -> bool {
-        let Some(opened) = opened else {
-            return false;
-        };
-        let OpenedRecovery { handle, scan } = *opened;
-        self.recovery
-            .lanes
-            .insert(RecoveryLane::Buffer(buffer), Lane::new(handle));
-        match scan {
-            Ok(scan) => self.publish_scan(buffer, scan),
-            Err(error) => {
-                // A later write claims again and reports its own failure.
-                self.record_recovery_error(&error);
-                false
-            }
-        }
-    }
-
-    /// Lists the records that one scan of a loaded buffer found, and lets the
-    /// buffer ask about them.
-    ///
-    /// A record that was listed before keeps its identity. Returns whether a
-    /// recovery message took the message line.
-    fn publish_scan(&mut self, buffer: BufferId, scan: RecoveryScan) -> bool {
-        let Some(file) = self.buffers.get(buffer) else {
-            return false;
-        };
-        let name = file.name().to_owned();
-        // An editor that asks itself announces no candidate to its host.
-        let announce = !self.env.presentation.recovery_question_embedded();
-        let mut before = self
-            .recovery
-            .candidates
-            .remove(&buffer)
-            .map_or_else(Vec::new, |listing| listing.records);
-        let mut records: Vec<Candidate> = scan
-            .undecided
-            .into_iter()
-            .map(|listed| {
-                match before
-                    .iter()
-                    .position(|candidate| candidate.listed == listed)
-                {
-                    Some(at) => Candidate {
-                        event_pending: announce,
-                        ..before.swap_remove(at)
-                    },
-                    None => {
-                        self.recovery.listed += 1;
-                        Candidate {
-                            serial: self.recovery.listed,
-                            listed,
-                            event_pending: announce,
-                            deciding: None,
-                        }
-                    }
-                }
-            })
-            .collect();
-        // A decision that still runs owns an event slot, so its record stays.
-        records.extend(
-            before
-                .into_iter()
-                .filter(|candidate| candidate.deciding.is_some()),
-        );
-        if !records.is_empty() {
-            self.recovery.candidates.insert(
-                buffer,
-                Listing {
-                    ask: Ask::Due {
-                        total: records.len(),
-                    },
-                    records,
-                },
-            );
-            self.publish_pending_recovery_events();
-        }
-        let mut reported = false;
-        if scan.open_elsewhere {
-            self.set_message(
-                format!("{name} is open in another kvim process"),
-                MessageLevel::Warning,
-            );
-            reported = true;
-        }
-        if scan.protection == Protection::Unprotected
-            && let Some(lane) = self.recovery.lanes.get_mut(&RecoveryLane::Buffer(buffer))
-            && !mem::replace(&mut lane.warned, true)
-        {
-            warn_unprotected(&mut self.out, &name);
-            reported = true;
-        }
-        reported
+        let (state, mut cx) = self.recovery_parts();
+        state.publish(buffer, opened, &mut cx)
     }
 
     /// Reads the records of the active file again, for `:recover`.
     pub(in crate::session) fn recover_active(&mut self) -> Redraw {
         let buffer = self.active();
-        let Some(file) = self.buffers.get(buffer) else {
-            return Redraw::Skipped;
-        };
-        let (true, Some(state_directory), Some(target)) = (
-            self.env.settings.files.recovery_enabled && self.env.access != EditorAccess::ViewOnly,
-            self.recovery.state_directory.as_ref(),
-            file.target(),
-        ) else {
-            let message = format!("{} holds no recovery record", file.name());
-            self.set_message(message, MessageLevel::Info);
-            return Redraw::Needed;
-        };
-        let target = target.as_path().to_path_buf();
-        self.recovery
-            .lanes
-            .entry(RecoveryLane::Buffer(buffer))
-            .or_insert_with(|| {
-                Lane::new(RecoveryHandle::new(state_directory.clone(), target.clone()))
-            })
-            .request(Step {
-                scan: Some(self.env.settings.files.recovery_max_bytes),
-                ..Step::keep(target)
-            });
-        Redraw::Needed
-    }
-
-    /// Publishes what the scan of `:recover` found.
-    fn finish_recover(&mut self, buffer: BufferId, scan: io::Result<RecoveryScan>) -> Redraw {
-        let scan = match scan {
-            Ok(scan) => scan,
-            Err(error) => {
-                self.record_recovery_error(&error);
-                return Redraw::Skipped;
-            }
-        };
-        let none = scan.undecided.is_empty() && !scan.open_elsewhere;
-        self.publish_scan(buffer, scan);
-        if none && let Some(file) = self.buffers.get(buffer) {
-            let message = format!("{} holds no recovery record", file.name());
-            self.set_message(message, MessageLevel::Info);
-        }
-        Redraw::Needed
+        let (state, mut cx) = self.recovery_parts();
+        state.recover(buffer, &mut cx)
     }
 
     /// Opens, keeps, or closes the recovery question, so that it matches the
@@ -359,45 +199,17 @@ impl Session {
             && self.resolver.snapshot().phases.is_idle()
             && !self.holds_input()
             && !self.replays_input();
-        if free && let Some(question) = self.next_recovery_question() {
+        if free
+            && let Some(question) =
+                self.recovery
+                    .next_question(self.active(), &self.env, &self.buffers)
+        {
             self.confirmation.open = Some(OpenQuestion::Recovery(question));
             self.sync_context();
             redraw = Redraw::Needed;
         }
         self.note_redraw(redraw);
         redraw
-    }
-
-    /// Returns the question about the newest record of the focused buffer.
-    fn next_recovery_question(&self) -> Option<RecoveryQuestion> {
-        let listing = self.recovery.candidates.get(&self.active())?;
-        let Ask::Due { total } = listing.ask else {
-            return None;
-        };
-        let position = total.saturating_sub(listing.records.len()) + 1;
-        let first = listing.records.first()?;
-        let file = self.buffers.get(self.active())?;
-        let identity = RecoveryIdentity {
-            instance: self.env.instance,
-            buffer: self.active(),
-            serial: first.serial,
-            path: file.target()?.location(),
-        };
-        self.recovery.asks_about(&identity).then(|| {
-            RecoveryQuestion::new(
-                identity,
-                file.name(),
-                status_of(file, &first.listed),
-                position,
-                total,
-            )
-        })
-    }
-
-    fn stop_asking(&mut self, buffer: BufferId) {
-        if let Some(listing) = self.recovery.candidates.get_mut(&buffer) {
-            listing.ask = Ask::Done;
-        }
     }
 
     /// Takes the decision of the open question.
@@ -416,8 +228,8 @@ impl Session {
         };
         self.sync_context();
         if let Err(error) = self.decide_recovery(question.identity(), decision) {
-            self.stop_asking(question.identity().buffer);
-            self.report_unchanged_record(question.identity());
+            self.recovery.stop_asking(question.identity().buffer);
+            RecoveryState::report_unchanged(&self.buffers, &mut self.out, question.identity());
             self.record_job(
                 JOB_RECOVERY,
                 MessageLevel::Warning,
@@ -434,189 +246,8 @@ impl Session {
         identity: &RecoveryIdentity,
         decision: RecoveryDecision,
     ) -> Result<(), RecoveryDecisionError> {
-        if identity.instance != self.env.instance {
-            return Err(RecoveryDecisionError::WrongInstance);
-        }
-        let listing = self
-            .recovery
-            .candidates
-            .get_mut(&identity.buffer)
-            .ok_or(RecoveryDecisionError::Stale)?;
-        let list = &mut listing.records;
-        if list.iter().any(|candidate| candidate.deciding.is_some()) {
-            return Err(RecoveryDecisionError::Busy);
-        }
-        let candidate = list
-            .iter_mut()
-            .find(|candidate| candidate.serial == identity.serial)
-            .ok_or(RecoveryDecisionError::Stale)?;
-        let target = self
-            .buffers
-            .get(identity.buffer)
-            .and_then(FileBuffer::target)
-            .ok_or(RecoveryDecisionError::Stale)?;
-        let lane = self
-            .recovery
-            .lanes
-            .get_mut(&RecoveryLane::Buffer(identity.buffer))
-            .ok_or(RecoveryDecisionError::Stale)?;
-        let slot = self.out.reduction.events.reserve();
-        // A decision ends the question of this buffer. A successful discard
-        // asks again about the next record.
-        listing.ask = match listing.ask {
-            Ask::Due { total } if decision == RecoveryDecision::Discard => {
-                Ask::Discarding { total }
-            }
-            Ask::Due { .. } | Ask::Discarding { .. } | Ask::Done => Ask::Done,
-        };
-        if decision == RecoveryDecision::Defer {
-            self.out.reduction.events.commit(
-                slot,
-                EditorEvent::RecoveryDecided {
-                    identity: identity.clone(),
-                    outcome: Ok(RecoveryOutcome::Deferred),
-                },
-            );
-            let name = self.recovery_name(identity);
-            self.set_message(
-                format!("the recovery record of {name} is kept; use :recover to decide"),
-                MessageLevel::Info,
-            );
-            self.out.reduction.events.request_redraw();
-            return Ok(());
-        }
-        candidate.deciding = Some(slot);
-        lane.request(Step {
-            decision: Some(Deciding {
-                identity: identity.clone(),
-                kind: decision,
-                listed: candidate.listed.clone(),
-            }),
-            ..Step::keep(target.as_path().to_path_buf())
-        });
-        Ok(())
-    }
-
-    fn finish_decision(
-        &mut self,
-        deciding: Deciding,
-        outcome: Result<(), RecoveryRefusal>,
-    ) -> Redraw {
-        let buffer = deciding.identity.buffer;
-        let name = self.recovery_name(&deciding.identity);
-        let discarded = outcome.is_ok() && deciding.kind == RecoveryDecision::Discard;
-        let outcome = match outcome {
-            Ok(()) if deciding.kind == RecoveryDecision::Discard => {
-                self.set_message(
-                    format!("the recovery record of {name} was discarded"),
-                    MessageLevel::Info,
-                );
-                // A name is free now, so unsaved text can have a record again.
-                self.queue_recovery_checkpoint(buffer);
-                Ok(RecoveryOutcome::Discarded)
-            }
-            Ok(()) if self.buffers.get(buffer).is_none() => Err(RecoveryRefused::BufferClosed),
-            Ok(()) => {
-                self.restore_recovery(buffer, deciding.listed.record());
-                Ok(RecoveryOutcome::Restored)
-            }
-            Err(RecoveryRefusal::Held) => {
-                self.set_message(
-                    format!("the recovery record of {name} belongs to a running kvim process"),
-                    MessageLevel::Warning,
-                );
-                Err(RecoveryRefused::Held)
-            }
-            Err(RecoveryRefusal::Gone) => {
-                self.set_message(
-                    format!("the recovery record of {name} no longer exists"),
-                    MessageLevel::Warning,
-                );
-                Err(RecoveryRefused::Gone)
-            }
-            Err(error @ RecoveryRefusal::Failed(_)) => {
-                self.record_recovery_error(&error);
-                Err(RecoveryRefused::Failed)
-            }
-        };
-        self.settle_decision(&deciding.identity, outcome);
-        if let Some(listing) = self.recovery.candidates.get_mut(&buffer)
-            && let Ask::Discarding { total } = listing.ask
-        {
-            listing.ask = if discarded {
-                Ask::Due { total }
-            } else {
-                Ask::Done
-            };
-        }
-        Redraw::Needed
-    }
-
-    /// Returns the file name that a message about one record shows.
-    fn recovery_name(&self, identity: &RecoveryIdentity) -> String {
-        match self.buffers.get(identity.buffer) {
-            Some(file) => file.name().to_owned(),
-            // The buffer closed while the decision ran.
-            None => identity.path.as_path().display().to_string(),
-        }
-    }
-
-    /// Tells the user that a decision changed nothing. The log keeps the cause.
-    fn report_unchanged_record(&mut self, identity: &RecoveryIdentity) {
-        let name = self.recovery_name(identity);
-        self.set_message(
-            format!("cannot change the recovery record of {name}; see :logs"),
-            MessageLevel::Warning,
-        );
-    }
-
-    /// Publishes the outcome of one decision and updates the list.
-    fn settle_decision(
-        &mut self,
-        identity: &RecoveryIdentity,
-        outcome: Result<RecoveryOutcome, RecoveryRefused>,
-    ) {
-        if matches!(outcome, Err(RecoveryRefused::Failed)) {
-            self.report_unchanged_record(identity);
-        }
-        let closed = self.buffers.get(identity.buffer).is_none();
-        let Some(listing) = self.recovery.candidates.get_mut(&identity.buffer) else {
-            return;
-        };
-        let list = &mut listing.records;
-        let Some(at) = list
-            .iter()
-            .position(|candidate| candidate.serial == identity.serial)
-        else {
-            return;
-        };
-        let Some(slot) = list[at].deciding.take() else {
-            return;
-        };
-        // A record that another editor holds, or a failed step, can be decided
-        // again.
-        let gone = matches!(
-            outcome,
-            Ok(RecoveryOutcome::Restored | RecoveryOutcome::Discarded) | Err(RecoveryRefused::Gone)
-        );
-        if gone || closed {
-            list.remove(at);
-            // `:recover` started a new round while this decision ran, and that
-            // round counted the record that leaves now.
-            if let Ask::Due { total } = &mut listing.ask {
-                *total -= 1;
-            }
-        }
-        if list.is_empty() {
-            self.recovery.candidates.remove(&identity.buffer);
-        }
-        self.out.reduction.events.commit(
-            slot,
-            EditorEvent::RecoveryDecided {
-                identity: identity.clone(),
-                outcome,
-            },
-        );
+        let (state, mut cx) = self.recovery_parts();
+        state.decide(identity, decision, &mut cx)
     }
 
     /// Replaces the buffer text with one recovered text, as one undo step.

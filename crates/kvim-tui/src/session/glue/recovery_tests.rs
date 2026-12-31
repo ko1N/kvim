@@ -13,7 +13,7 @@ use kvim_workspace::{
 
 use crate::embed::{EditorEvent, EditorInstanceId};
 use crate::session::confirm::ConfirmedAction;
-use crate::session::recovery::Change;
+use crate::session::recovery::{Change, RecoveryRefused};
 use crate::session::test_root;
 
 use super::*;
