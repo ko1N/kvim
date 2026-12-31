@@ -15,3 +15,6 @@ thiserror.workspace = true
 
 # Text storage
 ropey.workspace = true
+
+# Line difference
+similar.workspace = true

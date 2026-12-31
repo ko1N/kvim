@@ -75,6 +75,12 @@ icu_casemap = "2.3"
 # features of `ropey` end lines at more characters, so they stay disabled.
 ropey = { version = "1.6", default-features = false, features = ["simd"] }
 
+# Line difference
+#
+# `kvim-core` uses the Myers algorithm over line slices alone, so no feature of
+# `similar` is needed. See `docs/changes.md`.
+similar = { version = "3.3.0", default-features = false }
+
 # Text segmentation
 #
 # The editor charter owns grapheme cluster boundaries, because `core` holds no
