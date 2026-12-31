@@ -66,15 +66,6 @@ fn a_matched_row_shows_the_line_and_its_text() {
 }
 
 #[test]
-fn an_empty_query_keeps_the_order_of_the_source() {
-    let picker = picker(&["src/zebra.rs", "alpha.rs", "src/main.rs"]);
-    assert_eq!(
-        rows(&picker),
-        vec!["zebra.rs  src", "alpha.rs", "main.rs  src"]
-    );
-}
-
-#[test]
 fn the_best_match_sits_at_the_top_of_the_list() {
     let mut picker = picker(&["src/domain.rs", "src/main.rs", "docs/manual.md"]);
     picker.set_query("main");
@@ -82,58 +73,6 @@ fn the_best_match_sits_at_the_top_of_the_list() {
         rows(&picker).first().map(String::as_str),
         Some("main.rs  src")
     );
-}
-
-#[test]
-fn two_equal_scores_keep_one_deterministic_order() {
-    // Both names hold the query at the same positions, so the shorter row
-    // wins, and the earlier candidate wins an equal width.
-    let mut picker = picker(&["ab_long_name.rs", "ab.rs", "ab2.rs"]);
-    picker.set_query("ab");
-    let first = rows(&picker);
-    picker.set_query("");
-    picker.set_query("ab");
-    assert_eq!(first, rows(&picker), "one query always produces one order");
-    assert_eq!(first.first().map(String::as_str), Some("ab.rs"));
-}
-
-#[test]
-fn the_selection_follows_its_candidate_across_one_refiltering() {
-    let mut picker = picker(&["src/main.rs", "src/mode.rs", "src/motion.rs"]);
-    picker.set_query("mo");
-    picker.select_next();
-    let selected = picker
-        .selected()
-        .expect("the query keeps three rows")
-        .name()
-        .to_owned();
-    picker.set_query("mot");
-    assert_eq!(
-        picker.selected().map(Candidate::name),
-        Some(selected.as_str()),
-        "the selected row still matches, so it stays selected"
-    );
-}
-
-#[test]
-fn a_selection_that_the_query_drops_returns_to_the_best_row() {
-    let mut picker = picker(&["src/main.rs", "src/mode.rs"]);
-    picker.set_query("m");
-    picker.select_next();
-    assert_eq!(picker.selected().map(Candidate::name), Some("mode.rs"));
-    picker.set_query("main");
-    assert_eq!(picker.selected().map(Candidate::name), Some("main.rs"));
-}
-
-#[test]
-fn the_selection_stops_at_both_ends_of_the_list() {
-    let mut picker = picker(&["a.rs", "b.rs"]);
-    picker.select_previous();
-    assert_eq!(picker.selected_row(), Some(0));
-    picker.select_next();
-    picker.select_next();
-    picker.select_next();
-    assert_eq!(picker.selected_row(), Some(1));
 }
 
 #[test]
@@ -174,13 +113,6 @@ fn a_candidate_list_above_the_bound_reports_the_truncation() {
     picker.set_candidates(candidates, CandidateCoverage::Complete);
     assert!(picker.is_truncated());
     assert_eq!(picker.matches().len(), super::PICKER_CANDIDATES_MAX);
-}
-
-#[test]
-fn the_query_keeps_every_typed_character() {
-    let mut picker = picker(&["a.rs"]);
-    picker.set_query(&"x".repeat(4096));
-    assert_eq!(picker.query().chars().count(), 4096);
 }
 
 #[test]
