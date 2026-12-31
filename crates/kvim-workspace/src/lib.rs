@@ -123,9 +123,7 @@ pub use ripgrep::{
 #[cfg(feature = "services")]
 pub use tree::{
     DirectoryIdentity, DirectoryListing, EntryKind, Expansion, FileTree, HIDDEN_NAMES,
-    HiddenPolicy, LinkKind, NameMatch, Notice, ReadError, RowContent, TREE_DEPTH_MAX,
-    TREE_DIRECTORY_ENTRIES_MAX, TREE_DIRECTORY_SCAN_MAX, TREE_ENTRIES_MAX, TREE_PENDING_READS_MAX,
-    TREE_SEARCH_CHARS_MAX, TREE_SEARCH_MATCHES_MAX, TREE_SEARCH_READS_MAX, TreeEntry, TreeRow,
+    HiddenPolicy, LinkKind, NameMatch, Notice, ReadError, RowContent, TreeEntry, TreeRow,
     Truncation, read_directory,
 };
 #[cfg(feature = "services")]
@@ -137,6 +135,6 @@ pub use undo_file::{
 };
 #[cfg(feature = "services")]
 pub use walk::{
-    IGNORE_FILE_BYTES_MAX, IGNORE_PATTERNS_MAX, WALK_DEPTH_MAX, WALK_DIRECTORIES_MAX,
+    IGNORE_FILE_BYTES_MAX,
     WALK_FILES_MAX, WalkOutcome, walk_files,
 };

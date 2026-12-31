@@ -20,9 +20,7 @@ use crate::mutation::{
 };
 use crate::temp::TempDir;
 use crate::tree::{
-    DirectoryIdentity, DirectoryListing, EntryKind, Expansion, FileTree, LinkKind, Notice,
-    RowContent, TREE_DEPTH_MAX, TREE_DIRECTORY_ENTRIES_MAX, TREE_ENTRIES_MAX,
-    TREE_SEARCH_CHARS_MAX, TREE_SEARCH_READS_MAX, TreeEntry, Truncation, read_directory,
+    EntryKind, Expansion, FileTree, LinkKind, Notice, RowContent, Truncation, read_directory,
 };
 use crate::tree_request::{MutateRequest, WorkspaceRequest, WorkspaceResult};
 
@@ -384,25 +382,18 @@ fn a_search_without_a_match_marks_no_row_and_ends_with_no_change() {
 }
 
 #[test]
-fn one_search_reads_no_more_directories_than_the_bound_allows() {
-    let directory = TempDir::new("tree-search-bound");
-    for index in 0..TREE_SEARCH_READS_MAX + 8 {
+fn one_search_reads_every_closed_directory() {
+    let directory = TempDir::new("tree-search-all");
+    for index in 0..40 {
         directory.file(&format!("d{index:03}/entry.txt"), "");
     }
-    let root = root_of(&directory);
-
-    let mut tree = FileTree::new(root);
+    let mut tree = FileTree::new(root_of(&directory));
     pump(&mut tree);
 
     tree.start_search("entry");
     let read = pump(&mut tree);
 
-    assert!(
-        read.len() <= TREE_SEARCH_READS_MAX,
-        "one search reads at most TREE_SEARCH_READS_MAX directories, not {}",
-        read.len()
-    );
-    assert!(!read.is_empty(), "the search reads the closed directories");
+    assert!(read.len() >= 40, "the search reads all closed directories");
 }
 
 #[test]
@@ -534,9 +525,9 @@ fn select_parent_climbs_to_the_directory_that_holds_the_row() {
 }
 
 #[test]
-fn the_directory_bound_reports_the_truncation() {
-    let directory = TempDir::new("tree-bound");
-    for index in 0..TREE_DIRECTORY_ENTRIES_MAX + 3 {
+fn a_large_directory_lists_every_entry() {
+    let directory = TempDir::new("tree-large");
+    for index in 0..600 {
         directory.file(&format!("file-{index:05}.rs"), "");
     }
     let root = root_of(&directory);
@@ -544,40 +535,12 @@ fn the_directory_bound_reports_the_truncation() {
     let capability = Arc::new(WorktreeRoot::open(&root).expect("the fixture root exists"));
     let listing = read_directory(&capability, &WorktreeDirectoryPath::Root)
         .expect("the directory is readable");
-    assert_eq!(listing.entries.len(), TREE_DIRECTORY_ENTRIES_MAX);
-    assert_eq!(
-        listing.truncation,
-        Truncation::Truncated {
-            shown: TREE_DIRECTORY_ENTRIES_MAX,
-            total: TREE_DIRECTORY_ENTRIES_MAX + 3,
-        }
-    );
+    assert_eq!(listing.entries.len(), 600);
+    assert_eq!(listing.truncation, Truncation::Complete);
 
     let mut tree = FileTree::new(root);
     pump(&mut tree);
-    assert_eq!(tree.rows().len(), TREE_DIRECTORY_ENTRIES_MAX + 1);
-    assert_eq!(labels(&tree).last().map(String::as_str), Some("!"));
-}
-
-#[test]
-fn the_directory_scan_bound_reports_uninspected_entries() {
-    let directory = TempDir::new("tree-scan-bound");
-    for index in 0..=crate::tree::TREE_DIRECTORY_SCAN_MAX {
-        directory.file(&format!("file-{index:05}.rs"), "");
-    }
-    let root = Arc::new(WorktreeRoot::open(&directory.path).expect("the fixture root exists"));
-
-    let listing =
-        read_directory(&root, &WorktreeDirectoryPath::Root).expect("the directory is readable");
-
-    assert_eq!(listing.entries.len(), TREE_DIRECTORY_ENTRIES_MAX);
-    assert_eq!(
-        listing.truncation,
-        Truncation::Truncated {
-            shown: TREE_DIRECTORY_ENTRIES_MAX,
-            total: crate::tree::TREE_DIRECTORY_SCAN_MAX + 1,
-        }
-    );
+    assert_eq!(tree.rows().len(), 600);
 }
 
 #[cfg(unix)]
@@ -606,62 +569,13 @@ fn an_unrepresentable_inspected_name_reports_truncation() {
 }
 
 #[test]
-fn the_tree_bound_truncates_a_later_listing() {
-    let root = PathBuf::from("/workspace");
-    let mut tree = FileTree::new(root.clone());
-    assert_eq!(tree.take_pending_read(), Some(root.clone()));
-
-    let mut entries = vec![TreeEntry {
-        name: "sub".to_owned(),
-        kind: EntryKind::Directory,
-        link: LinkKind::Direct,
-    }];
-    for index in 1..TREE_ENTRIES_MAX {
-        entries.push(TreeEntry {
-            name: format!("file-{index:05}.rs"),
-            kind: EntryKind::File,
-            link: LinkKind::Direct,
-        });
-    }
-    tree.apply_listing(DirectoryListing {
-        path: root.clone(),
-        identity: DirectoryIdentity::Root,
-        entries,
-        truncation: Truncation::Complete,
-    });
-
-    tree.expand(&root.join("sub"));
-    assert_eq!(tree.take_pending_read(), Some(root.join("sub")));
-    tree.apply_listing(DirectoryListing {
-        path: root.join("sub"),
-        identity: DirectoryIdentity::Relative(
-            WorktreeRelativePath::new("sub").expect("the fixture path is valid"),
-        ),
-        entries: vec![TreeEntry {
-            name: "late.rs".to_owned(),
-            kind: EntryKind::File,
-            link: LinkKind::Direct,
-        }],
-        truncation: Truncation::Complete,
-    });
-
-    // The tree holds its maximum, so the later listing shows a notice instead
-    // of a partial directory.
-    assert_eq!(labels(&tree)[1], "!");
-    assert!(!labels(&tree).contains(&"late.rs".to_owned()));
-}
-
-#[test]
-fn the_depth_bound_stops_the_expansion() {
+fn a_deep_path_expands_to_its_leaf() {
     let directory = TempDir::new("tree-depth");
-    let mut relative = String::new();
-    for level in 0..=TREE_DEPTH_MAX {
-        relative.push_str(&format!("d{level}/"));
-    }
+    let relative = (0..40).map(|level| format!("d{level}/")).collect::<String>();
     directory.file(&format!("{relative}leaf.rs"), "");
     let root = root_of(&directory);
     let mut deepest = root.clone();
-    for level in 0..=TREE_DEPTH_MAX {
+    for level in 0..40 {
         deepest.push(format!("d{level}"));
     }
 
@@ -670,26 +584,7 @@ fn the_depth_bound_stops_the_expansion() {
     tree.reveal(&deepest.join("leaf.rs"));
     pump(&mut tree);
 
-    // The deepest row sits at the depth bound. The tree refuses to expand it,
-    // so the entries below it stay unloaded.
-    let last = deepest
-        .parent()
-        .expect("the path holds every level")
-        .to_path_buf();
-    assert!(!labels(&tree).contains(&"leaf.rs".to_owned()));
-    assert!(tree.rows().iter().all(|row| row.depth < TREE_DEPTH_MAX));
-    assert_eq!(expansion(&tree, &last), Some(Expansion::Collapsed));
-}
-
-#[test]
-fn the_query_bound_keeps_the_first_characters() {
-    let mut tree = FileTree::new(PathBuf::from("/workspace"));
-    tree.start_search(&"a".repeat(TREE_SEARCH_CHARS_MAX * 2));
-
-    assert_eq!(
-        tree.search_query().map(|query| query.chars().count()),
-        Some(TREE_SEARCH_CHARS_MAX)
-    );
+    assert!(labels(&tree).contains(&"leaf.rs".to_owned()));
 }
 
 #[cfg(unix)]

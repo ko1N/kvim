@@ -1,6 +1,6 @@
 //! The workspace file tree: the lazy directory model and its visible rows.
 //!
-//! [`read_directory`] blocks and runs on the bounded worker service only. Every
+//! [`read_directory`] blocks and runs on the worker service only. Every
 //! other function of this file is a pure transition over already loaded
 //! listings, so the terminal event loop never touches the filesystem. See
 //! `docs/files.md` and `docs/responsiveness.md`.
@@ -8,9 +8,17 @@
 //! The tree reads a directory when the user expands it, when a reveal needs it,
 //! or when a refresh asks for it. [`FileTree::take_pending_read`] hands the next
 //! directory to the caller, and [`FileTree::apply_listing`] applies the result.
+//!
+//! The tree has no entry count, no depth, and no read count of its own
+//! (D-022). It holds the listings of the directories that the user or the
+//! active search opened, and a collapse or the end of the search drops them.
+//! One resolved directory is loaded at one path only, so a link forms no
+//! cycle, and [`WorktreeRelativePath`] refuses a path that the host cannot
+//! name.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -21,46 +29,6 @@ use kvim_path::{
     WorktreeRelativePathError, WorktreeRoot,
 };
 use kvim_ui::{ParentScanRow, parent_row};
-
-/// The largest number of entries that the tree keeps for one directory.
-///
-/// A larger directory shows its first entries in the deterministic order below
-/// and reports the truncation as one visible row.
-pub const TREE_DIRECTORY_ENTRIES_MAX: usize = 512;
-
-/// The largest number of names that one directory read inspects.
-///
-/// The read stops at this value, so a directory with a very large number of
-/// names never costs unbounded time or memory.
-pub const TREE_DIRECTORY_SCAN_MAX: usize = 4096;
-
-/// The largest number of entries that the complete tree keeps loaded.
-pub const TREE_ENTRIES_MAX: usize = 8192;
-
-/// The largest depth below the workspace root that the tree expands.
-///
-/// The bound also stops a symbolic link that points at one of its own parents.
-pub const TREE_DEPTH_MAX: usize = 16;
-
-/// The largest number of directory reads that wait for the worker service.
-pub const TREE_PENDING_READS_MAX: usize = 64;
-
-/// The largest number of characters in one search query.
-pub const TREE_SEARCH_CHARS_MAX: usize = 64;
-
-/// The largest number of directories that one search reads.
-///
-/// A match may sit inside a directory that the tree never listed, so the search
-/// asks for those listings. The bound stops one search from walking a complete
-/// workspace.
-pub const TREE_SEARCH_READS_MAX: usize = 64;
-
-/// The largest number of matches that one search marks.
-///
-/// A short query matches many names. The bound keeps the marked rows small
-/// enough for highlighting and for repeated match movement, as the buffer
-/// search bounds its own match list.
-pub const TREE_SEARCH_MATCHES_MAX: usize = 256;
 
 /// The names that the tree hides while the hidden policy is [`HiddenPolicy::Hide`].
 ///
@@ -109,6 +77,9 @@ pub struct TreeEntry {
 }
 
 /// Whether one directory listing holds every entry of that directory.
+///
+/// A listing is incomplete when the read could not name or inspect an entry,
+/// for example a name that is not UTF-8.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Truncation {
     /// The listing holds every entry.
@@ -164,9 +135,10 @@ pub enum ReadError {
     Replaced,
 }
 
-/// Reads one directory into a bounded and ordered listing.
+/// Reads one directory into an ordered listing.
 ///
-/// The call blocks. Run it on the bounded worker service only.
+/// The call blocks. Run it on the worker service only. The listing holds
+/// every entry, as the reference file tree does (D-022).
 ///
 /// # Errors
 ///
@@ -194,12 +166,8 @@ pub fn read_directory(
     let mut entries = Vec::new();
     let mut total = 0usize;
     let mut incomplete = false;
-    for entry in reader.take(TREE_DIRECTORY_SCAN_MAX.saturating_add(1)) {
+    for entry in reader {
         total = total.saturating_add(1);
-        if total > TREE_DIRECTORY_SCAN_MAX {
-            incomplete = true;
-            break;
-        }
         let entry = match entry {
             Ok(entry) => entry,
             Err(_) => {
@@ -252,8 +220,7 @@ pub fn read_directory(
             .cmp(&right.kind.order())
             .then_with(|| left.name.cmp(&right.name))
     });
-    let truncation = if entries.len() > TREE_DIRECTORY_ENTRIES_MAX || incomplete {
-        entries.truncate(TREE_DIRECTORY_ENTRIES_MAX);
+    let truncation = if incomplete {
         Truncation::Truncated {
             shown: entries.len(),
             total,
@@ -462,10 +429,12 @@ enum Opened {
 /// opens the directories that hold a match. See `docs/files.md`.
 #[derive(Clone, Debug)]
 struct TreeSearch {
-    /// The query in lowercase, bounded by [`TREE_SEARCH_CHARS_MAX`] characters.
+    /// The query in lowercase.
     query: String,
     /// The directories that this search asked the caller to read.
     read: BTreeSet<PathBuf>,
+    /// The asked directories whose read has no answer yet.
+    waiting: BTreeSet<PathBuf>,
 }
 
 /// The loaded state of one directory.
@@ -520,7 +489,12 @@ pub struct FileTree {
     directories: BTreeMap<PathBuf, DirectoryState>,
     /// Every open directory and the owner that opened it.
     expanded: BTreeMap<PathBuf, Opened>,
+    /// The path that holds the listing of each resolved directory.
+    identities: BTreeMap<DirectoryIdentity, PathBuf>,
+    /// The directories that wait for a read, in the order of the requests.
     pending: VecDeque<PathBuf>,
+    /// The members of `pending`: one pending flag for each directory.
+    queued: BTreeSet<PathBuf>,
     selected: Option<PathBuf>,
     reveal: Option<PathBuf>,
     hidden: HiddenPolicy,
@@ -536,7 +510,9 @@ impl FileTree {
             root: root.clone(),
             directories: BTreeMap::new(),
             expanded: BTreeMap::new(),
+            identities: BTreeMap::new(),
             pending: VecDeque::new(),
+            queued: BTreeSet::new(),
             selected: None,
             reveal: None,
             hidden: HiddenPolicy::Hide,
@@ -544,7 +520,7 @@ impl FileTree {
             rows: Vec::new(),
         };
         tree.expanded.insert(root.clone(), Opened::User);
-        tree.pending.push_back(root);
+        tree.push_pending(&root);
         tree
     }
 
@@ -598,11 +574,12 @@ impl FileTree {
 
     /// Returns the next directory that needs a read, or `None`.
     ///
-    /// The caller runs [`read_directory`] on the bounded worker service and
+    /// The caller runs [`read_directory`] on the worker service and
     /// applies the outcome with [`FileTree::apply_listing`] or
     /// [`FileTree::apply_read_failure`].
     pub fn take_pending_read(&mut self) -> Option<PathBuf> {
         while let Some(path) = self.pending.pop_front() {
+            self.queued.remove(&path);
             if self.expanded.contains_key(&path) || self.searched(&path) {
                 return Some(path);
             }
@@ -616,20 +593,21 @@ impl FileTree {
     /// their entries still exist. It drops the state of an entry that
     /// disappeared.
     pub fn apply_listing(&mut self, listing: DirectoryListing) {
+        self.answer_search_read(&listing.path);
         if !self.expanded.contains_key(&listing.path) && !self.searched(&listing.path) {
             // The user collapsed the directory, or the search ended, while the
             // read ran.
             return;
         }
-        if self.directories.iter().any(|(path, state)| {
-            path != &listing.path
-                && matches!(state, DirectoryState::Listed { identity, .. } if identity == &listing.identity)
-        }) {
+        if self
+            .identities
+            .get(&listing.identity)
+            .is_some_and(|owner| *owner != listing.path)
+        {
             // A contained symbolic-link alias can name a directory that the
             // tree already loaded. Keep the alias row, but never repeat that
             // subtree or permit it to form a cycle.
-            self.directories
-                .insert(listing.path, DirectoryState::Unreadable);
+            self.store(listing.path, DirectoryState::Unreadable);
             self.rebuild();
             return;
         }
@@ -642,41 +620,55 @@ impl FileTree {
         let stale = self.stale_descendants(&listing.path, &names);
         for path in stale {
             self.expanded.remove(&path);
-            self.directories.remove(&path);
+            self.forget(&path);
         }
 
-        let requested = listing.entries.len();
-        let entries = self.fit_entries(&listing.path, listing.entries);
-        let truncation = if entries.len() < requested {
-            let total = match listing.truncation {
-                Truncation::Complete => requested,
-                Truncation::Truncated { total, .. } => total,
-            };
-            Truncation::Truncated {
-                shown: entries.len(),
-                total,
-            }
-        } else {
-            listing.truncation
-        };
-        self.directories.insert(
+        let path = listing.path.clone();
+        self.store(
             listing.path,
             DirectoryState::Listed {
                 identity: listing.identity,
-                entries,
-                truncation,
+                entries: listing.entries,
+                truncation: listing.truncation,
             },
         );
-        self.rebuild();
+        // Only the new listing can hold a new match or a new directory, so
+        // the search looks at it alone. A search of a complete workspace
+        // therefore costs one listing for each answer.
+        self.search_pass(Some(&path));
+        self.build_rows();
+    }
+
+    /// Stores the state of one directory and keeps the identity index.
+    fn store(&mut self, path: PathBuf, state: DirectoryState) {
+        self.forget(&path);
+        if let DirectoryState::Listed { identity, .. } = &state {
+            self.identities.insert(identity.clone(), path.clone());
+        }
+        self.directories.insert(path, state);
+    }
+
+    /// Drops the state of one directory and keeps the identity index.
+    fn forget(&mut self, path: &Path) {
+        if let Some(DirectoryState::Listed { identity, .. }) = self.directories.remove(path) {
+            self.identities.remove(&identity);
+        }
+    }
+
+    /// Records that one read of the active search has its answer.
+    fn answer_search_read(&mut self, path: &Path) {
+        if let Some(search) = self.search.as_mut() {
+            search.waiting.remove(path);
+        }
     }
 
     /// Records that one directory read failed.
     pub fn apply_read_failure(&mut self, path: &Path) {
+        self.answer_search_read(path);
         if !self.expanded.contains_key(path) && !self.searched(path) {
             return;
         }
-        self.directories
-            .insert(path.to_path_buf(), DirectoryState::Unreadable);
+        self.store(path.to_path_buf(), DirectoryState::Unreadable);
         self.rebuild();
     }
 
@@ -696,8 +688,9 @@ impl FileTree {
 
     /// Closes one directory and drops its loaded listing.
     ///
-    /// The tree drops the listing, so the loaded entries stay inside
-    /// [`TREE_ENTRIES_MAX`] and a later expansion reads current entries.
+    /// The tree drops the listing, so a closed directory holds no memory and
+    /// a later expansion reads current entries. A read that still runs for the
+    /// directory finds it closed, and the tree drops its answer.
     pub fn collapse(&mut self, path: &Path) {
         let stale: Vec<PathBuf> = self
             .expanded
@@ -709,7 +702,7 @@ impl FileTree {
             if loaded != self.root {
                 self.expanded.remove(&loaded);
             }
-            self.directories.remove(&loaded);
+            self.forget(&loaded);
         }
         if path == self.root {
             // The root always stays open, so it needs its listing again.
@@ -820,14 +813,12 @@ impl FileTree {
     /// opens the directories that hold a match, so the reader keeps the tree
     /// that the search found the match in. An empty query ends the search.
     ///
-    /// The tree keeps the first [`TREE_SEARCH_CHARS_MAX`] characters and
-    /// compares without case.
+    /// The tree compares without case. The search reads the directories that
+    /// the tree never listed, one listing after the other, until a new query
+    /// or [`FileTree::end_search`] stops it (D-023).
+    /// [`FileTree::search_reads_waiting`] reports the progress.
     pub fn start_search(&mut self, query: &str) {
-        let query: String = query
-            .chars()
-            .take(TREE_SEARCH_CHARS_MAX)
-            .flat_map(char::to_lowercase)
-            .collect();
+        let query: String = query.chars().flat_map(char::to_lowercase).collect();
         if query.is_empty() {
             self.end_search();
             return;
@@ -840,6 +831,7 @@ impl FileTree {
                 self.search = Some(TreeSearch {
                     query,
                     read: BTreeSet::new(),
+                    waiting: BTreeSet::new(),
                 });
             }
         }
@@ -858,12 +850,25 @@ impl FileTree {
             return;
         }
         self.expanded.retain(|_, opened| *opened == Opened::User);
-        // A listing outside the expansion set would hold the entry bound while
-        // it shows no row, so the tree drops it exactly as a collapse does.
+        // A listing outside the expansion set would hold memory while it
+        // shows no row, so the tree drops it exactly as a collapse does.
         let expanded = &self.expanded;
         self.directories
             .retain(|path, _| expanded.contains_key(path));
+        self.identities
+            .retain(|_, path| expanded.contains_key(path));
         self.rebuild();
+    }
+
+    /// Returns the number of directory reads that the active search waits for.
+    ///
+    /// The value is 0 without a search and after the search read every
+    /// directory, so a caller shows a progress mark while it is larger.
+    #[must_use]
+    pub fn search_reads_waiting(&self) -> usize {
+        self.search
+            .as_ref()
+            .map_or(0, |search| search.waiting.len())
     }
 
     /// Returns the query of the active search, or `None`.
@@ -917,30 +922,39 @@ impl FileTree {
             .is_some_and(|search| search.read.contains(path))
     }
 
-    /// Opens every loaded directory that holds a match of the active search.
+    /// Opens the loaded directories that hold a match of the active search.
     ///
     /// A match may sit below a closed directory, so the search opens that
-    /// directory and every directory above it. The bound on the holders bounds
-    /// the expansion work of one search.
-    fn open_matched_directories(&mut self) {
+    /// directory and every directory above it. `changed` names the one listing
+    /// that is new, or `None` when the query or the policy changed and every
+    /// loaded listing counts.
+    fn open_matched_directories(&mut self, changed: Option<&Path>) {
         let Some(search) = self.search.as_ref() else {
             return;
         };
-        let mut holders: Vec<PathBuf> = Vec::new();
-        for (directory, state) in &self.directories {
-            if holders.len() >= TREE_SEARCH_MATCHES_MAX {
-                break;
-            }
+        let holds = |state: &DirectoryState| {
             let DirectoryState::Listed { entries, .. } = state else {
-                continue;
+                return false;
             };
-            let holds = entries.iter().any(|entry| {
+            entries.iter().any(|entry| {
                 keeps(self.hidden, &entry.name) && name_match(&entry.name, &search.query).is_some()
-            });
-            if holds {
-                holders.push(directory.clone());
-            }
-        }
+            })
+        };
+        let holders: Vec<PathBuf> = match changed {
+            Some(path) => self
+                .directories
+                .get(path)
+                .filter(|state| holds(state))
+                .map(|_| path.to_path_buf())
+                .into_iter()
+                .collect(),
+            None => self
+                .directories
+                .iter()
+                .filter(|(_, state)| holds(state))
+                .map(|(path, _)| path.clone())
+                .collect(),
+        };
         for holder in holders {
             self.open_for_search(&holder);
         }
@@ -967,20 +981,18 @@ impl FileTree {
     /// Asks for the listings that the active search still needs.
     ///
     /// A match may sit inside a directory that the tree never listed, so the
-    /// search reads the directories of every loaded listing. The read set grows
-    /// one listing at a time and stops at [`TREE_SEARCH_READS_MAX`], so one
-    /// search never walks a complete workspace.
-    fn queue_search_reads(&mut self) {
+    /// search reads the directories of every loaded listing. Each answer adds
+    /// the directories of its own listing, so the search reaches the complete
+    /// workspace and asks for no directory twice. `changed` has the meaning of
+    /// [`Self::open_matched_directories`].
+    fn queue_search_reads(&mut self, changed: Option<&Path>) {
         let Some(search) = self.search.as_ref() else {
             return;
         };
-        if search.read.len() >= TREE_SEARCH_READS_MAX {
-            return;
-        }
         let mut wanted: Vec<PathBuf> = Vec::new();
-        for (directory, state) in &self.directories {
+        let mut collect = |directory: &Path, state: &DirectoryState| {
             let DirectoryState::Listed { entries, .. } = state else {
-                continue;
+                return;
             };
             for entry in entries {
                 if entry.kind != EntryKind::Directory || !keeps(self.hidden, &entry.name) {
@@ -989,12 +1001,24 @@ impl FileTree {
                 let path = directory.join(&entry.name);
                 if self.directories.contains_key(&path)
                     || search.read.contains(&path)
-                    || self.pending.iter().any(|queued| *queued == path)
+                    || self.queued.contains(&path)
                     || !self.accepts(&path)
                 {
                     continue;
                 }
                 wanted.push(path);
+            }
+        };
+        match changed {
+            Some(path) => {
+                if let Some(state) = self.directories.get(path) {
+                    collect(path, state);
+                }
+            }
+            None => {
+                for (directory, state) in &self.directories {
+                    collect(directory, state);
+                }
             }
         }
         let Some(search) = self.search.as_mut() else {
@@ -1002,13 +1026,11 @@ impl FileTree {
             return;
         };
         for path in wanted {
-            if search.read.len() >= TREE_SEARCH_READS_MAX
-                || self.pending.len() >= TREE_PENDING_READS_MAX
-            {
-                return;
-            }
             search.read.insert(path.clone());
-            self.pending.push_back(path);
+            search.waiting.insert(path.clone());
+            if self.queued.insert(path.clone()) {
+                self.pending.push_back(path);
+            }
         }
     }
 
@@ -1017,47 +1039,44 @@ impl FileTree {
         let Some(search) = self.search.as_ref() else {
             return;
         };
-        let mut found = 0usize;
         for row in rows {
-            if found >= TREE_SEARCH_MATCHES_MAX {
-                return;
-            }
-            let Some(matched) = row.name().and_then(|name| name_match(name, &search.query)) else {
-                continue;
-            };
-            row.matched = Some(matched);
-            found += 1;
+            row.matched = row.name().and_then(|name| name_match(name, &search.query));
         }
     }
 
     /// Reports whether one path may hold loaded state.
+    ///
+    /// The tree has no depth of its own. The read of a path that the host
+    /// cannot name fails, and its row shows that.
     fn accepts(&self, path: &Path) -> bool {
-        self.depth_of(path)
-            .is_some_and(|depth| depth < TREE_DEPTH_MAX)
+        path.starts_with(&self.root)
     }
 
-    /// Returns the number of directories between the root and one path.
-    fn depth_of(&self, path: &Path) -> Option<usize> {
-        path.strip_prefix(&self.root)
-            .ok()
-            .map(|relative| relative.components().count())
-    }
-
-    /// Adds one directory to the bounded read queue.
+    /// Asks for the read of one directory.
+    ///
+    /// A directory waits once, so the queue holds at most one request for each
+    /// directory that the user or the search opened, and no read is dropped.
     fn push_pending(&mut self, path: &Path) {
-        if self.pending.len() >= TREE_PENDING_READS_MAX || self.pending.iter().any(|it| it == path)
-        {
-            return;
+        if self.queued.insert(path.to_path_buf()) {
+            self.pending.push_back(path.to_path_buf());
         }
-        self.pending.push_back(path.to_path_buf());
     }
 
     /// Returns the loaded state of every entry that one new listing removed.
     fn stale_descendants(&self, directory: &Path, names: &BTreeSet<&str>) -> Vec<PathBuf> {
+        // The paths below one directory follow it directly in path order, so
+        // the scan reads those alone.
+        let below = (Bound::Excluded(directory), Bound::Unbounded);
         self.expanded
-            .keys()
-            .chain(self.directories.keys())
-            .filter(|path| path.as_path() != directory && path.starts_with(directory))
+            .range::<Path, _>(below)
+            .map(|(path, _)| path)
+            .take_while(|path| path.starts_with(directory))
+            .chain(
+                self.directories
+                    .range::<Path, _>(below)
+                    .map(|(path, _)| path)
+                    .take_while(|path| path.starts_with(directory)),
+            )
             .filter(|path| {
                 let Ok(relative) = path.strip_prefix(directory) else {
                     return false;
@@ -1072,28 +1091,22 @@ impl FileTree {
             .collect()
     }
 
-    /// Truncates one listing to the free capacity of the tree.
-    fn fit_entries(&self, directory: &Path, mut entries: Vec<TreeEntry>) -> Vec<TreeEntry> {
-        let loaded: usize = self
-            .directories
-            .iter()
-            .filter(|(path, _)| path.as_path() != directory)
-            .map(|(_, state)| match state {
-                DirectoryState::Listed { entries, .. } => entries.len(),
-                DirectoryState::Unreadable => 0,
-            })
-            .sum();
-        let free = TREE_ENTRIES_MAX.saturating_sub(loaded);
-        entries.truncate(free);
-        entries
-    }
-
     /// Rebuilds the visible rows and reconciles the selection.
     fn rebuild(&mut self) {
-        // A search may open one directory, so it runs before the rows exist.
-        self.open_matched_directories();
-        self.queue_search_reads();
+        self.search_pass(None);
+        self.build_rows();
+    }
 
+    /// Lets the active search open directories and ask for listings.
+    ///
+    /// A search may open one directory, so it runs before the rows exist.
+    fn search_pass(&mut self, changed: Option<&Path>) {
+        self.open_matched_directories(changed);
+        self.queue_search_reads(changed);
+    }
+
+    /// Builds the visible rows from the loaded state.
+    fn build_rows(&mut self) {
         let mut rows = Vec::new();
         self.collect_rows(&self.root.clone(), 0, &mut rows);
         self.mark_matches(&mut rows);
@@ -1130,15 +1143,11 @@ impl FileTree {
     /// the matching rows instead of removing the others, so the visible tree
     /// stays the tree that the reader navigated.
     ///
-    /// Two notice rows may follow the entries of one directory: the report of a
-    /// bounded or failed read, and the count of the entries that the hidden
+    /// Two notice rows may follow the entries of one directory: the report of an
+    /// incomplete or failed read, and the count of the entries that the hidden
     /// policy keeps out. The count comes last, because it reports a choice of
     /// the reader instead of a limit of the read.
     fn collect_rows(&self, directory: &Path, depth: usize, rows: &mut Vec<TreeRow>) {
-        debug_assert!(
-            depth <= TREE_DEPTH_MAX,
-            "expand refuses a directory at or below the depth bound"
-        );
         let state = self.directories.get(directory);
         let entries = match state {
             Some(DirectoryState::Listed { entries, .. }) => entries.as_slice(),
@@ -1181,7 +1190,7 @@ impl FileTree {
             }
         }
 
-        // The notice reports a bounded or failed read instead of showing a
+        // The notice reports an incomplete or failed read instead of showing a
         // partial directory without a reason.
         let notice = match state {
             Some(DirectoryState::Unreadable) => Some(Notice::Unreadable),

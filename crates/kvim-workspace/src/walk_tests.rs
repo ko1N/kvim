@@ -4,7 +4,6 @@ use std::sync::Arc;
 use kvim_path::{WorktreeRelativePath, WorktreeRoot};
 use tokio_util::sync::CancellationToken;
 
-use crate::TREE_DIRECTORY_ENTRIES_MAX;
 use crate::temp::TempDir;
 
 use super::{Pattern, walk_files};
@@ -86,18 +85,17 @@ fn a_cancelled_walk_returns_a_truncated_outcome() {
 }
 
 #[test]
-fn a_walk_above_one_bound_reports_the_truncation() {
-    // The shared directory reader stops at its own entry bound, so a
-    // directory above that bound truncates the walk as well.
-    let dir = TempDir::new("walk-bound");
-    for index in 0..TREE_DIRECTORY_ENTRIES_MAX + 4 {
+fn a_large_directory_is_walked_completely() {
+    // The walk and the directory reader have no entry count of their own
+    // (D-022), so a directory of more than 512 entries lists every file.
+    let dir = TempDir::new("walk-large");
+    for index in 0..600 {
         dir.file(&format!("f{index}"), "\n");
     }
     let root = Arc::new(WorktreeRoot::open(&dir.path).expect("the fixture root exists"));
     let outcome = walk_files(root, &CancellationToken::new());
-    assert!(outcome.truncated);
-    assert_eq!(outcome.files.len(), TREE_DIRECTORY_ENTRIES_MAX);
-    assert!(outcome.files.len() <= super::WALK_FILES_MAX);
+    assert!(!outcome.truncated);
+    assert_eq!(outcome.files.len(), 600);
 }
 
 #[cfg(unix)]
@@ -138,22 +136,65 @@ fn root_directory_aliases_repeat_no_files() {
 }
 
 #[test]
-fn a_kept_directory_below_the_depth_bound_reports_truncation() {
+fn a_deep_directory_is_walked_completely() {
     let dir = TempDir::new("walk-depth");
-    let mut path = String::new();
-    for depth in 0..=super::WALK_DEPTH_MAX {
-        if !path.is_empty() {
-            path.push('/');
-        }
-        path.push_str(&format!("d{depth}"));
-    }
-    dir.file(&format!("{path}/hidden.rs"), "");
+    let path = (0..40)
+        .map(|depth| format!("d{depth}"))
+        .collect::<Vec<_>>()
+        .join("/");
+    dir.file(&format!("{path}/deep.rs"), "");
+
+    let files = walked(&dir);
+
+    assert_eq!(files, [format!("{path}/deep.rs")]);
+}
+
+#[test]
+fn an_oversized_ignore_file_is_reported_and_not_applied() {
+    let dir = TempDir::new("walk-oversized-ignore");
+    dir.file("kept.rs", "");
+    let ignore = dir.file(".gitignore", "kept.rs\n");
+    // A sparse file passes the bound without writing its bytes.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&ignore)
+        .and_then(|file| file.set_len(super::IGNORE_FILE_BYTES_MAX + 1))
+        .expect("the temporary file grows");
     let root = Arc::new(WorktreeRoot::open(&dir.path).expect("the fixture root exists"));
 
     let outcome = walk_files(root, &CancellationToken::new());
 
     assert!(outcome.truncated);
-    assert!(outcome.files.is_empty());
+    assert_eq!(
+        outcome
+            .oversized_ignore_files
+            .iter()
+            .map(WorktreeRelativePath::as_path)
+            .collect::<Vec<_>>(),
+        [Path::new(".gitignore")]
+    );
+    assert!(
+        outcome
+            .files
+            .iter()
+            .any(|path| path.as_path() == Path::new("kept.rs"))
+    );
+}
+
+#[test]
+fn an_ignore_file_of_many_patterns_applies_every_pattern() {
+    let dir = TempDir::new("walk-many-patterns");
+    let mut rules = String::new();
+    for index in 0..600 {
+        rules.push_str(&format!("ignored{index}.rs\n"));
+    }
+    dir.file(".gitignore", &rules);
+    dir.file("ignored599.rs", "");
+    dir.file("kept.rs", "");
+
+    let files = walked(&dir);
+
+    assert_eq!(files, [".gitignore", "kept.rs"]);
 }
 
 #[cfg(unix)]

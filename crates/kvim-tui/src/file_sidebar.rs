@@ -868,7 +868,7 @@ fn draw_row_icon(
         u16::try_from(glyph_offset_cells(row.depth)),
         u16::try_from(ICON_CELLS),
     ) else {
-        debug_assert!(false, "the tree depth stays inside TREE_DEPTH_MAX");
+        debug_assert!(false, "the tree depth fits the row depth type");
         return;
     };
     if offset >= canvas.width_cells() {

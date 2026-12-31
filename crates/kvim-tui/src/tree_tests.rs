@@ -29,7 +29,7 @@ use kvim_ui::{
 };
 use kvim_workspace::{
     EntryKind, GIT_PROGRAM, GitStatus, GitStatusFailure, GitStatusRead, GitStatusRequest, LinkKind,
-    Notice, RowContent, TREE_PENDING_READS_MAX, TakenDestination, TransferMode, TreeRow,
+    Notice, RowContent, TakenDestination, TransferMode, TreeRow,
     temp::TempDir,
 };
 
@@ -61,9 +61,9 @@ const SIDEBAR_BODY_END: u16 = WIDTH - 1;
 
 /// The largest number of workspace operations that one test drains.
 ///
-/// One reveal or one refresh queues fewer reads than the queue bound of the
-/// tree, so the value ends every drain loop.
-const WORKSPACE_STEPS_MAX: usize = TREE_PENDING_READS_MAX;
+/// One reveal or one refresh queues far fewer reads than this value, so it ends
+/// every drain loop.
+const WORKSPACE_STEPS_MAX: usize = 64;
 
 /// Creates one workspace and one session over it.
 ///

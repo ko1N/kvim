@@ -52,7 +52,7 @@ pub use worktree::{
     EditorCommandSessionError, EditorCommandSessionId, EditorCursorPosition,
     EditorDiagnosticSummary, EditorFormatterState, EditorStatusSnapshot, FILE_SIDEBAR_DEPTH_MAX,
     FILE_SIDEBAR_LABEL_CHARS_MAX, FILE_SIDEBAR_ROOT_LABEL_BYTES_MAX, FILE_SIDEBAR_ROWS_MAX,
-    FILE_SIDEBAR_SEARCH_CHARS_MAX, FileSidebarClipboardOperation, FileSidebarClipboardOutcome,
+    FileSidebarClipboardOperation, FileSidebarClipboardOutcome,
     FileSidebarClipboardRefusal, FileSidebarCommand, FileSidebarDimming, FileSidebarGitState,
     FileSidebarIconRole, FileSidebarLabelMatch, FileSidebarNoticeKind, FileSidebarOperationError,
     FileSidebarOutcome, FileSidebarRow, FileSidebarRowId, FileSidebarRowKind, FileSidebarSearchId,

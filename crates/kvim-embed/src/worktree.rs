@@ -896,9 +896,6 @@ pub enum FileSidebarOutcome {
     Embedded,
 }
 
-/// Maximum characters in one accepted file-sidebar search query.
-pub const FILE_SIDEBAR_SEARCH_CHARS_MAX: usize = kvim_workspace::TREE_SEARCH_CHARS_MAX;
-
 /// Facade identity of one file-sidebar search prompt or accepted search.
 ///
 /// A host obtains this opaque identity from
@@ -922,9 +919,6 @@ pub enum FileSidebarOperationError {
     /// The search prompt or accepted search is no longer current.
     #[error("the file-sidebar search identity is stale")]
     StaleSearch,
-    /// The query exceeds [`FILE_SIDEBAR_SEARCH_CHARS_MAX`] characters.
-    #[error("the file-sidebar search query exceeds its character bound")]
-    QueryTooLong,
 }
 
 /// Result of moving between file-sidebar search matches.
@@ -3258,17 +3252,13 @@ impl WorktreeEditor {
 
     /// Accepts the bounded query of the addressed open search prompt.
     ///
-    /// An empty query ends the active search. An oversized query fails before
-    /// changing the prompt or tree.
+    /// An empty query ends the active search.
     pub fn accept_file_sidebar_search(
         &mut self,
         id: FileSidebarSearchId,
         query: &str,
     ) -> Result<WorktreeUpdate, FileSidebarOperationError> {
         self.require_search_prompt(id)?;
-        if query.chars().count() > FILE_SIDEBAR_SEARCH_CHARS_MAX {
-            return Err(FileSidebarOperationError::QueryTooLong);
-        }
         let before = self.inner().file_rows();
         let operation = if query.is_empty() {
             TuiFileSidebarOperation::EndSearch
@@ -3286,7 +3276,7 @@ impl WorktreeEditor {
         Ok(self.file_sidebar_update_since(before))
     }
 
-    /// Replaces the bounded query of the addressed accepted search.
+    /// Replaces the query of the addressed accepted search.
     ///
     /// An empty query ends the accepted search.
     pub fn update_file_sidebar_search(
@@ -3295,9 +3285,6 @@ impl WorktreeEditor {
         query: &str,
     ) -> Result<WorktreeUpdate, FileSidebarOperationError> {
         self.require_active_search(id)?;
-        if query.chars().count() > FILE_SIDEBAR_SEARCH_CHARS_MAX {
-            return Err(FileSidebarOperationError::QueryTooLong);
-        }
         let before = self.inner().file_rows();
         let operation = if query.is_empty() {
             TuiFileSidebarOperation::EndSearch

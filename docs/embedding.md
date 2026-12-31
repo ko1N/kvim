@@ -703,9 +703,8 @@ A host-owned sidebar can use `begin_file_sidebar_search` to obtain one opaque
 `FileSidebarSearchId`. The host presents its query even when the command line
 is embedded or host-owned. A host-owned command line still requires
 `WorktreeCommandSurface`; sidebar search does not require that capability.
-`accept_file_sidebar_search` and `update_file_sidebar_search` refuse a query
-above `FILE_SIDEBAR_SEARCH_CHARS_MAX` with
-`FileSidebarOperationError::QueryTooLong`. They never cut the query. An empty
+`accept_file_sidebar_search` and `update_file_sidebar_search` take a query of
+any length and never cut it. An empty
 accepted or updated query ends the active search. `cancel_file_sidebar_search_prompt`
 cancels only the addressed open prompt. It does not end an accepted search.
 `end_file_sidebar_search` ends the addressed accepted search.

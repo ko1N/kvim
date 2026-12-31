@@ -1,10 +1,15 @@
-//! The bounded workspace file walk that the file picker uses.
+//! The workspace file walk that the file picker uses.
 //!
 //! The walk reads one directory at a time through
 //! [`read_directory`](super::read_directory), so the picker and the file tree
-//! share one bounded directory reader. Every step blocks, so the walk runs on
-//! the bounded worker service only. See `docs/files.md` and
-//! `docs/responsiveness.md`.
+//! share one directory reader. Every step blocks, so the walk runs on the
+//! worker service only. A newer walk or `Esc` cancels it (D-023). See
+//! `docs/files.md` and `docs/responsiveness.md`.
+//!
+//! The walk has no directory count and no depth of its own (D-022). It reads
+//! each resolved directory once, so a link to a directory repeats no subtree
+//! and forms no cycle, and [`WorktreeRelativePath`] refuses a path that the
+//! host cannot name.
 //!
 //! The walk drops the files that the Git ignore rules of the workspace name. It
 //! reads the `.gitignore` file of every visited directory and applies the
@@ -21,24 +26,23 @@ use tokio_util::sync::CancellationToken;
 
 use kvim_path::{ResolvedTargetState, WorktreeDirectoryPath, WorktreeRelativePath, WorktreeRoot};
 
+use kvim_settings::FILE_BYTES_MAX;
+
 use super::picker::PICKER_CANDIDATES_MAX;
 use super::tree::{EntryKind, Truncation, read_directory};
 use crate::open::open_regular;
 
 /// The largest number of files that one walk collects.
+///
+/// Temporary, D-022: the value follows [`PICKER_CANDIDATES_MAX`] until the
+/// picker loads its rows on demand. The list shows its first part and says so.
 pub const WALK_FILES_MAX: usize = PICKER_CANDIDATES_MAX;
 
-/// The largest number of directories that one walk reads.
-pub const WALK_DIRECTORIES_MAX: usize = 4096;
-
-/// The largest depth below the workspace root that the walk reaches.
-pub const WALK_DEPTH_MAX: usize = 16;
-
 /// The largest ignore file that the walk reads, in bytes.
-pub const IGNORE_FILE_BYTES_MAX: u64 = 64 * 1024;
-
-/// The largest number of patterns that the walk keeps for one ignore file.
-pub const IGNORE_PATTERNS_MAX: usize = 512;
+///
+/// Temporary, D-022: an ignore file is one text, so the value is the bound of
+/// one file that the editor loads.
+pub const IGNORE_FILE_BYTES_MAX: u64 = FILE_BYTES_MAX;
 
 /// The name of the ignore file that the walk reads.
 const IGNORE_FILE_NAME: &str = ".gitignore";
@@ -49,23 +53,26 @@ const GIT_DIRECTORY: &str = ".git";
 /// The separator that the ignore patterns use.
 const SEPARATOR: char = '/';
 
-/// The files that one bounded walk found.
+/// The files that one walk found.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct WalkOutcome {
     /// The validated paths of the files, in directory order.
     pub files: Vec<WorktreeRelativePath>,
-    /// Reports whether the walk stopped at one of its bounds.
+    /// Reports whether the list misses a file: the walk reached
+    /// [`WALK_FILES_MAX`], was cancelled, or could not read an entry.
     pub truncated: bool,
+    /// The ignore files larger than [`IGNORE_FILE_BYTES_MAX`], which the walk
+    /// did not apply. The caller names them in a message.
+    pub oversized_ignore_files: Vec<WorktreeRelativePath>,
 }
 
 /// Collects the files of one workspace, without the ignored files.
 ///
-/// The call blocks. Run it on the bounded worker service only. The walk checks
-/// the cancellation token before every directory, so a superseded walk stops as
+/// The call blocks. Run it on the worker service only. The walk checks the
+/// cancellation token before every directory, so a superseded walk stops as
 /// early as one directory read allows.
 ///
-/// The walk stops at [`WALK_FILES_MAX`] files, [`WALK_DIRECTORIES_MAX`]
-/// directories, and [`WALK_DEPTH_MAX`] levels, and reports the truncation.
+/// The walk stops at [`WALK_FILES_MAX`] files and reports the truncation.
 ///
 /// # Examples
 ///
@@ -89,18 +96,11 @@ pub fn walk_files(root: Arc<WorktreeRoot>, cancellation: &CancellationToken) -> 
     queue.push_back(Directory {
         path: WorktreeDirectoryPath::Root,
         relative: String::new(),
-        depth: 0,
         rules: None,
     });
-    let mut directories = 0_usize;
     let mut resolved = BTreeSet::new();
     while let Some(directory) = queue.pop_front() {
         if cancellation.is_cancelled() {
-            outcome.truncated = true;
-            return outcome;
-        }
-        directories = directories.saturating_add(1);
-        if directories > WALK_DIRECTORIES_MAX {
             outcome.truncated = true;
             return outcome;
         }
@@ -115,13 +115,14 @@ pub fn walk_files(root: Arc<WorktreeRoot>, cancellation: &CancellationToken) -> 
             outcome.truncated = true;
             continue;
         }
-        // The shared directory reader keeps one bounded listing, so a very
-        // large directory also truncates the walk.
+        // The shared directory reader skips an entry that it cannot name or
+        // inspect, so such a directory also truncates the walk.
         if listing.truncation != Truncation::Complete {
             outcome.truncated = true;
         }
         let rules_read = read_rules(&root, &directory);
         outcome.truncated |= rules_read.truncated;
+        outcome.oversized_ignore_files.extend(rules_read.oversized);
         let rules = rules_read.rules;
         for entry in listing.entries {
             if entry.name == GIT_DIRECTORY {
@@ -140,16 +141,11 @@ pub fn walk_files(root: Arc<WorktreeRoot>, cancellation: &CancellationToken) -> 
                 continue;
             };
             if is_directory {
-                if directory.depth < WALK_DEPTH_MAX {
-                    queue.push_back(Directory {
-                        path: WorktreeDirectoryPath::Relative(path),
-                        relative,
-                        depth: directory.depth.saturating_add(1),
-                        rules: rules.clone(),
-                    });
-                } else {
-                    outcome.truncated = true;
-                }
+                queue.push_back(Directory {
+                    path: WorktreeDirectoryPath::Relative(path),
+                    relative,
+                    rules: rules.clone(),
+                });
                 continue;
             }
             let Ok(resolved) = root.resolve(&path) else {
@@ -181,8 +177,6 @@ struct Directory {
     path: WorktreeDirectoryPath,
     /// The path of the directory below the root, with `/` separators.
     relative: String,
-    /// The number of levels between the root and this directory.
-    depth: usize,
     /// The ignore rules that the parent directories established.
     rules: Option<Rc<Rules>>,
 }
@@ -213,7 +207,7 @@ fn read_rules(root: &WorktreeRoot, directory: &Directory) -> RulesRead {
         return RulesRead::truncated(directory);
     }
     if metadata.len() > IGNORE_FILE_BYTES_MAX {
-        return RulesRead::truncated(directory);
+        return RulesRead::oversized(directory, requested);
     }
     let Ok((file, opened)) = open_regular(
         root.directory(),
@@ -231,7 +225,7 @@ fn read_rules(root: &WorktreeRoot, directory: &Directory) -> RulesRead {
         return RulesRead::truncated(directory);
     };
     if bytes.len() > usize::try_from(IGNORE_FILE_BYTES_MAX).unwrap_or(usize::MAX) {
-        return RulesRead::truncated(directory);
+        return RulesRead::oversized(directory, requested);
     }
     let Ok(current) = root.directory().metadata(resolved.path().as_path()) else {
         return RulesRead::truncated(directory);
@@ -242,18 +236,11 @@ fn read_rules(root: &WorktreeRoot, directory: &Directory) -> RulesRead {
     let Ok(text) = String::from_utf8(bytes) else {
         return RulesRead::truncated(directory);
     };
-    let mut patterns: Vec<Pattern> = text
-        .lines()
-        .filter_map(Pattern::parse)
-        .take(IGNORE_PATTERNS_MAX.saturating_add(1))
-        .collect();
-    let truncated = patterns.len() > IGNORE_PATTERNS_MAX;
-    patterns.truncate(IGNORE_PATTERNS_MAX);
+    // A file holds at most one pattern for each line, so the file bound is
+    // the bound of the patterns.
+    let patterns: Vec<Pattern> = text.lines().filter_map(Pattern::parse).collect();
     if patterns.is_empty() {
-        return RulesRead {
-            rules: directory.rules.clone(),
-            truncated,
-        };
+        return RulesRead::inherited(directory);
     }
     RulesRead {
         rules: Some(Rc::new(Rules {
@@ -261,13 +248,16 @@ fn read_rules(root: &WorktreeRoot, directory: &Directory) -> RulesRead {
             patterns,
             parent: directory.rules.clone(),
         })),
-        truncated,
+        truncated: false,
+        oversized: None,
     }
 }
 
 struct RulesRead {
     rules: Option<Rc<Rules>>,
     truncated: bool,
+    /// The ignore file that is larger than [`IGNORE_FILE_BYTES_MAX`].
+    oversized: Option<WorktreeRelativePath>,
 }
 
 impl RulesRead {
@@ -275,6 +265,17 @@ impl RulesRead {
         Self {
             rules: directory.rules.clone(),
             truncated: false,
+            oversized: None,
+        }
+    }
+
+    /// The ignore file is too large. The walk lists the files that it would
+    /// name, and the caller reports the file.
+    fn oversized(directory: &Directory, file: WorktreeRelativePath) -> Self {
+        Self {
+            rules: directory.rules.clone(),
+            truncated: true,
+            oversized: Some(file),
         }
     }
 
@@ -282,6 +283,7 @@ impl RulesRead {
         Self {
             rules: directory.rules.clone(),
             truncated: true,
+            oversized: None,
         }
     }
 }
