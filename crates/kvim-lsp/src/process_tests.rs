@@ -252,7 +252,7 @@ fn default_launcher_classifies_an_absent_executable_with_its_source() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn default_lifecycle_termination_is_idempotent_after_reap() {
     let child = Command::new(SHELL)
         .args(["-c", "exit 0"])
@@ -389,7 +389,7 @@ fn controlled_process(
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn cleanup_of_an_exited_child_terminates_idempotently_and_finishes_stderr() {
     let mut fixture = controlled_process(None, false);
     fixture.stderr.take();
@@ -504,7 +504,7 @@ async fn cleanup_reports_typed_wait_and_terminate_sources_once() {
     assert_eq!((terminate, wait), (1, 1));
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn closing_kills_the_group_before_it_returns_and_collects_without_a_deadline() {
     let fixture = controlled_process(None, false);
     let dropped = fixture.dropped.clone();
@@ -584,7 +584,7 @@ async fn is_running(pid: u32) -> bool {
         .success()
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn server_process_opens_a_fresh_custom_transport_for_each_attempt() {
     let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let created = attempts.clone();
@@ -752,7 +752,7 @@ async fn recorded_bytes(
     lines
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn records_the_standard_error_of_a_server_that_exits_at_once() {
     // The child repeats the failure that this capture exists for: the
     // program names its cause on the standard error and exits at once.
@@ -766,7 +766,7 @@ async fn records_the_standard_error_of_a_server_that_exits_at_once() {
     );
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn drains_and_records_a_server_that_writes_a_great_deal() {
     // Every line passes the line bound, and the child writes many lines. A
     // reader that stopped draining would fill the pipe, and the child would
@@ -873,7 +873,7 @@ async fn a_server_that_stops_reading_never_holds_a_write() {
         .expect("the cleanup task ends");
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_failed_write_ends_the_message_stream_of_the_session() {
     let (input, remote_input) = duplex(64);
     let (output, _remote_output) = duplex(64);
@@ -927,7 +927,7 @@ async fn gone(pid: u32, what: &str) {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn the_end_of_a_server_ends_the_programs_that_it_started() {
     for close in [true, false] {
         let marker =
@@ -955,7 +955,7 @@ async fn the_end_of_a_server_ends_the_programs_that_it_started() {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn the_handshake_names_the_process_of_the_client() {
     let (client, mut server) = duplex(64 * 1024);
     let (client_output, client_input) = tokio::io::split(client);
