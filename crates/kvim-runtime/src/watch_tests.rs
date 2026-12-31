@@ -3,13 +3,9 @@ use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::Mutex;
-use tokio::time::timeout;
 
 /// The generated directory names that a workspace watch ignores.
 const IGNORED: [&str; 5] = [".direnv", ".git", "__pycache__", "node_modules", "target"];
-
-/// The time that one test waits for the platform to report one change.
-const EVENT_WAIT: Duration = Duration::from_secs(5);
 
 /// The gate that gives one test the platform watcher of the whole process.
 ///
@@ -17,11 +13,12 @@ const EVENT_WAIT: Duration = Duration::from_secs(5);
 /// stream for every batch of paths. The host serializes those rebuilds, and one
 /// of them needs about half a second on macOS. Ten tests that register at the
 /// same time therefore pay ten of those latencies one after the other, and the
-/// last of them waits longer than [`EVENT_WAIT`]. That is why the watcher tests
-/// failed under the default thread count while every one of them passed alone.
+/// last of them waits longer. That is why the watcher tests failed under the
+/// default thread count while every one of them passed alone.
 ///
 /// The gate hands the resource to one test at a time, so each registration
-/// costs its own latency and [`EVENT_WAIT`] stays as it is. It costs almost no
+/// costs its own latency. A test waits for its event without a time window, and
+/// the nextest kill time stops a hung one. The gate costs almost no
 /// wall-clock time, because the host already performs this work one stream at a
 /// time. Every test that builds a platform watcher takes the gate first, so the
 /// guard drops after the watcher of that test.
@@ -152,9 +149,9 @@ async fn opened(root: &Path) -> (FileWatcher, WatchBatch) {
     let root = Arc::new(WorktreeRoot::open(root).expect("the test root exists"));
     let mut watcher =
         FileWatcher::start(root, &IGNORED).expect("the start accepts an absolute root");
-    let opening = timeout(EVENT_WAIT, watcher.recv())
+    let opening = watcher
+        .recv()
         .await
-        .expect("the registration finishes")
         .expect("the task opens the stream with one burst");
     assert_eq!(
         opening.fidelity(),
@@ -672,11 +669,11 @@ fn a_burst_that_lost_events_walks_the_whole_workspace_again() {
 }
 
 /// Waits for bursts until one names `directory`.
-async fn burst_of(watcher: &mut FileWatcher, directory: &Path, reason: &str) {
+async fn burst_of(watcher: &mut FileWatcher, directory: &Path) {
     loop {
-        let batch = timeout(EVENT_WAIT, watcher.recv())
+        let batch = watcher
+            .recv()
             .await
-            .unwrap_or_else(|_| panic!("{reason}"))
             .expect("the coalescing task publishes the burst");
         if batch.directories().iter().any(|named| named == directory) {
             return;
@@ -693,17 +690,12 @@ async fn a_directory_that_is_removed_and_created_again_reports_a_change_inside_i
     let mut watcher = started(&tree.path).await;
 
     fs::remove_dir_all(&directory).expect("the directory is removable");
-    burst_of(&mut watcher, &src, "the platform reports the removal").await;
+    burst_of(&mut watcher, &src).await;
     tree.dir("src/tui");
-    burst_of(&mut watcher, &src, "the platform reports the new directory").await;
+    burst_of(&mut watcher, &src).await;
 
     tree.file("src/tui/render.rs", "\n");
-    burst_of(
-        &mut watcher,
-        &directory,
-        "the directory that returned carries a watch again",
-    )
-    .await;
+    burst_of(&mut watcher, &directory).await;
     watcher.shutdown().await;
 }
 
@@ -717,15 +709,10 @@ async fn a_renamed_directory_reports_a_change_under_its_new_name() {
     let mut watcher = started(&tree.path).await;
 
     fs::rename(&old, &new).expect("the directory is renamable");
-    burst_of(&mut watcher, &src, "the platform reports the rename").await;
+    burst_of(&mut watcher, &src).await;
 
     tree.file("src/new/render.rs", "\n");
-    burst_of(
-        &mut watcher,
-        &new,
-        "the renamed directory reports under the name that it has now",
-    )
-    .await;
+    burst_of(&mut watcher, &new).await;
     watcher.shutdown().await;
 }
 
@@ -1047,9 +1034,9 @@ async fn a_change_of_one_watched_file_reaches_one_burst() {
     tree.file("target/debug/kvim", "\n");
     tree.file("src/lib.rs", "\n");
 
-    let batch = timeout(EVENT_WAIT, watcher.recv())
+    let batch = watcher
+        .recv()
         .await
-        .expect("the platform reports the change of one watched file")
         .expect("the coalescing task publishes the burst");
     let directories = batch.directories();
     assert!(
@@ -1074,9 +1061,9 @@ async fn a_change_of_one_root_entry_reaches_one_burst() {
 
     tree.file("README.md", "\n");
 
-    let batch = timeout(EVENT_WAIT, watcher.recv())
+    let batch = watcher
+        .recv()
         .await
-        .expect("the platform reports the change of one root entry")
         .expect("the coalescing task publishes the burst");
     let directories = batch.directories();
     assert!(
@@ -1094,9 +1081,9 @@ async fn a_directory_that_appears_after_the_walk_reports_a_change_inside_it() {
     let mut watcher = started(&tree.path).await;
 
     tree.dir("src/tui");
-    let created = timeout(EVENT_WAIT, watcher.recv())
+    let created = watcher
+        .recv()
         .await
-        .expect("the platform reports the new directory")
         .expect("the coalescing task publishes the burst");
     let directories = created.directories();
     assert!(
@@ -1106,9 +1093,9 @@ async fn a_directory_that_appears_after_the_walk_reports_a_change_inside_it() {
 
     tree.file("src/tui/render.rs", "\n");
 
-    let batch = timeout(EVENT_WAIT, watcher.recv())
+    let batch = watcher
+        .recv()
         .await
-        .expect("the platform reports the change inside the new directory")
         .expect("the coalescing task publishes the burst");
     let directories = batch.directories();
     assert!(
@@ -1129,9 +1116,9 @@ async fn an_ignored_directory_that_appears_after_the_walk_still_carries_no_watch
     // directory produces the burst that adds the later watches.
     tree.dir("target/debug");
     tree.dir("docs");
-    let created = timeout(EVENT_WAIT, watcher.recv())
+    let created = watcher
+        .recv()
         .await
-        .expect("the platform reports the new directory")
         .expect("the coalescing task publishes the burst");
     let directories = created.directories();
     assert!(
@@ -1148,9 +1135,9 @@ async fn an_ignored_directory_that_appears_after_the_walk_still_carries_no_watch
     tree.file("target/debug/kvim", "\n");
     tree.file("docs/files.md", "\n");
 
-    let batch = timeout(EVENT_WAIT, watcher.recv())
+    let batch = watcher
+        .recv()
         .await
-        .expect("the platform reports the change of the kept directory")
         .expect("the coalescing task publishes the burst");
     let directories = batch.directories();
     assert!(
@@ -1175,9 +1162,7 @@ async fn a_root_that_does_not_exist_ends_the_published_stream() {
     let mut watcher = FileWatcher::start(root, &IGNORED)
         .expect("the start places no watch, so it refuses no readable root");
 
-    let ended = timeout(EVENT_WAIT, watcher.recv())
-        .await
-        .expect("the refused registration ends the task");
+    let ended = watcher.recv().await;
 
     assert!(
         ended.is_none(),
@@ -1208,8 +1193,7 @@ fn the_start_places_no_watch_before_the_task_runs() {
     );
     drop(guard);
     let opening = runtime
-        .block_on(async { timeout(EVENT_WAIT, watcher.recv()).await })
-        .expect("the registration finishes")
+        .block_on(watcher.recv())
         .expect("the task opens the stream with one burst");
     assert_eq!(
         opening.fidelity(),
@@ -1362,9 +1346,7 @@ async fn a_shutdown_during_the_registration_ends_the_watch() {
     let watcher =
         FileWatcher::start(tree.root(), &IGNORED).expect("the start accepts an absolute root");
 
-    timeout(EVENT_WAIT, watcher.shutdown())
-        .await
-        .expect("the shutdown waits for the registration and then returns");
+    watcher.shutdown().await;
 }
 
 /// Linux refuses a watch on a directory that the process cannot read. The other

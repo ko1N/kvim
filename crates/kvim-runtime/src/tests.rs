@@ -216,7 +216,7 @@ async fn a_request_cancelled_during_work_publishes_no_value() {
     runtime.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_expired_worker_deadline_reports_timeout() {
     let (runtime, mut events) = Runtime::new();
     let gate = PublicationGate::default();
@@ -230,6 +230,12 @@ async fn an_expired_worker_deadline_reports_timeout() {
         })
         .unwrap();
 
+    // A blocking job holds the clock, so the test lets the worker task start
+    // its deadline and then moves the clock past it.
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_millis(5)).await;
     assert!(matches!(
         events.recv().await.unwrap().result,
         Err(RuntimeError::Timeout)
@@ -353,7 +359,7 @@ async fn a_kept_prefix_holds_the_first_bytes_and_stops_the_command() {
     runtime.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_process_deadline_and_the_stream_bounds_are_typed() {
     let (runtime, mut events) = Runtime::<()>::new();
     let gate = PublicationGate::default();
@@ -443,15 +449,9 @@ const COMMITTED_VALUE: u32 = 7;
 
 /// The deadline that the committing-deadline test gives its job.
 ///
-/// The runtime starts this deadline when it spawns the blocking closure, and an
-/// expired deadline aborts a closure that the blocking pool did not start yet.
-/// A loaded machine needs much more than one millisecond to start a blocking
-/// thread, so the deadline must leave room for that start to win the race.
+/// The test runs on a paused clock, so the deadline holds no real time and
+/// no loaded machine can make it expire early.
 const COMMIT_DEADLINE: Duration = Duration::from_millis(250);
-
-/// The extra wait that proves the committing deadline expired before the test
-/// reads the event queue.
-const COMMIT_DEADLINE_MARGIN: Duration = Duration::from_millis(50);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_committing_job_reports_the_value_that_it_committed() {
@@ -474,7 +474,7 @@ async fn a_committing_job_reports_the_value_that_it_committed() {
     runtime.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_committing_job_reports_its_result_after_the_deadline() {
     let (runtime, mut events) = Runtime::<u32>::with_limits(RuntimeLimits::new(2, 2).unwrap());
     let gate = PublicationGate::default();
@@ -484,12 +484,18 @@ async fn a_committing_job_reports_its_result_after_the_deadline() {
     runtime
         .submit_committing_worker(request, COMMIT_DEADLINE, job)
         .unwrap();
-    seam.entered
-        .recv()
-        .expect("the deadline leaves time to start the blocking closure");
-    // The entry report arrives after the submission, so one further deadline
-    // always passes the deadline that the submission started.
-    tokio::time::sleep(COMMIT_DEADLINE + COMMIT_DEADLINE_MARGIN).await;
+    // The blocking pool runs the closure, so the wait leaves the single
+    // thread of the paused runtime free to start it.
+    let entered = seam.entered;
+    tokio::task::spawn_blocking(move || entered.recv().expect("the closure entered its commit"))
+        .await
+        .unwrap();
+    // The paused clock jumps past the deadline, and the yields let the
+    // deadline of the runtime run before the test reads the queue.
+    tokio::time::advance(COMMIT_DEADLINE * 2).await;
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
     assert!(
         events.receiver.is_empty(),
         "the reserved slot publishes no timeout while durable work can finish"
