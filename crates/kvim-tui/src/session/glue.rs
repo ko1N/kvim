@@ -9,6 +9,7 @@ mod analysis;
 mod clipboard_ops;
 mod completion_walk;
 mod confirm;
+mod file_ops;
 mod held_input;
 mod host_command;
 mod language_wait;
