@@ -742,6 +742,7 @@ dependencies = [
  "kvim-settings",
  "kvim-syntax",
  "pulldown-cmark",
+ "rand_chacha",
  "serde",
  "serde_json",
  "tempfile",

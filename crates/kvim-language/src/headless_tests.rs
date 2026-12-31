@@ -24,7 +24,6 @@ use kvim_settings::CheckDepth;
 
 use crate::{LanguageServerDeclaration, ServerFormatting};
 
-
 fn options(_: LanguageSettings) -> Value {
     json!({"enabled": true})
 }

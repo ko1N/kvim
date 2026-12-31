@@ -119,6 +119,8 @@ tokio = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The seeded simulator of the language session
+rand_chacha.workspace = true
 # Unique temporary directories of the tests
 tempfile.workspace = true
 # kvim crates
