@@ -4,9 +4,7 @@
 //! that need one concrete grammar name the Rust feature, which the verification
 //! command of this crate enables.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-use super::{NeverCancelled, SyntaxHighlighter, bundled};
+use super::bundled;
 
 #[test]
 fn every_bundled_language_has_a_unique_stable_identifier() {
@@ -33,7 +31,9 @@ fn an_identifier_that_no_feature_bundles_selects_nothing() {
 
 #[cfg(feature = "grammar-rust")]
 mod rust {
-    use super::{AtomicBool, AtomicUsize, NeverCancelled, Ordering, SyntaxHighlighter};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use super::super::{NeverCancelled, SyntaxHighlighter};
     use crate::{HighlightFailure, SyntaxRole};
 
     /// Returns the bundled Rust language.

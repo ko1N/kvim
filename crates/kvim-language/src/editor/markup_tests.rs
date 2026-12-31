@@ -1,7 +1,11 @@
+#[cfg(feature = "grammar-rust")]
 use std::path::Path;
+#[cfg(feature = "grammar-rust")]
 use std::sync::Arc;
 
+#[cfg(feature = "grammar-rust")]
 use kvim_core::TextBuffer;
+#[cfg(feature = "grammar-rust")]
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -12,7 +16,9 @@ use super::{
 use super::{
     MARKUP_FENCE_SOURCE_BYTES_MAX, MARKUP_FENCE_SPANS_MAX, MARKUP_FENCES_MAX, fence_language,
 };
-use crate::{AnalysisInput, HighlightSpan, LanguageRegistry, NeverCancelled, SyntaxHighlighter};
+#[cfg(feature = "grammar-rust")]
+use crate::AnalysisInput;
+use crate::{HighlightSpan, LanguageRegistry, NeverCancelled, SyntaxHighlighter};
 
 /// The answer that rust-analyzer sends for one function of kvim.
 ///
@@ -68,6 +74,7 @@ fn spans(document: &MarkupDocument, index: usize) -> &[HighlightSpan] {
 ///
 /// The path selects the adapter, so this helper takes the selection that
 /// an open file takes and never the one that a fence takes.
+#[cfg(feature = "grammar-rust")]
 fn buffer_spans(source: &str) -> Vec<HighlightSpan> {
     let version = TextBuffer::from_text("", kvim_core::BufferBytesMax::default())
         .expect("the empty text is small")
