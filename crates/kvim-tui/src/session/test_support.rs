@@ -763,6 +763,27 @@ pub(super) fn report_watch_change(session: &mut Session, root: &Path) -> Redraw 
     session.apply_watch_batch(&batch)
 }
 
+/// Reports one burst that names `names` below the root, in order, and runs
+/// the reload check of the loaded buffers that it queued.
+pub(super) fn burst(session: &mut Session, names: &[&str]) {
+    let root = session.env.root.as_path().to_path_buf();
+    let mut batch = WatchBatch::default();
+    for name in names {
+        batch.push(
+            &WatchEvent::new(
+                test_root(root.clone()),
+                root.join(name),
+                WatchKind::Modified,
+            )
+            .expect("the event lies below the session root"),
+        );
+    }
+    let _ = session.apply_watch_batch(&batch);
+    if let Some(request) = session.take_file_request() {
+        let _ = session.apply_file_result(request.run());
+    }
+}
+
 /// Runs the reload check that one workspace change queued.
 pub(super) fn run_watch_reload(session: &mut Session, root: &Path) {
     let _ = report_watch_change(session, root);

@@ -7,12 +7,15 @@
 
 use std::path::{Path, PathBuf};
 
+use kvim_language::DocumentPosition;
 use kvim_path::WorktreeRelativePath;
 use kvim_workspace::{BufferId, Candidate, GitStatus};
 
-use crate::change_list::ListedFile;
+use crate::change_list::{ArmedStep, ListedFile, neighbor};
+use crate::language::PendingPosition;
 use crate::session::Session;
-use crate::session::messages::file_counts;
+use crate::session::messages::{MessageLevel, file_counts};
+use crate::session::types::Redraw;
 
 /// One file of the change list with the place of its first change.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -139,6 +142,57 @@ impl Session {
                 .map(|(first, _)| *first)
         });
         (line, String::new())
+    }
+
+    /// Names the next file of the change list after the last change of the
+    /// buffer, or the previous file before its first change, and opens it at
+    /// a second key.
+    ///
+    /// `note` names the end of the buffer. A second key with the same
+    /// direction at the same place opens the named file at its first change,
+    /// and the step records a jump, because it leaves the buffer. Without a
+    /// further file the key reports `note` alone.
+    pub(in crate::session) fn step_into_file(&mut self, forward: bool, note: &str) -> Redraw {
+        let armed = self.change_list.take_armed();
+        let current = self
+            .buffers
+            .get(self.active())
+            .and_then(|file| file.path())
+            .map(Path::to_path_buf);
+        let listed = self.listed_changes();
+        let files: Vec<ListedFile> = listed.iter().map(|change| change.file.clone()).collect();
+        let Some(next) = neighbor(&files, current.as_deref(), forward) else {
+            self.set_message(note, MessageLevel::Info);
+            return Redraw::Needed;
+        };
+        let line = listed
+            .iter()
+            .find(|change| change.file.path == next.path)
+            .map_or(0, |change| change.line);
+        let step = ArmedStep {
+            window: self.windows.focused_window(),
+            cursor: self.cursor(),
+            path: next.path.clone(),
+            forward,
+        };
+        if armed.as_ref() == Some(&step) {
+            self.record_jump();
+            let position = DocumentPosition::new(u32::try_from(line).unwrap_or(u32::MAX), 0);
+            return self
+                .open_at(step.path, PendingPosition::Document(position))
+                .or(Redraw::Needed);
+        }
+        let root = self.env.root.as_path();
+        let name = step
+            .path
+            .strip_prefix(root)
+            .unwrap_or(&step.path)
+            .display()
+            .to_string();
+        let key = if forward { "]c" } else { "[c" };
+        self.change_list.arm(step);
+        self.set_message(format!("{note}; {key} opens {name}"), MessageLevel::Info);
+        Redraw::Needed
     }
 
     /// Returns the Git state of one file from the newest applied status.

@@ -169,7 +169,8 @@ impl Session {
     /// The incoming changes come first while one exists, and the commit
     /// changes otherwise. The cursor lands on the first non-blank character
     /// of the first line, and the visit marks the change as seen. No step
-    /// wraps, and a step past the last change reports that fact.
+    /// wraps. A step past the last change reports that fact and names the
+    /// next file of the change list, which a second step opens.
     pub(in crate::session) fn step_change(
         &mut self,
         forward: bool,
@@ -193,8 +194,7 @@ impl Session {
             changes = marks.changes(file_counts(text).0);
         }
         if changes.is_empty() {
-            self.set_message(NO_CHANGE_NOTE, MessageLevel::Info);
-            return Redraw::Needed;
+            return self.step_into_file(forward, NO_CHANGE_NOTE);
         }
         let mut line = self.cursor().line().get();
         let mut moved = false;
@@ -211,8 +211,7 @@ impl Session {
             } else {
                 FIRST_CHANGE_NOTE
             };
-            self.set_message(note, MessageLevel::Info);
-            return Redraw::Needed;
+            return self.step_into_file(forward, note);
         }
         let column = text.line_index(line).map_or(0, |index| {
             text.line_text(index)

@@ -1821,7 +1821,9 @@ mode (D-045). They join the tables of this document with their actions.
 changes otherwise. The cursor lands on the first non-blank character of the first line
 of the change, and the visit marks the change as seen. A count steps over several
 changes. Neither key wraps, and a step past the last or the first change reports that
-fact. Like `]d` and `[d`, the steps record no jump. The which-key overlay lists
+fact. The report names the next or the previous file of the change list. A second key
+at the same place opens that file at its first change. Like `]d` and `[d`, the steps
+inside a buffer record no jump. The step into another file records one. The which-key overlay lists
 `Space g` as one group. See [`changes.md`](changes.md#navigation).
 
 `Space gc` opens a picker of the files with incoming changes, newest first. The files

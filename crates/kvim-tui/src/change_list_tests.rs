@@ -44,3 +44,20 @@ fn the_incoming_files_come_first_newest_first_and_then_the_committed_files() {
         ]
     );
 }
+
+#[test]
+fn the_neighbor_steps_without_a_wrap_and_starts_at_an_end_outside_the_list() {
+    let mut list = ChangeList::default();
+    list.note(PathBuf::from("/w/b"));
+    list.note(PathBuf::from("/w/a"));
+    let files = list.files(&[]);
+    let name = |file: Option<&ListedFile>| file.map(|file| file.path.clone());
+    let a = Path::new("/w/a");
+    let b = Path::new("/w/b");
+    assert_eq!(name(neighbor(&files, Some(a), true)), Some(b.to_path_buf()));
+    assert_eq!(name(neighbor(&files, Some(b), true)), None);
+    assert_eq!(name(neighbor(&files, Some(a), false)), None);
+    assert_eq!(name(neighbor(&files, None, true)), Some(a.to_path_buf()));
+    assert_eq!(name(neighbor(&files, None, false)), Some(b.to_path_buf()));
+    assert_eq!(name(neighbor(&[], None, true)), None);
+}

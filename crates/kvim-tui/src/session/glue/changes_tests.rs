@@ -167,7 +167,7 @@ fn place(session: &Session) -> (usize, usize) {
 fn changed_file(label: &str, before: &str, after: &str) -> (TempDir, Session) {
     let (directory, path, mut session) = opened_file(label, "main.rs", before);
     std::fs::write(&path, after).expect("the file is writable");
-    run_watch_reload(&mut session, &directory.path);
+    burst(&mut session, &["main.rs"]);
     (directory, session)
 }
 

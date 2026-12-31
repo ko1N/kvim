@@ -2,35 +2,13 @@
 
 use std::sync::Arc;
 
-use kvim_runtime::{ProcessOutput, WatchBatch, WatchEvent, WatchKind};
+use kvim_runtime::ProcessOutput;
 use kvim_terminal::KeyCode;
 use kvim_workspace::{GitStatusRead, GitStatusRequest, PickerRequest, PreviewTarget};
 
-use crate::session::test_root;
-
 use super::*;
+use crate::session::glue::changes::{LAST_CHANGE_NOTE, NO_CHANGE_NOTE};
 use crate::session::test_support::*;
-
-/// Reports one burst that names `names` below the root, in order, and runs
-/// the reload check of the loaded buffers that it queued.
-pub(in crate::session) fn burst(session: &mut Session, names: &[&str]) {
-    let root = session.env.root.as_path().to_path_buf();
-    let mut batch = WatchBatch::default();
-    for name in names {
-        batch.push(
-            &WatchEvent::new(
-                test_root(root.clone()),
-                root.join(name),
-                WatchKind::Modified,
-            )
-            .expect("the event lies below the session root"),
-        );
-    }
-    let _ = session.apply_watch_batch(&batch);
-    if let Some(request) = session.take_file_request() {
-        let _ = session.apply_file_result(request.run());
-    }
-}
 
 /// Publishes one Git status whose records are `records`.
 pub(in crate::session) fn publish_git(session: &mut Session, records: &str) {
@@ -145,4 +123,67 @@ fn accepting_a_row_opens_the_file_without_a_buffer() {
         session.listed_changes().is_empty(),
         "the loaded file holds no incoming change"
     );
+}
+
+#[test]
+fn a_step_past_the_last_change_names_the_next_file_and_a_second_step_opens_it() {
+    let (directory, path, mut session) =
+        opened_file("session-change-step", "main.rs", "a\nb\nc\nd\n");
+    directory.write("other.rs", "x\ny\n");
+    std::fs::write(&path, "A\nb\nc\nD\n").expect("the file is writable");
+    burst(&mut session, &["other.rs", "main.rs"]);
+    let named = format!("{LAST_CHANGE_NOTE}; ]c opens other.rs");
+
+    // The cursor on line 0 saw the first change, so the step visits the last.
+    type_keys(&mut session, "gg]c");
+    assert_eq!(session.cursor().line().get(), 3);
+    type_keys(&mut session, "k]c");
+    assert_eq!(session.cursor().line().get(), 2, "no change follows");
+    assert_eq!(message(&session), named);
+    // A move between the two keys names the file again.
+    type_keys(&mut session, "k]c");
+    assert!(is_active(&session, "main.rs"));
+    type_keys(&mut session, "]c");
+    run_file_request(&mut session);
+    assert!(is_active(&session, "other.rs"));
+    assert_eq!(session.cursor().line().get(), 0);
+
+    // The opened file left the list, and the first change of the visited
+    // file is still unseen, so the step names it.
+    type_keys(&mut session, "]c");
+    assert_eq!(
+        message(&session),
+        format!("{NO_CHANGE_NOTE}; ]c opens main.rs")
+    );
+}
+
+#[test]
+fn a_step_before_the_first_change_names_the_previous_file() {
+    let (directory, path, mut session) =
+        opened_file("session-change-step-back", "main.rs", "a\nb\nc\nd\n");
+    directory.write("older.rs", "x\n");
+    std::fs::write(&path, "a\nB\nc\nD\n").expect("the file is writable");
+    burst(&mut session, &["main.rs"]);
+    burst(&mut session, &["older.rs"]);
+
+    // The move to the last line saw its change, and the step visits the
+    // change of line 1, so the buffer holds no change any more.
+    type_keys(&mut session, "G[c");
+    assert_eq!(session.cursor().line().get(), 1);
+    type_keys(&mut session, "[c");
+    // The unloaded file is the newest, so it stands before the buffer.
+    assert_eq!(
+        message(&session),
+        format!("{NO_CHANGE_NOTE}; [c opens older.rs")
+    );
+    type_keys(&mut session, "[c");
+    run_file_request(&mut session);
+    assert!(is_active(&session, "older.rs"));
+}
+
+fn is_active(session: &Session, name: &str) -> bool {
+    session
+        .active_buffer()
+        .path()
+        .is_some_and(|path| path.ends_with(name))
 }

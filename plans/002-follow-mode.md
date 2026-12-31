@@ -114,12 +114,13 @@ Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
   Parallel: no - the registry and the key table
   Done. The four commands join `CommandGroup::Buffer`, so `Space g` shows one group icon. A seen incoming range stops to paint and keeps its previous text, so `Space gp` still shows it after `]c` visited it. The steps do not wrap and record no jump, as `]d` does. Without a host the source label is empty, so the float shows no source row.
 
-- [ ] Slice 9: Add the change list
+- [x] Slice 9: Add the change list
   Goal: `Space gc` opens a picker of the files with incoming or commit changes. A file without a buffer enters the list by its path alone.
   Acceptance: Incoming files come first, newest first. The row shows the Git mark and the source label. The preview shows the file at its first change. `]c` after the last change of a buffer names the next file, and a second `]c` opens it.
   Verification: Picker tests for the order and the rows, and a session test for the step into the next file.
   Depends on: 3, 8
   Parallel: no - `pickers.rs`
+  Done. The change list is a fourth picker kind. A loaded file leaves the incoming part once the user saw its changes. A file without a buffer previews and opens at its first line, because the loop reads no file to find its change. `[c` before the first change names the previous file in the same way. The step into another file records a jump. The list does not show a deleted file as deleted yet: a burst names no kind for each file, and Git reports a deletion as a change.
 
 - [ ] Slice 10: Add the follow window
   Goal: `Space gf` makes the focused window follow the newest incoming change, with the pause rule and the preview buffer of the design.
