@@ -422,14 +422,6 @@ fn example_links(line: &str, owner: &str) -> Vec<String> {
     found
 }
 
-/// Returns the source directory of the presentation crate.
-fn presentation_directory() -> PathBuf {
-    repository_root()
-        .join("crates")
-        .join("kvim-tui")
-        .join("src")
-}
-
 /// Returns the source of the terminal event loop.
 ///
 /// The checks below name the very strings that they look for. They live in this
@@ -462,12 +454,13 @@ fn the_terminal_event_loop_runs_no_syntax_work() {
 }
 
 #[test]
-fn this_binary_is_the_only_terminal_owner() {
+fn this_binary_owns_the_terminal() {
     // The acceptance of the standalone editor is that exactly one layer owns
     // raw mode, the alternate screen, standard output, the event stream, the
-    // signals, and the panic restoration. This check proves both halves: the
-    // loop of this binary holds every owner, and the presentation crate holds
-    // none of them. See `docs/architecture.md`.
+    // signals, and the panic restoration. This check proves the loop of this
+    // binary holds every owner. The presentation crate holds none of them, and
+    // `no_module_of_this_crate_owns_the_terminal` in `kvim-tui` checks that
+    // half. See `docs/architecture.md`.
     const TERMINAL_OWNERS: [&str; 5] = [
         "TerminalSession::enter",
         "TerminationSource::from_process",
@@ -482,20 +475,6 @@ fn this_binary_is_the_only_terminal_owner() {
             "the terminal event loop of this binary must own {owner}"
         );
     }
-
-    let mut found = Vec::new();
-    rust_sources(&presentation_directory(), 0, &mut found);
-    for path in &found {
-        let source = fs::read_to_string(path).expect("every module is readable text");
-        for owner in TERMINAL_OWNERS {
-            assert!(
-                !source.contains(owner),
-                "{} names {owner}, but this binary owns the terminal",
-                path.display()
-            );
-        }
-    }
-    assert!(found.len() > 1, "the check read the presentation modules");
 }
 
 #[test]
