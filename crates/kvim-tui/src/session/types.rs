@@ -14,7 +14,7 @@ use kvim_language::{
 };
 use kvim_path::WorktreeRelativePath;
 use kvim_settings::EditorSettings;
-use kvim_ui::Direction;
+use kvim_ui::{Direction, WindowId};
 use kvim_workspace::{BufferId, Buffers, FileTarget};
 
 use super::analysis::BufferAnalysis;
@@ -273,6 +273,8 @@ pub(crate) struct Visible<'a> {
     pub(crate) commit_marks: &'a CommitMarks,
     /// The incoming changes of every buffer.
     pub(crate) incoming: &'a IncomingChanges,
+    /// The follow window and its winbar label, while a window follows.
+    pub(crate) follow: Option<(WindowId, String)>,
     pub(crate) editing: &'a EditingState,
     pub(crate) search: Option<&'a ActiveSearch>,
     pub(crate) prompt: Option<&'a PromptLine>,

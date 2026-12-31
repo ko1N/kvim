@@ -39,7 +39,8 @@ impl Session {
         if self.files.reload_due {
             self.start_watch_reload();
         }
-        redraw.or(self.reconcile_recovery_question())
+        let redraw = redraw.or(self.reconcile_recovery_question());
+        self.advance_follow().or(redraw)
     }
 
     /// Publishes one completed file operation.

@@ -42,7 +42,6 @@ const NUMBER_GAP_CELLS: u16 = 1;
 /// The glyph that marks one row below the last buffer line.
 const END_OF_BUFFER_GLYPH: &str = "~";
 
-
 /// The glyph of the scrollbar track.
 const SCROLLBAR_TRACK_GLYPH: &str = "│";
 
@@ -213,6 +212,8 @@ pub(super) struct WindowView<'a> {
     pub(super) source_presentation: Option<(usize, usize)>,
     /// The commit marks of the buffer, or `None` while it has none.
     pub(super) commit_marks: Option<&'a LineMarks>,
+    /// The label of the follow window, or `None` for every other window.
+    pub(super) follow: Option<&'a str>,
     /// Whether the window holds the input focus.
     pub(super) focus: RegionFocus,
     /// Whether the window paints the bracket pair under its cursor.
@@ -449,7 +450,6 @@ pub(super) fn paint_scrollbar(target: &mut CellBuffer, theme: Theme, view: Scrol
         target.set_string(view.x, view.y.saturating_add(row), glyph, theme.style(role));
     }
 }
-
 
 /// The prepared state that every row of one window shares.
 struct RowPainter<'a> {

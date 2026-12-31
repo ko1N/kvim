@@ -419,6 +419,15 @@ impl IncomingChanges {
             .map_or(&[], |changes| &changes.ranges)
     }
 
+    /// Returns the count of incoming ranges of one buffer text that the user
+    /// did not see yet. A conflict does not count.
+    pub(crate) fn incoming_count(&self, buffer: BufferId, generation: BufferGeneration) -> usize {
+        self.ranges(buffer, generation)
+            .iter()
+            .filter(|range| range.kind == ChangeKind::Incoming)
+            .count()
+    }
+
     /// Returns the range that holds one line, a seen one when no other does.
     pub(crate) fn at(
         &self,

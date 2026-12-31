@@ -444,6 +444,7 @@ fn the_change_keys_reach_their_commands_and_the_leader_lists_the_change_group() 
         (&[leader(), ch('g'), ch('p')][..], Command::ShowChange),
         (&[leader(), ch('g'), ch('x')][..], Command::MarkChangesSeen),
         (&[leader(), ch('g'), ch('c')][..], Command::OpenChangeList),
+        (&[leader(), ch('g'), ch('f')][..], Command::ToggleFollow),
     ] {
         assert_eq!(registry.command(Mode::Normal, keys), Some(expected));
         assert_eq!(registry.command(Mode::Insert, keys), None);
@@ -454,14 +455,14 @@ fn the_change_keys_reach_their_commands_and_the_leader_lists_the_change_group() 
         .iter()
         .find(|row| row.key_label().to_string() == "g")
         .expect("the leader reaches the change group");
-    assert_eq!(group.target, WhichKeyTarget::Group { commands: 3 });
+    assert_eq!(group.target, WhichKeyTarget::Group { commands: 4 });
     assert_eq!(group.group, CommandGroup::Buffer);
     let labels: Vec<String> = registry
         .rows_for_prefix(Mode::Normal, &[leader(), ch('g')])
         .iter()
         .map(|row| row.key_label().to_string())
         .collect();
-    assert_eq!(labels, ["c", "p", "x"]);
+    assert_eq!(labels, ["c", "f", "p", "x"]);
 }
 
 #[test]

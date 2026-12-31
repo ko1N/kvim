@@ -96,6 +96,7 @@ impl Session {
             commit: CommitMarks::default(),
             incoming: IncomingChanges::default(),
             change_list: ChangeList::default(),
+            follow_window: FollowWindow::default(),
             search: SearchState::default(),
             prompt: PromptState::default(),
             confirmation: Confirmations::default(),

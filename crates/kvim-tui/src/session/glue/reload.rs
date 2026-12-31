@@ -283,6 +283,9 @@ impl Session {
         self.synchronize_language(buffer, &before, after, transaction.as_ref());
         self.move_findings(buffer, &before);
         self.move_incoming(buffer);
+        if let Some(first) = hunks.first() {
+            self.follow_change(buffer, first.new.start, origin == ReloadOrigin::Watch);
+        }
         self.record_incoming(buffer, &hunks, before);
         self.forget_source_emphasis(buffer, origin);
         self.text_changed(buffer, None);
@@ -325,6 +328,9 @@ impl Session {
             self.synchronize_language(buffer, &before, after, transaction);
             self.move_findings(buffer, &before);
             self.move_incoming(buffer);
+            if let Some(first) = change.merge.incoming().first() {
+                self.follow_change(buffer, first.new.start, origin == ReloadOrigin::Watch);
+            }
             self.record_incoming(buffer, change.merge.incoming(), before);
             self.forget_source_emphasis(buffer, origin);
             self.text_changed(buffer, None);

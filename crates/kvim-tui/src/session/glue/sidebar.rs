@@ -301,8 +301,10 @@ impl Session {
         };
         let _ = self.apply_tree_step(step);
         self.note_watched_files(batch.files());
+        let followed = self.advance_follow();
         self.sidebar
             .report_watch_coverage(batch.coverage(), &mut self.out)
+            .or(followed)
     }
 
     /// Reports that no watcher observes the workspace, once for each session.

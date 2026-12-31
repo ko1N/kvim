@@ -48,6 +48,12 @@ const PATH_RANK: BandRank = BandRank::new(2);
 /// How long the changed marker survives a narrow winbar.
 const MARKER_RANK: BandRank = BandRank::new(1);
 
+/// How long the follow label survives a narrow winbar.
+///
+/// It sheds after the scroll position and before the changed marker, because
+/// the marker names a state that the reader must act on.
+const FOLLOW_RANK: BandRank = BandRank::new(1);
+
 /// How long the scroll position survives a narrow winbar.
 ///
 /// The scroll position sheds first, because it reports where the view sits and
@@ -130,13 +136,14 @@ impl<'a> WindowView<'a> {
 /// smallest region that still names a file, and it takes back every cell that a
 /// shed part frees. A band narrower than that region gives the path every cell
 /// it holds. See `docs/windows.md`.
-fn path_region(band: Rect, marker: &str, position: &str) -> usize {
+fn path_region(band: Rect, marker: &str, follow: &str, position: &str) -> usize {
     let width = usize::from(band.width);
     let reserve_cells = PATH_CELLS_MIN.min(width);
     let reserved = " ".repeat(reserve_cells);
     let plan = ChromeBand::new(vec![
         BandSegment::left(&reserved, PATH_RANK),
         BandSegment::left(marker, MARKER_RANK),
+        BandSegment::right(follow, FOLLOW_RANK),
         BandSegment::right(position, POSITION_RANK),
     ]);
     let kept: usize = plan
@@ -153,9 +160,10 @@ fn path_region(band: Rect, marker: &str, position: &str) -> usize {
 /// Renders the winbar band of one window.
 ///
 /// The band shows, from the left, one blank, the path of the buffer, and the
-/// changed marker. It shows the scroll position at the right edge. A band that
-/// cannot hold every part drops the scroll position first and the changed
-/// marker second, because the path names the file. The band of `kvim-ui` holds
+/// changed marker. It shows the follow label and the scroll position at the
+/// right edge. A band that cannot hold every part drops the scroll position
+/// first, the follow label second, and the changed marker third, because the
+/// path names the file. The band of `kvim-ui` holds
 /// that rule, so a host that ranks its own parts sheds them the same way.
 pub(super) fn render_winbar(
     target: &mut CellBuffer,
@@ -189,10 +197,13 @@ pub(super) fn render_winbar(
         usize::from(POSITION_CELLS),
         "every scroll label holds three cells and one blank"
     );
+    let follow = view
+        .follow
+        .map_or_else(String::new, |label| format!(" {label} "));
     let path = view.window_path();
     let name = format!(
         " {}",
-        truncate_cells_left(&path, path_region(band, marker, &position))
+        truncate_cells_left(&path, path_region(band, marker, &follow, &position))
     );
     // The marker follows the path directly, so both carry the title color of
     // the window and the position reads as band chrome.
@@ -203,6 +214,7 @@ pub(super) fn render_winbar(
         &[
             (title, BandSegment::left(&name, PATH_RANK)),
             (title, BandSegment::left(marker, MARKER_RANK)),
+            (title, BandSegment::right(&follow, FOLLOW_RANK)),
             (
                 ThemeRole::Winbar,
                 BandSegment::right(&position, POSITION_RANK),

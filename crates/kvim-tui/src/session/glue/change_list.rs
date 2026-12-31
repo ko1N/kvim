@@ -36,6 +36,7 @@ impl Session {
     /// A loaded buffer enters the list when its check records an incoming
     /// change. The setting `changes.incoming_highlights` off records nothing.
     pub(in crate::session) fn note_watched_files(&mut self, files: Vec<PathBuf>) {
+        self.follow_burst(files.last().cloned());
         if !self.env.settings.changes.incoming_highlights {
             return;
         }

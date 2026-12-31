@@ -170,6 +170,8 @@ pub struct Session {
     incoming: IncomingChanges,
     /// The files with incoming changes, newest first, for `Space gc` and `]c`.
     change_list: ChangeList,
+    /// The window that follows the newest incoming change, for `Space gf`.
+    follow_window: FollowWindow,
     /// The accepted search query.
     search: SearchState,
     /// The prompt line and the workspace walk that completes its path.
@@ -201,6 +203,7 @@ mod env;
 mod event_loop;
 mod file_ops;
 mod focus_follow;
+mod follow;
 mod glue;
 mod held_input;
 mod host_api;
@@ -251,6 +254,7 @@ pub use file_ops::open::FileReach;
 use file_ops::save::RunEnd;
 use file_ops::{FileOps, PendingFile, WaitingWrite};
 use focus_follow::FocusFollow;
+use follow::FollowWindow;
 pub(crate) use held_input::HELD_INPUTS_MAX;
 use held_input::{HeldInput, InputHold};
 use host_command::HostCommandLine;

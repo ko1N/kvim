@@ -52,6 +52,7 @@ fn draw(text: &str, highlights: &[HighlightSpan]) -> CellBuffer {
         changes: &[],
         source_presentation: None,
         commit_marks: None,
+        follow: None,
         focus: RegionFocus::Unfocused,
         brackets: BracketHighlight::Hidden,
         display: &settings.display,
@@ -87,6 +88,7 @@ fn source_change_emphasis_paints_background_without_hiding_source_foreground() {
         changes: &[],
         source_presentation: None,
         commit_marks: None,
+        follow: None,
         focus: RegionFocus::Unfocused,
         brackets: BracketHighlight::Hidden,
         display: &settings.display,
@@ -130,13 +132,15 @@ fn row_of(target: &CellBuffer, y: u16) -> String {
 /// The window shows the rows of `area` below the winbar row, so the caller
 /// selects the scroll position through `lines` and `first_line`.
 fn winbar(path: Option<&Path>, lines: usize, first_line: usize, area: Rect) -> String {
-    winbar_of(path, None, lines, first_line, area)
+    winbar_of(path, None, None, lines, first_line, area)
 }
 
-/// Renders one window whose file may have changed outside the editor.
+/// Renders one window whose file may have changed outside the editor, with
+/// the label of a follow window.
 fn winbar_of(
     path: Option<&Path>,
     external: Option<ExternalChange>,
+    follow: Option<&str>,
     lines: usize,
     first_line: usize,
     area: Rect,
@@ -164,6 +168,7 @@ fn winbar_of(
         changes: &[],
         source_presentation: None,
         commit_marks: None,
+        follow,
         focus: RegionFocus::Focused,
         brackets: BracketHighlight::Hidden,
         display: &settings.display,
@@ -242,6 +247,7 @@ fn scrollbar_renders_only_the_track_when_the_buffer_fully_fits() {
         changes: &[],
         source_presentation: None,
         commit_marks: None,
+        follow: None,
         focus: RegionFocus::Unfocused,
         brackets: BracketHighlight::Hidden,
         display: &settings.display,
@@ -280,6 +286,7 @@ fn scrollbar_renders_track_and_overflow_thumb_without_changing_the_winbar_width(
         changes: &[],
         source_presentation: None,
         commit_marks: None,
+        follow: None,
         focus: RegionFocus::Unfocused,
         brackets: BracketHighlight::Hidden,
         display: &settings.display,
@@ -416,6 +423,7 @@ fn a_narrow_winbar_drops_the_scroll_position_before_the_changed_marker() {
         winbar_of(
             Some(&path),
             Some(ExternalChange::Changed),
+            None,
             2,
             0,
             Rect { width, ..AREA },
@@ -433,6 +441,36 @@ fn a_narrow_winbar_drops_the_scroll_position_before_the_changed_marker() {
         narrow(8),
         " a.rs",
         "the marker sheds second, because the path names the file"
+    );
+}
+
+#[test]
+fn the_follow_label_sheds_after_the_scroll_position_and_before_the_marker() {
+    let path = inside("a.rs");
+    let narrow = |width: u16| {
+        winbar_of(
+            Some(&path),
+            Some(ExternalChange::Changed),
+            Some("follow paused 2"),
+            2,
+            0,
+            Rect { width, ..AREA },
+        )
+    };
+    assert_eq!(
+        narrow(30),
+        expected_row(30, " a.rs [!]", " follow paused 2 ALL")
+    );
+    assert_eq!(
+        narrow(29),
+        " a.rs [!]    follow paused 2",
+        "the scroll position sheds first"
+    );
+    assert_eq!(narrow(26), " a.rs [!] follow paused 2");
+    assert_eq!(
+        narrow(25),
+        " a.rs [!]",
+        "the follow label sheds before the marker"
     );
 }
 
@@ -472,6 +510,7 @@ fn draw_marked(text: &str, diagnostics: &[Diagnostic], width: u16) -> CellBuffer
         changes: &[],
         source_presentation: None,
         commit_marks: None,
+        follow: None,
         focus: RegionFocus::Unfocused,
         brackets: BracketHighlight::Hidden,
         display: &settings.display,
@@ -687,6 +726,7 @@ fn a_selection_ends_at_the_last_character_of_every_line() {
         changes: &[],
         source_presentation: None,
         commit_marks: None,
+        follow: None,
         focus: RegionFocus::Unfocused,
         brackets: BracketHighlight::Hidden,
         display: &settings.display,
@@ -783,6 +823,7 @@ fn each_commit_mark_colors_the_number_of_its_line() {
             changes: &[],
             source_presentation: None,
             commit_marks: marks,
+            follow: None,
             focus,
             brackets: BracketHighlight::Hidden,
             display: &settings.display,

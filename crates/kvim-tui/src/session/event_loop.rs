@@ -88,6 +88,7 @@ impl Session {
             self.pointer.set_sidebar_click(SidebarClickState::Idle);
         }
         let place = self.cursor_place();
+        let follow_place = self.follow_place();
         let redraw = match event {
             TerminalEvent::Key(key) => self.handle_key(key, now),
             // One paste block is one input, so it becomes one edit transaction
@@ -126,6 +127,7 @@ impl Session {
             }
         };
         let redraw = self.mark_seen_by_cursor(place).or(redraw);
+        let redraw = self.pause_follow_by_input(follow_place).or(redraw);
         let settled = self.settle(now).or(redraw);
         self.note_redraw(settled);
         settled
@@ -147,6 +149,9 @@ impl Session {
     /// The overlay rows and the viewports follow the state that the transition
     /// produced, so the next frame is consistent.
     pub(super) fn settle(&mut self, now: Duration) -> Redraw {
+        // A resume, a return to Normal mode, or an answered question lets a
+        // waiting move of the follow window happen.
+        let followed = self.advance_follow();
         let target = self.pointer.scrolled.take();
         self.reconcile_viewports(match target {
             Some(PointerScrollTarget::Window(window)) => Some(window),
@@ -161,7 +166,10 @@ impl Session {
         if target != Some(PointerScrollTarget::Completion) {
             self.reconcile_completion();
         }
-        let mirrored = self.reconcile_clipboard().or(self.refresh_wait());
+        let mirrored = self
+            .reconcile_clipboard()
+            .or(self.refresh_wait())
+            .or(followed);
         let advanced = self
             .out
             .messages

@@ -13,6 +13,7 @@ mod commit_marks;
 mod completion_walk;
 mod confirm;
 mod file_ops;
+mod follow;
 mod held_input;
 mod host_command;
 mod language_wait;

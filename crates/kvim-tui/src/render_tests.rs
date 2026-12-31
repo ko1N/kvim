@@ -1354,7 +1354,7 @@ fn the_which_key_overlay_lists_one_level_of_next_keys() {
     );
     assert_eq!(
         row_of(&buffer, 15),
-        which_key_row(28, &[("g", "+3 commands"), ("↵", "Split window")]),
+        which_key_row(28, &[("g", "+4 commands"), ("↵", "Split window")]),
         "the change keys form the group `Space g`"
     );
     assert_eq!(
@@ -1513,7 +1513,7 @@ fn the_which_key_overlay_bounds_its_height_and_reports_the_dropped_rows() {
     );
     assert_eq!(
         row_of(&buffer, 15),
-        format!("    g {WHICH_KEY_MARKER} +3 commands")
+        format!("    g {WHICH_KEY_MARKER} +4 commands")
     );
 
     // A body band that cannot hold the footer and one mapping over its own half

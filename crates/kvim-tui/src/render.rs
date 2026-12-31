@@ -195,6 +195,11 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
                     source_change_emphasis: emphasis.map_or(&[][..], |emphasis| emphasis.ranges()),
                     changes: view.incoming.ranges(id, text.revision().generation()),
                     commit_marks: view.commit_marks.marks(id),
+                    follow: view
+                        .follow
+                        .as_ref()
+                        .filter(|(window, _)| *window == region.id)
+                        .map(|(_, label)| label.as_str()),
                     source_presentation: presentation.map(|presentation| {
                         let annotation = presentation.selected();
                         (annotation.first_line(), annotation.last_line())

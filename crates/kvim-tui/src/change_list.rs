@@ -73,6 +73,11 @@ impl ChangeList {
         self.armed.take()
     }
 
+    /// Returns the files with incoming changes, in path order.
+    pub(crate) fn incoming_paths(&self) -> impl Iterator<Item = &Path> {
+        self.incoming.keys().map(PathBuf::as_path)
+    }
+
     /// Returns every listed file: the incoming files newest first, then each
     /// file of `committed` that holds no incoming change, in its own order.
     pub(crate) fn files(&self, committed: &[(PathBuf, GitStatus)]) -> Vec<ListedFile> {
