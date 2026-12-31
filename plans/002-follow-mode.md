@@ -154,12 +154,15 @@ Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
   Done. `session/glue/change_restore.rs` builds one line replacement, so one `u` undoes it. The replaced range ends, and so does a conflict.
   An untracked file has no committed text, so `Space gu` changes nothing there. Commit marks of an older revision wait for the next comparison.
 
-- [ ] Slice 13: Close the plan
+- [x] Slice 13: Close the plan
   Goal: Every deferred check runs once, on Linux and on macOS. The throwaway tests go, and the documents state the final behavior.
   Acceptance: The workspace tests, the doctests, the examples, Clippy, the feature matrix, the MSRV build, the documentation build, and the Nix checks pass. The Open Items of plan 001 for D-020, the lost undo history, and follow mode are closed there.
   Verification: The commands of the closeout slice of plan 001.
   Depends on: 1 to 12
   Parallel: no
+  Done on Linux. Every check passed once: format, Clippy, tests, doctests, examples, the feature matrix, documentation, MSRV, consumers, release build, Nix build, and `cargo deny check`.
+  The format check and the documentation build needed one fix each. The test review found no throwaway test.
+  The user runs the macOS chain, including the watcher tests (see Open Items).
 
 ## Risks And Questions
 
@@ -177,5 +180,7 @@ Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
 
 ## Open Items / Follow-ups
 
+- The user runs the macOS chain after this plan closes, including the watcher tests.
+- A new file that one burst created alone moves no window, because it looks like the temporary file of an atomic write. It stays in the change list.
 - The follow of a growing large file belongs to the large-file plan (D-026).
 - The Maschine integration calls `report_source_change`. Its own plan follows this one and the large files (D-031).
