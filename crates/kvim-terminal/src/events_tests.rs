@@ -289,7 +289,7 @@ async fn the_source_coalesces_compatible_motion_to_the_latest_position() {
         source.next_event().await,
         Some(Ok(TerminalEvent::Pointer(event)))
             if event.position() == CellPosition::new(6, 3)
-                && event.modifiers() == PointerModifiers::new(true, false, false)
+                && event.modifiers() == PointerModifiers::NONE.with_control(true)
                 && event.action() == PointerAction::Motion
     ));
 }
@@ -321,7 +321,7 @@ async fn the_source_coalesces_compatible_drag_to_the_latest_position() {
         source.next_event().await,
         Some(Ok(TerminalEvent::Pointer(event)))
             if event.position() == CellPosition::new(9, 5)
-                && event.modifiers() == PointerModifiers::new(true, false, false)
+                && event.modifiers() == PointerModifiers::NONE.with_control(true)
                 && event.action() == PointerAction::Drag(PointerButton::Left)
     ));
     assert!(source.next_event().await.is_none());
@@ -386,7 +386,7 @@ async fn the_source_keeps_a_drag_modifier_transition_pending() {
         source.next_event().await,
         Some(Ok(TerminalEvent::Pointer(event)))
             if event.position() == CellPosition::new(6, 3)
-                && event.modifiers() == PointerModifiers::new(true, false, false)
+                && event.modifiers() == PointerModifiers::NONE.with_control(true)
                 && event.action() == PointerAction::Drag(PointerButton::Left)
     ));
 }
@@ -470,7 +470,7 @@ async fn the_source_keeps_a_motion_modifier_transition_pending() {
         source.next_event().await,
         Some(Ok(TerminalEvent::Pointer(event)))
             if event.position() == CellPosition::new(6, 3)
-                && event.modifiers() == PointerModifiers::new(true, false, false)
+                && event.modifiers() == PointerModifiers::NONE.with_control(true)
                 && event.action() == PointerAction::Motion
     ));
 }

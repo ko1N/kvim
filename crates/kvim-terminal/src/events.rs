@@ -44,11 +44,10 @@ fn normalize_mouse(event: MouseEvent) -> Result<PointerEvent, EventRejection> {
     };
     Ok(PointerEvent::new(
         CellPosition::new(event.column, event.row),
-        PointerModifiers::new(
-            event.modifiers.contains(KeyModifiers::CONTROL),
-            event.modifiers.contains(KeyModifiers::ALT),
-            event.modifiers.contains(KeyModifiers::SUPER),
-        ),
+        PointerModifiers::NONE
+            .with_control(event.modifiers.contains(KeyModifiers::CONTROL))
+            .with_alt(event.modifiers.contains(KeyModifiers::ALT))
+            .with_super_key(event.modifiers.contains(KeyModifiers::SUPER)),
         action,
     ))
 }

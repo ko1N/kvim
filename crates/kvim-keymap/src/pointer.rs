@@ -43,14 +43,32 @@ pub struct PointerModifiers {
 }
 
 impl PointerModifiers {
-    /// Creates modifiers from terminal-neutral modifier states.
+    /// The modifiers of a pointer event that held no modifier key.
+    pub const NONE: Self = Self {
+        control: false,
+        alt: false,
+        super_key: false,
+    };
+
+    /// Returns these modifiers with the state of Control set.
     #[must_use]
-    pub const fn new(control: bool, alt: bool, super_key: bool) -> Self {
-        Self {
-            control,
-            alt,
-            super_key,
-        }
+    pub const fn with_control(mut self, held: bool) -> Self {
+        self.control = held;
+        self
+    }
+
+    /// Returns these modifiers with the state of Alt set.
+    #[must_use]
+    pub const fn with_alt(mut self, held: bool) -> Self {
+        self.alt = held;
+        self
+    }
+
+    /// Returns these modifiers with the state of Super set.
+    #[must_use]
+    pub const fn with_super_key(mut self, held: bool) -> Self {
+        self.super_key = held;
+        self
     }
 
     /// Returns whether Control was held.

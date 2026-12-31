@@ -1402,42 +1402,52 @@ fn fill(target: &mut Buffer, area: Rect, symbol: &str) {
         }
     }
 }
-fn choice_index<Id: Eq>(choices: &[DialogChoice<Id>], identity: &Id) -> Result<usize, bool> {
+
+/// Why one identity names no single choice.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ChoiceLookup {
+    /// No choice holds the identity.
+    Unknown,
+    /// More than one choice holds the identity.
+    Ambiguous,
+}
+
+fn choice_index<Id: Eq>(
+    choices: &[DialogChoice<Id>],
+    identity: &Id,
+) -> Result<usize, ChoiceLookup> {
     let mut matches = choices
         .iter()
         .enumerate()
         .filter_map(|(index, choice)| (choice.identity == *identity).then_some(index));
     let Some(index) = matches.next() else {
-        return Err(false);
+        return Err(ChoiceLookup::Unknown);
     };
     if matches.next().is_some() {
-        Err(true)
+        Err(ChoiceLookup::Ambiguous)
     } else {
         Ok(index)
     }
 }
 
-const fn role_error_default(ambiguous: bool) -> DialogError {
-    if ambiguous {
-        DialogError::AmbiguousDefault
-    } else {
-        DialogError::UnknownDefault
+const fn role_error_default(lookup: ChoiceLookup) -> DialogError {
+    match lookup {
+        ChoiceLookup::Ambiguous => DialogError::AmbiguousDefault,
+        ChoiceLookup::Unknown => DialogError::UnknownDefault,
     }
 }
 
-const fn role_error_cancel(ambiguous: bool) -> DialogError {
-    if ambiguous {
-        DialogError::AmbiguousCancel
-    } else {
-        DialogError::UnknownCancel
+const fn role_error_cancel(lookup: ChoiceLookup) -> DialogError {
+    match lookup {
+        ChoiceLookup::Ambiguous => DialogError::AmbiguousCancel,
+        ChoiceLookup::Unknown => DialogError::UnknownCancel,
     }
 }
 
-const fn role_error_choice(ambiguous: bool) -> DialogError {
-    if ambiguous {
-        DialogError::AmbiguousChoice
-    } else {
-        DialogError::UnknownChoice
+const fn role_error_choice(lookup: ChoiceLookup) -> DialogError {
+    match lookup {
+        ChoiceLookup::Ambiguous => DialogError::AmbiguousChoice,
+        ChoiceLookup::Unknown => DialogError::UnknownChoice,
     }
 }
 
