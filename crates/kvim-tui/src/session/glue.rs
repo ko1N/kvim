@@ -9,5 +9,6 @@
 mod clipboard_ops;
 mod confirm;
 mod pickers;
+mod pointer;
 mod prompt;
 mod search;

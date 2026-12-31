@@ -1,550 +1,33 @@
-//! The pointer input of the session: clicks, drags, the wheel, and the drag of
-//! a window border.
+//! The pointer gestures: the press, the drag, the release, the wheel, and the
+//! drag of a window border.
 //!
-//! See `docs/input-actions.md` and `docs/windows.md`.
+//! The unit owns the gesture that spans several events. The coordinator
+//! resolves the layer under the pointer, calls the unit, and applies the
+//! effects (D-039). See `docs/input-actions.md` and `docs/windows.md`.
 
-use crate::completion;
 use std::mem;
-use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::time::Duration;
+
+use ratatui::layout::Rect;
 
 use kvim_core::CharPosition;
 use kvim_editor::{ColumnLimit, EditingState};
 use kvim_input::Mode;
-use kvim_terminal::{
-    CellPosition, PointerAction, PointerButton, PointerEvent, PointerWheel, PointerWheelDirection,
-};
+use kvim_terminal::CellPosition;
 use kvim_ui::{
-    BorderId, Cell, HitTarget, LayoutChange, ListItem, Orientation, OverlayInput, PointerOverlay,
-    RegionKind, ScrollDirection, WindowId, contains_cell, hit_test,
+    BorderId, Cell, LayoutChange, Orientation, RegionKind, ScrollDirection, WindowId, contains_cell,
 };
-use kvim_workspace::BufferId;
+use kvim_workspace::{BufferId, Buffers};
 
-use super::super::window::Windows;
-use super::Session;
-use super::confirm::dialog_pointer_event;
+use super::effect::Step;
+use super::env::Env;
 use super::types::Redraw;
 use crate::buffer_view::text_surface_geometry;
-use crate::chrome::shell_areas;
-use crate::completion::completion_menu_layout;
-use crate::picker::picker_areas;
 use crate::pointer::source_at_cell;
+use crate::source_presentation::source_area;
 use crate::tree::tree_body_geometry;
-
-impl Session {
-    /// Applies what a pointer gesture decided.
-    fn apply_pointer_effect(&mut self, effect: PointerEffect) -> Redraw {
-        match effect {
-            PointerEffect::None => Redraw::Skipped,
-            PointerEffect::Redraw => Redraw::Needed,
-        }
-    }
-
-    pub(super) fn handle_pointer(&mut self, pointer: PointerEvent, now: Duration) -> Redraw {
-        if self.confirmation.open.is_some() {
-            return self.drive_confirmation_pointer(dialog_pointer_event(pointer));
-        }
-        match pointer.action() {
-            PointerAction::Wheel(wheel) => self.handle_pointer_wheel(pointer, wheel),
-            PointerAction::Press(PointerButton::Left) => self.handle_pointer_click(pointer, now),
-            PointerAction::Drag(PointerButton::Left) => self.handle_pointer_drag(pointer),
-            PointerAction::Release(PointerButton::Left) => {
-                self.pointer
-                    .release(pointer.position(), self.sidebar.tree.selected_entry_path());
-                Redraw::Skipped
-            }
-            PointerAction::Press(PointerButton::Right | PointerButton::Middle)
-            | PointerAction::Release(PointerButton::Right | PointerButton::Middle)
-            | PointerAction::Drag(PointerButton::Right | PointerButton::Middle)
-            | PointerAction::Motion => {
-                self.pointer.cancel_drags();
-                Redraw::Skipped
-            }
-        }
-    }
-
-    fn handle_pointer_wheel(&mut self, pointer: PointerEvent, wheel: PointerWheel) -> Redraw {
-        let rows =
-            u32::from(self.env.settings.mouse.scroll_rows).saturating_mul(u32::from(wheel.ticks()));
-        let direction = match wheel.direction() {
-            PointerWheelDirection::Down => ScrollDirection::Down,
-            PointerWheelDirection::Up => ScrollDirection::Up,
-            PointerWheelDirection::Left | PointerWheelDirection::Right => return Redraw::Skipped,
-        };
-        let cell = Cell::new(pointer.position().column(), pointer.position().row());
-        if let Some(picker) = self.picker.open.as_mut() {
-            let areas = picker_areas(self.env.area);
-            if contains_cell(areas.results, cell) {
-                picker.scroll(rows, direction, usize::from(areas.results.height));
-                self.pointer.scrolled = Some(PointerScrollTarget::Picker);
-                return Redraw::Needed;
-            }
-            return Redraw::Skipped;
-        }
-        if let Some(layout) = self.completion_layout()
-            && contains_cell(layout.area, cell)
-        {
-            let Some(prompt) = self.prompt.line.as_mut() else {
-                debug_assert!(false, "the completion layout belongs to an open prompt");
-                return Redraw::Skipped;
-            };
-            let Some(completion) = prompt.completion.as_ref() else {
-                debug_assert!(false, "the completion layout belongs to an open completion");
-                return Redraw::Skipped;
-            };
-            prompt
-                .completion_viewport
-                .set_height_rows(u16::try_from(layout.shown).unwrap_or(u16::MAX));
-            prompt.completion_viewport.scroll(
-                completion
-                    .candidates()
-                    .iter()
-                    .map(|_| ListItem::new(NonZeroU16::MIN)),
-                rows,
-                direction,
-            );
-            self.pointer.scrolled = Some(PointerScrollTarget::Completion);
-            return Redraw::Needed;
-        }
-        let overlays = self.pointer_overlays();
-        let surfaces: Vec<_> = self
-            .windows
-            .layout()
-            .regions()
-            .iter()
-            .map(|region| kvim_ui::SurfacePlacement {
-                region: region.id,
-                kind: region.kind,
-                area: region.area,
-                surface: (),
-            })
-            .collect();
-        match hit_test(&surfaces, &overlays, cell) {
-            HitTarget::Overlay(()) | HitTarget::Chrome => Redraw::Skipped,
-            HitTarget::Sidebar(sidebar) => {
-                if Some(sidebar) != self.sidebar.region {
-                    return Redraw::Skipped;
-                }
-                self.sidebar.tree.scroll(rows, direction);
-                self.pointer.scrolled = Some(PointerScrollTarget::Tree);
-                Redraw::Needed
-            }
-            HitTarget::Surface(window) => {
-                let Some(buffer) = self.windows.buffer(window) else {
-                    return Redraw::Skipped;
-                };
-                let limit = self.scroll_limit(window);
-                let Some(file) = self.buffers.get(buffer) else {
-                    return Redraw::Skipped;
-                };
-                let Some(state) = self.windows.state_mut(window) else {
-                    return Redraw::Skipped;
-                };
-                *state = if direction == ScrollDirection::Down {
-                    state.scrolled_down(
-                        file.text(),
-                        rows as usize,
-                        limit,
-                        &self.env.settings.display,
-                    )
-                } else {
-                    state.scrolled_up(
-                        file.text(),
-                        rows as usize,
-                        limit,
-                        &self.env.settings.display,
-                    )
-                };
-                self.pointer.scrolled = Some(PointerScrollTarget::Window(window));
-                if window == self.windows.focused_window() {
-                    self.settle_pointer_move();
-                }
-                Redraw::Needed
-            }
-        }
-    }
-
-    /// Returns the column limit of a scroll in one window.
-    ///
-    /// Only the focused window is in the active mode, so a scroll in Insert mode
-    /// keeps the cursor behind the last character there.
-    fn scroll_limit(&self, window: WindowId) -> ColumnLimit {
-        if window == self.windows.focused_window() {
-            self.editing.column_limit()
-        } else {
-            ColumnLimit::LastCharacter
-        }
-    }
-
-    fn handle_pointer_click(&mut self, pointer: PointerEvent, now: Duration) -> Redraw {
-        self.pointer.set_drag(PointerDragState::Idle);
-        let previous_sidebar_click = self.pointer.take_sidebar_click();
-        let cell = Cell::new(pointer.position().column(), pointer.position().row());
-        if let Some(picker) = self.picker.open.as_mut() {
-            let area = picker_areas(self.env.area).results;
-            if contains_cell(area, cell) {
-                let row = picker
-                    .first_row()
-                    .saturating_add(usize::from(cell.row().saturating_sub(area.y)));
-                if !picker.select_row(row) {
-                    return Redraw::Skipped;
-                }
-                return Redraw::Needed;
-            }
-            return Redraw::Skipped;
-        }
-        if let Some(layout) = self.completion_layout()
-            && contains_cell(layout.area, cell)
-        {
-            let offset = usize::from(cell.row().saturating_sub(layout.area.y));
-            if offset < layout.shown {
-                let Some(prompt) = self.prompt.line.as_mut() else {
-                    debug_assert!(false, "the completion layout belongs to an open prompt");
-                    return Redraw::Skipped;
-                };
-                let Some(completion) = prompt.completion.as_mut() else {
-                    debug_assert!(false, "the completion layout belongs to an open completion");
-                    return Redraw::Skipped;
-                };
-                let row = layout.first.saturating_add(offset);
-                if !completion.select_row(row) {
-                    return Redraw::Skipped;
-                }
-                let selected = completion.selected().to_owned();
-                let _ = prompt.line.write(selected);
-                return Redraw::Needed;
-            }
-            return Redraw::Skipped;
-        }
-
-        let overlays = self.pointer_overlays();
-        let surfaces: Vec<_> = self
-            .windows
-            .layout()
-            .regions()
-            .iter()
-            .map(|region| kvim_ui::SurfacePlacement {
-                region: region.id,
-                kind: region.kind,
-                area: region.area,
-                surface: (),
-            })
-            .collect();
-        let target = hit_test(&surfaces, &overlays, cell);
-        // A border lies inside a published region, so it takes the press before
-        // that region. An interactive overlay still outranks it.
-        if !matches!(target, HitTarget::Overlay(()))
-            && self
-                .pointer
-                .begin_border_drag(&self.windows, pointer.position())
-        {
-            return Redraw::Skipped;
-        }
-        match target {
-            HitTarget::Overlay(()) | HitTarget::Chrome => Redraw::Skipped,
-            HitTarget::Sidebar(sidebar) => {
-                if Some(sidebar) != self.sidebar.region {
-                    return Redraw::Skipped;
-                }
-                let Some(area) = self.windows.layout().area(sidebar) else {
-                    return Redraw::Skipped;
-                };
-                let Some(geometry) = tree_body_geometry(area, &self.env.settings.display) else {
-                    return Redraw::Skipped;
-                };
-                // The title row and the reserved scrollbar column carry no
-                // entry, so a press on either one selects nothing.
-                if !contains_cell(geometry.content, cell) {
-                    return Redraw::Skipped;
-                }
-                let body_row = cell.row().saturating_sub(geometry.content.y);
-                let row = usize::try_from(self.sidebar.tree.view().first_line())
-                    .unwrap_or(usize::MAX)
-                    .saturating_add(usize::from(body_row));
-                if !self.sidebar.tree.select_row(row) {
-                    return Redraw::Skipped;
-                }
-                let Some(path) = self.sidebar.tree.selected_entry_path() else {
-                    debug_assert!(false, "a selected tree row names one selectable path");
-                    return Redraw::Skipped;
-                };
-                let focus_changed = self.windows.focused_region() != sidebar;
-                self.windows.focus_region(sidebar);
-                if focus_changed {
-                    self.resolver.reset();
-                    self.sync_context();
-                }
-                let double = match previous_sidebar_click {
-                    SidebarClickState::AwaitingSecondPress(click) => {
-                        click.path == path
-                            && now >= click.at
-                            && now - click.at <= self.env.settings.mouse.double_click_interval
-                    }
-                    SidebarClickState::Idle | SidebarClickState::AwaitingRelease(_) => false,
-                };
-                let click = if double {
-                    SidebarClickState::Idle
-                } else {
-                    SidebarClickState::AwaitingRelease(SidebarClick {
-                        path,
-                        at: now,
-                        position: pointer.position(),
-                    })
-                };
-                self.pointer.set_sidebar_click(click);
-                if double {
-                    self.open_selected_entry()
-                } else {
-                    Redraw::Needed
-                }
-            }
-            HitTarget::Surface(window) => {
-                let Some(area) = self.windows.layout().area(window) else {
-                    return Redraw::Skipped;
-                };
-                let Some(buffer) = self.windows.buffer(window) else {
-                    return Redraw::Skipped;
-                };
-                let (source_area, _) = self.source_area(window, area);
-                let text_press = {
-                    let Some(file) = self.buffers.get(buffer) else {
-                        return Redraw::Skipped;
-                    };
-                    let geometry =
-                        text_surface_geometry(source_area, file.text(), &self.env.settings.display);
-                    geometry.is_text_column(pointer.position().column())
-                };
-                let (line, column) = {
-                    let Some(file) = self.buffers.get(buffer) else {
-                        return Redraw::Skipped;
-                    };
-                    let Some(state) = self.windows.state(window) else {
-                        return Redraw::Skipped;
-                    };
-                    let Some(position) = source_at_cell(
-                        file.text(),
-                        source_area,
-                        &self.env.settings.display,
-                        usize::from(self.env.settings.indent.tab_width.get()),
-                        state.first_line(),
-                        state.left_column(),
-                        pointer.position(),
-                    ) else {
-                        return Redraw::Skipped;
-                    };
-                    (
-                        file.text().char_to_line(position).get(),
-                        file.text().char_to_column(position).get(),
-                    )
-                };
-                let focus_changed = self.windows.focused_region() != window;
-                self.windows.focus_region(window);
-                self.follow_focused_window();
-                let Some(file) = self.buffers.get(buffer) else {
-                    return Redraw::Skipped;
-                };
-                let Some(state) = self.windows.state_mut(window) else {
-                    return Redraw::Skipped;
-                };
-                if matches!(
-                    self.editing.mode(),
-                    Mode::Visual | Mode::VisualLine | Mode::VisualBlock
-                ) {
-                    self.editing.enter_mode(file.text(), state, Mode::Normal);
-                }
-                self.editing.move_to(file.text(), state, line, column);
-                if text_press {
-                    let anchor = state.cursor().position(file.text());
-                    self.pointer.set_drag(PointerDragState::Dragging {
-                        window,
-                        buffer,
-                        anchor,
-                    });
-                }
-                self.settle_pointer_move();
-                if focus_changed {
-                    self.resolver.reset();
-                }
-                self.sync_context();
-                self.pointer.set_sidebar_click(SidebarClickState::Idle);
-                Redraw::Needed
-            }
-        }
-    }
-
-    fn handle_pointer_drag(&mut self, pointer: PointerEvent) -> Redraw {
-        // A border capture owns every drag until the button goes up, so the
-        // buffer under the pointer keeps its selection.
-        if self.pointer.border() != BorderDragState::Idle {
-            if self.picker.open.is_some() || self.completion_layout().is_some() {
-                self.pointer.set_border(BorderDragState::Idle);
-                return Redraw::Skipped;
-            }
-            let effect = self
-                .pointer
-                .handle_border_drag(PointerCx::new(&mut self.windows), pointer.position());
-            return self.apply_pointer_effect(effect);
-        }
-        let PointerDragState::Dragging {
-            window,
-            buffer,
-            anchor,
-        } = self.pointer.drag()
-        else {
-            return Redraw::Skipped;
-        };
-        if self.picker.open.is_some() || self.completion_layout().is_some() {
-            self.pointer.set_drag(PointerDragState::Idle);
-            return Redraw::Skipped;
-        }
-        let Some(area) = self.windows.layout().area(window) else {
-            self.pointer.set_drag(PointerDragState::Idle);
-            return Redraw::Skipped;
-        };
-        if self.windows.buffer(window) != Some(buffer)
-            || !self
-                .windows
-                .layout()
-                .regions()
-                .iter()
-                .any(|region| region.id == window && region.kind == RegionKind::Surface)
-        {
-            self.pointer.set_drag(PointerDragState::Idle);
-            return Redraw::Skipped;
-        }
-        let (source_area, panel) = self.source_area(window, area);
-        if panel.is_some_and(|panel| {
-            contains_cell(
-                panel,
-                Cell::new(pointer.position().column(), pointer.position().row()),
-            )
-        }) {
-            self.pointer.set_drag(PointerDragState::Idle);
-            return Redraw::Skipped;
-        }
-        let Some(file) = self.buffers.get(buffer) else {
-            self.pointer.set_drag(PointerDragState::Idle);
-            return Redraw::Skipped;
-        };
-        let geometry = text_surface_geometry(source_area, file.text(), &self.env.settings.display);
-        let text_top = geometry.content.y;
-        let text_bottom = geometry.content.bottom();
-        if geometry.content.is_empty() {
-            self.pointer.set_drag(PointerDragState::Idle);
-            return Redraw::Skipped;
-        }
-        let scroll_down = pointer.position().row() >= text_bottom;
-        let scroll_up = pointer.position().row() < text_top;
-        if scroll_up || scroll_down {
-            let limit = self.scroll_limit(window);
-            let Some(file) = self.buffers.get(buffer) else {
-                self.pointer.set_drag(PointerDragState::Idle);
-                return Redraw::Skipped;
-            };
-            let Some(state) = self.windows.state_mut(window) else {
-                self.pointer.set_drag(PointerDragState::Idle);
-                return Redraw::Skipped;
-            };
-            let rows = usize::from(self.env.settings.mouse.scroll_rows);
-            *state = if scroll_down {
-                state.scrolled_down_to_last_page(
-                    file.text(),
-                    rows,
-                    limit,
-                    &self.env.settings.display,
-                )
-            } else {
-                state.scrolled_up(file.text(), rows, limit, &self.env.settings.display)
-            };
-            self.pointer.scrolled = Some(PointerScrollTarget::Window(window));
-            if window == self.windows.focused_window() {
-                self.settle_pointer_move();
-            }
-        }
-        let Some(file) = self.buffers.get(buffer) else {
-            self.pointer.set_drag(PointerDragState::Idle);
-            return Redraw::Skipped;
-        };
-        let gutter = geometry.gutter;
-        let text_left = geometry
-            .content
-            .x
-            .saturating_add(gutter)
-            .min(geometry.content.right().saturating_sub(1));
-        let column = pointer
-            .position()
-            .column()
-            .clamp(text_left, geometry.content.right().saturating_sub(1));
-        let row = pointer
-            .position()
-            .row()
-            .clamp(text_top, text_bottom.saturating_sub(1));
-        let cell = CellPosition::new(column, row);
-        let Some(state) = self.windows.state(window) else {
-            self.pointer.set_drag(PointerDragState::Idle);
-            return Redraw::Skipped;
-        };
-        let Some(head) = source_at_cell(
-            file.text(),
-            source_area,
-            &self.env.settings.display,
-            usize::from(self.env.settings.indent.tab_width.get()),
-            state.first_line(),
-            state.left_column(),
-            cell,
-        ) else {
-            self.pointer.set_drag(PointerDragState::Idle);
-            return Redraw::Skipped;
-        };
-        let anchor_line = file.text().char_to_line(anchor).get();
-        let anchor_column = file.text().char_to_column(anchor).get();
-        let head_line = file.text().char_to_line(head).get();
-        let head_column = file.text().char_to_column(head).get();
-        let Some(state) = self.windows.state_mut(window) else {
-            self.pointer.set_drag(PointerDragState::Idle);
-            return Redraw::Skipped;
-        };
-        self.editing
-            .move_to(file.text(), state, anchor_line, anchor_column);
-        self.editing.enter_mode(file.text(), state, Mode::Normal);
-        self.editing.enter_mode(file.text(), state, Mode::Visual);
-        self.editing
-            .move_to(file.text(), state, head_line, head_column);
-        self.sync_context();
-        Redraw::Needed
-    }
-
-    pub(super) fn completion_layout(&self) -> Option<completion::CompletionMenuLayout> {
-        let prompt = self.prompt.line.as_ref()?;
-        let completion = prompt.completion.as_ref()?;
-        completion_menu_layout(
-            shell_areas(self.env.area, self.env.presentation).above_command_line(),
-            completion,
-            Some(&prompt.completion_viewport),
-        )
-    }
-
-    fn pointer_overlays(&self) -> Vec<PointerOverlay<()>> {
-        self.completion_layout()
-            .map(|layout| PointerOverlay {
-                id: (),
-                area: layout.area,
-                input: OverlayInput::Interactive,
-            })
-            .into_iter()
-            .collect()
-    }
-
-    /// Settles the automatic indent after the pointer moved the cursor of the
-    /// focused window.
-    pub(super) fn settle_pointer_move(&mut self) {
-        if self.editing.mode() == Mode::Insert {
-            let outcome = self.edit(EditingState::leave_indent);
-            self.report(outcome);
-        }
-    }
-}
+use crate::window::Windows;
 
 /// The pointer state that outlives one event.
 #[derive(Debug, Default)]
@@ -573,27 +56,365 @@ enum PointerGesture {
     Sidebar(SidebarClickState),
 }
 
-/// The disjoint borrows that a pointer gesture needs from the session.
+/// The disjoint borrows that a pointer gesture needs.
 pub(super) struct PointerCx<'a> {
-    windows: &'a mut Windows,
+    /// The window tree. Scrolls and the border drag change it.
+    pub(super) windows: &'a mut Windows,
+    /// The loaded buffers, read for positions.
+    pub(super) buffers: &'a Buffers,
+    /// The editing state, which a press and a drag move.
+    pub(super) editing: &'a mut EditingState,
+    /// What the host gave the editor.
+    pub(super) env: &'a Env,
+    /// Whether the focused window shows a source presentation.
+    pub(super) presented: bool,
+    /// The first tree line that the sidebar shows.
+    pub(super) tree_first_line: usize,
 }
 
-impl<'a> PointerCx<'a> {
-    pub(super) fn new(windows: &'a mut Windows) -> Self {
-        Self { windows }
+impl PointerCx<'_> {
+    /// Returns the column limit of a scroll in one window.
+    ///
+    /// Only the focused window is in the active mode, so a scroll in Insert mode
+    /// keeps the cursor behind the last character there.
+    fn scroll_limit(&self, window: WindowId) -> ColumnLimit {
+        if window == self.windows.focused_window() {
+            self.editing.column_limit()
+        } else {
+            ColumnLimit::LastCharacter
+        }
+    }
+
+    /// Splits the area of one window into its source rows and its panel.
+    fn source_area(&self, window: WindowId, area: Rect) -> (Rect, Option<Rect>) {
+        source_area(
+            area,
+            window == self.windows.focused_region() && self.presented,
+        )
     }
 }
 
-/// What the session applies after a pointer gesture ran.
+/// The press that lands in the text of one window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct SurfacePress {
+    pub(super) window: WindowId,
+    pub(super) buffer: BufferId,
+    pub(super) line: usize,
+    pub(super) column: usize,
+    /// Whether the press starts a drag, which only a text column does.
+    pub(super) text_press: bool,
+}
+
+/// What the coordinator applies after a pointer gesture ran.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PointerEffect {
     /// The gesture changed nothing visible.
     None,
     /// The gesture changed the layout.
     Redraw,
+    /// The automatic indent settles after the cursor of the focused window moved.
+    Settle,
+    /// A press selects this tree row.
+    TreeRow(usize),
+    /// A press focuses a window and places the cursor in it.
+    Focus(SurfacePress),
 }
 
 impl PointerState {
+    /// Starts one press. It ends the buffer drag and takes the click sequence
+    /// of the press before.
+    pub(super) fn begin_press(&mut self) -> SidebarClickState {
+        self.set_drag(PointerDragState::Idle);
+        self.take_sidebar_click()
+    }
+
+    /// Scrolls the text of one window by the wheel.
+    pub(super) fn wheel_window(
+        &mut self,
+        cx: PointerCx<'_>,
+        window: WindowId,
+        rows: u32,
+        direction: ScrollDirection,
+    ) -> Step<PointerEffect> {
+        let Some(buffer) = cx.windows.buffer(window) else {
+            return Step::done(Redraw::Skipped);
+        };
+        let limit = cx.scroll_limit(window);
+        let Some(file) = cx.buffers.get(buffer) else {
+            return Step::done(Redraw::Skipped);
+        };
+        let Some(state) = cx.windows.state_mut(window) else {
+            return Step::done(Redraw::Skipped);
+        };
+        let display = &cx.env.settings.display;
+        *state = if direction == ScrollDirection::Down {
+            state.scrolled_down(file.text(), rows as usize, limit, display)
+        } else {
+            state.scrolled_up(file.text(), rows as usize, limit, display)
+        };
+        self.scrolled = Some(PointerScrollTarget::Window(window));
+        let mut step = Step::done(Redraw::Needed);
+        if window == cx.windows.focused_window() {
+            step.effects.push(PointerEffect::Settle);
+        }
+        step
+    }
+
+    /// Finds the tree row that a press on the sidebar selects.
+    pub(super) fn press_sidebar(
+        cx: &PointerCx<'_>,
+        sidebar: WindowId,
+        cell: Cell,
+    ) -> PointerEffect {
+        let Some(area) = cx.windows.layout().area(sidebar) else {
+            return PointerEffect::None;
+        };
+        let Some(geometry) = tree_body_geometry(area, &cx.env.settings.display) else {
+            return PointerEffect::None;
+        };
+        // The title row and the reserved scrollbar column carry no entry, so a
+        // press on either one selects nothing.
+        if !contains_cell(geometry.content, cell) {
+            return PointerEffect::None;
+        }
+        let body_row = cell.row().saturating_sub(geometry.content.y);
+        PointerEffect::TreeRow(cx.tree_first_line.saturating_add(usize::from(body_row)))
+    }
+
+    /// Advances the click sequence after a press selected one entry and reports
+    /// whether the press is the second of a double click.
+    pub(super) fn sidebar_pressed(
+        &mut self,
+        previous: SidebarClickState,
+        path: PathBuf,
+        position: CellPosition,
+        now: Duration,
+        interval: Duration,
+    ) -> bool {
+        let double = match previous {
+            SidebarClickState::AwaitingSecondPress(click) => {
+                click.path == path && now >= click.at && now - click.at <= interval
+            }
+            SidebarClickState::Idle | SidebarClickState::AwaitingRelease(_) => false,
+        };
+        let click = if double {
+            SidebarClickState::Idle
+        } else {
+            SidebarClickState::AwaitingRelease(SidebarClick {
+                path,
+                at: now,
+                position,
+            })
+        };
+        self.set_sidebar_click(click);
+        double
+    }
+
+    /// Finds the position that a press in the text of one window names.
+    pub(super) fn press_surface(
+        cx: &PointerCx<'_>,
+        window: WindowId,
+        position: CellPosition,
+    ) -> PointerEffect {
+        let Some(area) = cx.windows.layout().area(window) else {
+            return PointerEffect::None;
+        };
+        let Some(buffer) = cx.windows.buffer(window) else {
+            return PointerEffect::None;
+        };
+        let (source_area, _) = cx.source_area(window, area);
+        let Some(file) = cx.buffers.get(buffer) else {
+            return PointerEffect::None;
+        };
+        let display = &cx.env.settings.display;
+        let geometry = text_surface_geometry(source_area, file.text(), display);
+        let text_press = geometry.is_text_column(position.column());
+        let Some(state) = cx.windows.state(window) else {
+            return PointerEffect::None;
+        };
+        let Some(at) = source_at_cell(
+            file.text(),
+            source_area,
+            display,
+            usize::from(cx.env.settings.indent.tab_width.get()),
+            state.first_line(),
+            state.left_column(),
+            position,
+        ) else {
+            return PointerEffect::None;
+        };
+        PointerEffect::Focus(SurfacePress {
+            window,
+            buffer,
+            line: file.text().char_to_line(at).get(),
+            column: file.text().char_to_column(at).get(),
+            text_press,
+        })
+    }
+
+    /// Places the cursor of a press in the focused window and starts the drag.
+    ///
+    /// Reports whether the buffer and the window state still exist.
+    pub(super) fn place_cursor(&mut self, cx: PointerCx<'_>, press: SurfacePress) -> bool {
+        let Some(file) = cx.buffers.get(press.buffer) else {
+            return false;
+        };
+        let Some(state) = cx.windows.state_mut(press.window) else {
+            return false;
+        };
+        if matches!(
+            cx.editing.mode(),
+            Mode::Visual | Mode::VisualLine | Mode::VisualBlock
+        ) {
+            cx.editing.enter_mode(file.text(), state, Mode::Normal);
+        }
+        cx.editing
+            .move_to(file.text(), state, press.line, press.column);
+        if press.text_press {
+            let anchor = state.cursor().position(file.text());
+            self.set_drag(PointerDragState::Dragging {
+                window: press.window,
+                buffer: press.buffer,
+                anchor,
+            });
+        }
+        true
+    }
+
+    /// Scrolls the window under a buffer drag when the pointer leaves its text.
+    ///
+    /// Returns `None` when the drag ended, and otherwise whether the focused
+    /// window scrolled and the indent must settle before the selection moves.
+    pub(super) fn drag_scroll(
+        &mut self,
+        cx: PointerCx<'_>,
+        position: CellPosition,
+    ) -> Option<bool> {
+        let PointerDragState::Dragging { window, buffer, .. } = self.drag() else {
+            return None;
+        };
+        let Some(area) = cx.windows.layout().area(window) else {
+            self.set_drag(PointerDragState::Idle);
+            return None;
+        };
+        if cx.windows.buffer(window) != Some(buffer)
+            || !cx
+                .windows
+                .layout()
+                .regions()
+                .iter()
+                .any(|region| region.id == window && region.kind == RegionKind::Surface)
+        {
+            self.set_drag(PointerDragState::Idle);
+            return None;
+        }
+        let (source_area, panel) = cx.source_area(window, area);
+        if panel
+            .is_some_and(|panel| contains_cell(panel, Cell::new(position.column(), position.row())))
+        {
+            self.set_drag(PointerDragState::Idle);
+            return None;
+        }
+        let Some(file) = cx.buffers.get(buffer) else {
+            self.set_drag(PointerDragState::Idle);
+            return None;
+        };
+        let display = &cx.env.settings.display;
+        let geometry = text_surface_geometry(source_area, file.text(), display);
+        if geometry.content.is_empty() {
+            self.set_drag(PointerDragState::Idle);
+            return None;
+        }
+        let scroll_down = position.row() >= geometry.content.bottom();
+        let scroll_up = position.row() < geometry.content.y;
+        if !scroll_up && !scroll_down {
+            return Some(false);
+        }
+        let limit = cx.scroll_limit(window);
+        let Some(state) = cx.windows.state_mut(window) else {
+            self.set_drag(PointerDragState::Idle);
+            return None;
+        };
+        let rows = usize::from(cx.env.settings.mouse.scroll_rows);
+        *state = if scroll_down {
+            state.scrolled_down_to_last_page(file.text(), rows, limit, display)
+        } else {
+            state.scrolled_up(file.text(), rows, limit, display)
+        };
+        self.scrolled = Some(PointerScrollTarget::Window(window));
+        Some(window == cx.windows.focused_window())
+    }
+
+    /// Extends the selection of a buffer drag to the pointer.
+    ///
+    /// Returns `false` when the drag ended instead.
+    pub(super) fn drag_select(&mut self, cx: PointerCx<'_>, position: CellPosition) -> bool {
+        let PointerDragState::Dragging {
+            window,
+            buffer,
+            anchor,
+        } = self.drag()
+        else {
+            return false;
+        };
+        let Some(area) = cx.windows.layout().area(window) else {
+            self.set_drag(PointerDragState::Idle);
+            return false;
+        };
+        let (source_area, _) = cx.source_area(window, area);
+        let Some(file) = cx.buffers.get(buffer) else {
+            self.set_drag(PointerDragState::Idle);
+            return false;
+        };
+        let display = &cx.env.settings.display;
+        let geometry = text_surface_geometry(source_area, file.text(), display);
+        let text_top = geometry.content.y;
+        let text_bottom = geometry.content.bottom();
+        let text_left = geometry
+            .content
+            .x
+            .saturating_add(geometry.gutter)
+            .min(geometry.content.right().saturating_sub(1));
+        let column = position
+            .column()
+            .clamp(text_left, geometry.content.right().saturating_sub(1));
+        let row = position
+            .row()
+            .clamp(text_top, text_bottom.saturating_sub(1));
+        let cell = CellPosition::new(column, row);
+        let Some(state) = cx.windows.state(window) else {
+            self.set_drag(PointerDragState::Idle);
+            return false;
+        };
+        let Some(head) = source_at_cell(
+            file.text(),
+            source_area,
+            display,
+            usize::from(cx.env.settings.indent.tab_width.get()),
+            state.first_line(),
+            state.left_column(),
+            cell,
+        ) else {
+            self.set_drag(PointerDragState::Idle);
+            return false;
+        };
+        let anchor_line = file.text().char_to_line(anchor).get();
+        let anchor_column = file.text().char_to_column(anchor).get();
+        let head_line = file.text().char_to_line(head).get();
+        let head_column = file.text().char_to_column(head).get();
+        let Some(state) = cx.windows.state_mut(window) else {
+            self.set_drag(PointerDragState::Idle);
+            return false;
+        };
+        cx.editing
+            .move_to(file.text(), state, anchor_line, anchor_column);
+        cx.editing.enter_mode(file.text(), state, Mode::Normal);
+        cx.editing.enter_mode(file.text(), state, Mode::Visual);
+        cx.editing
+            .move_to(file.text(), state, head_line, head_column);
+        true
+    }
+
     /// Returns the buffer drag.
     pub(super) fn drag(&self) -> PointerDragState {
         match self.gesture {
@@ -629,7 +450,7 @@ impl PointerState {
     }
 
     /// Replaces the border drag. The idle state ends only a border drag.
-    fn set_border(&mut self, border: BorderDragState) {
+    pub(super) fn set_border(&mut self, border: BorderDragState) {
         match border {
             BorderDragState::Idle => {
                 if matches!(self.gesture, PointerGesture::Border(_)) {
