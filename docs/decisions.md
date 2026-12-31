@@ -77,6 +77,12 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   language server starts. The user chose "Wait", so the file is always formatted. The user
   approved the message "the file operation is not finished; kvim ignores further keys until
   it ends".
+- Amendment (2026-12-27, Fable): The bound is 16,380 held inputs, the typeahead of Neovim
+  (4 * 0xfff). One input is at least one byte, so kvim never holds less than Neovim. The
+  Linux and macOS terminal buffers no longer set the value. The held pastes and literals
+  also stay within the byte limit of one file in total, because more text than one buffer
+  holds can never land. A paste over that sum is ignored with the same message. The
+  messages stay as approved.
 - Owning architecture section: [Held Input](input-actions.md#held-input)
 
 ## Files

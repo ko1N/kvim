@@ -187,3 +187,21 @@ fn a_full_hold_behind_a_file_operation_names_that_operation() {
 
     assert_eq!(message(&session), HELD_FILE_FULL_NOTE);
 }
+
+#[test]
+fn held_pastes_never_pass_the_byte_limit_of_one_file() {
+    let (_directory, mut session) = hold_session("hold-paste-sum");
+    session.settings.files.max_file_bytes = 10;
+
+    run_command(&mut session, "e b.txt");
+    for text in ["123456", "abcdef"] {
+        let paste = PasteText::new(text).expect("the paste is bounded");
+        let _ = session.handle_event(TerminalEvent::Paste(paste), NOW);
+    }
+
+    assert_eq!(message(&session), HELD_FILE_FULL_NOTE);
+    assert_eq!(session.hold.paste_bytes, 6, "the second paste was refused");
+    run_file_request(&mut session);
+    run_held(&mut session);
+    assert_eq!(session.hold.paste_bytes, 0);
+}

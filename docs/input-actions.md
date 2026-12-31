@@ -1106,7 +1106,8 @@ wait.
 - A held host input answers its caller at once, as applied with no redraw. A
   request that it produces when it runs later reaches the host as one event
   after the replay (`embedding.md`).
-- At most `HELD_INPUTS_MAX` (4,096) inputs wait. A further input is ignored.
+- At most `HELD_INPUTS_MAX` (16,380) inputs wait, and the held pastes and literals
+  hold at most the byte limit of one file together. A further input is ignored.
   Behind a paste, the message line shows `the clipboard does not answer; kvim
   ignores further keys until the paste ends`. Behind a file operation, it shows
   `the file operation is not finished; kvim ignores further keys until it ends`.

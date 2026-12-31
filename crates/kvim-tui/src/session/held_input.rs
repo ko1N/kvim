@@ -24,10 +24,9 @@ use super::{
 
 /// The largest number of held inputs.
 ///
-/// The value is 4,096 key presses, which the user agreed (D-017). The Linux
-/// terminal input buffer holds 4,096 bytes, and a held key gives only a few
-/// hundred key presses before kvim stops the clipboard program.
-pub(crate) const HELD_INPUTS_MAX: usize = 4_096;
+/// The value is 16,380, the typeahead of Neovim (4 * 0xfff). One input is at
+/// least one byte, so kvim never holds less than Neovim does (D-017).
+pub(crate) const HELD_INPUTS_MAX: usize = 16_380;
 
 /// The message of an input that the full queue ignores behind a paste.
 pub(crate) const HELD_INPUT_FULL_NOTE: &str =
@@ -74,10 +73,27 @@ pub(super) enum HeldInput {
     Open(FilePath),
 }
 
+impl HeldInput {
+    /// Returns the bytes of the pasted or literal text that the input carries.
+    fn paste_bytes(&self) -> u64 {
+        match self {
+            Self::Event(TerminalEvent::Paste(text))
+            | Self::Literal(text)
+            | Self::Paste(text) => text.as_str().len() as u64,
+            _ => 0,
+        }
+    }
+}
+
 /// The held inputs, in arrival order.
 #[derive(Debug, Default)]
 pub(super) struct InputHold {
     inputs: VecDeque<HeldInput>,
+    /// The sum of the bytes of the held pastes and literals.
+    ///
+    /// The sum never passes the byte limit of one file, because more text than
+    /// one buffer holds can never land (D-017).
+    paste_bytes: u64,
     /// Whether the editor already reported the full queue.
     full_reported: bool,
     /// Whether one held input runs now.
@@ -93,6 +109,7 @@ impl Session {
     /// Forgets every held input, as `Ctrl-C` does (D-023).
     pub(super) fn drop_held_input(&mut self) {
         self.hold.inputs.clear();
+        self.hold.paste_bytes = 0;
         self.hold.full_reported = false;
     }
 
@@ -188,7 +205,10 @@ impl Session {
     ///
     /// A full queue ignores the input and reports that once.
     pub(super) fn hold_input(&mut self, input: HeldInput) -> Redraw {
-        if self.hold.inputs.len() < HELD_INPUTS_MAX {
+        let bytes = input.paste_bytes();
+        let sum = self.hold.paste_bytes.saturating_add(bytes);
+        if self.hold.inputs.len() < HELD_INPUTS_MAX && sum <= self.settings.files.max_file_bytes {
+            self.hold.paste_bytes = sum;
             self.hold.inputs.push_back(input);
             return Redraw::Skipped;
         }
@@ -238,6 +258,7 @@ impl Session {
             self.hold.full_reported = false;
             return false;
         };
+        self.hold.paste_bytes = self.hold.paste_bytes.saturating_sub(input.paste_bytes());
         if self.run == RunState::Finished {
             return false;
         }

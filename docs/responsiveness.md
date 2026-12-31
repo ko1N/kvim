@@ -120,7 +120,7 @@ below must always agree.
 | Process and worker deadlines | `None` by default | none | Only the user or a newer request ends a run, unless a caller has an anchored value (D-022, D-023). |
 | File operations that wait | the `Waiting` type and `WAITING_WRITES_MAX` | 1 blocking operation and 2 writes | A structural bound, not a tunable limit: input waits behind the blocking operation. One plain write waits, and one closing save that `Ctrl-C` released. [`files.md`](files.md#file-operations) owns the rule (D-017). |
 | Notice of a wait | `WAIT_NOTICE_DELAY` | 1 s | After this time the message line names what kvim waits for. The user agreed this value (D-023). |
-| Held input | `HELD_INPUTS_MAX` | 4,096 inputs | Input waits for a clipboard read, a file load, or a closing save. The Linux terminal input buffer holds 4,096 bytes. A held key gives a few hundred key presses before the clipboard deadline (D-017). |
+| Held input | `HELD_INPUTS_MAX` | 16,380 inputs | Input waits for a clipboard read, a file load, or a closing save. The value is the typeahead of Neovim (4 * 0xfff), and one input is at least one byte, so kvim never holds less than Neovim (D-017). The held pastes also stay within the byte limit of one file, because more text than one buffer holds can never land. |
 
 kvim uses a smaller process-output maximum than ReviewGraph, which allows
 129 MiB for large Git output. kvim edits bounded files and never captures a
