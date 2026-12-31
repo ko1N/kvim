@@ -8,4 +8,6 @@
 
 mod clipboard_ops;
 mod confirm;
+mod pickers;
 mod prompt;
+mod search;

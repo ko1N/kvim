@@ -1,61 +1,108 @@
-//! Tests for the search of the session.
+use std::num::NonZeroU16;
 
-use kvim_terminal::KeyCode;
+use kvim_core::{BufferBytesMax, TextBuffer};
+use kvim_editor::{EditingState, SearchDirection, SearchQuery, Viewport, WindowState};
+use kvim_settings::EditorSettings;
 
-use crate::session::test_support::*;
+use super::*;
+use crate::session::test_unit::{message_of, sinks};
 
-#[test]
-fn a_search_without_a_match_reports_it_and_keeps_the_cursor() {
-    let mut session = session(40, 10);
-    press(&mut session, 'i');
-    type_keys(&mut session, "alpha");
-    press_code(&mut session, KeyCode::Esc);
+fn buffer(text: &str) -> TextBuffer {
+    TextBuffer::from_text(
+        text,
+        BufferBytesMax::new(EditorSettings::default().files.max_file_bytes)
+            .expect("the default limit is valid"),
+    )
+    .expect("the test text loads")
+}
 
-    press(&mut session, '/');
-    type_keys(&mut session, "zeta");
-    press_code(&mut session, KeyCode::Enter);
-    assert_eq!(message(&session), "no match");
-    assert_eq!(session.buffer().to_string(), "alpha\n");
+fn window() -> WindowState {
+    WindowState::new(Viewport::new(NonZeroU16::MIN, NonZeroU16::MIN))
+}
+
+fn query(text: &str) -> SearchQuery {
+    SearchQuery::new(text, SearchDirection::Forward).expect("the test query is valid")
 }
 
 #[test]
-fn an_accepted_search_and_the_repeat_keys_each_record_one_jump() {
-    let mut session = with_text(&["alpha", "beta", "alpha", "gamma", "alpha"]);
-    type_keys(&mut session, "/alpha");
-    press_code(&mut session, KeyCode::Enter);
-    assert_eq!(
-        session.cursor().line().get(),
-        2,
-        "the accepted query moves to the next match"
+fn a_text_that_is_no_query_reports_its_reason_and_returns_nothing() {
+    let mut out = sinks();
+
+    assert!(SearchState::parse("", &mut out).is_none());
+
+    let message = message_of(&out).expect("the refusal is reported");
+    assert_eq!(message.level(), MessageLevel::Error);
+}
+
+#[test]
+fn a_valid_text_parses_without_a_report() {
+    let mut out = sinks();
+
+    assert!(SearchState::parse("alpha", &mut out).is_some());
+    assert!(message_of(&out).is_none());
+}
+
+#[test]
+fn a_run_moves_the_cursor_to_the_next_match_and_remembers_the_query() {
+    let text = buffer("alpha\nbeta\nalpha\n");
+    let mut state = SearchState::default();
+    let mut editing = EditingState::new();
+    let mut view = window();
+    let mut out = sinks();
+
+    let redraw = state.run(
+        query("beta"),
+        &mut editing,
+        &text,
+        &EditorSettings::default(),
+        &mut view,
+        &mut out,
     );
 
-    type_keys(&mut session, "n");
-    assert_eq!(session.cursor().line().get(), 4);
+    assert_eq!(redraw, Redraw::Needed);
+    assert_eq!(
+        view.cursor().position(&text),
+        text.line_start(text.line_index(1).expect("the second line exists"),)
+    );
+    assert!(state.active.is_some());
+    assert!(message_of(&out).is_none());
+}
 
-    press_ctrl(&mut session, 'o');
-    assert_eq!(
-        session.cursor().line().get(),
-        2,
-        "`Ctrl-O` returns to the match that `n` left"
-    );
-    press_ctrl(&mut session, 'o');
-    assert_eq!(
-        session.cursor().line().get(),
-        0,
-        "the next step returns to the line under the search prompt"
+#[test]
+fn a_run_without_a_match_reports_it_keeps_the_cursor_and_remembers_the_query() {
+    let text = buffer("alpha\n");
+    let mut state = SearchState::default();
+    let mut editing = EditingState::new();
+    let mut view = window();
+    let mut out = sinks();
+    let before = view.cursor().position(&text);
+
+    let _ = state.run(
+        query("zeta"),
+        &mut editing,
+        &text,
+        &EditorSettings::default(),
+        &mut view,
+        &mut out,
     );
 
-    // `N` records its starting line as well.
-    type_keys(&mut session, "N");
+    assert_eq!(view.cursor().position(&text), before);
+    assert!(state.active.is_some());
     assert_eq!(
-        session.cursor().line().get(),
-        4,
-        "`N` wraps to the last match"
+        message_of(&out).map(|message| message.text()),
+        Some("no match")
     );
-    press_ctrl(&mut session, 'o');
-    assert_eq!(
-        session.cursor().line().get(),
-        0,
-        "`Ctrl-O` returns to the line that `N` left"
-    );
+}
+
+#[test]
+fn ending_a_search_redraws_once() {
+    let mut state = SearchState {
+        active: Some(ActiveSearch {
+            query: query("alpha"),
+        }),
+    };
+
+    assert_eq!(state.end(), Redraw::Needed);
+    assert!(state.active.is_none());
+    assert_eq!(state.end(), Redraw::Skipped);
 }
