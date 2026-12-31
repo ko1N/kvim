@@ -2976,6 +2976,7 @@ async fn two_editors_wait_in_one_host_that_keeps_its_executor() {
         .unwrap();
     settle(&mut first).await;
     settle(&mut second).await;
+    assert!(!first.has_outstanding_work() && !second.has_outstanding_work());
     let host = host_executor();
 
     {
