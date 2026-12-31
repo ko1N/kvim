@@ -14,6 +14,7 @@
 - Plans live under `plans/` and are committed project records (D-014). Decisions live in `docs/decisions.md`.
 - The default Nix development shell uses Rust 1.97.1 from `rust-toolchain.toml` for normal development and releases. Run project commands through `nix develop -c <command>`.
 - The workspace minimum supported Rust version (MSRV) is Rust 1.94.1 from `[workspace.package].rust-version`. The `msrv` Nix shell and CI enforce it separately.
+- The default and `ci` dev shells put mbx (the build cache and `target/` manager), cargo-nextest, and on Linux clang with mold on `PATH`. The `ci` shell lacks the language tools. Each test has a 60-second kill (D-037). The `msrv` and `supply-chain` shells have no mbx.
 - Commit subjects use imperative sentence case without a prefix.
 
 ## Verification Economy
@@ -24,7 +25,8 @@
 - Defer doctests, all examples, Clippy, release builds, MSRV rebuilds, `cargo doc`, and Nix build checks to the final closeout slice.
 - A toolchain or verification-infrastructure slice can run its one required establishment check.
 - Broaden verification before closeout only when a narrower command cannot prove the changed boundary. State the reason.
-- If shared `sccache` stalls, retry the same narrow command without `sccache`. Do not replace it with a broad command.
+- If the mbx build cache stalls, retry the same narrow command with `MBX_DISABLE=1`. Do not replace it with a broad command.
+- `cargo nextest run` runs no doctest. Run `cargo test --doc -p <crate>` for a changed doctest.
 - The final closeout slice runs every deferred test and slow compilation path once.
 
 ## Source Layout

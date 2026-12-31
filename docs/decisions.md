@@ -521,6 +521,47 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
 - Owning architecture section: [Responsiveness](responsiveness.md), Runtime Bounds;
   [Files](files.md), Pickers
 
+**D-035 - The dev shell adopts the mbx build cache, mold, and nextest**
+- Status: Accepted
+- Decision: The `default` and `ci` shells provide mbx v2.7.1, cargo-nextest, and on
+  Linux clang with mold. The dev profile builds dependencies with `opt-level = 1`. CI
+  caches the Nix store with `nix-community/cache-nix-action`. nextest runs no doctest,
+  so `cargo test --doc` stays a separate step.
+- Alternatives considered: Keep plain Cargo. Use sccache.
+- Rationale: mbx shares compiler outputs across Git worktrees and CI runs; mold
+  shortens links; nextest isolates tests and enforces a kill time.
+- Consequences/constraints: `MBX_DISABLE=1` runs plain Cargo. The `msrv` and
+  `supply-chain` shells carry no mbx. The mbx `target` symbolic link is untracked,
+  because `.gitignore` holds only `/target/`.
+- Owning architecture section: [Architecture](architecture.md), Nix And Packaging
+
+**D-036 - CI saves the mbx and Cargo caches only from the default branch**
+- Status: Accepted
+- Decision: Only `validate` saves, only on a push to the default branch; every other
+  job restores. The mbx key is OS, architecture, a hash of `rust-toolchain.toml` and
+  `flake.lock`, and a hash of `Cargo.lock`, with the compiler hash as the restore
+  prefix. The Cargo entry keys on `Cargo.lock`. `MBX_TARGET_VIEWS=0` keeps Cargo outputs
+  out of the cached directory. `mbx gc --max-size 833MB` caps each mbx entry: half of
+  the 10 GB GitHub quota (5 GB) over 6 saved entries (Nix store, mbx, and Cargo on two
+  systems). Recompute after the first CI run from `gh cache list`. CI runs in the `ci`
+  shell; the `msrv` job has no mbx.
+- Alternatives considered: Save from pull requests of the same repository.
+- Rationale: Only trusted builds may write a shared cache.
+- Consequences/constraints: A poisoned cache can change test results but cannot reach a
+  Nix-built release.
+- Owning architecture section: [Architecture](architecture.md), Nix And Packaging
+
+**D-037 - Each test has a 60-second kill**
+- Status: Accepted
+- Decision: `.config/nextest.toml` kills a test after 60 seconds.
+- Alternatives considered: No limit; a longer limit.
+- Rationale: A person or agent must learn of a hang within one interactive minute. A
+  correct test finishes far below this.
+- Consequences/constraints: The random session test (D-021) takes about 30 seconds in
+  debug and is close to the limit on a slow runner. Raise the limit only with a new
+  entry.
+- Owning architecture section: [Architecture](architecture.md), Nix And Packaging
+
 ## Agent Integration
 
 **D-015 - kvim takes Maschine as a library and adapts to it**

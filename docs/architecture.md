@@ -795,7 +795,7 @@ gate on macOS and on Linux.
 | Gate | Command | It proves |
 |---|---|---|
 | Feature examples | `scripts/run-required-examples.sh` | The script reads the authoritative list in [`embedding.md`](embedding.md), then runs every dedicated example. |
-| Example policy | `cargo test -p kvim --test repository_policy` | Every public feature module names an example file that exists, no extra example replaces a feature example, and every documented example link resolves. |
+| Example policy | `cargo nextest run -p kvim --test repository_policy` | Every public feature module names an example file that exists, no extra example replaces a feature example, and every documented example link resolves. |
 | Rustdoc links | `cargo doc --workspace --no-deps --all-features` under `RUSTDOCFLAGS=-D warnings` | Every intra-doc link of the published documentation resolves. |
 | Dependency edges | `scripts/check-dependency-edges.sh` | Every direct and transitive kvim edge appears in the layer table above, each isolation charter reaches none of the external crates that it refuses, and every dependency of a supported package is reachable from the same revision or from crates.io. |
 | Dependency edge guard | `scripts/test-check-dependency-edges.sh` | The dependency edge gate fails when `cargo tree` fails or answers nothing, when a tree holds a forbidden package, and on an unknown option. |
@@ -1133,16 +1133,20 @@ The `legacyPackages` attribute set carries no overlay, so every output imports
 
 The development shell supplies Cargo, Rust, rustfmt, Clippy, and
 `rust-analyzer` from that one pinned toolchain. It also supplies nixfmt, `git`,
-and ripgrep from `nixpkgs`.
+and ripgrep from `nixpkgs`, and the build tools mbx, cargo-nextest, and on Linux
+clang with mold (D-035). The `ci` shell is the same without the language tools.
+The `msrv` and `supply-chain` shells carry no mbx.
 
 The package output builds with the pinned toolchain too. It builds a Rust
 platform from the toolchain with `makeRustPlatform`, because the
 `rustPlatform` attribute set of `nixpkgs` builds with the Rust of `nixpkgs`.
 
-Continuous integration keeps its own toolchain. It verifies the minimum
-supported version from `Cargo.toml`, not the pinned development version. The
-workflow sets `RUSTUP_TOOLCHAIN`, because rustup reads `rust-toolchain.toml`
-and that file would otherwise override the version of the job.
+Continuous integration runs every Rust command except the minimum supported
+version checks through `nix develop .#ci`, so it uses the pinned toolchain,
+mbx, and cargo-nextest of the flake. The minimum supported version jobs use the
+`msrv` shell, which reads `Cargo.toml`, not the pinned development version.
+Continuous integration caches the Nix store and the mbx and Cargo entries; only
+pushes to the default branch save them (D-036).
 
 The package output builds the `kvim` executable from `Cargo.lock`. The package
 version comes from `Cargo.toml`. Package metadata declares the MIT license.
