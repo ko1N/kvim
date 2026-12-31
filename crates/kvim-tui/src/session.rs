@@ -197,6 +197,7 @@ mod env;
 mod event_loop;
 mod file_ops;
 mod focus_follow;
+mod glue;
 mod held_input;
 mod host_api;
 mod host_command;

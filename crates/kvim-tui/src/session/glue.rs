@@ -1,0 +1,7 @@
+//! The `impl Session` part of each unit.
+//!
+//! A unit lives in `session/<unit>.rs` and owns its state and its behavior.
+//! The glue of a unit lives in `session/glue/<unit>.rs`: the host entry points
+//! of the unit, the delegates that other files call, and the applier of its
+//! effects (D-039). The unit files of the later steps move their `impl Session`
+//! blocks here.
