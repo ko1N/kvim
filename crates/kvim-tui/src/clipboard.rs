@@ -277,7 +277,11 @@ struct DeferredClipboard {
 #[cfg(test)]
 impl SystemClipboard for DeferredClipboard {
     fn write(&mut self, text: &str) -> Result<(), ClipboardFailure> {
-        let mut request = ProcessRequest::new("write");
+        let mut request = ProcessRequest::new(
+            "write",
+            kvim_runtime::OutputBound::Unbounded,
+            kvim_runtime::OutputBound::Unbounded,
+        );
         if let Some(target) = &self.target {
             request.program = "sh".into();
             request.args = vec!["-c".into(), "cat > \"$1\"".into(), "sh".into()];
@@ -293,7 +297,11 @@ impl SystemClipboard for DeferredClipboard {
     }
 
     fn read(&mut self) -> Result<String, ClipboardFailure> {
-        let output = self.executor.run(ProcessRequest::new("read"))?;
+        let output = self.executor.run(ProcessRequest::new(
+            "read",
+            kvim_runtime::OutputBound::Unbounded,
+            kvim_runtime::OutputBound::Unbounded,
+        ))?;
         if output.status_code != Some(0) {
             return Err(ClipboardFailure::Failed);
         }
@@ -375,8 +383,6 @@ pub(super) const fn command_failure(error: &RuntimeError) -> ClipboardFailure {
 pub(super) const fn refused_submission(error: SubmitError) -> ClipboardFailure {
     match error {
         SubmitError::ShuttingDown => ClipboardFailure::Cancelled,
-        SubmitError::InvalidLimits | SubmitError::ProcessBounds | SubmitError::Saturated(_) => {
-            ClipboardFailure::Refused
-        }
+        SubmitError::InvalidLimits | SubmitError::Saturated(_) => ClipboardFailure::Refused,
     }
 }

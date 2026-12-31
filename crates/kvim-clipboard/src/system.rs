@@ -16,17 +16,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use kvim_core::COPIED_TEXT_BYTES_MAX;
-use kvim_runtime::{
-    PROCESS_INPUT_BYTES_MAX, PROCESS_OUTPUT_BYTES_MAX, ProcessOutput, ProcessPurpose,
-    ProcessRequest,
-};
+use kvim_runtime::{OutputBound, ProcessOutput, ProcessPurpose, ProcessRequest};
 
 use super::ClipboardFailure;
-
-// The bounded process service carries one complete copied text in each
-// direction.
-const _: () = assert!(COPIED_TEXT_BYTES_MAX <= PROCESS_INPUT_BYTES_MAX);
-const _: () = assert!(COPIED_TEXT_BYTES_MAX <= PROCESS_OUTPUT_BYTES_MAX);
 
 /// How long one clipboard read can take.
 ///
@@ -604,9 +596,9 @@ fn run_read(
 }
 
 fn request(command: ClipboardCommand) -> ProcessRequest {
-    let mut request = ProcessRequest::new(command.program);
+    let bound = OutputBound::Bytes(COPIED_TEXT_BYTES_MAX);
+    let mut request = ProcessRequest::new(command.program, bound, bound);
     request.args = command.args.iter().map(OsString::from).collect();
-    request.output_bytes_max = COPIED_TEXT_BYTES_MAX;
     request
 }
 

@@ -21,7 +21,7 @@ use kvim_core::{
     BufferRevision, BufferVersion, CharPosition, CharRange, EditTransaction, LineEnding,
     TextBuffer, TextChange,
 };
-use kvim_runtime::{ProcessOutput, ProcessRequest, RuntimeError};
+use kvim_runtime::{OutputBound, ProcessOutput, ProcessRequest, RuntimeError};
 use kvim_settings::FILE_BYTES_MAX;
 
 use crate::server::LanguageServerDeclaration;
@@ -266,7 +266,11 @@ impl FormatterRequest {
     /// declaration.
     #[must_use]
     pub fn command(&self) -> ProcessRequest {
-        let mut request = ProcessRequest::new(self.declaration.program);
+        let mut request = ProcessRequest::new(
+            self.declaration.program,
+            OutputBound::Bytes(FORMATTER_OUTPUT_BYTES_MAX),
+            OutputBound::Bytes(FORMATTER_OUTPUT_BYTES_MAX),
+        );
         request.args = self
             .declaration
             .args
@@ -278,7 +282,6 @@ impl FormatterRequest {
             .collect();
         request.stdin = self.content.clone().into_bytes();
         request.current_dir.clone_from(&self.directory);
-        request.output_bytes_max = FORMATTER_OUTPUT_BYTES_MAX;
         // The user ends a slow formatter with `Ctrl-C` (D-023).
         request.deadline = None;
         request

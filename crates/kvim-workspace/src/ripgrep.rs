@@ -9,7 +9,7 @@ use std::str;
 use std::time::Duration;
 
 use kvim_path::{ResolvedTargetState, WorktreeRelativePath, WorktreeRoot};
-use kvim_runtime::{OutputOverflow, ProcessRequest};
+use kvim_runtime::{OutputBound, OutputOverflow, ProcessRequest};
 
 use super::picker::{Candidate, PICKER_MATCH_CHARS_MAX};
 
@@ -63,7 +63,11 @@ const CURRENT_DIRECTORY_PREFIX: &str = "./";
 /// ```
 #[must_use]
 pub fn ripgrep_command(root: &WorktreeRoot, query: &str) -> ProcessRequest {
-    let mut request = ProcessRequest::new(RIPGREP_PROGRAM);
+    let mut request = ProcessRequest::new(
+        RIPGREP_PROGRAM,
+        OutputBound::Bytes(RIPGREP_OUTPUT_BYTES_MAX),
+        OutputBound::Bytes(RIPGREP_OUTPUT_BYTES_MAX),
+    );
     request.args = vec![
         "--line-number".into(),
         "--column".into(),
@@ -87,7 +91,6 @@ pub fn ripgrep_command(root: &WorktreeRoot, query: &str) -> ProcessRequest {
         ".".into(),
     ];
     request.current_dir = Some(root.as_path().to_path_buf());
-    request.output_bytes_max = RIPGREP_OUTPUT_BYTES_MAX;
     // The first matches are useful alone, so a large result is no failure.
     request.output_overflow = OutputOverflow::KeepPrefix;
     request.deadline = Some(RIPGREP_DEADLINE);

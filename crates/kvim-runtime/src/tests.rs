@@ -7,11 +7,13 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    EVENT_QUEUE_CAPACITY, EVENT_QUEUE_CAPACITY_MAX, OutputOverflow, PROCESS_INPUT_BYTES_MAX,
-    PROCESS_OUTPUT_BYTES_MAX, ProcessOutput, ProcessPurpose, ProcessRequest, PublicationGate,
-    RequestSlot, Runtime, RuntimeError, RuntimeLimits, SaturatedResource, SubmitError,
-    WORKER_CONCURRENCY_LIMIT_MAX, WorkKind,
+    OutputBound, OutputOverflow, OutputStream, ProcessOutput, ProcessPurpose, ProcessRequest,
+    PublicationGate, RequestSlot, Runtime, RuntimeError, RuntimeLimits, SaturatedResource,
+    SubmitError, WorkKind, parallelism,
 };
+
+/// The stream bound of a test command, far above what each script writes.
+const TEST_OUTPUT_BOUND: OutputBound = OutputBound::Bytes(64 * 1024);
 
 /// Blocks the worker thread until the request is cancelled.
 fn until_cancelled(cancellation: CancellationToken) {
@@ -21,38 +23,35 @@ fn until_cancelled(cancellation: CancellationToken) {
 }
 
 fn shell(script: &str) -> ProcessRequest {
-    let mut process = ProcessRequest::new("sh");
+    let mut process = ProcessRequest::new("sh", TEST_OUTPUT_BOUND, TEST_OUTPUT_BOUND);
     process.args = vec!["-c".into(), script.into()];
     process
 }
 
 #[test]
-fn default_limits_clamp_the_detected_parallelism() {
+fn default_limits_take_the_parallelism_of_the_machine() {
     let limits = RuntimeLimits::default();
 
-    assert_eq!(limits.event_queue(), EVENT_QUEUE_CAPACITY);
-    assert!(limits.workers() >= 1);
-    assert!(limits.workers() <= WORKER_CONCURRENCY_LIMIT_MAX);
+    assert!(parallelism() >= 1);
+    assert_eq!(limits.workers(), parallelism());
+    assert_eq!(limits.processes(), parallelism());
+    assert_eq!(limits.blocking_threads(), parallelism());
 }
 
 #[test]
-fn runtime_limits_reject_capacities_outside_published_bounds() {
+fn runtime_limits_reject_only_a_zero_count() {
     assert!(matches!(
-        RuntimeLimits::new(0, 1, 1),
+        RuntimeLimits::new(0, 1),
         Err(SubmitError::InvalidLimits)
     ));
     assert!(matches!(
-        RuntimeLimits::new(EVENT_QUEUE_CAPACITY_MAX + 1, 1, 1),
+        RuntimeLimits::new(1, 0),
         Err(SubmitError::InvalidLimits)
     ));
-    assert!(matches!(
-        RuntimeLimits::new(1, WORKER_CONCURRENCY_LIMIT_MAX + 1, 1),
-        Err(SubmitError::InvalidLimits)
-    ));
-    assert!(matches!(
-        RuntimeLimits::new(1, 1, 9),
-        Err(SubmitError::InvalidLimits)
-    ));
+    let large = parallelism() * 64;
+    let limits = RuntimeLimits::new(large, large).unwrap();
+    assert_eq!(limits.workers(), large);
+    assert_eq!(limits.processes(), large);
 }
 
 #[test]
@@ -97,74 +96,9 @@ fn cancelling_one_gate_slot_revokes_publication_without_touching_other_slots() {
     assert!(gate.accepts(&other));
 }
 
-#[test]
-fn process_bounds_are_checked_before_the_runtime_spawns() {
-    let (runtime, _events) = Runtime::<()>::with_limits(RuntimeLimits::new(4, 1, 1).unwrap());
-    let gate = PublicationGate::default();
-    let root = runtime.cancellation_root();
-
-    let mut oversized_output = shell("true");
-    oversized_output.output_bytes_max = PROCESS_OUTPUT_BYTES_MAX + 1;
-    assert!(matches!(
-        runtime.submit_process(
-            gate.begin(RequestSlot::new(1), &root),
-            oversized_output,
-            |_| ()
-        ),
-        Err(SubmitError::ProcessBounds)
-    ));
-
-    let mut empty_output = shell("true");
-    empty_output.output_bytes_max = 0;
-    assert!(matches!(
-        runtime.submit_process(gate.begin(RequestSlot::new(2), &root), empty_output, |_| ()),
-        Err(SubmitError::ProcessBounds)
-    ));
-
-    let mut oversized_input = shell("true");
-    oversized_input.stdin = vec![0_u8; PROCESS_INPUT_BYTES_MAX + 1];
-    assert!(matches!(
-        runtime.submit_process(
-            gate.begin(RequestSlot::new(3), &root),
-            oversized_input,
-            |_| ()
-        ),
-        Err(SubmitError::ProcessBounds)
-    ));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn submission_reserves_the_result_slot_before_the_worker_permit() {
-    // One free result slot and one free worker permit. The accepted request
-    // exhausts both. The next submission must name the result queue, because
-    // the runtime reserves delivery first.
-    let (runtime, _events) = Runtime::<()>::with_limits(RuntimeLimits::new(1, 1, 1).unwrap());
-    let gate = PublicationGate::default();
-    let root = runtime.cancellation_root();
-
-    runtime
-        .submit_worker(
-            gate.begin(RequestSlot::new(1), &root),
-            Duration::from_secs(10),
-            until_cancelled,
-        )
-        .unwrap();
-
-    assert!(matches!(
-        runtime.submit_worker(
-            gate.begin(RequestSlot::new(2), &root),
-            Duration::from_secs(10),
-            |_| (),
-        ),
-        Err(SubmitError::Saturated(SaturatedResource::EventQueue))
-    ));
-
-    runtime.shutdown().await;
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn worker_saturation_is_reported_while_result_capacity_remains() {
-    let (runtime, mut events) = Runtime::<()>::with_limits(RuntimeLimits::new(8, 1, 1).unwrap());
+    let (runtime, mut events) = Runtime::<()>::with_limits(RuntimeLimits::new(1, 1).unwrap());
     let gate = PublicationGate::default();
     let root = runtime.cancellation_root();
 
@@ -195,7 +129,7 @@ async fn worker_saturation_is_reported_while_result_capacity_remains() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn process_saturation_is_reported_at_submission() {
-    let (runtime, mut events) = Runtime::<()>::with_limits(RuntimeLimits::new(8, 2, 1).unwrap());
+    let (runtime, mut events) = Runtime::<()>::with_limits(RuntimeLimits::new(2, 1).unwrap());
     let gate = PublicationGate::default();
     let root = runtime.cancellation_root();
 
@@ -225,19 +159,15 @@ async fn process_saturation_is_reported_at_submission() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn submission_after_the_event_loop_ends_is_rejected() {
-    let (runtime, events) = Runtime::<()>::with_limits(RuntimeLimits::new(4, 1, 1).unwrap());
+async fn submission_after_the_event_loop_ends_drops_the_result() {
+    let (runtime, events) = Runtime::<()>::with_limits(RuntimeLimits::new(1, 1).unwrap());
     let gate = PublicationGate::default();
     let root = runtime.cancellation_root();
     drop(events);
 
     assert!(matches!(
-        runtime.submit_worker(
-            gate.begin(RequestSlot::new(1), &root),
-            Duration::from_secs(1),
-            |_| (),
-        ),
-        Err(SubmitError::ShuttingDown)
+        runtime.submit_worker(gate.begin(RequestSlot::new(1), &root), None, |_| (),),
+        Ok(())
     ));
 
     runtime.shutdown().await;
@@ -393,7 +323,7 @@ async fn a_kept_prefix_holds_the_first_bytes_and_stops_the_command() {
     // The command never ends by itself, and no deadline ends it. Only the
     // stop at the output limit lets the result arrive.
     let mut endless = shell("while :; do printf 'abcdefg\\n'; done");
-    endless.output_bytes_max = 20;
+    endless.stdout_bound = OutputBound::Bytes(20);
     endless.output_overflow = OutputOverflow::KeepPrefix;
     endless.deadline = None;
     runtime
@@ -408,7 +338,7 @@ async fn a_kept_prefix_holds_the_first_bytes_and_stops_the_command() {
 
     // An output inside the limit is complete and carries no mark.
     let mut small = shell("printf 12345");
-    small.output_bytes_max = 5;
+    small.stdout_bound = OutputBound::Bytes(5);
     small.output_overflow = OutputOverflow::KeepPrefix;
     runtime
         .submit_process(gate.begin(RequestSlot::new(2), &root), small, |output| {
@@ -424,7 +354,7 @@ async fn a_kept_prefix_holds_the_first_bytes_and_stops_the_command() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_process_deadline_and_the_shared_output_limit_are_typed() {
+async fn the_process_deadline_and_the_stream_bounds_are_typed() {
     let (runtime, mut events) = Runtime::<()>::new();
     let gate = PublicationGate::default();
     let root = runtime.cancellation_root();
@@ -439,15 +369,44 @@ async fn the_process_deadline_and_the_shared_output_limit_are_typed() {
         Err(RuntimeError::Timeout)
     ));
 
-    // Five bytes on each stream exceed the limit that both streams share.
-    let mut noisy = shell("printf 12345; printf 67890 >&2");
-    noisy.output_bytes_max = 8;
+    // Each stream has its own bound, so five bytes on each stream fit two
+    // bounds of five bytes.
+    let mut fitting = shell("printf 12345; printf 67890 >&2");
+    fitting.stdout_bound = OutputBound::Bytes(5);
+    fitting.stderr_bound = OutputBound::Bytes(5);
     runtime
-        .submit_process(gate.begin(RequestSlot::new(2), &root), noisy, |_| ())
+        .submit_process(gate.begin(RequestSlot::new(2), &root), fitting, |_| ())
+        .unwrap();
+    assert!(matches!(events.recv().await.unwrap().result, Ok(())));
+
+    // The stream that writes more than its bound is the one that the error
+    // names.
+    let mut noisy = shell("printf 12; printf 67890 >&2");
+    noisy.stdout_bound = OutputBound::Bytes(2);
+    noisy.stderr_bound = OutputBound::Bytes(4);
+    runtime
+        .submit_process(gate.begin(RequestSlot::new(3), &root), noisy, |_| ())
         .unwrap();
     assert!(matches!(
         events.recv().await.unwrap().result,
-        Err(RuntimeError::OutputLimit { limit: 8 })
+        Err(RuntimeError::OutputLimit {
+            stream: OutputStream::Stderr,
+            limit: 4
+        })
+    ));
+
+    // A bound of zero bytes refuses any output.
+    let mut silent = shell("printf x");
+    silent.stdout_bound = OutputBound::Bytes(0);
+    runtime
+        .submit_process(gate.begin(RequestSlot::new(4), &root), silent, |_| ())
+        .unwrap();
+    assert!(matches!(
+        events.recv().await.unwrap().result,
+        Err(RuntimeError::OutputLimit {
+            stream: OutputStream::Stdout,
+            limit: 0
+        })
     ));
 
     runtime.shutdown().await;
@@ -496,7 +455,7 @@ const COMMIT_DEADLINE_MARGIN: Duration = Duration::from_millis(50);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_committing_job_reports_the_value_that_it_committed() {
-    let (runtime, mut events) = Runtime::<u32>::with_limits(RuntimeLimits::new(8, 2, 2).unwrap());
+    let (runtime, mut events) = Runtime::<u32>::with_limits(RuntimeLimits::new(2, 2).unwrap());
     let gate = PublicationGate::default();
     let request = gate.begin(RequestSlot::new(1), &runtime.cancellation_root());
     let (seam, job) = paused_job();
@@ -517,7 +476,7 @@ async fn a_committing_job_reports_the_value_that_it_committed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_committing_job_reports_its_result_after_the_deadline() {
-    let (runtime, mut events) = Runtime::<u32>::with_limits(RuntimeLimits::new(8, 2, 2).unwrap());
+    let (runtime, mut events) = Runtime::<u32>::with_limits(RuntimeLimits::new(2, 2).unwrap());
     let gate = PublicationGate::default();
     let request = gate.begin(RequestSlot::new(1), &runtime.cancellation_root());
     let (seam, job) = paused_job();
@@ -544,7 +503,7 @@ async fn a_committing_job_reports_its_result_after_the_deadline() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_optional_job_loses_the_value_that_a_cancellation_displaced() {
-    let (runtime, mut events) = Runtime::<u32>::with_limits(RuntimeLimits::new(8, 2, 2).unwrap());
+    let (runtime, mut events) = Runtime::<u32>::with_limits(RuntimeLimits::new(2, 2).unwrap());
     let gate = PublicationGate::default();
     let request = gate.begin(RequestSlot::new(1), &runtime.cancellation_root());
     let (seam, job) = paused_job();
@@ -564,7 +523,7 @@ async fn an_optional_job_loses_the_value_that_a_cancellation_displaced() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_started_shutdown_keeps_the_tracked_tasks_of_its_drain() {
-    let (runtime, mut events) = Runtime::<u32>::with_limits(RuntimeLimits::new(8, 2, 2).unwrap());
+    let (runtime, mut events) = Runtime::<u32>::with_limits(RuntimeLimits::new(2, 2).unwrap());
     let gate = PublicationGate::default();
     let request = gate.begin(RequestSlot::new(1), &runtime.cancellation_root());
     let (seam, job) = paused_job();
@@ -594,8 +553,7 @@ async fn a_started_shutdown_keeps_the_tracked_tasks_of_its_drain() {
 async fn an_abandoned_job_frees_its_worker_while_its_thread_still_waits() {
     // Only a committing job publishes nothing, because its outcome is unknown.
     for committing in [false, true] {
-        let (runtime, mut events) =
-            Runtime::<u32>::with_limits(RuntimeLimits::new(8, 1, 1).unwrap());
+        let (runtime, mut events) = Runtime::<u32>::with_limits(RuntimeLimits::new(1, 1).unwrap());
         let gate = PublicationGate::default();
         let root = runtime.cancellation_root();
         let slot = RequestSlot::new(1);
@@ -846,8 +804,20 @@ async fn a_process_that_a_command_leaves_behind_holds_no_result() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unbounded_stream_keeps_each_of_its_bytes() {
+    // The output spans many read chunks and exceeds the test bound.
+    let mut process = shell("head -c 100000 /dev/zero");
+    process.stdout_bound = OutputBound::Unbounded;
+
+    let output = run(process).await.expect("the command ended");
+
+    assert!(!output.truncated);
+    assert_eq!(output.stdout.len(), 100_000);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_command_that_reads_to_the_end_of_its_input_gets_that_end() {
-    let mut process = ProcessRequest::new("tr");
+    let mut process = ProcessRequest::new("tr", TEST_OUTPUT_BOUND, TEST_OUTPUT_BOUND);
     process.args = vec!["a-z".into(), "A-Z".into()];
     process.stdin = b"text\n".to_vec();
     process.deadline = None;
@@ -886,7 +856,7 @@ async fn next_result<T>(
 
 /// Reads one result, then submits the next job at once, with a capacity of one.
 async fn each_delivered_worker_result_frees_its_slot(committing: bool, spin: bool) {
-    let (runtime, mut events) = Runtime::<usize>::with_limits(RuntimeLimits::new(1, 1, 1).unwrap());
+    let (runtime, mut events) = Runtime::<usize>::with_limits(RuntimeLimits::new(1, 1).unwrap());
     let gate = PublicationGate::default();
     let root = runtime.cancellation_root();
     for round in 0..CAPACITY_ROUNDS {
@@ -918,7 +888,7 @@ async fn a_delivered_worker_result_frees_its_slot_with_one_thread() {
 }
 
 async fn each_delivered_process_result_frees_its_slot(spin: bool) {
-    let (runtime, mut events) = Runtime::<()>::with_limits(RuntimeLimits::new(1, 1, 1).unwrap());
+    let (runtime, mut events) = Runtime::<()>::with_limits(RuntimeLimits::new(1, 1).unwrap());
     let gate = PublicationGate::default();
     let root = runtime.cancellation_root();
     for round in 0..PROCESS_ROUNDS {
@@ -946,7 +916,7 @@ async fn a_delivered_process_result_frees_its_slot_with_one_thread() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cancelled_job_that_still_runs_keeps_its_slot_after_its_result() {
-    let (runtime, mut events) = Runtime::<()>::with_limits(RuntimeLimits::new(8, 1, 1).unwrap());
+    let (runtime, mut events) = Runtime::<()>::with_limits(RuntimeLimits::new(1, 1).unwrap());
     let gate = PublicationGate::default();
     let root = runtime.cancellation_root();
     let (entered, started) = std::sync::mpsc::channel();
@@ -976,7 +946,7 @@ async fn a_cancelled_job_that_still_runs_keeps_its_slot_after_its_result() {
 
 #[tokio::test]
 async fn the_wait_for_a_worker_ends_when_a_job_ends() {
-    let (runtime, mut events) = Runtime::<()>::with_limits(RuntimeLimits::new(8, 1, 1).unwrap());
+    let (runtime, mut events) = Runtime::<()>::with_limits(RuntimeLimits::new(1, 1).unwrap());
     let gate = PublicationGate::default();
     let root = runtime.cancellation_root();
     let (release, released) = std::sync::mpsc::channel::<()>();

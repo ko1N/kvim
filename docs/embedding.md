@@ -57,9 +57,14 @@ The default `kvim-embed` feature set is in-memory only. It must not compile
 `worktree` feature enables the worktree path and forwards grammar features to
 both `kvim-language` and `kvim-tui` only through that path.
 
-The `worktree` constructor owns a private Tokio executor and isolated bounded
-worker, result, and process capacity. `WorktreeCapacity` validates those three
-dimensions. Hosts call `dispatch`, await `ready`, pass the opaque
+The `worktree` constructor owns a private Tokio executor and isolated worker
+and process capacity. `WorktreeCapacity::new(workers, processes)` rejects only a
+zero count. The result queue has no capacity argument.
+
+Migration: `WorktreeCapacity::new` lost its `completions` argument, and the
+constants `COMPLETION_CAPACITY_MAX`, `WORKER_CAPACITY_MAX`, and
+`PROCESS_CAPACITY_MAX` and the `CapacityError::Completions` variant of the
+old maxima are gone. Pass `(workers, processes)` only. Hosts call `dispatch`, await `ready`, pass the opaque
 `WorktreeCompletion` to `apply`, and consume `shutdown`. A timed-out shutdown
 returns `WorktreeDrain`, which owns the executor until mandatory events arrive.
 No public signature names Tokio, channels, runtime work payloads,
@@ -500,7 +505,7 @@ does not, kvim panics when it makes its first buffer. See
 [`text-model.md`](text-model.md).
 
 Each `WorktreeEditor` owns a private Tokio executor and its bounded worker,
-process, result, and event capacity. The host selects those bounds with
+process, and event capacity. The host selects those bounds with
 `WorktreeCapacity`. The host can enable built-in watcher, language, Git, and
 clipboard capabilities through `WorktreeCapabilities`. These services are
 optional. The standalone `kvim` binary enables the production policies that it

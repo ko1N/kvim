@@ -5,7 +5,7 @@ use kvim_input::Command;
 use ratatui::layout::Rect;
 use tokio::time::timeout;
 
-use kvim_runtime::{EVENT_QUEUE_CAPACITY, RuntimeLimits};
+use kvim_runtime::RuntimeLimits;
 use kvim_settings::EditorSettings;
 use kvim_terminal::{Key, KeyCode, TerminalEvent};
 use kvim_workspace::temp::TempDir;
@@ -57,7 +57,7 @@ async fn recovery_uses_capacity_independent_from_a_saturated_normal_worker_lane(
     let _ = editor.handle_event(TerminalEvent::Key(Key::plain(KeyCode::Char('i'))), NOW);
     let _ = editor.handle_event(TerminalEvent::Key(Key::plain(KeyCode::Char('a'))), NOW);
 
-    let limits = RuntimeLimits::new(2, 1, 1).unwrap();
+    let limits = RuntimeLimits::new(1, 1).unwrap();
     let (runtime, results) = Runtime::<EditorWork>::with_limits(limits);
     let mut driver = EditorDriver::new(editor.instance(), runtime, results);
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
@@ -103,7 +103,7 @@ async fn the_recovery_drain_waits_for_a_taken_worker() {
     type_one_character(&mut editor);
     assert!(editor.has_queued_recovery_work());
 
-    let limits = RuntimeLimits::new(2, 1, 1).unwrap();
+    let limits = RuntimeLimits::new(1, 1).unwrap();
     let (spawner, mut results) = Runtime::<EditorWork>::with_limits(limits);
     let gate = PublicationGate::default();
     // The job that takes the worker belongs to another gate, so its result is
@@ -610,8 +610,7 @@ async fn an_expired_deadline_returns_the_drain_that_publishes_the_write() {
     let path = directory.write("main.rs", ORIGINAL);
     let saved = path.clone();
     let mut editor = editor_at(&directory.path);
-    let limits = RuntimeLimits::new(EVENT_QUEUE_CAPACITY, 4, 4)
-        .expect("every capacity of this fixture is above zero");
+    let limits = RuntimeLimits::new(4, 4).expect("every capacity of this fixture is above zero");
     let (spawner, results) = Runtime::<EditorWork>::with_limits(limits);
     // One parked job holds the tracked work past the deadline, so the
     // shutdown below reaches its expiry with certainty.

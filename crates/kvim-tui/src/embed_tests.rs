@@ -17,7 +17,7 @@ use tokio::time::timeout;
 
 use kvim_input::{BindingScope, Command, CommandAuthority, CommandLineCommand, PasteText};
 use kvim_path::{FileLocation, WorktreeRelativePath};
-use kvim_runtime::{RuntimeLimits, WORKER_CONCURRENCY_LIMIT_MAX};
+use kvim_runtime::RuntimeLimits;
 use kvim_settings::EditorSettings;
 use kvim_ui::{BandRank, BandSegment, ChromeBand};
 use kvim_workspace::temp::TempDir;
@@ -997,7 +997,7 @@ const STEP_DEADLINE: Duration = Duration::from_secs(10);
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(10);
 
 /// The results that the spawner of one embedded test editor holds.
-const RESULT_QUEUE: usize = 64;
+const WORKERS: usize = 2;
 
 /// The external processes of one embedded test editor that run together.
 const PROCESSES: usize = 4;
@@ -1008,8 +1008,7 @@ const PROCESSES: usize = 4;
 /// another, so every test below names its own capacity.
 fn embedded(root: &Path, area: Rect) -> EmbeddedEditor {
     let settings = EditorSettings::default();
-    let limits = RuntimeLimits::new(RESULT_QUEUE, WORKER_CONCURRENCY_LIMIT_MAX, PROCESSES)
-        .expect("every capacity is nonzero");
+    let limits = RuntimeLimits::new(WORKERS, PROCESSES).expect("every capacity is nonzero");
     EmbeddedEditor::builder(test_root(root.to_path_buf()), area)
         .settings(settings)
         .capacity(EditorCapacity::Isolated(limits))

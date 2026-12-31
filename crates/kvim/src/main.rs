@@ -92,8 +92,12 @@ fn run(arguments: Arguments) -> Result<editor::Writes, String> {
 /// services perform no filesystem lookup.
 fn start_editor(path: Option<PathBuf>) -> Result<editor::Writes, String> {
     let (root, relative) = editor_start(path.as_deref())?;
+    // Each worker permit of the editor lane and of the recovery lane can hold
+    // one blocking thread, and the file watcher holds its own.
+    let blocking_threads = 2 * kvim_runtime::parallelism() + kvim_runtime::WATCH_BLOCKING_THREADS;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        .max_blocking_threads(blocking_threads)
         .build()
         .map_err(|error| format!("cannot start the editor runtime: {error}"))?;
     runtime

@@ -751,7 +751,7 @@ fn drain_published(editor: &mut Session) -> Vec<PublishedEvent> {
 /// use kvim_runtime::RuntimeLimits;
 /// use kvim_tui::__private::EditorCapacity;
 ///
-/// let limits = RuntimeLimits::new(32, 2, 2).expect("every capacity is nonzero");
+/// let limits = RuntimeLimits::new(2, 2).expect("every capacity is nonzero");
 /// assert!(matches!(
 ///     EditorCapacity::Isolated(limits),
 ///     EditorCapacity::Isolated(_)

@@ -21,9 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kvim_path::{WorktreeRelativePath, WorktreeRoot};
-use kvim_runtime::{
-    PROCESS_INPUT_BYTES_MAX, PROCESS_OUTPUT_BYTES_MAX, ProcessOutput, ProcessRequest,
-};
+use kvim_runtime::{OutputBound, ProcessOutput, ProcessRequest};
 
 use crate::git_filter::{ATTRIBUTE_ARGUMENTS, FilterDrivers, LIST_ARGUMENTS, write_paths};
 use crate::git_submodule::{SubmoduleState, SubmoduleStep, SubmoduleWalk};
@@ -379,7 +377,11 @@ impl GitExecutionPolicy {
         arguments: &[&str],
         drivers: &FilterDrivers,
     ) -> ProcessRequest {
-        let mut request = ProcessRequest::new(GIT_PROGRAM);
+        let mut request = ProcessRequest::new(
+            GIT_PROGRAM,
+            OutputBound::Unbounded,
+            OutputBound::Bytes(GIT_PREFIX_OUTPUT_BYTES_MAX),
+        );
         let (overrides, variables) = drivers.overrides();
         let mut args = Vec::new();
         // The read must change nothing, so it refreshes no index cache, and it
@@ -556,40 +558,41 @@ impl GitStatusRequest {
     /// Returns the bounded command of the current stage.
     #[must_use]
     pub fn command(&self) -> ProcessRequest {
-        let (mut request, output_bytes_max) = match &self.stage {
+        let (mut request, stdout_bound) = match &self.stage {
             GitStatusStage::Prefix => (
                 self.policy.command(&PREFIX_ARGUMENTS),
-                GIT_PREFIX_OUTPUT_BYTES_MAX,
+                OutputBound::Bytes(GIT_PREFIX_OUTPUT_BYTES_MAX),
             ),
-            GitStatusStage::Drivers(_) => {
-                (self.policy.filter_listing(), GIT_STATUS_OUTPUT_BYTES_MAX)
-            }
-            // The listings name every tracked file, so they take the bound of
-            // the process service instead of the bound of the status records.
+            GitStatusStage::Drivers(_) => (
+                self.policy.filter_listing(),
+                OutputBound::Bytes(GIT_STATUS_OUTPUT_BYTES_MAX),
+            ),
+            // The listings name every tracked file, so they have no bound
+            // instead of the bound of the status records.
             GitStatusStage::Tracked(_, drivers) => (
                 self.policy
                     .command_without_filters(&TRACKED_ARGUMENTS, drivers),
-                PROCESS_OUTPUT_BYTES_MAX,
+                OutputBound::Unbounded,
             ),
             GitStatusStage::Attributes(_, drivers, tracked) => {
                 let mut request = self
                     .policy
                     .command_without_filters(&ATTRIBUTE_ARGUMENTS, drivers);
                 write_paths(&mut request, tracked.files.iter().map(Vec::as_slice));
-                (request, PROCESS_OUTPUT_BYTES_MAX)
+                (request, OutputBound::Unbounded)
             }
             GitStatusStage::Records(_, drivers, _, _) => (
                 self.policy
                     .command_without_filters(&STATUS_ARGUMENTS, drivers),
-                GIT_STATUS_OUTPUT_BYTES_MAX,
+                OutputBound::Bytes(GIT_STATUS_OUTPUT_BYTES_MAX),
             ),
             GitStatusStage::Submodules(_, walk) => {
                 let request = walk.command(&self.policy);
-                let output_bytes_max = request.output_bytes_max;
-                (request, output_bytes_max)
+                let stdout_bound = request.stdout_bound;
+                (request, stdout_bound)
             }
         };
-        request.output_bytes_max = output_bytes_max;
+        request.stdout_bound = stdout_bound;
         request.deadline = Some(GIT_STATUS_DEADLINE);
         request
     }
@@ -628,10 +631,6 @@ impl GitStatusRequest {
             GitStatusStage::Tracked(prefix, drivers) => {
                 let tracked = TrackedEntries::parse(&output.stdout);
                 if drivers.any_converts() && !tracked.files.is_empty() {
-                    let input_bytes: usize = tracked.files.iter().map(|path| path.len() + 1).sum();
-                    if input_bytes > PROCESS_INPUT_BYTES_MAX {
-                        return Err(GitStatusFailure::Unavailable);
-                    }
                     GitStatusStage::Attributes(prefix, drivers, tracked)
                 } else {
                     let submodules = tracked.submodules;

@@ -36,7 +36,7 @@ async fn poll_once<F: Future + Unpin>(mut future: F) -> Option<F::Output> {
 }
 
 fn hosted<T>(value: T) -> Hosted<T> {
-    Executor::start()
+    Executor::start(1)
         .unwrap()
         .host(|| Ok::<_, ()>(value))
         .unwrap()
@@ -44,7 +44,12 @@ fn hosted<T>(value: T) -> Hosted<T> {
 
 async fn each_drop_inside_a_host_waits_for_no_thread() {
     // A refused build.
-    assert!(Executor::start().unwrap().host(|| Err::<(), _>(7)).is_err());
+    assert!(
+        Executor::start(1)
+            .unwrap()
+            .host(|| Err::<(), _>(7))
+            .is_err()
+    );
     // A value that no wait consumed.
     drop(hosted(1));
     // A wait that its host gives up, as `select!` and `timeout` do.

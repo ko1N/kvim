@@ -1982,7 +1982,7 @@ processes.
 
 A language-server session owns a long-lived child process through the supplied
 process spawner. `LSP_SESSIONS_MAX` bounds those children per project, and the
-manager's process limit bounds them in aggregate. `PROCESS_CONCURRENCY_LIMIT` of
+manager's process limit bounds them in aggregate. The process permits of
 [`responsiveness.md`](responsiveness.md) keeps its whole capacity for the short
 external commands of the editor.
 
@@ -2196,8 +2196,8 @@ owns `flake.lock`, so it names `--parser json` beside `--stdin-filepath`.
 kvim writes the exact buffer text to the standard input of the program, and it
 reads the formatted document from the standard output. The program runs on the
 bounded process service of [`responsiveness.md`](responsiveness.md), so it never
-runs on the terminal event loop. Every buffer that kvim loads stays below
-`PROCESS_INPUT_BYTES_MAX`, so no buffer is too large for that service.
+runs on the terminal event loop. The service has no input bound, so no
+loaded buffer is too large for it.
 
 The answer replaces the complete document as one edit transaction. A formatted
 document that equals the buffer content changes nothing, so a buffer that

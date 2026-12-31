@@ -383,44 +383,27 @@ pub enum SourcePresentationError {
     OpenFailed,
 }
 
-/// The maximum number of queued background completions.
-pub const COMPLETION_CAPACITY_MAX: usize = kvim_runtime::EVENT_QUEUE_CAPACITY_MAX;
-/// The maximum number of concurrent blocking jobs.
-pub const WORKER_CAPACITY_MAX: usize = kvim_runtime::WORKER_CONCURRENCY_LIMIT_MAX;
-/// The maximum number of concurrent child processes.
-pub const PROCESS_CAPACITY_MAX: usize = kvim_runtime::PROCESS_CONCURRENCY_LIMIT;
 /// The maximum number of queued editor events.
 pub const EVENT_CAPACITY_MAX: usize = kvim_tui::__private::EDITOR_EVENTS_MAX;
 
 /// Validated bounded execution capacity for one editor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WorktreeCapacity {
-    completions: usize,
     workers: usize,
     processes: usize,
 }
 
 impl WorktreeCapacity {
-    /// Creates explicit nonzero capacities within the published maxima.
-    pub const fn new(
-        completions: usize,
-        workers: usize,
-        processes: usize,
-    ) -> Result<Self, CapacityError> {
-        if completions == 0 || completions > COMPLETION_CAPACITY_MAX {
-            return Err(CapacityError::Completions);
-        }
-        if workers == 0 || workers > WORKER_CAPACITY_MAX {
+    /// Creates explicit nonzero capacities. The host owns the machine, so the
+    /// crate sets no maximum.
+    pub const fn new(workers: usize, processes: usize) -> Result<Self, CapacityError> {
+        if workers == 0 {
             return Err(CapacityError::Workers);
         }
-        if processes == 0 || processes > PROCESS_CAPACITY_MAX {
+        if processes == 0 {
             return Err(CapacityError::Processes);
         }
-        Ok(Self {
-            completions,
-            workers,
-            processes,
-        })
+        Ok(Self { workers, processes })
     }
 }
 
@@ -428,7 +411,6 @@ impl Default for WorktreeCapacity {
     fn default() -> Self {
         let limits = RuntimeLimits::default();
         Self {
-            completions: limits.event_queue(),
             workers: limits.workers(),
             processes: limits.processes(),
         }
@@ -438,14 +420,11 @@ impl Default for WorktreeCapacity {
 /// One invalid execution-capacity dimension.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum CapacityError {
-    /// Completion capacity is zero or too large.
-    #[error("completion capacity is outside its published bounds")]
-    Completions,
-    /// Worker capacity is zero or too large.
-    #[error("worker capacity is outside its published bounds")]
+    /// Worker capacity is zero.
+    #[error("worker capacity is zero")]
     Workers,
-    /// Process capacity is zero or too large.
-    #[error("process capacity is outside its published bounds")]
+    /// Process capacity is zero.
+    #[error("process capacity is zero")]
     Processes,
 }
 
@@ -2667,18 +2646,19 @@ impl WorktreeEditorBuilder {
             .profile()
             .manifest()
             .expect("built-in binding profiles are validated by focused tests");
-        let executor = Executor::start().map_err(|source| {
+        // Each worker permit can hold one blocking thread. The recovery lane of
+        // the editor and the file watcher add theirs.
+        let blocking_threads = self.capacity.workers
+            + kvim_runtime::parallelism()
+            + kvim_runtime::WATCH_BLOCKING_THREADS;
+        let executor = Executor::start(blocking_threads).map_err(|source| {
             WorktreeOpenError::new(WorktreeOpenErrorKind::Executor, None, source)
         })?;
         // The services start their tasks while they are built, so the build
         // runs inside the executor.
         let inner = executor.host(|| {
-            let limits = RuntimeLimits::new(
-                self.capacity.completions,
-                self.capacity.workers,
-                self.capacity.processes,
-            )
-            .expect("WorktreeCapacity validates runtime limits");
+            let limits = RuntimeLimits::new(self.capacity.workers, self.capacity.processes)
+                .expect("WorktreeCapacity validates runtime limits");
             let registry = self
                 .binding_mode
                 .profile()

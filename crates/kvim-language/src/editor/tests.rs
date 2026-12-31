@@ -13,7 +13,9 @@ use crate::{
 };
 use kvim_core::{EditTransaction, TextBuffer, TextChange};
 use kvim_lsp::{CompletionPolicy, DocumentPosition, SourceSpan, TextEdit};
-use kvim_runtime::{ProcessOutput, PublicationGate, RequestSlot, Runtime, RuntimeLimits};
+use kvim_runtime::{
+    OutputBound, ProcessOutput, PublicationGate, RequestSlot, Runtime, RuntimeLimits,
+};
 use kvim_settings::LanguageSettings;
 
 use super::formatter::declaration_is_valid;
@@ -615,7 +617,7 @@ async fn the_worker_service_runs_one_analysis_off_the_event_loop() {
     let text = buffer("fn main() {\n    let value = 1;\n}\n");
     let input = AnalysisInput::new(text.version(), Arc::from(text.to_string()));
     let adapter = rust();
-    let limits = RuntimeLimits::new(4, 1, 1).expect("the literal limits are not zero");
+    let limits = RuntimeLimits::new(1, 1).expect("the literal limits are not zero");
     let (runtime, mut events) = Runtime::with_limits(limits);
     let gate = PublicationGate::default();
     let request = gate.begin(RequestSlot::new(1), &runtime.cancellation_root());
@@ -2227,7 +2229,7 @@ fn nix_run(content: &str) -> (TextBuffer, FormatterRequest) {
 async fn run_formatter(
     request: FormatterRequest,
 ) -> Result<Option<FormattedDocument>, FormatterFailure> {
-    let limits = RuntimeLimits::new(1, 1, 1).expect("every capacity is nonzero");
+    let limits = RuntimeLimits::new(1, 1).expect("every capacity is nonzero");
     let (runtime, mut events) = Runtime::<ProcessOutput>::with_limits(limits);
     let handle =
         PublicationGate::default().begin(RequestSlot::new(1), &runtime.cancellation_root());
@@ -2379,7 +2381,10 @@ fn the_formatter_command_substitutes_the_document_path() {
         placed.command().current_dir.as_deref(),
         Some(Path::new("/workspace"))
     );
-    assert_eq!(command.output_bytes_max, FORMATTER_OUTPUT_BYTES_MAX);
+    assert_eq!(
+        command.stdout_bound,
+        OutputBound::Bytes(FORMATTER_OUTPUT_BYTES_MAX)
+    );
     assert_eq!(command.deadline, None);
 }
 

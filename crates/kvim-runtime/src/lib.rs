@@ -1,4 +1,4 @@
-//! Bounded background work with cancellation, deadlines, and publication gates.
+//! Background work with cancellation, permits, and publication gates.
 //! Adapted from ReviewGraph (MIT), src/runtime.rs.
 //!
 //! The crate owns the worker service, the external-process service, request
@@ -6,11 +6,19 @@
 //! buffers, modes, pickers, or language servers. The caller defines one
 //! [`RequestSlot`] for each of those operations.
 //!
-//! Submission never waits. A submission reserves the result slot first, then
-//! reserves the worker or process permit. Both reservations use the non-blocking
-//! form. When either resource is full, submission returns
+//! Submission never waits. A submission reserves the worker or process permit
+//! in the non-blocking form. When the service is full, submission returns
 //! [`SubmitError::Saturated`] and the caller keeps its previous visible state.
 //! Every accepted request produces exactly one [`RuntimeEvent`].
+//!
+//! The result queue has no fixed size (D-022). The permits bound the requests
+//! that run, the event loop alone admits work, and each of its owners holds
+//! one running request and one waiting request. The queue therefore never
+//! holds more results than those owners have requests, and no result is
+//! dropped.
+//!
+//! No request has a deadline unless its caller names one with an anchor
+//! (D-023). A newer request, the user, or the shutdown ends the work.
 //!
 //! See `docs/responsiveness.md` for the binding bounds and the shutdown order.
 
@@ -18,7 +26,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -41,35 +49,31 @@ pub use watch::{
     watch_limit_setting,
 };
 
-/// The number of results that the runtime holds for the event loop.
-pub const EVENT_QUEUE_CAPACITY: usize = 256;
-
-/// The largest result queue that one runtime may reserve.
+/// Returns the number of jobs that this machine runs at the same time.
 ///
-/// A runtime reserves one queue slot for each accepted request. This bound
-/// prevents a host configuration from retaining an unbounded number of results.
-pub const EVENT_QUEUE_CAPACITY_MAX: usize = 4_096;
+/// The value is [`std::thread::available_parallelism`], so the system names
+/// it and the rule is equal on each machine (D-022). It is the default count
+/// of the worker permits and of the process permits. A system that reports no
+/// value gets one job at a time.
+///
+/// # Examples
+///
+/// ```
+/// use kvim_runtime::{RuntimeLimits, parallelism};
+///
+/// assert!(parallelism() >= 1);
+/// assert_eq!(RuntimeLimits::default().workers(), parallelism());
+/// assert_eq!(RuntimeLimits::default().processes(), parallelism());
+/// ```
+#[must_use]
+pub fn parallelism() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
 
-/// The number of external processes that run at the same time.
-pub const PROCESS_CONCURRENCY_LIMIT: usize = 8;
-
-/// The largest number of worker jobs that run at the same time.
-pub const WORKER_CONCURRENCY_LIMIT_MAX: usize = 8;
-
-/// The largest standard input that one process request sends.
-pub const PROCESS_INPUT_BYTES_MAX: usize = 8 * 1024 * 1024;
-
-/// The output limit that [`ProcessRequest::new`] applies.
-pub const PROCESS_OUTPUT_BYTES_DEFAULT: usize = 1024 * 1024;
-
-/// The largest output limit that one process request may request.
-pub const PROCESS_OUTPUT_BYTES_MAX: usize = 16 * 1024 * 1024;
-
-/// The deadline that [`ProcessRequest::new`] applies.
-pub const PROCESS_DEADLINE_DEFAULT: Duration = Duration::from_secs(10);
-
-/// The suggested deadline for one worker job.
-pub const WORKER_DEADLINE_DEFAULT: Duration = Duration::from_secs(5);
+/// The blocking threads that one [`FileWatcher`] uses at the same time.
+///
+/// The watcher runs its registration and then one scan after the other.
+pub const WATCH_BLOCKING_THREADS: usize = 1;
 
 static PROCESS_PERMITS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 
@@ -78,63 +82,45 @@ static PROCESS_PERMITS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 /// One editor must not multiply its external-process capacity by constructing a
 /// second runtime.
 fn process_permits() -> Arc<Semaphore> {
-    Arc::clone(PROCESS_PERMITS.get_or_init(|| Arc::new(Semaphore::new(PROCESS_CONCURRENCY_LIMIT))))
+    Arc::clone(PROCESS_PERMITS.get_or_init(|| Arc::new(Semaphore::new(parallelism()))))
 }
 
-/// Validated concurrency and queue capacities for one runtime.
+/// Validated permit counts for one runtime.
 ///
 /// # Examples
 ///
 /// ```
 /// use kvim_runtime::{RuntimeLimits, SubmitError};
 ///
-/// let limits = RuntimeLimits::new(16, 2, 2).unwrap();
-/// assert_eq!(limits.event_queue(), 16);
+/// let limits = RuntimeLimits::new(2, 1).unwrap();
+/// assert_eq!(limits.workers(), 2);
+/// assert_eq!(limits.blocking_threads(), 2);
 /// assert!(matches!(
-///     RuntimeLimits::new(0, 2, 2),
+///     RuntimeLimits::new(0, 2),
 ///     Err(SubmitError::InvalidLimits)
 /// ));
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RuntimeLimits {
-    event_queue: usize,
     workers: usize,
     processes: usize,
 }
 
 impl RuntimeLimits {
-    /// Creates limits from explicit capacities.
+    /// Creates limits from explicit permit counts.
+    ///
+    /// The counts have no maximum (D-022). A host that asks for more jobs than
+    /// its executor has blocking threads makes the later jobs wait.
     ///
     /// # Errors
     ///
-    /// Returns [`SubmitError::InvalidLimits`] when a capacity is zero or above
-    /// its published maximum. A zero capacity would reject every request, and
-    /// an excessive capacity would defeat the runtime resource bounds.
-    pub const fn new(
-        event_queue: usize,
-        workers: usize,
-        processes: usize,
-    ) -> Result<Self, SubmitError> {
-        if event_queue == 0
-            || event_queue > EVENT_QUEUE_CAPACITY_MAX
-            || workers == 0
-            || workers > WORKER_CONCURRENCY_LIMIT_MAX
-            || processes == 0
-            || processes > PROCESS_CONCURRENCY_LIMIT
-        {
+    /// Returns [`SubmitError::InvalidLimits`] when a count is zero, because a
+    /// zero count would reject every request.
+    pub const fn new(workers: usize, processes: usize) -> Result<Self, SubmitError> {
+        if workers == 0 || processes == 0 {
             return Err(SubmitError::InvalidLimits);
         }
-        Ok(Self {
-            event_queue,
-            workers,
-            processes,
-        })
-    }
-
-    /// Returns the number of results that the runtime holds.
-    #[must_use]
-    pub const fn event_queue(self) -> usize {
-        self.event_queue
+        Ok(Self { workers, processes })
     }
 
     /// Returns the number of worker jobs that run at the same time.
@@ -148,19 +134,28 @@ impl RuntimeLimits {
     pub const fn processes(self) -> usize {
         self.processes
     }
+
+    /// Returns the blocking threads that the worker jobs of this runtime use.
+    ///
+    /// Each running worker job holds one blocking thread of the Tokio executor
+    /// for one worker permit. The host that builds the executor adds this
+    /// value for each runtime, and [`WATCH_BLOCKING_THREADS`] for each
+    /// watcher, and states the sum as `max_blocking_threads`. A job that a
+    /// caller abandoned keeps its thread and no permit, so a later job can
+    /// then wait for a thread.
+    #[must_use]
+    pub const fn blocking_threads(self) -> usize {
+        self.workers
+    }
 }
 
 impl Default for RuntimeLimits {
-    /// Clamps the detected parallelism into the supported worker range.
+    /// Takes [`parallelism`] for the worker permits and the process permits.
     fn default() -> Self {
-        let workers = std::thread::available_parallelism()
-            .map(usize::from)
-            .unwrap_or(1)
-            .clamp(1, WORKER_CONCURRENCY_LIMIT_MAX);
+        let permits = parallelism();
         Self {
-            event_queue: EVENT_QUEUE_CAPACITY,
-            workers,
-            processes: PROCESS_CONCURRENCY_LIMIT,
+            workers: permits,
+            processes: permits,
         }
     }
 }
@@ -361,8 +356,6 @@ pub enum WorkKind {
 /// The resource that rejected one submission.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SaturatedResource {
-    /// The result queue holds no free slot.
-    EventQueue,
     /// The process service holds no free permit.
     Processes,
     /// The worker service holds no free permit.
@@ -383,9 +376,6 @@ pub enum SubmitError {
     /// One bounded resource is full.
     #[error("runtime resource is saturated: {0:?}")]
     Saturated(SaturatedResource),
-    /// The process request exceeds the input or output bound.
-    #[error("process request exceeds the runtime input or output limit")]
-    ProcessBounds,
 }
 
 /// The reason that one accepted request produced no value.
@@ -409,10 +399,12 @@ pub enum RuntimeError {
     /// The runtime could not write the process input.
     #[error("failed to write process input")]
     ProcessWrite(#[source] std::io::Error),
-    /// The process wrote more than its output limit.
-    #[error("process output exceeded {limit} bytes")]
+    /// The process wrote more to one stream than the bound of that stream.
+    #[error("process wrote more than {limit} bytes to its {stream}")]
     OutputLimit {
-        /// The shared limit over standard output and standard error.
+        /// The stream that exceeded its bound.
+        stream: OutputStream,
+        /// The bound that the request named for that stream.
         limit: usize,
     },
 }
@@ -433,7 +425,7 @@ pub struct RuntimeEvent<T> {
 /// The receiver stays open while the runtime lives. It returns `None` after the
 /// runtime is dropped and every accepted result is delivered.
 pub struct EventReceiver<T> {
-    receiver: mpsc::Receiver<RuntimeEvent<T>>,
+    receiver: mpsc::UnboundedReceiver<RuntimeEvent<T>>,
 }
 
 impl<T> EventReceiver<T> {
@@ -457,9 +449,9 @@ impl<T> EventReceiver<T> {
 /// # Examples
 ///
 /// ```
-/// use kvim_runtime::{ProcessPurpose, ProcessRequest};
+/// use kvim_runtime::{OutputBound, ProcessPurpose, ProcessRequest};
 ///
-/// let mut request = ProcessRequest::new("wl-copy");
+/// let mut request = ProcessRequest::new("wl-copy", OutputBound::Bytes(0), OutputBound::Bytes(0));
 /// assert_eq!(request.purpose, ProcessPurpose::Answer);
 /// request.purpose = ProcessPurpose::Handover;
 /// ```
@@ -473,19 +465,75 @@ pub enum ProcessPurpose {
     /// The runtime captures no output, so the exit status arrives when the
     /// command ends, also when the command leaves a background process behind.
     /// The shutdown of the runtime does not cancel the command, and the drain
-    /// waits for it. The cancellation of its request and its deadline still
-    /// apply.
+    /// waits for it. The cancellation of its request still applies, and so
+    /// does a deadline that the caller named.
     Handover,
 }
 
-/// What the runtime does when a command writes more than its output limit.
+/// One captured stream of a command.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OutputStream {
+    /// The standard output.
+    Stdout,
+    /// The standard error.
+    Stderr,
+}
+
+impl std::fmt::Display for OutputStream {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Stdout => "standard output",
+            Self::Stderr => "standard error",
+        })
+    }
+}
+
+/// The bytes that the runtime captures from one stream of a command.
+///
+/// The runtime has no default and no maximum (D-022). Each request names the
+/// bound of each stream at its construction, because only the caller knows
+/// what the text is.
 ///
 /// # Examples
 ///
 /// ```
-/// use kvim_runtime::{OutputOverflow, ProcessRequest};
+/// use kvim_runtime::{OutputBound, ProcessRequest};
 ///
-/// let mut request = ProcessRequest::new("rg");
+/// // The caller reads one path, and a path has a bound.
+/// let request = ProcessRequest::new("git", OutputBound::Bytes(4097), OutputBound::Bytes(1024));
+/// assert_eq!(request.stdout_bound, OutputBound::Bytes(4097));
+/// assert_eq!(request.stderr_bound.bytes(), Some(1024));
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OutputBound {
+    /// The stream holds a text with this bound. [`OutputOverflow`] names what
+    /// happens to a command that writes more.
+    Bytes(usize),
+    /// The stream has no byte bound. The caller states in a comment which
+    /// structure bounds the output, such as the index that Git itself holds.
+    Unbounded,
+}
+
+impl OutputBound {
+    /// Returns the byte bound, or `None` for a stream without one.
+    #[must_use]
+    pub const fn bytes(self) -> Option<usize> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            Self::Unbounded => None,
+        }
+    }
+}
+
+/// What the runtime does when a command writes more than a stream bound.
+///
+/// # Examples
+///
+/// ```
+/// use kvim_runtime::{OutputBound, OutputOverflow, ProcessRequest};
+///
+/// let bound = OutputBound::Bytes(64 * 1024);
+/// let mut request = ProcessRequest::new("rg", bound, bound);
 /// assert_eq!(request.output_overflow, OutputOverflow::Fail);
 /// // A list that can show its first part asks for the first part.
 /// request.output_overflow = OutputOverflow::KeepPrefix;
@@ -498,7 +546,7 @@ pub enum OutputOverflow {
     /// a formatted document or a clipboard text.
     #[default]
     Fail,
-    /// The runtime keeps the output up to the limit, stops the command, and
+    /// The runtime keeps each stream up to its bound, stops the command, and
     /// sets [`ProcessOutput::truncated`].
     ///
     /// This is the rule for a list whose first part is useful alone, such as
@@ -506,17 +554,18 @@ pub enum OutputOverflow {
     KeepPrefix,
 }
 
-/// A bounded external command.
+/// One external command with a named bound for each captured stream.
 ///
 /// # Examples
 ///
 /// ```
-/// use kvim_runtime::{PROCESS_DEADLINE_DEFAULT, PROCESS_OUTPUT_BYTES_DEFAULT, ProcessRequest};
+/// use kvim_runtime::{OutputBound, ProcessRequest};
 ///
-/// let mut request = ProcessRequest::new("rg");
+/// let bound = OutputBound::Bytes(64 * 1024);
+/// let mut request = ProcessRequest::new("rg", bound, bound);
 /// request.args = vec!["--json".into(), "needle".into()];
-/// assert_eq!(request.output_bytes_max, PROCESS_OUTPUT_BYTES_DEFAULT);
-/// assert_eq!(request.deadline, Some(PROCESS_DEADLINE_DEFAULT));
+/// // Only the cancellation of the request ends the run (D-023).
+/// assert_eq!(request.deadline, None);
 /// ```
 #[derive(Clone, Debug)]
 pub struct ProcessRequest {
@@ -536,22 +585,32 @@ pub struct ProcessRequest {
     /// The variables that the child receives with an explicit value.
     pub child_variables: Vec<(OsString, OsString)>,
     /// The bytes that the runtime writes to standard input.
+    ///
+    /// The input has no bound of its own, because the caller already holds
+    /// these bytes.
     pub stdin: Vec<u8>,
-    /// The shared limit over standard output and standard error.
-    pub output_bytes_max: usize,
-    /// What happens when the command writes more than the limit.
+    /// The bound of the captured standard output.
+    pub stdout_bound: OutputBound,
+    /// The bound of the captured standard error.
+    pub stderr_bound: OutputBound,
+    /// What happens when the command writes more than a stream bound.
     pub output_overflow: OutputOverflow,
     /// The deadline for the complete run, or `None` for a run that only its
-    /// cancellation ends (D-023).
+    /// cancellation ends (D-023). A caller names a deadline only when its
+    /// value has an anchor.
     pub deadline: Option<Duration>,
     /// Whether the caller reads an answer or hands its input over.
     pub purpose: ProcessPurpose,
 }
 
 impl ProcessRequest {
-    /// Creates a request with the default output limit and deadline.
+    /// Creates a request without a deadline from the bound of each stream.
     #[must_use]
-    pub fn new(program: impl Into<OsString>) -> Self {
+    pub fn new(
+        program: impl Into<OsString>,
+        stdout_bound: OutputBound,
+        stderr_bound: OutputBound,
+    ) -> Self {
         Self {
             program: program.into(),
             args: Vec::new(),
@@ -559,15 +618,16 @@ impl ProcessRequest {
             dropped_variables: Vec::new(),
             child_variables: Vec::new(),
             stdin: Vec::new(),
-            output_bytes_max: PROCESS_OUTPUT_BYTES_DEFAULT,
+            stdout_bound,
+            stderr_bound,
             output_overflow: OutputOverflow::Fail,
-            deadline: Some(PROCESS_DEADLINE_DEFAULT),
+            deadline: None,
             purpose: ProcessPurpose::Answer,
         }
     }
 }
 
-/// One captured process result with bounded output.
+/// One captured process result.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProcessOutput {
     /// The exit code, or `None` after a signal.
@@ -576,21 +636,19 @@ pub struct ProcessOutput {
     pub stdout: Vec<u8>,
     /// The captured standard error.
     pub stderr: Vec<u8>,
-    /// Whether the command wrote more than the output limit.
+    /// Whether the command wrote more than a stream bound.
     ///
-    /// Only a request with [`OutputOverflow::KeepPrefix`] sets it. The two
-    /// streams then hold the bytes up to the limit, the last line can be
+    /// Only a request with [`OutputOverflow::KeepPrefix`] sets it. Each
+    /// stream then holds the bytes up to its bound, the last line can be
     /// incomplete, and the exit code is that of a stopped command.
     pub truncated: bool,
 }
 
-/// Owns bounded worker jobs, child processes, and result delivery.
+/// Owns worker jobs, child processes, and result delivery.
 ///
 /// # Examples
 ///
 /// ```
-/// use std::time::Duration;
-///
 /// use kvim_runtime::{PublicationGate, RequestSlot, Runtime};
 ///
 /// # let tokio_runtime = tokio::runtime::Builder::new_multi_thread()
@@ -604,7 +662,7 @@ pub struct ProcessOutput {
 ///     let request = gate.begin(RequestSlot::new(1), &runtime.cancellation_root());
 ///
 ///     runtime
-///         .submit_worker(request, Duration::from_secs(1), |_cancellation| 21 * 2)
+///         .submit_worker(request, None, |_cancellation| 21 * 2)
 ///         .unwrap();
 ///
 ///     let event = events.recv().await.unwrap();
@@ -613,7 +671,7 @@ pub struct ProcessOutput {
 /// });
 /// ```
 pub struct Runtime<T> {
-    event_sender: mpsc::Sender<RuntimeEvent<T>>,
+    event_sender: mpsc::UnboundedSender<RuntimeEvent<T>>,
     worker_permits: Arc<Semaphore>,
     process_permits: Arc<Semaphore>,
     shutdown: CancellationToken,
@@ -660,7 +718,7 @@ where
         limits: RuntimeLimits,
         process_permits: Arc<Semaphore>,
     ) -> (Self, EventReceiver<T>) {
-        let (event_sender, receiver) = mpsc::channel(limits.event_queue);
+        let (event_sender, receiver) = mpsc::unbounded_channel();
         (
             Self {
                 event_sender,
@@ -680,7 +738,7 @@ where
         self.shutdown.clone()
     }
 
-    /// Accepts one worker job without waiting for worker or result capacity.
+    /// Accepts one worker job without waiting for worker capacity.
     ///
     /// A `deadline` of `None` lets the job run until it ends or until a caller
     /// cancels or abandons its request.
@@ -691,8 +749,7 @@ where
     /// # Errors
     ///
     /// Returns [`SubmitError::ShuttingDown`] after shutdown started, or
-    /// [`SubmitError::Saturated`] when the result queue or the worker service is
-    /// full.
+    /// [`SubmitError::Saturated`] when the worker service is full.
     pub fn submit_worker<F>(
         &self,
         request: RequestHandle,
@@ -709,8 +766,7 @@ where
     ///
     /// Starting the blocking closure is the commit point. Cancellation and the
     /// deadline can stop the request before that point. After the closure
-    /// starts, the runtime waits for its actual result and keeps the reserved
-    /// result slot. An arbitrary blocking closure cannot be stopped safely
+    /// starts, the runtime waits for its actual result. An arbitrary blocking closure cannot be stopped safely
     /// after it can mutate durable state.
     ///
     /// Shutdown therefore tracks every started job of this kind until it
@@ -728,7 +784,6 @@ where
     ///
     /// ```
     /// use std::sync::mpsc::channel;
-    /// use std::time::Duration;
     ///
     /// use kvim_runtime::{PublicationGate, RequestSlot, Runtime};
     ///
@@ -745,7 +800,7 @@ where
     ///     let (release, released) = channel();
     ///
     ///     runtime
-    ///         .submit_committing_worker(request.clone(), Duration::from_secs(30), move |_| {
+    ///         .submit_committing_worker(request.clone(), None, move |_| {
     ///             entered.send(()).unwrap();
     ///             released.recv().unwrap();
     ///             7
@@ -793,9 +848,6 @@ where
         F: FnOnce(CancellationToken) -> T + Send + 'static,
     {
         self.ensure_running()?;
-        // Reserve delivery before capacity, so every accepted request keeps one
-        // guaranteed result slot for its whole run.
-        let result_slot = self.reserve_result_slot()?;
         let worker_permit = self
             .worker_permits
             .clone()
@@ -807,24 +859,23 @@ where
             commit,
             job,
             worker_permit,
-            result_slot,
+            self.event_sender.clone(),
             self.shutdown.clone(),
         ));
         Ok(())
     }
 
-    /// Accepts one external command without waiting for process or result capacity.
+    /// Accepts one external command without waiting for process capacity.
     ///
     /// # Errors
     ///
-    /// Returns [`SubmitError::ProcessBounds`] when the request exceeds
-    /// [`PROCESS_INPUT_BYTES_MAX`] or [`PROCESS_OUTPUT_BYTES_MAX`], and returns
-    /// the saturation or shutdown reasons of [`Runtime::submit_worker`].
+    /// Returns [`SubmitError::ShuttingDown`] after shutdown started, or
+    /// [`SubmitError::Saturated`] when the process service is full.
     ///
     /// # Examples
     ///
     /// ```no_run
-    /// use kvim_runtime::{ProcessRequest, PublicationGate, RequestSlot, Runtime};
+    /// use kvim_runtime::{OutputBound, ProcessRequest, PublicationGate, RequestSlot, Runtime};
     ///
     /// # let tokio_runtime = tokio::runtime::Builder::new_multi_thread()
     /// #     .worker_threads(1)
@@ -835,7 +886,9 @@ where
     ///     let (runtime, mut events) = Runtime::new();
     ///     let gate = PublicationGate::default();
     ///     let request = gate.begin(RequestSlot::new(1), &runtime.cancellation_root());
-    ///     let mut process = ProcessRequest::new("rg");
+    ///     // The list is as long as the tree, which the caller already walks.
+    ///     let mut process =
+    ///         ProcessRequest::new("rg", OutputBound::Unbounded, OutputBound::Bytes(4096));
     ///     process.args = vec!["--files".into()];
     ///
     ///     runtime
@@ -857,13 +910,6 @@ where
         F: FnOnce(ProcessOutput) -> T + Send + 'static,
     {
         self.ensure_running()?;
-        if process.output_bytes_max == 0
-            || process.output_bytes_max > PROCESS_OUTPUT_BYTES_MAX
-            || process.stdin.len() > PROCESS_INPUT_BYTES_MAX
-        {
-            return Err(SubmitError::ProcessBounds);
-        }
-        let result_slot = self.reserve_result_slot()?;
         let process_permit = self
             .process_permits
             .clone()
@@ -874,7 +920,7 @@ where
             process,
             map,
             process_permit,
-            result_slot,
+            self.event_sender.clone(),
             self.shutdown.clone(),
         ));
         Ok(())
@@ -945,18 +991,13 @@ where
         }
         Ok(())
     }
+}
 
-    fn reserve_result_slot(&self) -> Result<mpsc::OwnedPermit<RuntimeEvent<T>>, SubmitError> {
-        self.event_sender
-            .clone()
-            .try_reserve_owned()
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => {
-                    SubmitError::Saturated(SaturatedResource::EventQueue)
-                }
-                mpsc::error::TrySendError::Closed(_) => SubmitError::ShuttingDown,
-            })
-    }
+/// Puts the one result of an accepted request into the result queue.
+fn publish<T>(results: &mpsc::UnboundedSender<RuntimeEvent<T>>, event: RuntimeEvent<T>) {
+    // The send fails only after the receiver is gone. Nothing reads a result
+    // then, so the result is dropped with the queue.
+    let _closed = results.send(event);
 }
 
 /// The tracked tasks of one runtime that already rejected new work.
@@ -1007,7 +1048,7 @@ async fn run_worker_job<T, F>(
     commit: Commit,
     job: F,
     worker_permit: OwnedSemaphorePermit,
-    result_slot: mpsc::OwnedPermit<RuntimeEvent<T>>,
+    results: mpsc::UnboundedSender<RuntimeEvent<T>>,
     shutdown: CancellationToken,
 ) where
     T: Send + 'static,
@@ -1030,11 +1071,14 @@ async fn run_worker_job<T, F>(
         // The closure never started, so the worker slot is free before the
         // caller reads the result.
         drop(worker_permit);
-        result_slot.send(RuntimeEvent {
-            request,
-            kind: WorkKind::Worker,
-            result: Err(RuntimeError::Cancelled),
-        });
+        publish(
+            &results,
+            RuntimeEvent {
+                request,
+                kind: WorkKind::Worker,
+                result: Err(RuntimeError::Cancelled),
+            },
+        );
         return;
     }
     let worker_cancellation = cancellation.clone();
@@ -1070,7 +1114,7 @@ async fn run_worker_job<T, F>(
                 () = expired(deadline) => Some(RuntimeError::Timeout),
                 result = &mut worker => {
                     drop(worker_permit);
-                    return publish_worker_result(result_slot, request, result);
+                    return publish_worker_result(&results, request, result);
                 },
             };
             let stop =
@@ -1100,11 +1144,14 @@ async fn run_worker_job<T, F>(
     } else {
         Some(worker_permit)
     };
-    result_slot.send(RuntimeEvent {
-        request,
-        kind: WorkKind::Worker,
-        result,
-    });
+    publish(
+        &results,
+        RuntimeEvent {
+            request,
+            kind: WorkKind::Worker,
+            result,
+        },
+    );
     if held_permit.is_some() {
         tokio::select! {
             biased;
@@ -1140,17 +1187,20 @@ async fn expired(deadline: Option<Duration>) {
 
 /// Publishes one committing worker that completed before a stop condition.
 fn publish_worker_result<T>(
-    result_slot: mpsc::OwnedPermit<RuntimeEvent<T>>,
+    results: &mpsc::UnboundedSender<RuntimeEvent<T>>,
     request: RequestHandle,
     result: Result<T, tokio::task::JoinError>,
 ) where
     T: Send + 'static,
 {
-    result_slot.send(RuntimeEvent {
-        request,
-        kind: WorkKind::Worker,
-        result: result.map_err(RuntimeError::WorkerFailure),
-    });
+    publish(
+        results,
+        RuntimeEvent {
+            request,
+            kind: WorkKind::Worker,
+            result: result.map_err(RuntimeError::WorkerFailure),
+        },
+    );
 }
 
 async fn run_process<T, F>(
@@ -1158,7 +1208,7 @@ async fn run_process<T, F>(
     process: ProcessRequest,
     map: F,
     process_permit: OwnedSemaphorePermit,
-    result_slot: mpsc::OwnedPermit<RuntimeEvent<T>>,
+    results: mpsc::UnboundedSender<RuntimeEvent<T>>,
     shutdown: CancellationToken,
 ) where
     T: Send + 'static,
@@ -1172,11 +1222,14 @@ async fn run_process<T, F>(
     };
     if cancellation.is_cancelled() || shutdown.is_cancelled() {
         drop(process_permit);
-        result_slot.send(RuntimeEvent {
-            request,
-            kind: WorkKind::Process,
-            result: Err(RuntimeError::Cancelled),
-        });
+        publish(
+            &results,
+            RuntimeEvent {
+                request,
+                kind: WorkKind::Process,
+                result: Err(RuntimeError::Cancelled),
+            },
+        );
         return;
     }
     let deadline = process.deadline;
@@ -1194,18 +1247,17 @@ async fn run_process<T, F>(
     // `kill_on_drop`. The process slot is free before the result is sent, so
     // the caller that reads the result can submit the next command at once.
     drop(process_permit);
-    result_slot.send(RuntimeEvent {
-        request,
-        kind: WorkKind::Process,
-        result,
-    });
+    publish(
+        &results,
+        RuntimeEvent {
+            request,
+            kind: WorkKind::Process,
+            result,
+        },
+    );
 }
 
 async fn execute_process(process: ProcessRequest) -> Result<ProcessOutput, RuntimeError> {
-    debug_assert!(
-        process.output_bytes_max > 0 && process.output_bytes_max <= PROCESS_OUTPUT_BYTES_MAX,
-        "submit_process validates the output limit before it spawns the task"
-    );
     let mut command = Command::new(&process.program);
     let output_stream = || match process.purpose {
         ProcessPurpose::Answer => Stdio::piped(),
@@ -1237,11 +1289,11 @@ async fn execute_process(process: ProcessRequest) -> Result<ProcessOutput, Runti
     let stderr = child.stderr.take();
     let input = process.stdin;
     let capture = OutputCapture {
-        captured_bytes: Arc::new(AtomicUsize::new(0)),
-        limit: process.output_bytes_max,
         overflow: process.output_overflow,
         overflowed: CancellationToken::new(),
     };
+    let stdout_bound = (OutputStream::Stdout, process.stdout_bound);
+    let stderr_bound = (OutputStream::Stderr, process.stderr_bound);
     // The end of the command ends the work on its streams. A process that the
     // command left behind can hold them open for as long as it lives.
     let exited = CancellationToken::new();
@@ -1267,19 +1319,15 @@ async fn execute_process(process: ProcessRequest) -> Result<ProcessOutput, Runti
         }
     };
     let read_output = async {
-        // One shared counter bounds both streams together, so a noisy standard
-        // error cannot double the captured bytes.
+        // Each stream has its own bound, so a noisy standard error takes no
+        // byte from the answer.
         let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
             return Ok((Vec::new(), Vec::new()));
         };
         let (stdout, stderr) = tokio::try_join!(
-            read_bounded(stdout, &capture, &exited),
-            read_bounded(stderr, &capture, &exited)
+            read_bounded(stdout, stdout_bound, &capture, &exited),
+            read_bounded(stderr, stderr_bound, &capture, &exited)
         )?;
-        debug_assert!(
-            stdout.len().saturating_add(stderr.len()) <= capture.limit,
-            "the shared counter bounds both captured streams"
-        );
         Ok((stdout, stderr))
     };
     let wait = async {
@@ -1307,38 +1355,17 @@ async fn execute_process(process: ProcessRequest) -> Result<ProcessOutput, Runti
     })
 }
 
-/// The shared bound of the two captured streams of one command.
+/// The overflow rule of the two captured streams of one command.
 struct OutputCapture {
-    /// The bytes that both streams hold together.
-    captured_bytes: Arc<AtomicUsize>,
-    /// The shared limit over both streams.
-    limit: usize,
-    /// The rule for a command that writes more than the limit.
+    /// The rule for a command that writes more than a stream bound.
     overflow: OutputOverflow,
-    /// Set by the stream that reached the limit under
+    /// Set by the stream that reached its bound under
     /// [`OutputOverflow::KeepPrefix`]. It stops the command.
     overflowed: CancellationToken,
 }
 
-impl OutputCapture {
-    /// Returns how many of `count` new bytes the limit admits.
-    fn admit(&self, count: usize) -> usize {
-        let limit = self.limit;
-        let before = self
-            .captured_bytes
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |captured| {
-                Some(captured.saturating_add(count).min(limit))
-            })
-            .unwrap_or(limit);
-        count.min(limit.saturating_sub(before))
-    }
-}
-
 /// The read buffer for one captured stream.
 const PROCESS_READ_CHUNK_BYTES: usize = 8 * 1024;
-
-/// The largest buffer that one stream preallocates.
-const PROCESS_READ_RESERVE_BYTES: usize = 64 * 1024;
 
 /// Reads one stream of a command until the stream ends or the command ends.
 ///
@@ -1348,13 +1375,14 @@ const PROCESS_READ_RESERVE_BYTES: usize = 64 * 1024;
 /// and that still holds the pipe open.
 async fn read_bounded<R>(
     mut reader: R,
+    (stream, bound): (OutputStream, OutputBound),
     capture: &OutputCapture,
     exited: &CancellationToken,
 ) -> Result<Vec<u8>, RuntimeError>
 where
     R: AsyncRead + Unpin + PipeEnd,
 {
-    let mut output = Vec::with_capacity(capture.limit.min(PROCESS_READ_RESERVE_BYTES));
+    let mut output = Vec::new();
     let mut buffer = [0_u8; PROCESS_READ_CHUNK_BYTES];
     loop {
         let read = tokio::select! {
@@ -1366,13 +1394,15 @@ where
         if count == 0 {
             return Ok(output);
         }
-        let admitted = capture.admit(count);
+        let admitted = match bound {
+            OutputBound::Bytes(limit) => count.min(limit - output.len()),
+            OutputBound::Unbounded => count,
+        };
         output.extend_from_slice(&buffer[..admitted]);
-        if admitted < count {
+        if let (OutputBound::Bytes(limit), true) = (bound, admitted < count) {
+            debug_assert_eq!(output.len(), limit, "the stream holds its bound");
             return match capture.overflow {
-                OutputOverflow::Fail => Err(RuntimeError::OutputLimit {
-                    limit: capture.limit,
-                }),
+                OutputOverflow::Fail => Err(RuntimeError::OutputLimit { stream, limit }),
                 OutputOverflow::KeepPrefix => {
                     capture.overflowed.cancel();
                     Ok(output)

@@ -1840,7 +1840,7 @@ the truncated state above the result list.
 | Deadline of one preview | `PICKER_PREVIEW_DEADLINE` | 2 s | One bounded file read finishes far below this value. |
 
 The search runs through the process service of
-[`responsiveness.md`](responsiveness.md), so `PROCESS_CONCURRENCY_LIMIT` bounds
+[`responsiveness.md`](responsiveness.md), so `RuntimeLimits::processes` bounds
 the running commands. One picker holds one candidate slot and one preview slot,
 so it runs at most one search and one preview at a time.
 

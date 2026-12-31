@@ -13,7 +13,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 use kvim_path::{ResolvedTargetState, WorktreeDirectoryPath, WorktreeRelativePath, WorktreeRoot};
-use kvim_runtime::{PROCESS_INPUT_BYTES_MAX, PROCESS_OUTPUT_BYTES_MAX, ProcessRequest};
+use kvim_runtime::{OutputBound, ProcessRequest};
 
 use crate::git::{GIT_PREFIX_OUTPUT_BYTES_MAX, GitExecutionPolicy, TrackedEntries};
 use crate::git_filter::{ATTRIBUTE_ARGUMENTS, FilterDrivers, write_paths};
@@ -197,24 +197,24 @@ impl SubmoduleWalk {
     /// names the working tree, so no setting of the submodule can move the read
     /// out of its directory. The caller sets the deadline.
     pub(crate) fn command(&self, policy: &GitExecutionPolicy) -> ProcessRequest {
-        let (mut request, output_bytes_max) = match &self.stage {
+        let (mut request, stdout_bound) = match &self.stage {
             Stage::Place => (
                 policy.command(&PLACE_ARGUMENTS),
-                GIT_PREFIX_OUTPUT_BYTES_MAX,
+                OutputBound::Bytes(GIT_PREFIX_OUTPUT_BYTES_MAX),
             ),
-            Stage::Drivers => (policy.filter_listing(), PROCESS_OUTPUT_BYTES_MAX),
+            Stage::Drivers => (policy.filter_listing(), OutputBound::Unbounded),
             Stage::Tracked(drivers) => (
                 policy.command_without_filters(&TRACKED_ARGUMENTS, drivers),
-                PROCESS_OUTPUT_BYTES_MAX,
+                OutputBound::Unbounded,
             ),
             Stage::Attributes(drivers, tracked) => {
                 let mut request = policy.command_without_filters(&ATTRIBUTE_ARGUMENTS, drivers);
                 write_paths(&mut request, tracked.files.iter().map(Vec::as_slice));
-                (request, PROCESS_OUTPUT_BYTES_MAX)
+                (request, OutputBound::Unbounded)
             }
             Stage::Status(drivers, _) => (
                 policy.command_without_filters(&STATUS_ARGUMENTS, drivers),
-                PROCESS_OUTPUT_BYTES_MAX,
+                OutputBound::Unbounded,
             ),
         };
         let mut arguments = vec![
@@ -228,7 +228,7 @@ impl SubmoduleWalk {
         }
         arguments.append(&mut request.args);
         request.args = arguments;
-        request.output_bytes_max = output_bytes_max;
+        request.stdout_bound = stdout_bound;
         request
     }
 
@@ -253,13 +253,10 @@ impl SubmoduleWalk {
             Stage::Tracked(drivers) => {
                 let tracked = TrackedEntries::parse(stdout);
                 self.queue_nested(root, &tracked.submodules);
-                let input_bytes: usize = tracked.files.iter().map(|path| path.len() + 1).sum();
                 if !drivers.any_converts() || tracked.files.is_empty() {
                     Stage::Status(drivers, BTreeSet::new())
-                } else if input_bytes <= PROCESS_INPUT_BYTES_MAX {
-                    Stage::Attributes(drivers, tracked)
                 } else {
-                    return self.leave(root, SubmoduleState::Unconfirmed);
+                    Stage::Attributes(drivers, tracked)
                 }
             }
             Stage::Attributes(drivers, _) => {

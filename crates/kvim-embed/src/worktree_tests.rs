@@ -212,19 +212,10 @@ fn event_conversion_owns_bounded_workspace_vocabulary() {
 }
 
 #[test]
-fn capacities_reject_zero_and_excessive_values() {
-    assert_eq!(
-        WorktreeCapacity::new(0, 1, 1),
-        Err(CapacityError::Completions)
-    );
-    assert_eq!(
-        WorktreeCapacity::new(1, WORKER_CAPACITY_MAX + 1, 1),
-        Err(CapacityError::Workers)
-    );
-    assert_eq!(
-        WorktreeCapacity::new(1, 1, PROCESS_CAPACITY_MAX + 1),
-        Err(CapacityError::Processes)
-    );
+fn capacities_reject_zero_values() {
+    assert_eq!(WorktreeCapacity::new(0, 1), Err(CapacityError::Workers));
+    assert_eq!(WorktreeCapacity::new(1, 0), Err(CapacityError::Processes));
+    assert!(WorktreeCapacity::new(usize::MAX, usize::MAX).is_ok());
 }
 
 #[test]
@@ -1751,7 +1742,7 @@ async fn host_path_completion_routes_and_rejects_obsolete_or_closed_sessions() {
     fs::create_dir_all(root.0.join("src")).unwrap();
     fs::write(root.0.join("src/main.rs"), "fn main() {}\n").unwrap();
     let presentation = WorktreePresentation::standalone().command_line(SurfaceOwnership::HostOwned);
-    let capacity = WorktreeCapacity::new(8, WORKER_CAPACITY_MAX, 1).unwrap();
+    let capacity = WorktreeCapacity::new(2, 1).unwrap();
     let mut editor = WorktreeEditor::builder(&root.0, Rect::new(0, 0, 30, 6))
         .capacity(capacity)
         .presentation(presentation)

@@ -35,8 +35,8 @@ use kvim_language::{
 };
 use kvim_runtime::{
     EventReceiver, FileWatcher, ProcessOutput, ProcessPurpose, PublicationGate, RequestSlot,
-    Runtime, RuntimeDrain, RuntimeError, RuntimeEvent, RuntimeLimits, SaturatedResource,
-    SubmitError, WORKER_CONCURRENCY_LIMIT_MAX, WORKER_DEADLINE_DEFAULT, WatchBatch,
+    Runtime, RuntimeDrain, RuntimeError, RuntimeEvent, RuntimeLimits, SubmitError, WatchBatch,
+    parallelism,
 };
 use kvim_workspace::{
     BUFFERS_MAX, FileResult, GitStatusFailure, GitStatusRead, PickerResult, PickerSlot,
@@ -270,12 +270,8 @@ impl EditorDriver {
         spawner: Runtime<EditorWork>,
         results: EventReceiver<EditorWork>,
     ) -> Self {
-        let recovery_limits = RuntimeLimits::new(
-            RECOVERY_EVENT_QUEUE_CAPACITY,
-            RECOVERY_WORKERS_MAX,
-            RECOVERY_PROCESS_CAPACITY,
-        )
-        .expect("recovery lane bounds fit runtime limits");
+        let recovery_limits = RuntimeLimits::new(recovery_workers(), RECOVERY_PROCESS_CAPACITY)
+            .expect("recovery lane bounds fit runtime limits");
         let (recovery_spawner, recovery_results) = Runtime::with_limits(recovery_limits);
         Self {
             instance,
@@ -621,9 +617,7 @@ async fn drive_recovery_until_idle(
                 event = results.recv() => event,
                 () = spawner.worker_available() => continue,
             },
-            // Each taken place of the result queue holds a result or belongs
-            // to a job that sends one, so the next result frees a place.
-            None | Some(RecoveryRefusal::Results) => results.recv().await,
+            None => results.recv().await,
             // The lane ended, so no later submission can succeed.
             Some(RecoveryRefusal::Ended) => break,
         };
@@ -670,14 +664,10 @@ fn drain_recovery_results(
     redraw
 }
 
-/// The largest number of recovery results that can wait for publication.
-///
-/// One loaded buffer can own one submitted checkpoint, so this bound matches
-/// the session buffer bound and lets shutdown finish before draining results.
-const RECOVERY_EVENT_QUEUE_CAPACITY: usize = BUFFERS_MAX;
-
 /// The largest number of recovery writes that run at the same time.
-const RECOVERY_WORKERS_MAX: usize = WORKER_CONCURRENCY_LIMIT_MAX;
+fn recovery_workers() -> usize {
+    parallelism()
+}
 
 /// The process capacity of the recovery lane, which submits no processes.
 const RECOVERY_PROCESS_CAPACITY: usize = 1;
@@ -1176,9 +1166,9 @@ fn submit_picker_work(
                 slot,
                 match error {
                     SubmitError::Saturated(_) => PickerFailure::Saturated,
-                    SubmitError::InvalidLimits
-                    | SubmitError::ProcessBounds
-                    | SubmitError::ShuttingDown => PickerFailure::Cancelled,
+                    SubmitError::InvalidLimits | SubmitError::ShuttingDown => {
+                        PickerFailure::Cancelled
+                    }
                 },
             ));
         }
@@ -1229,15 +1219,13 @@ fn submit_host_work(
         return Redraw::Skipped;
     };
     let handle = gate.begin(DIAGNOSTICS_SLOT, &spawner.cancellation_root());
-    let submitted = spawner.submit_worker(handle, WORKER_DEADLINE_DEFAULT, move |_cancellation| {
+    let submitted = spawner.submit_worker(handle, None, move |_cancellation| {
         EditorWork(WorkResult::HostReport(request.run()))
     });
     if let Err(error) = submitted {
         return editor.abandon_host_request(match error {
             SubmitError::Saturated(_) => HostProbeFailure::Saturated,
-            SubmitError::InvalidLimits | SubmitError::ProcessBounds | SubmitError::ShuttingDown => {
-                HostProbeFailure::Cancelled
-            }
+            SubmitError::InvalidLimits | SubmitError::ShuttingDown => HostProbeFailure::Cancelled,
         });
     }
     Redraw::Skipped
@@ -1303,9 +1291,9 @@ fn submit_workspace_work(
         let job =
             |_cancellation: CancellationToken| EditorWork(WorkResult::Workspace(request.run()));
         let submitted = if commits {
-            spawner.submit_committing_worker(handle, WORKER_DEADLINE_DEFAULT, job)
+            spawner.submit_committing_worker(handle, None, job)
         } else {
-            spawner.submit_worker(handle, WORKER_DEADLINE_DEFAULT, job)
+            spawner.submit_worker(handle, None, job)
         };
         // A refused submission clears the pending state of the tree, so the
         // next transition offers the read again instead of waiting for a result
@@ -1313,9 +1301,9 @@ fn submit_workspace_work(
         if let Err(error) = submitted {
             redraw = redraw.or(editor.abandon_workspace_request(match error {
                 SubmitError::Saturated(_) => FileRequestFailure::Saturated,
-                SubmitError::InvalidLimits
-                | SubmitError::ProcessBounds
-                | SubmitError::ShuttingDown => FileRequestFailure::Cancelled,
+                SubmitError::InvalidLimits | SubmitError::ShuttingDown => {
+                    FileRequestFailure::Cancelled
+                }
             }));
         }
     }
@@ -1336,8 +1324,6 @@ fn submit_recovery_work(
 enum RecoveryRefusal {
     /// Every worker runs a job.
     Workers,
-    /// The result queue has no free place.
-    Results,
     /// The lane accepts no further work.
     Ended,
 }
@@ -1362,23 +1348,19 @@ fn hand_over_recovery(
     let slot = RequestSlot::new(checkpoint.lane().slot());
     let handle = gate.begin(slot, &spawner.cancellation_root());
     let job_checkpoint = checkpoint.clone();
-    let submitted = spawner.submit_committing_worker(handle, WORKER_DEADLINE_DEFAULT, move |_| {
+    let submitted = spawner.submit_committing_worker(handle, None, move |_| {
         EditorWork(WorkResult::Recovery(job_checkpoint.run()))
     });
     let Err(error) = submitted else {
         return (Redraw::Skipped, RecoveryHandover::Accepted);
     };
     let (failure, refusal) = match error {
-        SubmitError::Saturated(SaturatedResource::EventQueue) => (
-            RecoverySubmissionFailure::Saturated,
-            RecoveryRefusal::Results,
-        ),
         // The lane submits no process, so its other bound is the workers.
         SubmitError::Saturated(_) => (
             RecoverySubmissionFailure::Saturated,
             RecoveryRefusal::Workers,
         ),
-        SubmitError::InvalidLimits | SubmitError::ProcessBounds | SubmitError::ShuttingDown => {
+        SubmitError::InvalidLimits | SubmitError::ShuttingDown => {
             (RecoverySubmissionFailure::Cancelled, RecoveryRefusal::Ended)
         }
     };
@@ -1413,9 +1395,7 @@ fn submit_file_work(
     if let Err(error) = submitted {
         return editor.abandon_file_request(match error {
             SubmitError::Saturated(_) => FileRequestFailure::Saturated,
-            SubmitError::InvalidLimits | SubmitError::ProcessBounds | SubmitError::ShuttingDown => {
-                FileRequestFailure::Cancelled
-            }
+            SubmitError::InvalidLimits | SubmitError::ShuttingDown => FileRequestFailure::Cancelled,
         });
     }
     Redraw::Skipped

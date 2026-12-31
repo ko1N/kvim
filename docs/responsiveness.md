@@ -113,15 +113,11 @@ below must always agree.
 
 | Bound | Constant | Value | Rationale |
 |---|---|---|---|
-| Result queue default | `EVENT_QUEUE_CAPACITY` | 256 results | One editor keystroke starts few requests, so 256 results absorb a burst without hiding a stalled event loop. |
-| Result queue maximum | `EVENT_QUEUE_CAPACITY_MAX` | 4,096 results | A supplied runtime can absorb a larger host burst without retaining an unbounded result queue. |
-| Process concurrency | `PROCESS_CONCURRENCY_LIMIT` | 8 processes | The editor runs few external commands together: one search, one formatter, and one clipboard command. Eight leaves headroom and still bounds the child count. |
-| Worker concurrency | `WORKER_CONCURRENCY_LIMIT_MAX` | 1 to 8 jobs | The runtime clamps the detected parallelism into this range, so a large host does not start dozens of parser threads for one editor. |
-| Process input | `PROCESS_INPUT_BYTES_MAX` | 8 MiB | A formatter receives one buffer. [`text-model.md`](text-model.md) bounds one file at 4 MiB, so 8 MiB keeps headroom for expansion. |
-| Process output default | `PROCESS_OUTPUT_BYTES_DEFAULT` | 1 MiB | A picker result stays small. The default fails early for an unexpected flood, and a caller with a larger answer names its own limit. |
-| Process output maximum | `PROCESS_OUTPUT_BYTES_MAX` | 16 MiB | No caller may raise the limit above this value. The editor never needs more than four times the largest loaded file. |
-| Process deadline default | `PROCESS_DEADLINE_DEFAULT` | 10 s | A cold formatter or a large search needs seconds. Ten seconds reports a stuck command before the user waits longer. |
-| Worker deadline default | `WORKER_DEADLINE_DEFAULT` | 5 s | A parse or a highlight of a bounded file finishes far below this value. Five seconds reports a runaway job. |
+| Result queue | none | unbounded | A result exists only for a request that holds a worker or process permit, so the permits bound the results that wait. |
+| Process concurrency | `RuntimeLimits::processes` | `parallelism()` by default | The host sets the count. The default is the detected parallelism, with one as the fallback. |
+| Worker concurrency | `RuntimeLimits::workers` | `parallelism()` by default | The host sets the count. The Tokio `max_blocking_threads` of the host is the sum of the worker counts and `WATCH_BLOCKING_THREADS`. |
+| Process input and output | `OutputBound` of `ProcessRequest` | set by each caller | Each caller states a byte bound for standard output and one for standard error, or `Unbounded` for a listing whose size follows the repository. The count is per stream. |
+| Process and worker deadlines | `None` by default | none | Only the user or a newer request ends a run, unless a caller has an anchored value (D-022, D-023). |
 | File operations that wait | the `Waiting` type and `WAITING_WRITES_MAX` | 1 blocking operation and 2 writes | A structural bound, not a tunable limit: input waits behind the blocking operation. One plain write waits, and one closing save that `Ctrl-C` released. [`files.md`](files.md#file-operations) owns the rule (D-017). |
 | Notice of a wait | `WAIT_NOTICE_DELAY` | 1 s | After this time the message line names what kvim waits for. The user agreed this value (D-023). |
 | Held input | `HELD_INPUTS_MAX` | 4,096 inputs | Input waits for a clipboard read, a file load, or a closing save. The Linux terminal input buffer holds 4,096 bytes. A held key gives a few hundred key presses before the clipboard deadline (D-017). |
@@ -254,8 +250,8 @@ target changed. The result report preserves the primary source and every
 bounded restoration or cleanup source.
 
 Recovery checkpoints run on a dedicated committing worker lane. Its result
-queue holds at most `BUFFERS_MAX` entries. It runs at most
-`WORKER_CONCURRENCY_LIMIT_MAX` checkpoint workers and has process capacity one,
+queue is unbounded, and its workers bound the results that wait. It runs at most
+`parallelism()` checkpoint workers and has process capacity one,
 although checkpoint work starts no process. Checkpoints do not reserve facade
 event capacity because they do not publish a durable host event for every edit.
 Each file-backed buffer has one active job and one newest pending job. Every

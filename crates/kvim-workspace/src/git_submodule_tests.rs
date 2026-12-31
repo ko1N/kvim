@@ -13,7 +13,7 @@ use crate::temp::{TempDir, TempRepository, isolate_from_host};
 /// Runs one bounded command through the process service of the editor.
 async fn run(mut command: ProcessRequest) -> ProcessOutput {
     isolate_from_host(&mut command);
-    let limits = RuntimeLimits::new(1, 1, 1).expect("every capacity is nonzero");
+    let limits = RuntimeLimits::new(1, 1).expect("every capacity is nonzero");
     let (runtime, mut events) = Runtime::<ProcessOutput>::with_limits(limits);
     let handle =
         PublicationGate::default().begin(RequestSlot::new(1), &runtime.cancellation_root());

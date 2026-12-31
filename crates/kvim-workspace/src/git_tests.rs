@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use kvim_path::{WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{
-    ProcessOutput, ProcessRequest, PublicationGate, RequestSlot, Runtime, RuntimeLimits,
-    SubmitError,
+    OutputBound, ProcessOutput, ProcessRequest, PublicationGate, RequestSlot, Runtime,
+    RuntimeLimits, SubmitError,
 };
 
 use crate::temp::{TempDir, TempRepository, isolate_from_host};
@@ -25,7 +25,7 @@ const FIXTURE_COMMANDS: usize = READ_COMMANDS + 2 * READ_COMMANDS;
 /// Runs one bounded command through the process service of the editor.
 async fn run(mut command: ProcessRequest) -> ProcessOutput {
     isolate_from_host(&mut command);
-    let limits = RuntimeLimits::new(1, 1, 1).expect("every capacity is nonzero");
+    let limits = RuntimeLimits::new(1, 1).expect("every capacity is nonzero");
     let (runtime, mut events) = Runtime::<ProcessOutput>::with_limits(limits);
     let handle =
         PublicationGate::default().begin(RequestSlot::new(1), &runtime.cancellation_root());
@@ -390,7 +390,10 @@ fn the_status_stage_carries_the_bounds_of_one_status_read() {
         Some("."),
         "the pathspec follows the separator, so a root cannot become a flag"
     );
-    assert_eq!(command.output_bytes_max, GIT_STATUS_OUTPUT_BYTES_MAX);
+    assert_eq!(
+        command.stdout_bound,
+        OutputBound::Bytes(GIT_STATUS_OUTPUT_BYTES_MAX)
+    );
     assert_eq!(command.deadline, Some(GIT_STATUS_DEADLINE));
 }
 

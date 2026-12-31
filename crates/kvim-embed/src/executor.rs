@@ -25,9 +25,10 @@ struct PrivateExecutor {
 }
 
 impl PrivateExecutor {
-    fn start() -> io::Result<Self> {
+    fn start(blocking_threads: usize) -> io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
+            .max_blocking_threads(blocking_threads)
             .build()?;
         Ok(Self {
             runtime: Some(runtime),
@@ -58,9 +59,10 @@ impl Drop for PrivateExecutor {
 pub(crate) struct Executor(PrivateExecutor);
 
 impl Executor {
-    /// Starts the threads of one private executor.
-    pub(crate) fn start() -> io::Result<Self> {
-        PrivateExecutor::start().map(Self)
+    /// Starts the threads of one private executor that runs at most
+    /// `blocking_threads` blocking jobs at the same time.
+    pub(crate) fn start(blocking_threads: usize) -> io::Result<Self> {
+        PrivateExecutor::start(blocking_threads).map(Self)
     }
 
     /// Runs `build` inside the executor and keeps its value there.
