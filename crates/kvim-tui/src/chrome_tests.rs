@@ -1,6 +1,6 @@
 use ratatui::layout::Rect;
 
-use super::{EditorPresentation, shell_areas};
+use super::{EditorPresentation, message_rows, shell_areas};
 
 #[test]
 fn every_chrome_ownership_combination_removes_its_rows() {
@@ -92,4 +92,46 @@ fn a_terminal_of_height_two_gives_the_popup_region_one_row() {
         Rect::new(0, 0, 40, 1),
         "the empty body and the one-row statusline compose to one row"
     );
+}
+
+#[test]
+fn a_message_takes_as_many_rows_as_its_text_needs() {
+    let text = "cannot open big.txt: the file holds 5000000 bytes";
+    // The width, the height, and the rows.
+    let cases: [(u16, usize, &[&str]); 7] = [
+        (60, 4, &[text]),
+        (
+            30,
+            4,
+            &["cannot open big.txt: the file", "holds 5000000 bytes"],
+        ),
+        // Words need four rows here, so each row fills completely.
+        (
+            17,
+            3,
+            &["cannot open big.t", "xt: the file hold", "s 5000000 bytes"],
+        ),
+        // The editor is too small: the start stays, and the last row names
+        // the place of the complete text.
+        (21, 2, &["cannot open big.txt: ", "-- more: see :logs --"]),
+        (10, 2, &["cannot ope", "-- more: s"]),
+        // One row holds no room for the mark.
+        (10, 1, &["cannot ope"]),
+        (0, 1, &[]),
+    ];
+    for (width, height, expected) in cases {
+        assert_eq!(
+            message_rows(text, width, height),
+            expected,
+            "{width}x{height}"
+        );
+    }
+}
+
+#[test]
+fn a_message_row_never_splits_a_wide_character_and_shows_a_control_character() {
+    assert_eq!(message_rows("ab界界c", 5, 3), ["ab界", "界c"]);
+    assert_eq!(message_rows("a\tb", 10, 1), ["a^Ib"]);
+    // A character that is wider than the row fits no row.
+    assert_eq!(message_rows("a界b", 1, 3), ["a", "-"]);
 }

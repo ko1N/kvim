@@ -14,10 +14,10 @@ use ratatui::style::Style;
 
 use kvim_ui::{
     Dialog, DialogKey, DialogKeyOutcome, DialogOutcome, DialogPlacement, DialogPointerEvent,
-    DialogPointerOutcome, DialogStyles, LineInput,
+    DialogPointerOutcome, DialogStyles,
 };
 
-use crate::cells::wrap_cells;
+use crate::cells::{fit_rows, wrap_cells};
 
 /// The text of an editor that cannot show the open question.
 pub(super) const TOO_SMALL_FOR_QUESTION: &str = "window too small";
@@ -113,7 +113,7 @@ impl<Id: Copy + Eq + 'static> QuestionFace<Id> {
             return;
         }
         let height = usize::from(editor.height);
-        let (rows, shown) = match text_rows(&self.text, editor.width, height) {
+        let (rows, shown) = match fit_rows(&self.text, editor.width, height) {
             Some(rows) => (rows, Shown::Rows),
             None => {
                 let mut rows = wrap_cells(TOO_SMALL_FOR_QUESTION, usize::from(editor.width));
@@ -197,44 +197,6 @@ impl<Id: Copy + Eq + 'static> QuestionFace<Id> {
             Shown::Nothing | Shown::Rows | Shown::TooSmall => None,
         }
     }
-}
-
-/// Returns the rows that show the complete text in `width` cells and at most
-/// `height` rows.
-///
-/// Rows break between words. A text that needs more rows that way fills each
-/// row completely, as Neovim does.
-fn text_rows(text: &str, width: u16, height: usize) -> Option<Vec<String>> {
-    let text = LineInput::shown(text);
-    let width = usize::from(width);
-    let words = wrap_cells(&text, width);
-    // `wrap_cells` drops a character that is wider than a row.
-    let complete = text
-        .chars()
-        .all(|value| LineInput::cells(value.encode_utf8(&mut [0; 4])) <= width);
-    if complete && words.len() <= height {
-        return Some(words);
-    }
-    let mut rows = vec![String::new()];
-    let mut used = 0;
-    for value in text.chars() {
-        let cells = LineInput::cells(value.encode_utf8(&mut [0; 4]));
-        if cells > width {
-            return None;
-        }
-        if used + cells > width {
-            if rows.len() == height {
-                return None;
-            }
-            rows.push(String::new());
-            used = 0;
-        }
-        rows.last_mut()
-            .expect("the list starts with one row")
-            .push(value);
-        used += cells;
-    }
-    (rows.len() <= height).then_some(rows)
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ use std::ops::Range;
 use unicode_width::UnicodeWidthChar;
 
 use kvim_core::TerminalColumn;
+use kvim_ui::LineInput;
 
 /// The glyph that marks a text whose start does not fit the available cells.
 pub(super) const TRUNCATION_MARKER: &str = "<";
@@ -242,6 +243,56 @@ pub(super) fn wrap_cells(text: &str, cells: usize) -> Vec<String> {
         "every break stops before the row overflows the available cells"
     );
     rows
+}
+
+/// Returns the rows that show the complete text in `width` cells and at most
+/// `height` rows.
+///
+/// Rows break between words. A text that needs more rows that way fills each
+/// row completely, as Neovim does. A control character shows in caret notation.
+pub(super) fn fit_rows(text: &str, width: u16, height: usize) -> Option<Vec<String>> {
+    let text = LineInput::shown(text);
+    let cells = usize::from(width);
+    // `wrap_cells` drops a character that is wider than a row.
+    let complete = text.chars().all(|value| char_cells(value) <= cells);
+    if !complete {
+        return None;
+    }
+    let words = wrap_cells(&text, cells);
+    if words.len() <= height {
+        return Some(words);
+    }
+    let (rows, rest) = filled_rows(&text, cells, height);
+    rest.is_empty().then_some(rows)
+}
+
+/// Fills at most `height` rows of `cells` cells with the start of `text`, and
+/// returns them with the text that they do not hold.
+///
+/// A row ends where the next character does not fit, so no row breaks at a
+/// word. A character that is wider than a complete row fits no row, so the
+/// rows end before it.
+pub(super) fn filled_rows(text: &str, cells: usize, height: usize) -> (Vec<String>, &str) {
+    let mut rows: Vec<String> = Vec::new();
+    let mut used = cells;
+    for (index, value) in text.char_indices() {
+        let width = char_cells(value);
+        if width > cells {
+            return (rows, &text[index..]);
+        }
+        if used + width > cells {
+            if rows.len() == height {
+                return (rows, &text[index..]);
+            }
+            rows.push(String::new());
+            used = 0;
+        }
+        if let Some(row) = rows.last_mut() {
+            row.push(value);
+        }
+        used += width;
+    }
+    (rows, "")
 }
 
 /// Returns the terminal column of one source column inside one line.

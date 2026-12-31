@@ -991,8 +991,14 @@ The path of the winbar fills whatever the other parts leave. It joins the shed
 at the smallest region that still names a file, and it takes back every cell
 that a shed part frees.
 
-The message line holds no band. It shows one entry and clips it to the row, so
-it never chooses between parts.
+The message line holds no band. It shows one entry, so it never chooses between
+parts. A message that is wider than the row continues on more rows (D-016). The
+message ends on the message line and grows upward over the statusline and the
+body, so it changes no layout row, and the next key removes it as it removes a
+short message. The rows break between words while the message fits that way, and
+they fill each row otherwise, as Neovim does. A message that the editor cannot
+hold keeps its start and ends with the row `-- more: see :logs --`, because the
+editor log holds the complete text. An open prompt or picker hides the message.
 
 A terminal that cannot hold every band drops the bands in a deterministic
 order: the body first, then the statusline. The message line survives longest,

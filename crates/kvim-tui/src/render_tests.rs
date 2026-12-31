@@ -2431,3 +2431,73 @@ fn the_statusline_shows_no_part_while_a_list_is_open() {
     // the row reads as chrome and not as a gap.
     assert_eq!(style_at(&session, 70, 22).bg, Some(SURFACE));
 }
+
+/// Returns the rows of one frame from `first` to the last row.
+fn rows_from(session: &Session, first: u16) -> Vec<String> {
+    let buffer = draw(session);
+    (first..buffer.area().height)
+        .map(|y| row_of(&buffer, y))
+        .collect()
+}
+
+#[test]
+fn a_message_wider_than_the_terminal_continues_on_more_rows() {
+    // The scratch buffer holds no file name, so the save fails (D-016).
+    let mut session = session(31, 8);
+    session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char('s'))), NOW);
+    assert_eq!(
+        rows_from(&session, 6),
+        [
+            "the buffer holds no file name;",
+            "use :w <path> to name one"
+        ],
+        "the message ends on the message line and grows upward over the statusline"
+    );
+    for y in [6, 7] {
+        assert_eq!(style_at(&session, 0, y).fg, Some(ERROR), "row {y}");
+    }
+
+    // The next key removes every row of the message.
+    press(&mut session, 'l');
+    assert_eq!(
+        rows_from(&session, 6),
+        [statusline_without_state(31, "Normal", "1:1"), String::new()]
+    );
+}
+
+#[test]
+fn a_message_that_the_terminal_cannot_hold_names_the_log() {
+    let mut session = session(14, 3);
+    session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char('s'))), NOW);
+    assert_eq!(
+        rows_from(&session, 0),
+        ["the buffer hol", "ds no file nam", "-- more: see :"],
+    );
+    // The cursor of the buffer is below the message, so the frame shows none.
+    let area = session.area();
+    let mut target = CellBuffer::empty(area);
+    let cursor = session
+        .draw(&mut target, area)
+        .expect("the area is the accepted one");
+    assert_eq!(cursor.position, None);
+
+    // The log holds the complete text.
+    press(&mut session, ':');
+    type_keys(&mut session, "logs");
+    press_code(&mut session, KeyCode::Enter);
+    assert!(
+        session
+            .buffer()
+            .to_string()
+            .contains("the buffer holds no file name; use :w <path> to name one"),
+    );
+}
+
+#[test]
+fn an_unknown_command_names_the_rejected_text() {
+    let mut session = session(40, 6);
+    press(&mut session, ':');
+    type_keys(&mut session, "frobnicate now");
+    press_code(&mut session, KeyCode::Enter);
+    assert_eq!(row(&session, 5), "unknown command: frobnicate");
+}

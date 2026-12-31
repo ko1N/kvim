@@ -14,6 +14,7 @@ use kvim_editor::Cursor;
 use kvim_input::Mode;
 use kvim_ui::{BandRank, BandSegment, ChromeBand, LineInput, LineInputStyles};
 
+use super::cells::{filled_rows, fit_rows};
 use super::embed::EditorPresentation;
 use super::language::FormatOnSave;
 use super::session::{Message, MessageLevel, PromptLine};
@@ -235,46 +236,100 @@ pub(super) fn render_statusline(
     draw_band(target, area, theme, &parts);
 }
 
-/// Renders the open prompt or the last message into the message line.
+/// Renders the open prompt into the message line and returns its cursor.
 ///
-/// A modal confirmation is a body overlay, so it does not replace either
-/// message-line entry.
-///
-/// The message line holds no shedding rule and therefore no band. It shows one
-/// entry and clips it to the row, so it never chooses between parts. A band
-/// here would invent a rule that kvim does not have. See `docs/windows.md`.
-pub(super) fn render_message(
+/// A modal confirmation is a body overlay, so it does not replace the prompt.
+/// Without a prompt the row is empty, and [`render_message_rows`] draws the
+/// last message over it.
+pub(super) fn render_prompt(
     target: &mut CellBuffer,
     area: Rect,
     theme: Theme,
     prompt: Option<&PromptLine>,
-    message: Option<&Message>,
 ) -> Option<Position> {
     if area.is_empty() {
         return None;
     }
     let base = theme.style(ThemeRole::Text);
-    if let Some(prompt) = prompt {
-        let result = LineInput::render(
-            target,
-            area,
-            prompt.kind.prefix(),
-            prompt.line.text(),
-            prompt.line.cursor_offset(),
-            LineInputStyles {
-                field: base,
-                prefix: base,
-                text: base,
-            },
-        );
-        debug_assert!(
-            result.is_ok(),
-            "session prompt bounds and shell geometry satisfy LineInput"
-        );
-        return result.ok();
+    let Some(prompt) = prompt else {
+        target.set_style(area, base);
+        return None;
+    };
+    let result = LineInput::render(
+        target,
+        area,
+        prompt.kind.prefix(),
+        prompt.line.text(),
+        prompt.line.cursor_offset(),
+        LineInputStyles {
+            field: base,
+            prefix: base,
+            text: base,
+        },
+    );
+    debug_assert!(
+        result.is_ok(),
+        "session prompt bounds and shell geometry satisfy LineInput"
+    );
+    result.ok()
+}
+
+/// The last row of a message that the editor is too small to show completely.
+///
+/// The editor log holds the complete text of every message.
+pub(super) const MESSAGE_CONTINUES: &str = "-- more: see :logs --";
+
+/// Returns the rows that show one message in `width` cells and at most `height`
+/// rows.
+///
+/// A message that is wider than the row continues on more rows (D-016). The
+/// rows break between words while the message fits that way, and they fill
+/// each row otherwise. A message that fits neither way keeps its start and
+/// ends with [`MESSAGE_CONTINUES`]. One row alone holds no room for that
+/// mark, so it shows the start of the message.
+pub(super) fn message_rows(text: &str, width: u16, height: usize) -> Vec<String> {
+    if width == 0 || height == 0 {
+        return Vec::new();
     }
-    target.set_style(area, base);
-    let message = message?;
+    if let Some(rows) = fit_rows(text, width, height) {
+        return rows;
+    }
+    let text = LineInput::shown(text);
+    let cells = usize::from(width);
+    if height == 1 {
+        return filled_rows(&text, cells, 1).0;
+    }
+    let (mut rows, _) = filled_rows(&text, cells, height - 1);
+    rows.extend(filled_rows(MESSAGE_CONTINUES, cells, 1).0);
+    rows
+}
+
+/// Draws the last message over the bottom rows of the editor, and returns the
+/// rows that it covers.
+///
+/// `line` is the message line, and `editor` is the complete editor. The message
+/// ends on the message line and grows upward over the statusline and the body,
+/// so a long message costs no row of the layout. The next key removes it, as it
+/// removes a short message. See `docs/windows.md`.
+pub(super) fn render_message_rows(
+    target: &mut CellBuffer,
+    editor: Rect,
+    line: Rect,
+    theme: Theme,
+    message: &Message,
+) -> Rect {
+    let empty = Rect::new(line.x, line.bottom(), line.width, 0);
+    if line.is_empty() {
+        return empty;
+    }
+    let height = line.bottom().saturating_sub(editor.y);
+    let rows = message_rows(&message.text, line.width, usize::from(height));
+    let Ok(count) = u16::try_from(rows.len()) else {
+        debug_assert!(false, "the rows fit the editor height");
+        return empty;
+    };
+    let area = Rect::new(line.x, line.bottom() - count, line.width, count);
+    let base = theme.style(ThemeRole::Text);
     // An ordinary report reads like buffer text, so only a warning and a
     // failure stand out on the message line.
     let style = match message.level {
@@ -282,14 +337,16 @@ pub(super) fn render_message(
         MessageLevel::Warning => base.patch(theme.style(ThemeRole::Warning)),
         MessageLevel::Info => base,
     };
-    target.set_stringn(
-        area.x,
-        area.y,
-        &message.text,
-        usize::from(area.width),
-        style,
-    );
-    None
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            target[(x, y)].reset();
+        }
+    }
+    target.set_style(area, base);
+    for (row, y) in rows.iter().zip(area.top()..area.bottom()) {
+        target.set_stringn(area.x, y, row, usize::from(area.width), style);
+    }
+    area
 }
 
 #[cfg(test)]

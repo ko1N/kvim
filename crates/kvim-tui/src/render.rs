@@ -16,7 +16,9 @@ use kvim_input::{Mode, PromptKind};
 use kvim_ui::{DialogStyles, RegionKind};
 
 use super::buffer_view::{BracketHighlight, RegionFocus, WindowView, cursor_cell, render_window};
-use super::chrome::{Findings, StatuslineParts, render_message, render_statusline, shell_areas};
+use super::chrome::{
+    Findings, StatuslineParts, render_message_rows, render_prompt, render_statusline, shell_areas,
+};
 use super::completion::draw_completion_menu_viewport;
 use super::overlay::{render_float, render_notifications, render_which_key};
 use super::picker::render_picker;
@@ -307,13 +309,7 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
     } else {
         view.prompt
     };
-    let message_cursor = render_message(
-        target,
-        internal_message_area,
-        theme,
-        visible_prompt,
-        view.message,
-    );
+    let message_cursor = render_prompt(target, internal_message_area, theme, visible_prompt);
     // The notification overlay reports the background work of the editor, so
     // the two overlays that answer the last key paint over it.
     if !view.notifications.is_empty() {
@@ -356,6 +352,16 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
             view.settings.windows.file_tree_icons,
         );
     }
+    // A long message continues on the rows above the message line (D-016). It
+    // reports the last command, so it paints over every layer of the editor.
+    // The terminal cursor never stands inside its text.
+    let message_area = match view.message {
+        Some(message) if visible_prompt.is_none() && view.picker.is_none() => {
+            render_message_rows(target, view.area, bands.message, theme, message)
+        }
+        _ => Rect::default(),
+    };
+    let outside_message = |position: &Position| !message_area.contains(*position);
     // The picker covers the complete terminal, so it renders last and owns the
     // one cursor cell that the frame reports. See `docs/files.md`.
     // The result rows read the one icon setting of the file tree, so a terminal
@@ -381,8 +387,8 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
     };
     picker_cursor
         .or(message_cursor)
-        .or(sidebar_cursor)
-        .or(cursor_at)
+        .or(sidebar_cursor.filter(outside_message))
+        .or(cursor_at.filter(outside_message))
 }
 
 #[cfg(test)]
