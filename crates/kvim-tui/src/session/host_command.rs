@@ -5,19 +5,21 @@
 //! buffer. See `docs/embedding.md` and `docs/architecture.md`.
 
 use std::mem;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use kvim_core::TextBuffer;
 use kvim_input::CommandLineCommand;
+use kvim_language::LanguageRegistry;
+use kvim_path::WorktreeRoot;
 use kvim_ui::WindowId;
-use kvim_workspace::{FileBuffer, PickerRequest};
+use kvim_workspace::PickerRequest;
 
-use super::Session;
 use super::messages::MessageLevel;
+use super::out::Sinks;
 use super::pickers::CompletionWalk;
-use super::types::{HostProbeFailure, Redraw};
+use super::types::HostProbeFailure;
 use crate::completion::command_line_candidates;
-use crate::diagnostics::{HOST_BUFFER_NAME, HostReportRequest, HostWorkspace};
+use crate::diagnostics::{HostReportRequest, HostWorkspace};
 
 /// The report that the message line shows while one host probe runs.
 ///
@@ -113,7 +115,7 @@ impl HostProbe {
     ///
     /// The recorded state outlives the request, so a second command queues no
     /// second probe.
-    fn take_request(&mut self) -> Option<HostReportRequest> {
+    pub(super) fn take_request(&mut self) -> Option<HostReportRequest> {
         match mem::replace(self, Self::Unasked) {
             Self::Queued { request, window } => {
                 *self = Self::Running { window };
@@ -129,34 +131,37 @@ impl HostProbe {
     }
 }
 
-impl Session {
-    /// Queues one host-owned path completion without owning its line editing.
-    pub fn request_host_command_completion(
-        &mut self,
+impl HostCommandLine {
+    /// Builds the walk that completes the path argument of a host line.
+    ///
+    /// A session that is not the open one, a zero request identity, and a line
+    /// without a path argument ask for no walk.
+    pub(super) fn queue_completion(
+        &self,
         session: u64,
         request: u64,
         line: &str,
-    ) -> bool {
-        if !self.host.session.is_current(session)
+        root: Arc<WorktreeRoot>,
+    ) -> Option<CompletionWalk> {
+        if !self.session.is_current(session)
             || request == 0
             || CommandLineCommand::path_argument(line).is_none()
         {
-            return false;
+            return None;
         }
-        self.prompt.walk = CompletionWalk::HostQueued {
+        Some(CompletionWalk::HostQueued {
             session,
             request,
             line: line.to_owned(),
-            work: PickerRequest::Files {
-                root: Arc::clone(&self.env.root),
-            },
-        };
-        true
+            work: PickerRequest::Files { root },
+        })
     }
 
-    /// Takes one completed host-owned command completion.
-    pub fn take_host_command_completion(&mut self) -> Option<(u64, u64, Vec<String>)> {
-        let CompletionWalk::HostTaken { files: Some(_), .. } = &self.prompt.walk else {
+    /// Takes the candidates of a finished host completion out of the walk.
+    ///
+    /// Any other walk stays as it was.
+    pub(super) fn take_completion(walk: &mut CompletionWalk) -> Option<(u64, u64, Vec<String>)> {
+        let CompletionWalk::HostTaken { files: Some(_), .. } = walk else {
             return None;
         };
         let CompletionWalk::HostTaken {
@@ -164,7 +169,7 @@ impl Session {
             request,
             line,
             files: Some(files),
-        } = mem::replace(&mut self.prompt.walk, CompletionWalk::Unasked)
+        } = mem::replace(walk, CompletionWalk::Unasked)
         else {
             unreachable!("the preceding match validates a finished host completion");
         };
@@ -176,132 +181,56 @@ impl Session {
         ))
     }
 
-    /// Reports whether one host-owned session is current.
-    pub fn host_command_session_is_current(&self, session: u64) -> bool {
-        self.host.session.is_current(session)
-    }
-
-    /// Closes the addressed host-owned command line.
-    pub fn close_host_command_session(&mut self, session: u64) -> bool {
-        if !self.host.session.close(session) {
-            return false;
-        }
-        self.prompt.walk = CompletionWalk::Unasked;
-        true
-    }
-
-    /// Opens one generated text in a new buffer of the named window.
+    /// Queues one host probe, unless one already waits, and names the wait.
     ///
-    /// The buffer is an ordinary scratch buffer that carries no path, so the
-    /// reader edits it, searches it, and closes it as any other buffer. The
-    /// caller owns the text, so this step performs no filesystem work. See
-    /// `docs/windows.md`.
-    pub(super) fn open_generated(
+    /// A second command reports the same state and starts no second probe.
+    pub(super) fn ask_report(
         &mut self,
-        name: &str,
-        snapshot: &str,
+        languages: LanguageRegistry,
+        root: PathBuf,
         window: WindowId,
-    ) -> Redraw {
-        let text = match TextBuffer::from_text(
-            snapshot,
-            kvim_core::BufferBytesMax::new(self.env.settings.files.max_file_bytes)
-                .expect("settings are realized"),
-        ) {
-            Ok(text) => text,
-            Err(error) => {
-                self.set_message(error.to_string(), MessageLevel::Error);
-                return Redraw::Needed;
-            }
-        };
-        let buffer = FileBuffer::generated(name, text);
-        let Some(id) = self.buffers.insert(buffer) else {
-            self.report_buffer_limit();
-            return Redraw::Needed;
-        };
-        self.show_loaded(window, id, None).or(Redraw::Needed)
-    }
-
-    /// Opens the host report of this machine in a new buffer.
-    ///
-    /// The report names every external program that kvim runs, so the probe
-    /// reads the executable search path. The event loop reads no path, so the
-    /// command queues one bounded job and the buffer opens when the job
-    /// answers. The message line reports that the probe runs, and the editor
-    /// stays fully usable while it runs. A second command reports the same
-    /// state and starts no second probe. See `docs/architecture.md`.
-    pub(super) fn open_diagnostics(&mut self) -> Redraw {
-        if matches!(self.host.probe, HostProbe::Unasked) {
-            let root = self.sidebar.tree.tree().root().to_path_buf();
-            self.host.probe = HostProbe::Queued {
-                request: HostReportRequest::new(
-                    self.analysis.languages,
-                    HostWorkspace::Resolved { root },
-                ),
-                window: self.windows.focused_window(),
+        out: &mut Sinks,
+    ) {
+        if matches!(self.probe, HostProbe::Unasked) {
+            self.probe = HostProbe::Queued {
+                request: HostReportRequest::new(languages, HostWorkspace::Resolved { root }),
+                window,
             };
         }
-        self.set_message(HOST_REPORT_RUNNING, MessageLevel::Info);
-        Redraw::Needed
+        out.message(HOST_REPORT_RUNNING, MessageLevel::Info);
     }
 
-    /// Takes the host probe that the `:diagnostics` command asked for.
+    /// Takes the window that shows the report, and ends the running probe.
     ///
-    /// The session reads no executable search path, so the event loop hands the
-    /// request to the bounded worker service. See `docs/responsiveness.md`.
-    pub fn take_host_request(&mut self) -> Option<HostReportRequest> {
-        self.host.probe.take_request()
-    }
-
-    /// Opens the finished host report in a new buffer.
-    ///
-    /// A report that reaches no running probe changes nothing, because the
-    /// session already abandoned the request that asked for it.
-    #[must_use]
-    pub fn apply_host_report(&mut self, report: &str) -> Redraw {
-        let HostProbe::Running { window } = self.host.probe else {
-            return Redraw::Skipped;
+    /// A report that reaches no running probe changes nothing.
+    pub(super) fn finish_report(&mut self) -> Option<WindowId> {
+        let HostProbe::Running { window } = self.probe else {
+            return None;
         };
-        self.host.probe = HostProbe::Unasked;
-        // The probe answered, so the note that named the wait is stale.
-        let cleared = self.clear_message();
-        self.open_generated(HOST_BUFFER_NAME, report, window)
-            .or(cleared)
+        self.probe = HostProbe::Unasked;
+        Some(window)
     }
 
     /// Reports whether a host probe waits for its report.
-    pub(super) const fn host_probe_waits(&self) -> bool {
-        !matches!(self.host.probe, HostProbe::Unasked)
+    pub(super) const fn probe_waits(&self) -> bool {
+        !matches!(self.probe, HostProbe::Unasked)
     }
 
-    /// Drops the host probe that `Ctrl-C` stopped. A report that arrives later
-    /// reaches no running probe, so it changes nothing.
+    /// Drops the host probe that `Ctrl-C` stopped.
     ///
     /// Returns whether the event loop already took the request and must cancel
     /// its job.
-    pub(super) fn stop_host_probe(&mut self) -> bool {
-        let taken = matches!(self.host.probe, HostProbe::Running { .. });
-        self.host.probe = HostProbe::Unasked;
-        self.set_message("the host report was stopped", MessageLevel::Info);
+    pub(super) fn stop_probe(&mut self, out: &mut Sinks) -> bool {
+        let taken = matches!(self.probe, HostProbe::Running { .. });
+        self.probe = HostProbe::Unasked;
+        out.message("the host report was stopped", MessageLevel::Info);
         taken
     }
 
-    /// Reports that one host probe produced no report.
-    ///
-    /// The user asked for the report, so the failure reaches the message line
-    /// and the next `:diagnostics` starts a fresh probe.
-    #[must_use]
-    pub fn abandon_host_request(&mut self, failure: HostProbeFailure) -> Redraw {
-        self.host.probe = HostProbe::Unasked;
-        self.set_message(failure.message(), MessageLevel::Error);
-        Redraw::Needed
-    }
-
-    /// Reports that the editor has issued every buffer identity.
-    fn report_buffer_limit(&mut self) {
-        self.set_message(
-            "the editor cannot issue another buffer identity",
-            MessageLevel::Error,
-        );
+    /// Drops the probe that produced no report and names the failure.
+    pub(super) fn abandon_probe(&mut self, failure: HostProbeFailure, out: &mut Sinks) {
+        self.probe = HostProbe::Unasked;
+        out.message(failure.message(), MessageLevel::Error);
     }
 }
 

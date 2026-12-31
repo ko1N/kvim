@@ -1,120 +1,108 @@
-//! Tests for the host report of the session.
+//! Tests for the host command line unit, built without a session.
+
+use std::sync::Arc;
+
+use ratatui::layout::Rect;
+
+use kvim_path::WorktreeRoot;
+use kvim_ui::{WindowLimits, WindowTree};
+use kvim_workspace::temp::TempDir;
 
 use super::*;
-use crate::session::test_support::*;
-use crate::session::{StoppedWork, WAIT_NOTICE_DELAY};
+use crate::session::test_unit::{message_of, sinks};
 
-#[test]
-fn the_diagnostics_command_probes_off_the_event_loop_and_opens_the_report() {
-    let mut session = session(60, 12);
-    // The declared minimum of the name reaches the command, so `:d` runs it.
-    run_command(&mut session, "d");
+fn window() -> WindowId {
+    WindowTree::new("editor", Rect::new(0, 0, 80, 24), WindowLimits::default()).focused_window()
+}
 
-    // The probe reads the executable search path, so the command opens no
-    // buffer yet and the message line names the wait.
-    assert_eq!(session.active_buffer().name(), "[Scratch]");
-    assert_eq!(
-        message(&session),
-        "the host report is running; its buffer opens when it answers"
-    );
-
-    // The event loop hands the request to the bounded worker service, and one
-    // command produces exactly one request.
-    let request = session
-        .take_host_request()
-        .expect("the command asked for one probe");
-    assert!(
-        session.take_host_request().is_none(),
-        "one command asks for one probe"
-    );
-
-    let report = request.run();
-    assert_eq!(session.apply_host_report(&report), Redraw::Needed);
-    assert_eq!(session.active_buffer().name(), "[Diagnostics]");
-    let text = session.buffer().to_string();
-    assert!(text.contains("Language servers ("), "{text}");
-    assert!(text.contains("Formatters ("), "{text}");
-    assert!(text.contains("rust-analyzer"), "{text}");
-
-    // The probe answered, so the note that named the wait leaves the message
-    // line with the buffer that it promised.
-    assert_eq!(message(&session), "");
-
-    // The buffer is an ordinary scratch buffer over generated text.
-    assert_eq!(session.active_buffer().path(), None);
-    assert!(!session.active_buffer().is_modified());
+fn root(directory: &TempDir) -> Arc<WorktreeRoot> {
+    Arc::new(WorktreeRoot::open(&directory.path).expect("the test workspace root exists"))
 }
 
 #[test]
-fn a_second_diagnostics_command_starts_no_second_probe() {
-    let mut session = session(60, 12);
-    run_command(&mut session, "diagnostics");
-    let request = session
-        .take_host_request()
-        .expect("the first command asked for one probe");
-
-    // The probe already runs, so the second command reports the same state and
-    // queues nothing.
-    run_command(&mut session, "diagnostics");
-    assert!(
-        session.take_host_request().is_none(),
-        "the running probe answers both commands"
-    );
-
-    let report = request.run();
-    assert_eq!(session.apply_host_report(&report), Redraw::Needed);
-    assert_eq!(
-        session.buffers().len(),
-        2,
-        "the two commands open one buffer"
-    );
-
-    // The finished probe leaves the session ready for a fresh report.
-    run_command(&mut session, "diagnostics");
-    assert!(
-        session.take_host_request().is_some(),
-        "a later command asks for a fresh probe"
-    );
+fn a_session_identity_is_never_reused() {
+    let mut line = HostCommandLine::new();
+    let first = line.session.open();
+    assert!(line.session.is_current(first));
+    assert!(line.session.close(first));
+    assert!(!line.session.is_current(first));
+    assert!(!line.session.close(first), "a closed session closes once");
+    let second = line.session.open();
+    assert_ne!(first, second);
+    assert!(!line.session.is_current(first));
 }
 
 #[test]
-fn a_failed_host_probe_opens_no_buffer_and_reports_the_outcome() {
-    let mut session = session(60, 12);
-    run_command(&mut session, "diagnostics");
-    let _request = session
-        .take_host_request()
-        .expect("the command asked for one probe");
-
-    assert_eq!(
-        session.abandon_host_request(HostProbeFailure::Timeout),
-        Redraw::Needed
+fn a_completion_queues_only_for_the_open_session_with_a_path_argument() {
+    let directory = TempDir::new("host-command-completion");
+    let mut line = HostCommandLine::new();
+    assert!(
+        line.queue_completion(1, 1, "e src", root(&directory))
+            .is_none(),
+        "no session is open"
     );
-    assert_eq!(message(&session), "the host report passed its deadline");
-    assert_eq!(session.buffers().len(), 1, "the failure opens no buffer");
-
-    // The abandoned probe leaves the session ready for a fresh report.
-    run_command(&mut session, "diagnostics");
-    assert!(session.take_host_request().is_some());
+    let session = line.session.open();
+    assert!(
+        line.queue_completion(session, 0, "e src", root(&directory))
+            .is_none()
+    );
+    assert!(
+        line.queue_completion(session, 1, "w", root(&directory))
+            .is_none()
+    );
+    assert!(matches!(
+        line.queue_completion(session, 1, "e src", root(&directory)),
+        Some(CompletionWalk::HostQueued { request: 1, .. })
+    ));
 }
 
 #[test]
-fn ctrl_c_stops_a_running_host_probe_after_its_notice() {
-    let mut session = session(60, 12);
-    run_command(&mut session, "diagnostics");
-    let request = session.take_host_request().expect("the command asked");
+fn a_walk_that_is_no_finished_host_completion_stays_as_it_was() {
+    let mut walk = CompletionWalk::Unasked;
+    assert!(HostCommandLine::take_completion(&mut walk).is_none());
+    assert!(matches!(walk, CompletionWalk::Unasked));
+}
 
-    let _ = session.tick(WAIT_NOTICE_DELAY);
+#[test]
+fn a_second_report_command_queues_no_second_probe() {
+    let mut line = HostCommandLine::new();
+    let mut out = sinks();
+    let languages = LanguageRegistry::first_release();
+    let window = window();
+    line.ask_report(languages, PathBuf::new(), window, &mut out);
     assert_eq!(
-        message(&session),
-        "the host report is running; Ctrl-C stops waiting"
+        message_of(&out).map(|message| message.text()),
+        Some(HOST_REPORT_RUNNING)
     );
-    press_ctrl(&mut session, 'c');
+    assert!(line.probe_waits());
+    line.ask_report(languages, PathBuf::new(), window, &mut out);
+    assert!(line.probe.take_request().is_some());
+    assert!(line.probe.take_request().is_none());
+    assert!(line.probe_waits(), "the taken probe still runs");
+    assert_eq!(line.finish_report(), Some(window));
+    assert_eq!(line.finish_report(), None);
+    assert!(!line.probe_waits());
+}
 
-    assert_eq!(message(&session), "the host report was stopped");
-    assert_eq!(session.take_stopped_work(), [StoppedWork::HostProbe]);
-    // The late report changes nothing, and a new command probes again.
-    assert_eq!(session.apply_host_report(&request.run()), Redraw::Skipped);
-    assert_eq!(session.buffers().len(), 1);
-    run_command(&mut session, "diagnostics");
-    assert!(session.take_host_request().is_some());
+#[test]
+fn stopping_reports_whether_the_event_loop_took_the_request() {
+    let mut line = HostCommandLine::new();
+    let mut out = sinks();
+    let window = window();
+    line.ask_report(
+        LanguageRegistry::first_release(),
+        PathBuf::new(),
+        window,
+        &mut out,
+    );
+    assert!(!line.stop_probe(&mut out), "the request still waits");
+    line.ask_report(
+        LanguageRegistry::first_release(),
+        PathBuf::new(),
+        window,
+        &mut out,
+    );
+    let _ = line.probe.take_request();
+    assert!(line.stop_probe(&mut out), "the job must be cancelled");
+    assert!(!line.probe_waits());
 }

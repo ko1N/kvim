@@ -7,6 +7,7 @@
 //! blocks here.
 mod clipboard_ops;
 mod confirm;
+mod host_command;
 mod pickers;
 mod pointer;
 mod prompt;
