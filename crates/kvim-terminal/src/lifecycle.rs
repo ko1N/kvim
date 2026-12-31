@@ -14,7 +14,8 @@ use std::thread;
 
 use crossterm::cursor::{SetCursorStyle, Show};
 use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture,
 };
 use crossterm::event::{
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
@@ -74,6 +75,8 @@ pub enum RestoreStep {
     KeyboardEnhancement,
     /// Stop bracketed paste reporting.
     BracketedPaste,
+    /// Stop focus reporting.
+    FocusReporting,
     /// Stop mouse capture before the terminal leaves the alternate screen.
     MouseCapture,
     /// Show the cursor and leave the alternate screen.
@@ -84,10 +87,11 @@ pub enum RestoreStep {
 
 impl RestoreStep {
     /// Every step, in restoration order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::CursorShape,
         Self::KeyboardEnhancement,
         Self::BracketedPaste,
+        Self::FocusReporting,
         Self::MouseCapture,
         Self::AlternateScreen,
         Self::RawMode,
@@ -122,6 +126,7 @@ impl RestoreStep {
             // key run, which the editor still accepts. See
             // `docs/input-actions.md`.
             Self::BracketedPaste => execute!(stdout(), EnableBracketedPaste),
+            Self::FocusReporting => execute!(stdout(), EnableFocusChange),
             Self::MouseCapture => execute!(stdout(), EnableMouseCapture),
             // The editor shows the terminal cursor itself, so the alternate
             // screen keeps it visible. See `docs/windows.md`.
@@ -136,6 +141,7 @@ impl RestoreStep {
             Self::CursorShape => execute!(stdout(), SetCursorStyle::DefaultUserShape),
             Self::KeyboardEnhancement => execute!(stdout(), PopKeyboardEnhancementFlags),
             Self::BracketedPaste => execute!(stdout(), DisableBracketedPaste),
+            Self::FocusReporting => execute!(stdout(), DisableFocusChange),
             Self::MouseCapture => execute!(stdout(), DisableMouseCapture),
             Self::AlternateScreen => execute!(stdout(), Show, LeaveAlternateScreen),
             Self::RawMode => disable_raw_mode(),
@@ -155,6 +161,7 @@ const SETUP_STEPS: [RestoreStep; RestoreStep::COUNT] = [
     RestoreStep::AlternateScreen,
     RestoreStep::MouseCapture,
     RestoreStep::BracketedPaste,
+    RestoreStep::FocusReporting,
     RestoreStep::KeyboardEnhancement,
     RestoreStep::CursorShape,
 ];

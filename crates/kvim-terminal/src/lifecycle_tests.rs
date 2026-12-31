@@ -281,6 +281,7 @@ fn restore_steps_disable_mouse_capture_before_alternate_screen_teardown() {
             RestoreStep::CursorShape,
             RestoreStep::KeyboardEnhancement,
             RestoreStep::BracketedPaste,
+            RestoreStep::FocusReporting,
             RestoreStep::MouseCapture,
             RestoreStep::AlternateScreen,
             RestoreStep::RawMode,

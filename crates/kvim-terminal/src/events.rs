@@ -152,6 +152,10 @@ pub enum TerminalEvent {
         /// The new terminal height in cells.
         rows: u16,
     },
+    /// The terminal window gained the focus again.
+    ///
+    /// The editor checks its loaded files against the disk, as Neovim does.
+    FocusGained,
     /// The terminal reported input that no binding accepts.
     ///
     /// A key with an unsupported modifier and a paste block above
@@ -186,7 +190,8 @@ impl TerminalEvent {
             CrosstermEvent::Key(key) => Ok(Self::Key(normalize_key_event(key)?)),
             CrosstermEvent::Paste(text) => Ok(Self::Paste(PasteText::new(&text)?)),
             CrosstermEvent::Resize(columns, rows) => Ok(Self::Resize { columns, rows }),
-            CrosstermEvent::FocusGained | CrosstermEvent::FocusLost => Err(EventRejection::Focus),
+            CrosstermEvent::FocusGained => Ok(Self::FocusGained),
+            CrosstermEvent::FocusLost => Err(EventRejection::Focus),
             CrosstermEvent::Mouse(mouse) => Ok(Self::Pointer(normalize_mouse(mouse)?)),
         }
     }

@@ -1937,6 +1937,9 @@ pub enum WorktreeInput {
         /// Height in terminal cells.
         rows: u16,
     },
+    /// The host surface gained the focus again. The editor checks its loaded
+    /// files against the disk.
+    FocusGained,
     /// Input that no binding accepts.
     Unsupported,
 }
@@ -3598,7 +3601,7 @@ impl WorktreeEditor {
                 WorktreeInput::Paste(_) => Some(DialogInput::Paste),
                 WorktreeInput::Pointer(pointer) => Some(DialogInput::Pointer(pointer)),
                 WorktreeInput::Unsupported => Some(DialogInput::Unsupported),
-                WorktreeInput::Resize { .. } => None,
+                WorktreeInput::Resize { .. } | WorktreeInput::FocusGained => None,
             };
             if let Some(input) = dialog_input {
                 return Ok(match self.dialog.input(input) {
@@ -3614,7 +3617,9 @@ impl WorktreeEditor {
         if matches!(self.binding_mode, WorktreeBindingMode::HostResolved { .. })
             && !matches!(
                 input,
-                WorktreeInput::Resize { .. } | WorktreeInput::Pointer(_)
+                WorktreeInput::Resize { .. }
+                    | WorktreeInput::Pointer(_)
+                    | WorktreeInput::FocusGained
             )
         {
             return Err(WorktreeInputError::HostResolved);
@@ -3629,6 +3634,7 @@ impl WorktreeEditor {
             WorktreeInput::Paste(text) => TuiTerminalEvent::Paste(text),
             WorktreeInput::Pointer(pointer) => TuiTerminalEvent::Pointer(pointer),
             WorktreeInput::Resize { .. } => unreachable!("a resize returned above"),
+            WorktreeInput::FocusGained => TuiTerminalEvent::FocusGained,
             WorktreeInput::Unsupported => TuiTerminalEvent::Unsupported,
         };
         Ok(convert_redraw(self.inner_mut().input(input, now)))

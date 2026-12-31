@@ -495,6 +495,7 @@ fn facade_input(event: TerminalEvent) -> WorktreeInput {
         TerminalEvent::Paste(text) => WorktreeInput::Paste(text),
         TerminalEvent::Pointer(pointer) => WorktreeInput::Pointer(pointer),
         TerminalEvent::Resize { columns, rows } => WorktreeInput::Resize { columns, rows },
+        TerminalEvent::FocusGained => WorktreeInput::FocusGained,
         TerminalEvent::Unsupported => WorktreeInput::Unsupported,
     }
 }

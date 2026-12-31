@@ -733,3 +733,15 @@ async fn an_alt_key_that_folds_onto_a_chord_keeps_its_meaning() {
     ));
     assert!(source.next_event().await.is_none());
 }
+
+#[test]
+fn a_gained_focus_is_an_event_and_a_lost_focus_is_skipped() {
+    assert_eq!(
+        TerminalEvent::from_crossterm(CrosstermEvent::FocusGained),
+        Ok(TerminalEvent::FocusGained)
+    );
+    assert_eq!(
+        TerminalEvent::from_crossterm(CrosstermEvent::FocusLost),
+        Err(EventRejection::Focus)
+    );
+}

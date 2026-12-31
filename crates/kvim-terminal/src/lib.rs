@@ -11,9 +11,9 @@
 //! [`KeyRejection`]. It never removes the modifier, so a modified key never
 //! reaches the binding of the unmodified key. [`EventSource`] reports that
 //! rejection as [`TerminalEvent::Unsupported`], so the editor resets its
-//! pending grammar instead of running a shorter sequence. Focus reporting is not
-//! enabled by [`TerminalSession`]. If an external environment sends a focus
-//! event, [`EventSource`] skips it as unsupported input.
+//! pending grammar instead of running a shorter sequence. [`TerminalSession`]
+//! enables focus reporting, and [`EventSource`] reports a gained focus as
+//! [`TerminalEvent::FocusGained`]. It skips a lost focus.
 //!
 //! [`TerminalSession`] owns the setup steps and restores them on every exit path,
 //! including a panic. Restoration never depends on unwinding: the session

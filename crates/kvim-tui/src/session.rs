@@ -1114,11 +1114,17 @@ impl Session {
         // Input that acts on text or focus keeps its order behind a waiting
         // paste. A resize and a pointer motion change neither.
         let ordered = match &event {
-            TerminalEvent::Resize { .. } => false,
+            TerminalEvent::Resize { .. } | TerminalEvent::FocusGained => false,
             TerminalEvent::Key(_) if stops => false,
             TerminalEvent::Pointer(pointer) => pointer.action() != PointerAction::Motion,
             TerminalEvent::Key(_) | TerminalEvent::Paste(_) | TerminalEvent::Unsupported => true,
         };
+        if event == TerminalEvent::FocusGained {
+            // Neovim checks the loaded files when its terminal gets the focus
+            // again. The check is the one that a workspace change starts.
+            self.start_watch_reload();
+            return Redraw::Skipped;
+        }
         if ordered && self.holds_input() {
             return self.hold_input(HeldInput::Event(event));
         }
@@ -1130,6 +1136,7 @@ impl Session {
             | TerminalEvent::Paste(_)
             | TerminalEvent::Resize { .. }
             | TerminalEvent::Unsupported => true,
+            TerminalEvent::FocusGained => false,
             // A wheel scrolls the window and keeps the drag; the anchor is a
             // character position, so it survives the scroll.
             TerminalEvent::Pointer(_) => false,
@@ -1178,6 +1185,7 @@ impl Session {
             }
             // Input that no binding accepts resets every pending grammar phase,
             // so a rejected chord never runs the binding of its unmodified key.
+            TerminalEvent::FocusGained => Redraw::Skipped,
             TerminalEvent::Unsupported => {
                 if self.confirmation.is_some() {
                     Redraw::Skipped

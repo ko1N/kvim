@@ -555,7 +555,7 @@ Target workflow: agent-orchestration
 - The name of the editor can change before the Maschine integration. The user looks for a
   name that fits Fabrik and Maschine. Ask again before that plan starts, because the name
   is in the command, the crate names, and the state directories.
-- kvim has no focus events. Neovim checks the loaded files when its terminal gets the focus
+- Done in slice 26: the terminal reports a gained focus, and the editor checks its loaded files as a workspace change does. Before: kvim had no focus events. Neovim checks the loaded files when its terminal gets the focus
   again. Slice 22 did not add the check. Add it in slice 26 or a later session slice. Until then, kvim checks a
   file outside the workspace at a save, at `:e`, and at a change in the workspace.
 - The messages of an open and a save show the full path. Neovim shortens the home directory

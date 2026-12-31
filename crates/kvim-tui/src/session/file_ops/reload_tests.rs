@@ -506,3 +506,18 @@ fn a_reload_under_a_pointer_drag_ends_the_drag() {
     assert_eq!(session.mode(), Mode::Normal, "no selection starts");
     assert_eq!(session.cursor().line().get(), 0);
 }
+
+#[test]
+fn a_gained_focus_checks_the_loaded_files() {
+    let (_directory, path, mut session) = opened_file("session-focus", "main.rs", "one\n");
+    std::fs::write(&path, "one\ntwo\n").expect("the file is writable");
+
+    let redraw = session.handle_event(TerminalEvent::FocusGained, NOW);
+    assert_eq!(redraw, Redraw::Skipped);
+    let request = session
+        .take_file_request()
+        .expect("the focus queued one reload check");
+    let _ = session.apply_file_result(request.run());
+
+    assert_eq!(session.buffer().to_string(), "one\ntwo\n");
+}
