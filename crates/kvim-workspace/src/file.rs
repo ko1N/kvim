@@ -9,11 +9,15 @@
 //! any step leaves the original file and the dirty buffer unchanged. See
 //! `docs/files.md`.
 
+use cap_std::fs as cap_fs;
+use std::ffi;
 use std::ffi::{OsStr, OsString};
+use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{PermissionsExt as _, fchown};
 use std::path::{Path, PathBuf};
+use std::process;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
@@ -82,7 +86,7 @@ pub struct FileNode {
 impl FileIdentity {
     /// Reads the identity from file metadata.
     #[must_use]
-    pub fn from_metadata(metadata: &cap_std::fs::Metadata) -> Self {
+    pub fn from_metadata(metadata: &cap_fs::Metadata) -> Self {
         Self {
             len_bytes: metadata.len(),
             modified: metadata.modified().ok().map(|time| time.into_std()),
@@ -487,7 +491,7 @@ fn read_target(
     resolve_again: impl Fn() -> Result<PathBuf, OpenError>,
 ) -> Result<LoadedFile, OpenError> {
     let outside;
-    let opened: Option<(&cap_std::fs::Dir, &Path)> = match &target.place {
+    let opened: Option<(&cap_fs::Dir, &Path)> = match &target.place {
         Place::Inside { root, relative } => Some((root.directory(), relative.as_path())),
         Place::Outside { directory, name } => match open_outside(directory) {
             Ok((handle, _)) => {
@@ -525,22 +529,20 @@ type Content = (Vec<u8>, FileIdentity);
 
 /// Reads the bytes of one existing regular file, inside the size bound.
 fn read_content(
-    directory: &cap_std::fs::Dir,
+    directory: &cap_fs::Dir,
     path: &Path,
     files: &FileSettings,
 ) -> Result<Content, OpenError> {
-    let (mut file, metadata) =
-        open_regular(directory, path, cap_std::fs::OpenOptions::new().read(true)).map_err(
-            |refusal| match refusal {
-                OpenRefusal::Directory => OpenError::Directory,
-                OpenRefusal::Special => OpenError::UnsupportedKind,
-                // The file was there a moment ago.
-                OpenRefusal::Io(error) if error.kind() == io::ErrorKind::NotFound => {
-                    OpenError::Confinement(WorktreeConfinementError::Replaced)
-                }
-                OpenRefusal::Io(error) => OpenError::Read(error),
-            },
-        )?;
+    let (mut file, metadata) = open_regular(directory, path, cap_fs::OpenOptions::new().read(true))
+        .map_err(|refusal| match refusal {
+            OpenRefusal::Directory => OpenError::Directory,
+            OpenRefusal::Special => OpenError::UnsupportedKind,
+            // The file was there a moment ago.
+            OpenRefusal::Io(error) if error.kind() == io::ErrorKind::NotFound => {
+                OpenError::Confinement(WorktreeConfinementError::Replaced)
+            }
+            OpenRefusal::Io(error) => OpenError::Read(error),
+        })?;
     // Reject the size before the read, so an oversized file never enters memory.
     if metadata.len() > files.max_file_bytes {
         return Err(OpenError::TooLarge {
@@ -577,7 +579,7 @@ fn read_content(
 /// Confirms that the path still names what was read, and decodes the text.
 fn loaded(
     target: FileTarget,
-    (directory, path): (&cap_std::fs::Dir, &Path),
+    (directory, path): (&cap_fs::Dir, &Path),
     content: Option<Content>,
 ) -> Result<LoadedFile, OpenError> {
     let Some((bytes, identity)) = content else {
@@ -640,7 +642,7 @@ pub fn identity(target: &FileTarget) -> Result<Option<FileIdentity>, OpenError> 
 
 /// Reads the metadata of the file of one resolved target, or `None` while it
 /// holds no file.
-pub(crate) fn metadata(target: &FileTarget) -> io::Result<Option<cap_std::fs::Metadata>> {
+pub(crate) fn metadata(target: &FileTarget) -> io::Result<Option<cap_fs::Metadata>> {
     let metadata = match &target.place {
         Place::Inside { root, relative } => root.directory().metadata(relative.as_path()),
         Place::Outside { directory, name } => {
@@ -935,7 +937,7 @@ fn save_inner(
 /// The directory handle of the capability cannot synchronize on every
 /// platform, so the call opens the directory again for reading.
 #[cfg(unix)]
-fn sync_directory(directory: &cap_std::fs::Dir) -> io::Result<()> {
+fn sync_directory(directory: &cap_fs::Dir) -> io::Result<()> {
     let handle = directory.open(".")?;
     directory_synced(fail_at(FailurePoint::SaveDirectorySync).and_then(|()| handle.sync_all()))
 }
@@ -949,10 +951,10 @@ fn sync_directory(_directory: &cap_std::fs::Dir) -> io::Result<()> {
 struct Job<'a> {
     target: &'a FileTarget,
     proof: &'a Proof,
-    directory: &'a cap_std::fs::Dir,
+    directory: &'a cap_fs::Dir,
     name: &'a OsStr,
     content: &'a str,
-    existing: Option<&'a cap_std::fs::Metadata>,
+    existing: Option<&'a cap_fs::Metadata>,
     expected: Option<FileIdentity>,
     intent: SaveIntent,
     state_directory: Option<&'a Path>,
@@ -1048,8 +1050,8 @@ enum Owner {
 ///
 /// A new owner or group would let other users read a private file.
 fn take_owner(
-    file: &cap_std::fs::File,
-    existing: Option<&cap_std::fs::Metadata>,
+    file: &cap_fs::File,
+    existing: Option<&cap_fs::Metadata>,
 ) -> Result<Owner, SaveError> {
     let Some(existing) = existing else {
         return Ok(Owner::Kept);
@@ -1155,7 +1157,7 @@ fn write_in_place(job: &Job<'_>, backup: Backup) -> Result<(), SaveFailure> {
 /// One backup copy of the old content.
 struct BackupCopy {
     /// The directory that holds the copy.
-    directory: cap_std::fs::Dir,
+    directory: cap_fs::Dir,
     name: OsString,
     /// The complete path, for the message of a failed write.
     path: PathBuf,
@@ -1205,7 +1207,7 @@ fn keep_in_state(job: &Job<'_>, state: &Path) -> io::Result<BackupCopy> {
     let path = state.join(BACKUP_DIRECTORY);
     create_private_directories(&path)?;
     close_state_directory(state);
-    let directory = cap_std::fs::Dir::open_ambient_dir(&path, cap_std::ambient_authority())?;
+    let directory = cap_fs::Dir::open_ambient_dir(&path, cap_std::ambient_authority())?;
     let hash = content_hash(job.target.as_path().as_os_str().as_encoded_bytes());
     let mut number: u64 = 1;
     loop {
@@ -1228,15 +1230,15 @@ fn keep_in_state(job: &Job<'_>, state: &Path) -> io::Result<BackupCopy> {
 /// Writes the old content into one new backup file and makes it durable.
 fn fill_backup(
     job: &Job<'_>,
-    directory: cap_std::fs::Dir,
+    directory: cap_fs::Dir,
     name: OsString,
     path: PathBuf,
-    mut copy: cap_std::fs::File,
+    mut copy: cap_fs::File,
 ) -> io::Result<BackupCopy> {
     let copied = open_regular(
         job.directory,
         Path::new(job.name),
-        cap_std::fs::OpenOptions::new().read(true),
+        cap_fs::OpenOptions::new().read(true),
     )
     .map_err(io::Error::from)
     .and_then(|(mut source, _)| io::copy(&mut source, &mut copy))
@@ -1258,13 +1260,13 @@ fn fill_backup(
 fn set_mode_at(job: &Job<'_>, mode: u32) -> io::Result<()> {
     job.directory.set_permissions(
         job.name,
-        cap_std::fs::Permissions::from_std(std::fs::Permissions::from_mode(mode)),
+        cap_fs::Permissions::from_std(fs::Permissions::from_mode(mode)),
     )
 }
 
 /// Truncates the target and writes the content into it.
 fn overwrite(job: &Job<'_>) -> Result<(), SaveFailure> {
-    let mut options = cap_std::fs::OpenOptions::new();
+    let mut options = cap_fs::OpenOptions::new();
     options.write(true).create(job.existing.is_none());
     let (mut file, _) =
         open_regular(job.directory, Path::new(job.name), &mut options).map_err(|refusal| {
@@ -1290,7 +1292,7 @@ fn overwrite(job: &Job<'_>) -> Result<(), SaveFailure> {
 }
 
 fn remove_temporary(
-    directory: &cap_std::fs::Dir,
+    directory: &cap_fs::Dir,
     temporary: &Path,
     target: &FileTarget,
 ) -> Vec<RecoveryFailure> {
@@ -1319,9 +1321,9 @@ pub(super) enum StagingMode {
 /// Returns the name, the private file, and the mode that the file had when the
 /// system created it.
 pub(super) fn create_staging(
-    directory: &cap_std::fs::Dir,
+    directory: &cap_fs::Dir,
     mode: StagingMode,
-) -> io::Result<(OsString, cap_std::fs::File, u32)> {
+) -> io::Result<(OsString, cap_fs::File, u32)> {
     let requested = match mode {
         StagingMode::Private => PRIVATE_FILE_MODE,
         StagingMode::Ordinary => 0o666,
@@ -1345,10 +1347,7 @@ pub(super) fn create_staging(
 }
 
 /// Creates one private file with a name of kvim and the given extension.
-fn create_named(
-    directory: &cap_std::fs::Dir,
-    extension: &str,
-) -> io::Result<(OsString, cap_std::fs::File)> {
+fn create_named(directory: &cap_fs::Dir, extension: &str) -> io::Result<(OsString, cap_fs::File)> {
     loop {
         let name = OsString::from(temporary_name().replace(".tmp", &format!(".{extension}")));
         match create_temporary(directory, Path::new(&name)) {
@@ -1361,30 +1360,26 @@ fn create_named(
 
 /// Creates one owned private file without following or replacing an entry.
 pub(super) fn create_temporary(
-    directory: &cap_std::fs::Dir,
+    directory: &cap_fs::Dir,
     temporary: &Path,
-) -> io::Result<cap_std::fs::File> {
+) -> io::Result<cap_fs::File> {
     let file = create_new(directory, temporary, PRIVATE_FILE_MODE)?;
     set_mode(&file, PRIVATE_FILE_MODE)?;
     Ok(file)
 }
 
-fn create_new(
-    directory: &cap_std::fs::Dir,
-    path: &Path,
-    mode: u32,
-) -> io::Result<cap_std::fs::File> {
-    let mut options = cap_std::fs::OpenOptions::new();
+fn create_new(directory: &cap_fs::Dir, path: &Path, mode: u32) -> io::Result<cap_fs::File> {
+    let mut options = cap_fs::OpenOptions::new();
     options.write(true).create_new(true).mode(mode);
     directory.open_with(path, &options)
 }
 
 /// Gives one file that kvim just created its mode.
-fn set_mode(file: &cap_std::fs::File, mode: u32) -> io::Result<()> {
+fn set_mode(file: &cap_fs::File, mode: u32) -> io::Result<()> {
     accept_mode(
         fail_at(FailurePoint::ModeChange).and_then(|()| {
-            let permissions = std::fs::Permissions::from_mode(mode);
-            file.set_permissions(cap_std::fs::Permissions::from_std(permissions))
+            let permissions = fs::Permissions::from_mode(mode);
+            file.set_permissions(cap_fs::Permissions::from_std(permissions))
         }),
         || Ok(file.metadata()?.mode()),
         mode,
@@ -1394,9 +1389,9 @@ fn set_mode(file: &cap_std::fs::File, mode: u32) -> io::Result<()> {
 
 /// Writes the staged file, gives it its target mode, and flushes it.
 fn write_temporary(
-    file: &mut cap_std::fs::File,
+    file: &mut cap_fs::File,
     content: &str,
-    existing: Option<&cap_std::fs::Metadata>,
+    existing: Option<&cap_fs::Metadata>,
     new_mode: u32,
 ) -> Result<(), SaveError> {
     file.write_all(content.as_bytes())
@@ -1416,7 +1411,7 @@ fn write_temporary(
 ///
 /// A file without any write bit is read-only, also for a user that the system
 /// lets write it.
-fn is_writable(directory: &cap_std::fs::Dir, name: &OsStr, mode: u32) -> io::Result<bool> {
+fn is_writable(directory: &cap_fs::Dir, name: &OsStr, mode: u32) -> io::Result<bool> {
     if mode & 0o222 == 0 {
         return Ok(false);
     }
@@ -1436,12 +1431,12 @@ fn is_writable(directory: &cap_std::fs::Dir, name: &OsStr, mode: u32) -> io::Res
 /// hidden-entry policy of the file tree keeps it out of view.
 pub(super) fn temporary_name() -> String {
     let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!(".kvim-{}-{counter}.tmp", std::process::id())
+    format!(".kvim-{}-{counter}.tmp", process::id())
 }
 
 /// The opened parent directory of one target, and what proves it later.
 struct Checked {
-    parent: cap_std::fs::Dir,
+    parent: cap_fs::Dir,
     name: OsString,
     proof: Proof,
 }
@@ -1528,8 +1523,8 @@ fn validate_stored_target(
 }
 
 fn current_identity(
-    directory: &cap_std::fs::Dir,
-    name: &std::ffi::OsStr,
+    directory: &cap_fs::Dir,
+    name: &ffi::OsStr,
 ) -> Result<Option<FileIdentity>, io::Error> {
     match directory.metadata(name) {
         Ok(metadata) => Ok(Some(FileIdentity::from_metadata(&metadata))),

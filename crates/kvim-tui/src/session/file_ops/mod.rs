@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
+use std::slice;
 
 use kvim_core::BufferRevision;
 use kvim_ui::WindowId;
@@ -423,7 +424,7 @@ impl Session {
                     });
                     let redraw = self.publish_reload(
                         buffers,
-                        std::slice::from_ref(&target),
+                        slice::from_ref(&target),
                         ReloadOrigin::SourceChange,
                     );
                     if !reload_succeeded {

@@ -1,3 +1,6 @@
+//! Opens one confirmation dialog on a memory editor, moves the choice with Down,
+//! confirms it with Enter, and checks the answer.
+
 use kvim_embed::{
     DialogChoice, DialogChoiceId, DialogInput, DialogInputOutcome, DialogRequest, DialogStyles,
     MemoryEditor,
@@ -9,8 +12,9 @@ use ratatui::{
     layout::Rect,
     style::{Color, Style},
 };
+use std::error;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn error::Error>> {
     let area = Rect::new(0, 0, 48, 12);
     let mut editor = MemoryEditor::open("caller-owned text\n", EditorSettings::default(), area)?;
     let keep = DialogChoiceId::new(1);

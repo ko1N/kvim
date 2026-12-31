@@ -6,7 +6,13 @@
 //! cargo run -p kvim-embed --example host_owned_chrome --features worktree
 //! ```
 
+use std::env;
+use std::path;
+use std::process;
 use std::{error::Error, fs, time::Duration};
+use tokio::runtime;
+use tokio::time;
+use tokio::time::error;
 
 use kvim_embed::{
     SurfaceOwnership, WorktreeCommandSurface, WorktreeEditor, WorktreePresentation,
@@ -14,7 +20,7 @@ use kvim_embed::{
 };
 use ratatui::{buffer::Buffer, layout::Rect};
 
-struct Cleanup(std::path::PathBuf);
+struct Cleanup(path::PathBuf);
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -23,7 +29,7 @@ impl Drop for Cleanup {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let root = std::env::temp_dir().join(format!("kvim-chrome-example-{}", std::process::id()));
+    let root = env::temp_dir().join(format!("kvim-chrome-example-{}", process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir(&root)?;
     let _cleanup = Cleanup(root.clone());
@@ -47,17 +53,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     editor.render(&mut Buffer::empty(area))?;
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
         match editor.shutdown(Duration::from_secs(5)).await {
             WorktreeShutdown::Finished { .. } => {}
             WorktreeShutdown::Draining(drain) => {
-                tokio::time::timeout(Duration::from_secs(5), drain.complete()).await?;
+                time::timeout(Duration::from_secs(5), drain.complete()).await?;
             }
         }
-        Ok::<(), tokio::time::error::Elapsed>(())
+        Ok::<(), error::Elapsed>(())
     })?;
     fs::remove_dir_all(root)?;
     Ok(())

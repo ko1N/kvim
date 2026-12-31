@@ -6,6 +6,9 @@ publish.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
+[lints]
+workspace = true
+
 [features]
 # The default partition is the complete editor presentation.
 default = ["editor"]

@@ -6,9 +6,12 @@
 //! cargo run -p kvim-embed --example worktree_editor --features worktree
 //! ```
 
+use std::env;
 use std::error::Error;
 use std::fs;
+use std::process;
 use std::time::Duration;
+use tokio::runtime;
 
 use kvim_embed::{
     WorktreeEditor, WorktreeEvent, WorktreeRecoveryDecision, WorktreeRecoveryStatus,
@@ -21,12 +24,12 @@ use ratatui::{buffer::Buffer, layout::Rect};
 const STEPS_MAX: usize = 64;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let root = std::env::temp_dir().join(format!("kvim-worktree-example-{}", std::process::id()));
+    let root = env::temp_dir().join(format!("kvim-worktree-example-{}", process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root)?;
     fs::write(root.join("note.txt"), "hello\n")?;
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {

@@ -6,10 +6,14 @@
 //! cargo run -p kvim-embed --example host_sidebar --features worktree
 //! ```
 
+use std::env;
 use std::error::Error;
 use std::fs;
 use std::num::NonZeroU16;
+use std::process;
 use std::time::Duration;
+use tokio::runtime;
+use tokio::time;
 
 use kvim_embed::{
     FileSidebarCommand, FileSidebarLabelMatch, SurfaceOwnership, WorktreeEditor,
@@ -20,13 +24,13 @@ use ratatui::layout::Rect;
 const STEPS_MAX: usize = 64;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let root = std::env::temp_dir().join(format!("kvim-sidebar-example-{}", std::process::id()));
+    let root = env::temp_dir().join(format!("kvim-sidebar-example-{}", process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("src"))?;
     fs::write(root.join("src/main.rs"), "fn main() {}\n")?;
     fs::write(root.join("README.md"), "host sidebar\n")?;
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
@@ -46,7 +50,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             {
                 break;
             }
-            let completion = tokio::time::timeout(Duration::from_secs(5), editor.ready()).await?;
+            let completion = time::timeout(Duration::from_secs(5), editor.ready()).await?;
             editor.apply(completion, Duration::ZERO)?;
         }
 

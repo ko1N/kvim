@@ -4,6 +4,7 @@
 //! that it owns, the Tree-sitter grammar with its highlight query, the comment
 //! metadata, and the indent rule. See `docs/language-services.md`.
 
+use crate::profile;
 use std::num::NonZeroU8;
 use std::sync::OnceLock;
 
@@ -64,7 +65,7 @@ impl TomlAdapter {
 
 impl LanguageAdapter for TomlAdapter {
     fn service_profile(&self) -> &'static crate::LanguageServiceProfile {
-        &crate::profile::TOML_PROFILE
+        &profile::TOML_PROFILE
     }
 
     fn catalog(&self) -> &'static LanguageCatalogEntry {

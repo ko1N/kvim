@@ -24,6 +24,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::path;
 use std::path::Path;
 
 use tokio::sync::mpsc;
@@ -135,7 +136,7 @@ impl LanguageServices {
     /// ```
     pub fn new(
         registry: LanguageRegistry,
-        root: std::path::PathBuf,
+        root: path::PathBuf,
         settings: EditorSettings,
     ) -> Result<Self, LspError> {
         let (events, results) = mpsc::channel(EVENT_QUEUE_CAPACITY);

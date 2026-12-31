@@ -17,9 +17,11 @@
 //! cargo run -p kvim-lsp --example lsp_diagnostics
 //! ```
 
+use std::env;
 use std::error::Error;
 use std::ffi::OsString;
 use std::time::Duration;
+use tokio::io;
 
 use kvim_lsp::{
     ChangedFile, CompletionPolicy, DiagnosticsHub, DiagnosticsOutcome, DiagnosticsServer,
@@ -59,7 +61,7 @@ const REVISION: i32 = 7;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    if std::env::args_os().any(|argument| argument == FIXTURE_FLAG) {
+    if env::args_os().any(|argument| argument == FIXTURE_FLAG) {
         return serve_fixture().await;
     }
     request_diagnostics().await
@@ -67,7 +69,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
 /// Asks one warm project session for the diagnostics of one revision.
 async fn request_diagnostics() -> Result<(), Box<dyn Error>> {
-    let root = WorkspaceRoot::new(std::env::temp_dir().canonicalize()?)?;
+    let root = WorkspaceRoot::new(env::temp_dir().canonicalize()?)?;
     let language = LanguageId::new("rust")?;
 
     // The hub owns the request side. It creates one conversation for each
@@ -85,7 +87,7 @@ async fn request_diagnostics() -> Result<(), Box<dyn Error>> {
         ServerDeclaration {
             id: ServerId::new(0),
             transport: TransportFactory::process(ServerLaunchRequest::new(
-                std::env::current_exe()?.into_os_string(),
+                env::current_exe()?.into_os_string(),
                 vec![OsString::from(FIXTURE_FLAG)],
                 root.clone(),
             )?),
@@ -265,7 +267,7 @@ fn find(document: &str, marker: &str) -> Option<(usize, usize)> {
 /// Writes one JSON-RPC response frame.
 async fn answer<W>(output: &mut W, id: &Value, result: Value) -> Result<(), Box<dyn Error>>
 where
-    W: tokio::io::AsyncWrite + Unpin,
+    W: io::AsyncWrite + Unpin,
 {
     let body = serde_json::to_vec(&json!({ "jsonrpc": "2.0", "id": id, "result": result }))?;
     output

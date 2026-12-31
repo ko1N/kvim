@@ -30,6 +30,7 @@
 //! `crates/kvim-lsp/examples/lsp_diagnostics.rs`.
 
 use std::cmp::Ordering;
+use std::future;
 use std::mem;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -1366,7 +1367,7 @@ impl Drop for Waiting<'_> {
 async fn elapsed(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => time::sleep_until(deadline).await,
-        None => std::future::pending().await,
+        None => future::pending().await,
     }
 }
 
@@ -1374,7 +1375,7 @@ async fn elapsed(deadline: Option<Instant>) {
 async fn cancelled(token: Option<&CancellationToken>) {
     match token {
         Some(token) => token.cancelled().await,
-        None => std::future::pending().await,
+        None => future::pending().await,
     }
 }
 

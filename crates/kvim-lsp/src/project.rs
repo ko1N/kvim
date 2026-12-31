@@ -19,6 +19,7 @@
 //! identity. See `docs/language-services.md`.
 
 use std::collections::HashSet;
+use std::future;
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -371,7 +372,7 @@ pub trait ServerConversation: Send {
     /// `true` starts the next attempt. `false` ends the supervisor. The
     /// default never starts a second attempt.
     fn wanted(&mut self) -> impl Future<Output = bool> + Send {
-        std::future::ready(false)
+        future::ready(false)
     }
 }
 

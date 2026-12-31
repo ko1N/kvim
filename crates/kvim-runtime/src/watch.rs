@@ -33,14 +33,17 @@
 //! does not cover.
 
 use std::collections::{BTreeSet, VecDeque};
+use std::ffi;
 use std::fmt;
 #[cfg(test)]
 use std::fs;
 use std::io;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use tokio::task;
 
 use notify::event::{EventKind, ModifyKind};
 use notify::{Config, ErrorKind, PathOp, RecommendedWatcher, Watcher};
@@ -442,7 +445,7 @@ impl WatchMarks {
 
     /// Takes every mark and leaves the empty set behind.
     fn take(&self) -> RegistrationChange {
-        std::mem::take(&mut self.lock().change)
+        mem::take(&mut self.lock().change)
     }
 
     /// Replaces the set of watched directories that the callback reads.
@@ -641,7 +644,7 @@ fn unregistered_directories(
 
 fn watch_child_path(
     directory: &WorktreeDirectoryPath,
-    name: &std::ffi::OsStr,
+    name: &ffi::OsStr,
 ) -> Result<WorktreeRelativePath, WorktreeRelativePathError> {
     let path = directory.relative_path().map_or_else(
         || PathBuf::from(name),
@@ -924,7 +927,7 @@ impl Registration {
     fn forget(&mut self, change: &RegistrationChange) -> BTreeSet<WorktreeDirectoryPath> {
         let mut released = BTreeSet::new();
         if change.lost {
-            released = std::mem::take(&mut self.directories);
+            released = mem::take(&mut self.directories);
             if released.remove(&WorktreeDirectoryPath::Root) {
                 self.directories.insert(WorktreeDirectoryPath::Root);
             }
@@ -1386,7 +1389,7 @@ async fn watch(published: Arc<Published>, pending: PendingRegistration) {
 /// the registration therefore still ends the callback thread.
 async fn register(pending: PendingRegistration) -> Option<(Registration, WatchCoverage)> {
     let cancellation = pending.cancellation.clone();
-    let started = tokio::task::spawn_blocking(move || Registration::start(pending));
+    let started = task::spawn_blocking(move || Registration::start(pending));
     let Ok(outcome) = started.await else {
         // The blocking thread ended without a value, which drops the platform
         // watcher, so no event can reach the marks.
@@ -1435,7 +1438,7 @@ async fn coalesce(
         }
         // The resolution, the walk, and the platform call all block, so they
         // run on a blocking thread. The terminal event loop performs none.
-        let Ok((next, batch)) = tokio::task::spawn_blocking(move || {
+        let Ok((next, batch)) = task::spawn_blocking(move || {
             let batch = registration.absorb(&change);
             (registration, batch)
         })

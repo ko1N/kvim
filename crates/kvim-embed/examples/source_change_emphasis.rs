@@ -6,6 +6,8 @@
 //! cargo run -p kvim-embed --example source_change_emphasis --features worktree
 //! ```
 
+use std::env;
+use std::process;
 use std::{error::Error, fs, time::Duration};
 
 use kvim_embed::{
@@ -16,7 +18,7 @@ use ratatui::{buffer::Buffer, layout::Rect};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let root = std::env::temp_dir().join(format!("kvim-source-change-{}", std::process::id()));
+    let root = env::temp_dir().join(format!("kvim-source-change-{}", process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root)?;
     fs::write(root.join("sample.rs"), "fn before() {}\nfn after() {}\n")?;

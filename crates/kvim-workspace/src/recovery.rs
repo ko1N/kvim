@@ -3,6 +3,7 @@
 //! Recovery records are independent from atomic-save temporary files and
 //! persistent undo records. `docs/files.md` owns their persistence contract.
 
+use cap_std::fs as cap_fs;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -409,16 +410,14 @@ fn write_recovery_record_inner(path: &Path, bytes: &[u8]) -> Result<(), Recovery
             vec![directory_path.to_path_buf()],
         ));
     }
-    let directory =
-        cap_std::fs::Dir::open_ambient_dir(directory_path, cap_std::ambient_authority()).map_err(
-            |source| {
-                indeterminate(
-                    RecoveryError::Write(source),
-                    Vec::new(),
-                    vec![directory_path.to_path_buf()],
-                )
-            },
-        )?;
+    let directory = cap_fs::Dir::open_ambient_dir(directory_path, cap_std::ambient_authority())
+        .map_err(|source| {
+            indeterminate(
+                RecoveryError::Write(source),
+                Vec::new(),
+                vec![directory_path.to_path_buf()],
+            )
+        })?;
     let (temporary, mut file, _) =
         create_staging(&directory, StagingMode::Private).map_err(|source| {
             indeterminate(

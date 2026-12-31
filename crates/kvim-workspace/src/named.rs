@@ -4,6 +4,7 @@
 //! directory and not the typed one. A missing last part stays as typed, because
 //! a save creates it. Every function blocks. See `docs/files.md`.
 
+use cap_std::fs as cap_fs;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs;
@@ -130,10 +131,10 @@ impl DirectoryIdentity {
 /// Opens the real parent directory of a file outside the root.
 ///
 /// The file is reached by its name below this handle alone.
-pub(crate) fn open_outside(path: &Path) -> io::Result<(cap_std::fs::Dir, DirectoryIdentity)> {
+pub(crate) fn open_outside(path: &Path) -> io::Result<(cap_fs::Dir, DirectoryIdentity)> {
     use cap_std::fs::MetadataExt as _;
 
-    let directory = cap_std::fs::Dir::open_ambient_dir(path, cap_std::ambient_authority())?;
+    let directory = cap_fs::Dir::open_ambient_dir(path, cap_std::ambient_authority())?;
     let metadata = directory.dir_metadata()?;
     let identity = DirectoryIdentity {
         device: metadata.dev(),

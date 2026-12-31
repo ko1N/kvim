@@ -3,6 +3,8 @@
 //!
 //! See D-009 in `docs/decisions.md`.
 
+use std::iter;
+
 use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -267,7 +269,7 @@ impl Session {
         };
         let dialog = Dialog::new(
             question,
-            std::iter::empty::<String>(),
+            iter::empty::<String>(),
             [
                 DialogChoice::new(YesNo::Yes, "Yes").with_direct_key('y'),
                 DialogChoice::new(YesNo::No, "No").with_direct_key('n'),

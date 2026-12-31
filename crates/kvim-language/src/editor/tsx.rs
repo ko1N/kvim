@@ -10,6 +10,7 @@
 //! grammar for it. One adapter carries one grammar entry point, so the `tsx`
 //! extension cannot stand in the TypeScript table.
 
+use crate::profile;
 use std::num::NonZeroU8;
 use std::sync::OnceLock;
 
@@ -101,7 +102,7 @@ impl TsxAdapter {
 
 impl LanguageAdapter for TsxAdapter {
     fn service_profile(&self) -> &'static crate::LanguageServiceProfile {
-        &crate::profile::TSX_PROFILE
+        &profile::TSX_PROFILE
     }
 
     fn catalog(&self) -> &'static LanguageCatalogEntry {

@@ -11,13 +11,14 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
+use std::error;
 
 use kvim_ui::{BandRank, BandSegment, ChromeBand};
 
 /// The widths that this host draws its band at.
 const WIDTHS: [u16; 4] = [40, 20, 10, 4];
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn error::Error>> {
     // The host ranks its own parts. The connection state survives longest,
     // because it tells the reader whether anything else is still true.
     let band = ChromeBand::new(vec![

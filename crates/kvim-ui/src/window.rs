@@ -12,6 +12,7 @@
 //! `examples/split_windows.rs` splits one host area between caller-owned
 //! surfaces, reads the adaptive split rule, and prints the resulting layout.
 
+use std::mem;
 use std::num::NonZeroU16;
 
 use ratatui::layout::Rect;
@@ -1216,7 +1217,7 @@ impl<S: Clone> WindowTree<S> {
     /// ```
     pub fn replace_surface(&mut self, id: WindowId, surface: S) -> Result<S, RegionError> {
         match self.root.leaf_mut(id) {
-            Some(leaf) => Ok(std::mem::replace(&mut leaf.surface, surface)),
+            Some(leaf) => Ok(mem::replace(&mut leaf.surface, surface)),
             None => Err(RegionError::Unknown(id)),
         }
     }

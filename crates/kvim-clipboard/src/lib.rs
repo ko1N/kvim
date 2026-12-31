@@ -35,6 +35,7 @@
 //!     ClipboardRead::Fallback(notice) => panic!("the memory clipboard never fails: {notice:?}"),
 //! }
 //! ```
+#![cfg_attr(test, allow(clippy::absolute_paths))]
 
 use kvim_core::COPIED_TEXT_BYTES_MAX;
 use thiserror::Error;

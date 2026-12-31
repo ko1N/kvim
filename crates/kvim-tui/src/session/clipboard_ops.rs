@@ -3,6 +3,7 @@
 //!
 //! No clipboard command runs on the event loop. See `docs/clipboard.md`.
 
+use std::mem;
 use std::num::NonZeroU32;
 
 use kvim_clipboard::{ClipboardFailure, ClipboardNotice, ClipboardRead};
@@ -122,7 +123,7 @@ impl ClipboardActivity {
     /// Returns the command exactly once, because the operation leaves the
     /// queued state with it.
     fn dispatch(&mut self) -> Option<ProcessRequest> {
-        match std::mem::replace(self, Self::Idle) {
+        match mem::replace(self, Self::Idle) {
             Self::Queued { request, work } => {
                 *self = Self::Running { work };
                 Some(request)
@@ -141,7 +142,7 @@ impl ClipboardActivity {
     /// A queued command that no one took never runs, which is exactly what a
     /// displaced operation needs.
     pub(super) fn finish(&mut self) -> Option<ClipboardWork> {
-        match std::mem::replace(self, Self::Idle) {
+        match mem::replace(self, Self::Idle) {
             Self::Idle => None,
             Self::Queued { work, .. } | Self::Running { work } => Some(work),
         }

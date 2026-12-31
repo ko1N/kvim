@@ -14,6 +14,7 @@ use kvim_core::{
     TextChange,
 };
 use kvim_input::Command;
+use std::iter;
 
 use super::cursor::{ColumnLimit, Cursor};
 use super::grapheme;
@@ -1225,7 +1226,7 @@ fn plan_block_rows_paste(
         for repeat in 0..times {
             text.push_str(row);
             if text_follows || repeat + 1 < times {
-                text.extend(std::iter::repeat_n(' ', fill));
+                text.extend(iter::repeat_n(' ', fill));
             }
         }
         match (line, removed) {

@@ -12,8 +12,10 @@
 //! crate always holds it, and the `test-support` feature publishes it for the
 //! editor tests of `kvim-tui`, which work over real files in the same way.
 
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -77,10 +79,7 @@ impl TempDir {
     /// of the host. See `docs/architecture.md`.
     pub fn new(label: &str) -> Self {
         let counter = DIRECTORY_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "kvim-test-{label}-{}-{counter}",
-            std::process::id()
-        ));
+        let path = env::temp_dir().join(format!("kvim-test-{label}-{}-{counter}", process::id()));
         fs::create_dir_all(&path).expect("the temporary directory is writable");
         let path = fs::canonicalize(&path).expect("the new directory exists");
         Self { path }

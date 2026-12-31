@@ -54,6 +54,7 @@
 //! assert_eq!(outcome, CommandOutcome::Changed);
 //! assert_eq!(context.buffer.to_string(), "fn main() {\nfn main() {\n    let value = 1;\n}\n");
 //! ```
+#![cfg_attr(test, allow(clippy::absolute_paths))]
 
 mod cursor;
 mod edit;

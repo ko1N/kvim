@@ -15,10 +15,12 @@
 //! workspace settings as data, so no code in this file names one server
 //! product. See `docs/language-services.md`.
 
+use rustix::process as rustix_process;
 use std::ffi::{OsStr, OsString};
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
+use std::process;
 use std::process::{ExitStatus, Stdio};
 use std::task::{Context, Poll};
 
@@ -455,9 +457,9 @@ impl TokioServerHandle {
 fn kill_group(group: Option<u32>) {
     let group = group
         .and_then(|group| i32::try_from(group).ok())
-        .and_then(rustix::process::Pid::from_raw);
+        .and_then(rustix_process::Pid::from_raw);
     if let Some(group) = group {
-        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        let _ = rustix_process::kill_process_group(group, rustix_process::Signal::KILL);
     }
 }
 
@@ -1117,7 +1119,7 @@ async fn negotiate(
             json!({
                 // A server ends itself when this process is gone, as with
                 // Neovim, which sends its own process number too.
-                "processId": std::process::id(),
+                "processId": process::id(),
                 "rootUri": root_uri,
                 "capabilities": {
                     "general": {

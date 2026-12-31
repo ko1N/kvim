@@ -1,6 +1,7 @@
 //! Realized grammar-free diagnostics projects.
 
 use std::ffi::OsString;
+use std::fmt;
 use std::path::PathBuf;
 
 use serde_json::Value;
@@ -143,8 +144,8 @@ pub struct HeadlessDiagnosticsSelection<'a> {
     declarations: Vec<&'a RealizedDiagnosticsServer>,
 }
 
-impl std::fmt::Debug for HeadlessDiagnosticsSelection<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for HeadlessDiagnosticsSelection<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("HeadlessDiagnosticsSelection")
             .field("profile", &self.profile.id())

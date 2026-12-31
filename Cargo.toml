@@ -120,6 +120,14 @@ notify = "9.0"
 tokio = { version = "1.53.3", features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 
+# Every crate opts in with `[lints] workspace = true`. A rule that a tool can
+# check belongs here (D-038).
+[workspace.lints.rust]
+missing_docs = "deny"
+
+[workspace.lints.clippy]
+absolute_paths = "deny"
+
 [profile.dev]
 # Link time dominates an incremental build. Line tables keep a readable
 # backtrace and a usable debugger stack, without the full type information.

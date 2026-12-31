@@ -5,6 +5,7 @@
 //! metadata, the indent rule, the language servers, and the external formatter.
 //! See `docs/language-services.md`.
 
+use crate::profile;
 use std::num::NonZeroU8;
 use std::sync::OnceLock;
 
@@ -64,7 +65,7 @@ impl CssAdapter {
 
 impl LanguageAdapter for CssAdapter {
     fn service_profile(&self) -> &'static crate::LanguageServiceProfile {
-        &crate::profile::CSS_PROFILE
+        &profile::CSS_PROFILE
     }
 
     fn catalog(&self) -> &'static LanguageCatalogEntry {

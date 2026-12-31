@@ -6,6 +6,9 @@ publish.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
+[lints]
+workspace = true
+
 [[example]]
 name = "host_owned_chrome"
 required-features = ["worktree"]

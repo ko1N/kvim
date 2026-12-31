@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::error;
 use std::fmt;
 
 use kvim_core::{COPIED_TEXT_BYTES_MAX, LineEnding};
@@ -63,7 +64,7 @@ impl fmt::Display for RegisterValueError {
     }
 }
 
-impl std::error::Error for RegisterValueError {}
+impl error::Error for RegisterValueError {}
 
 /// One register value: the stored text and the shape that a paste follows.
 ///

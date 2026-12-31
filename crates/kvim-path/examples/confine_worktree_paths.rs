@@ -6,9 +6,12 @@
 //!
 //! Run it with `cargo run -p kvim-path --example confine_worktree_paths`.
 
+use std::env;
 use std::error::Error;
 use std::fs;
+use std::os::unix::fs as unix_fs;
 use std::path::PathBuf;
+use std::process;
 
 use kvim_path::{
     ResolvedTargetState, WorktreeConfinementError, WorktreeRelativePath, WorktreeRoot,
@@ -59,11 +62,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 /// Creates one throwaway worktree with a source file and an escaping link.
 fn build_worktree() -> Result<PathBuf, Box<dyn Error>> {
-    let worktree = std::env::temp_dir().join(format!("kvim-example-path-{}", std::process::id()));
+    let worktree = env::temp_dir().join(format!("kvim-example-path-{}", process::id()));
     let _ = fs::remove_dir_all(&worktree);
     fs::create_dir_all(worktree.join("src"))?;
     fs::write(worktree.join("src").join("lib.rs"), "// one file\n")?;
     #[cfg(unix)]
-    std::os::unix::fs::symlink("/etc", worktree.join("escape"))?;
+    unix_fs::symlink("/etc", worktree.join("escape"))?;
     Ok(worktree)
 }

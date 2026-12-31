@@ -38,6 +38,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, TryLockError};
 use std::io;
+use std::iter;
+use std::mem;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -485,7 +487,7 @@ impl RecoveryHandle {
         let mut own = None;
         let mut scan = RecoveryScan::default();
         let held: Vec<&Path> = match &owned.own {
-            Own::Name(name) => std::iter::once(name)
+            Own::Name(name) => iter::once(name)
                 .chain(owned.replaced.as_ref())
                 .map(|name| name.record.as_path())
                 .collect(),
@@ -663,7 +665,7 @@ impl RecoveryHandle {
         let (lock, hash) = self.lock_listed(&owned.target, listed)?;
         let mut adopted = OwnName::new(lock);
         adopted.content = Content::Adopted(hash);
-        let previous = std::mem::replace(&mut owned.own, Own::Name(adopted));
+        let previous = mem::replace(&mut owned.own, Own::Name(adopted));
         if let Own::Name(previous) = previous
             && matches!(previous.content, Content::Written(_))
         {

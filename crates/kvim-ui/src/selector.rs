@@ -39,6 +39,8 @@
 
 use kvim_fuzzy::rank;
 use ratatui::layout::Rect;
+use std::iter;
+use std::mem;
 
 use crate::list::{ListItem, ListMotion, ListPlacement, ListViewport, ListWindow};
 
@@ -321,7 +323,7 @@ impl<R> Selector<R> {
         R: PartialEq,
     {
         self.truncated = truncated || candidates.len() > SELECTOR_CANDIDATES_MAX;
-        let mut previous = std::mem::replace(&mut self.candidates, candidates);
+        let mut previous = mem::replace(&mut self.candidates, candidates);
         self.candidates.truncate(SELECTOR_CANDIDATES_MAX);
         // The stored selection is a position of the old list, so it names an
         // unrelated candidate of the new one.
@@ -514,7 +516,7 @@ impl<R> Selector<R> {
         margin_rows: u16,
     ) -> ListWindow<SelectorPlacement> {
         ListWindow::reconciled(
-            std::iter::repeat_n(ListItem::single(), self.matches.len()),
+            iter::repeat_n(ListItem::single(), self.matches.len()),
             self.selected_row(),
             height_rows,
             margin_rows,
@@ -623,7 +625,7 @@ impl<R> Selector<R> {
     fn reconcile_viewport(&mut self) {
         let selected_row = self.selected_row();
         self.viewport.reconcile(
-            std::iter::repeat_n(ListItem::single(), self.matches.len()),
+            iter::repeat_n(ListItem::single(), self.matches.len()),
             selected_row,
         );
         self.placements.clear();

@@ -10,8 +10,11 @@
 //! cargo run -p kvim-language --example headless_diagnostics --no-default-features
 //! ```
 
+use std::env;
 use std::error::Error;
+use std::fs;
 use std::io;
+use std::process;
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -108,12 +111,12 @@ impl ServerLauncher for FixtureLauncher {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let root = std::env::temp_dir().join(format!("kvim-headless-example-{}", std::process::id()));
+    let root = env::temp_dir().join(format!("kvim-headless-example-{}", process::id()));
     if root.exists() {
-        std::fs::remove_dir_all(&root)?;
+        fs::remove_dir_all(&root)?;
     }
-    std::fs::create_dir(&root)?;
-    std::fs::write(root.join("eslint.config.js"), "export default [];\n")?;
+    fs::create_dir(&root)?;
+    fs::write(root.join("eslint.config.js"), "export default [];\n")?;
     let root = root.canonicalize()?;
     let launches = Arc::new(Mutex::new(Vec::new()));
     let project = HeadlessDiagnosticsProject::with_launchers(
@@ -163,7 +166,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     handle.close().await;
     time::timeout(Duration::from_secs(5), driver).await??;
     assert_eq!(manager.projects(), 0);
-    std::fs::remove_dir_all(cleanup_root)?;
+    fs::remove_dir_all(cleanup_root)?;
     Ok(())
 }
 

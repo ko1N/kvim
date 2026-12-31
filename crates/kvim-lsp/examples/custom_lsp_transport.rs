@@ -1,6 +1,7 @@
 //! Create restartable LSP transports from caller-owned stream endpoints.
 
 use std::sync::{Arc, Mutex};
+use tokio::io;
 
 use kvim_lsp::{LspError, ServerProcess, Transport, TransportFactory};
 use tokio::io::duplex;
@@ -14,7 +15,7 @@ async fn main() -> Result<(), LspError> {
             .expect("the endpoint queue is not poisoned")
             .pop()
             .ok_or(LspError::NotInstalled)?;
-        let (output, input) = tokio::io::split(endpoint);
+        let (output, input) = io::split(endpoint);
         Ok(Transport::new(input, output))
     }));
 

@@ -15,6 +15,7 @@
 //! filesystem, Git, and clipboard meaning, and it hands that state one opaque
 //! identity for each row.
 
+use std::mem;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::Arc;
 
@@ -486,7 +487,7 @@ impl TreeSidebar {
     /// and a read that continues replaces that request with its next command.
     pub(super) fn take_git_after_failure(&mut self) -> Option<GitStatusRead> {
         self.git_running = false;
-        if std::mem::take(&mut self.git_stale) {
+        if mem::take(&mut self.git_stale) {
             self.request_git_status();
         }
         self.git_after_failure.take()

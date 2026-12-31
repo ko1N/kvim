@@ -11,10 +11,12 @@
 //!   two polls, two waits of two values can share one `select!`, and the wait
 //!   is `Send` when its value is.
 
+use std::future;
 use std::future::Future;
 use std::io;
 use std::ops::{Deref, DerefMut};
 use std::pin::pin;
+use tokio::runtime;
 
 use tokio::runtime::{EnterGuard, Runtime};
 
@@ -26,7 +28,7 @@ struct PrivateExecutor {
 
 impl PrivateExecutor {
     fn start(blocking_threads: usize) -> io::Result<Self> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = runtime::Builder::new_multi_thread()
             .enable_all()
             .max_blocking_threads(blocking_threads)
             .build()?;
@@ -140,7 +142,7 @@ impl<T> Hosted<T> {
 /// Polls `future` inside `executor`, and holds no guard between two polls.
 async fn within<F: Future>(executor: &PrivateExecutor, future: F) -> F::Output {
     let mut future = pin!(future);
-    std::future::poll_fn(|context| {
+    future::poll_fn(|context| {
         let _entered = executor.enter();
         future.as_mut().poll(context)
     })

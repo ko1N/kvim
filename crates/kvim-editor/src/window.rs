@@ -6,6 +6,7 @@
 //! [`EditingState`](super::EditingState) keeps it. See `docs/windows.md`.
 
 use std::num::NonZeroU16;
+use std::slice;
 
 use kvim_core::{LineSplice, TextBuffer};
 use kvim_settings::DisplaySettings;
@@ -198,7 +199,7 @@ impl WindowState {
                 if splice.removed == 0 && line == splice.first {
                     return line;
                 }
-                match followed_line(line, std::slice::from_ref(splice)) {
+                match followed_line(line, slice::from_ref(splice)) {
                     FollowedLine::Kept(line) | FollowedLine::Removed(line) => line,
                 }
             })

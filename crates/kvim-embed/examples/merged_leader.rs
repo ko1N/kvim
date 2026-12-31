@@ -1,5 +1,6 @@
 //! Compose opaque Keel commands with kvim's embedded bindings and one which-key model.
 
+use std::error;
 use std::fmt;
 use std::time::Duration;
 
@@ -52,7 +53,7 @@ fn key(value: char) -> Key {
     Key::plain(KeyCode::Char(value))
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn error::Error>> {
     let manifest = BindingProfile::Embedded.manifest()?;
     let host = [
         WorktreeHostBinding::new(

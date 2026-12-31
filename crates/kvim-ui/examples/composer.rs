@@ -1,5 +1,6 @@
 //! Compose opaque host-owned surfaces through one shared key resolver.
 
+use std::error;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,7 +45,7 @@ impl Scope for Chat {
     const COUNT: usize = 1;
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn error::Error>> {
     let enter = Key::plain(KeyCode::Enter);
     let leader = Key::plain(KeyCode::Char(' '));
     let send = Key::plain(KeyCode::Char('s'));

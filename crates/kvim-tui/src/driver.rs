@@ -20,7 +20,9 @@
 //! event returns a must-use [`ShutdownDrain`]. The host keeps its runtime alive
 //! until that drain completes.
 
+use std::error;
 use std::fmt;
+use std::future;
 use std::future::Future;
 use std::io;
 use std::time::Duration;
@@ -168,7 +170,7 @@ impl fmt::Display for DriverApplyError {
     }
 }
 
-impl std::error::Error for DriverApplyError {}
+impl error::Error for DriverApplyError {}
 
 /// What one wait of the driver produced.
 enum Outcome {
@@ -866,9 +868,9 @@ async fn next_language_event(language: &mut Option<LanguageServices>) -> Languag
         Some(language) => match language.recv().await {
             Some(event) => event,
             // The services hold their own sender, so the queue never closes.
-            None => std::future::pending().await,
+            None => future::pending().await,
         },
-        None => std::future::pending().await,
+        None => future::pending().await,
     }
 }
 
@@ -882,7 +884,7 @@ async fn next_language_event(language: &mut Option<LanguageServices>) -> Languag
 /// loop reports that state once and then waits for its other events alone.
 async fn next_watch_batch(watcher: &mut Option<FileWatcher>) -> Option<WatchBatch> {
     let Some(active) = watcher else {
-        return std::future::pending().await;
+        return future::pending().await;
     };
     match active.recv().await {
         Some(batch) => Some(batch),
@@ -1009,7 +1011,7 @@ async fn worker_free(spawner: &Runtime<EditorWork>, waiting: bool) {
     if waiting {
         spawner.worker_available().await;
     } else {
-        std::future::pending::<()>().await;
+        future::pending::<()>().await;
     }
 }
 

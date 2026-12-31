@@ -7,7 +7,9 @@
 //! job on the recovery worker lane. See `docs/files.md`.
 
 use std::collections::BTreeMap;
+use std::error;
 use std::io;
+use std::mem;
 use std::path::PathBuf;
 
 use kvim_core::{BufferBytesMax, CharRange, EditTransaction, TextBuffer, TextChange};
@@ -538,7 +540,7 @@ impl Session {
         }
         if scan.protection == Protection::Unprotected
             && let Some(lane) = self.recovery.lanes.get_mut(&RecoveryLane::Buffer(buffer))
-            && !std::mem::replace(&mut lane.warned, true)
+            && !mem::replace(&mut lane.warned, true)
         {
             self.warn_unprotected(&name);
             reported = true;
@@ -877,9 +879,9 @@ impl Session {
             && (step.close || step.scan.is_some() || !matches!(step.change, Change::Keep))
         {
             lane.pending = Some(Step {
-                change: std::mem::replace(&mut step.change, Change::Keep),
+                change: mem::replace(&mut step.change, Change::Keep),
                 scan: step.scan.take(),
-                close: std::mem::take(&mut step.close),
+                close: mem::take(&mut step.close),
                 ..Step::keep(step.target.clone())
             });
         }
@@ -902,7 +904,7 @@ impl Session {
         let Some(lane) = self.recovery.lanes.get_mut(&key) else {
             return Redraw::Skipped;
         };
-        let Activity::Running(step) = std::mem::take(&mut lane.activity) else {
+        let Activity::Running(step) = mem::take(&mut lane.activity) else {
             return Redraw::Skipped;
         };
         lane.saturation_reported = false;
@@ -1000,7 +1002,7 @@ impl Session {
                     Some(newer) => checkpoint.step.absorb(newer),
                     None => checkpoint.step,
                 });
-                if !std::mem::replace(&mut lane.saturation_reported, true) {
+                if !mem::replace(&mut lane.saturation_reported, true) {
                     self.record_job(
                         JOB_RECOVERY,
                         MessageLevel::Warning,
@@ -1024,7 +1026,7 @@ impl Session {
         let Some(lane) = self.recovery.lanes.get_mut(&key) else {
             return Redraw::Skipped;
         };
-        let Activity::Running(step) = std::mem::take(&mut lane.activity) else {
+        let Activity::Running(step) = mem::take(&mut lane.activity) else {
             return Redraw::Skipped;
         };
         let decision = step.decision.clone();
@@ -1038,7 +1040,7 @@ impl Session {
         Redraw::Needed
     }
 
-    pub(super) fn record_recovery_error(&mut self, error: &dyn std::error::Error) {
+    pub(super) fn record_recovery_error(&mut self, error: &dyn error::Error) {
         let mut report = format!("failed: {error}");
         let mut source = error.source();
         while let Some(error) = source {

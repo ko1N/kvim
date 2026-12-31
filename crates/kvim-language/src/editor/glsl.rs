@@ -5,6 +5,7 @@
 //! metadata, the indent rule, and the language servers. See
 //! `docs/language-services.md`.
 
+use crate::profile;
 use std::num::NonZeroU8;
 use std::sync::OnceLock;
 
@@ -46,7 +47,7 @@ impl GlslAdapter {
 
 impl LanguageAdapter for GlslAdapter {
     fn service_profile(&self) -> &'static crate::LanguageServiceProfile {
-        &crate::profile::GLSL_PROFILE
+        &profile::GLSL_PROFILE
     }
 
     fn catalog(&self) -> &'static LanguageCatalogEntry {

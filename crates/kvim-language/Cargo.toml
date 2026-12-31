@@ -6,6 +6,9 @@ publish.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
+[lints]
+workspace = true
+
 [features]
 # No grammar is bundled by the headless feature set. The default enables
 # editor-services for compatibility with existing editor consumers.

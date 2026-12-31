@@ -1,5 +1,6 @@
 //! The language catalog: stable grammar identity and parser data.
 
+use core::fmt;
 use tree_sitter::Language;
 
 /// The Tree-sitter grammar and queries of one language.
@@ -51,8 +52,8 @@ impl LanguageCatalogEntry {
     }
 }
 
-impl core::fmt::Debug for LanguageCatalogEntry {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Debug for LanguageCatalogEntry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("LanguageCatalogEntry")
             .field("id", &self.id)

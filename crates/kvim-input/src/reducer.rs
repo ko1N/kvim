@@ -12,6 +12,7 @@
 //!
 //! `docs/input-actions.md` owns the reset rules that this module implements.
 
+use std::mem;
 use std::num::NonZeroU32;
 
 use kvim_keymap::{
@@ -433,7 +434,7 @@ impl SemanticReducer {
         self.register = RegisterPhase::Empty;
         let mut operator = None;
         let mut register = register;
-        match std::mem::take(&mut self.operator) {
+        match mem::take(&mut self.operator) {
             OperatorPhase::Idle => {
                 // A Visual operator acts on its selection, and no other scope
                 // holds a buffer target.

@@ -38,6 +38,7 @@
 //! host-global key cancels the pending editor sequence and runs.
 
 use std::borrow::Cow;
+use std::mem;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -761,7 +762,7 @@ where
     pub fn step_back(&mut self) -> StepBack {
         let PendingPrefix::Active {
             identity, mut keys, ..
-        } = std::mem::replace(&mut self.pending, PendingPrefix::Idle)
+        } = mem::replace(&mut self.pending, PendingPrefix::Idle)
         else {
             return StepBack::NoPrefix;
         };
@@ -1141,7 +1142,7 @@ where
         key: Key,
         now: Option<Duration>,
     ) -> Dispatch<C> {
-        match std::mem::replace(&mut self.pending, PendingPrefix::Idle) {
+        match mem::replace(&mut self.pending, PendingPrefix::Idle) {
             PendingPrefix::Active {
                 scope, mut keys, ..
             } => {

@@ -10,8 +10,10 @@
 //! platform. A caller that must report the selected commands, for example the
 //! diagnostics report of the executable, reads [`ClipboardSelection::commands`].
 
+use std::env;
 use std::ffi::OsString;
 use std::fmt;
+use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
@@ -472,7 +474,7 @@ impl DisplaySession {
     /// and never reports the value.
     #[must_use]
     pub fn detect() -> Self {
-        if std::env::var_os(WAYLAND_VARIABLE).is_some() {
+        if env::var_os(WAYLAND_VARIABLE).is_some() {
             Self::Wayland
         } else {
             Self::X11
@@ -560,10 +562,10 @@ where
 /// state, and it reports presence only.
 #[must_use]
 pub fn program_on_path(name: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
+    let Some(path) = env::var_os("PATH") else {
         return false;
     };
-    std::env::split_paths(&path).any(|directory| is_executable(&directory.join(name)))
+    env::split_paths(&path).any(|directory| is_executable(&directory.join(name)))
 }
 
 fn run_write(
@@ -606,7 +608,7 @@ fn request(command: ClipboardCommand) -> ProcessRequest {
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
 
-    std::fs::metadata(path)
+    fs::metadata(path)
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 

@@ -5,6 +5,7 @@
 //! The analysis itself is language-neutral, so a later adapter adds a language
 //! by supplying the same kinds of data. See `docs/language-services.md`.
 
+use crate::profile;
 use std::num::NonZeroU8;
 use std::sync::OnceLock;
 
@@ -52,7 +53,7 @@ impl RustAdapter {
 
 impl LanguageAdapter for RustAdapter {
     fn service_profile(&self) -> &'static crate::LanguageServiceProfile {
-        &crate::profile::RUST_PROFILE
+        &profile::RUST_PROFILE
     }
 
     fn catalog(&self) -> &'static LanguageCatalogEntry {

@@ -9,8 +9,12 @@
 //! The module also owns the modes of the private state of kvim: the undo files,
 //! the recovery records, their lock files, and their directories.
 
+use crate::file;
+use crate::file::StagingMode;
+use cap_std::fs as cap_fs;
 use std::fs;
 use std::io::{self, Read, Write};
+use std::os::fd;
 use std::os::unix::fs::{
     DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
 };
@@ -66,8 +70,8 @@ fn open_flags() -> i32 {
 pub(crate) fn open_regular(
     directory: &Dir,
     path: &Path,
-    options: &mut cap_std::fs::OpenOptions,
-) -> Result<(cap_std::fs::File, cap_std::fs::Metadata), OpenRefusal> {
+    options: &mut cap_fs::OpenOptions,
+) -> Result<(cap_fs::File, cap_fs::Metadata), OpenRefusal> {
     options.custom_flags(open_flags());
     let file = match directory.open_with(path, options) {
         Ok(file) => file,
@@ -131,7 +135,7 @@ pub(crate) fn open_directory(path: &Path) -> io::Result<fs::File> {
 }
 
 /// Removes `O_NONBLOCK`, so a later read or write waits for the data.
-fn restore_blocking(file: &impl std::os::fd::AsFd) -> io::Result<()> {
+fn restore_blocking(file: &impl fd::AsFd) -> io::Result<()> {
     let flags = fcntl_getfl(file)?;
     fcntl_setfl(file, flags.difference(OFlags::NONBLOCK))?;
     Ok(())
@@ -237,8 +241,7 @@ pub(crate) fn replace_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> 
         return Err(io::ErrorKind::InvalidInput.into());
     };
     let directory = Dir::open_ambient_dir(parent, cap_std::ambient_authority())?;
-    let (temporary, mut file, _) =
-        crate::file::create_staging(&directory, crate::file::StagingMode::Private)?;
+    let (temporary, mut file, _) = file::create_staging(&directory, StagingMode::Private)?;
     let written = file
         .write_all(bytes)
         .and_then(|()| directory.rename(&temporary, &directory, name));

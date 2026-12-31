@@ -10,8 +10,7 @@
 //! no grammar remains usable; its language registry is empty, so path-based
 //! language work reports typed unsupported outcomes and fenced markup stays
 //! plain.
-
-#![deny(missing_docs)]
+#![cfg_attr(test, allow(clippy::absolute_paths))]
 
 #[cfg(feature = "worktree")]
 mod composition;

@@ -7,6 +7,7 @@
 //! does not answer, and order the rest by score.
 
 use kvim_fuzzy::score_candidate;
+use std::cmp;
 
 /// One candidate of the list below: the name and the directory that holds it.
 struct Candidate {
@@ -46,7 +47,7 @@ fn main() {
 
     // A higher score ranks first. The sort is stable, so an equal score keeps
     // the order of the input list.
-    ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    ranked.sort_by_key(|(score, _)| cmp::Reverse(*score));
 
     println!(
         "the query {query:?} ranks {} of {}",

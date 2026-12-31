@@ -30,7 +30,10 @@
 //! replacement cannot make the commit destroy another entry than the staging
 //! approved. See `docs/files.md`.
 
+use cap_std::fs as cap_fs;
+use std::collections;
 use std::ffi::{OsStr, OsString};
+use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -889,7 +892,7 @@ fn same_directory_copy_destination(
 fn sibling_names(
     root: &WorktreeRoot,
     parent: &Path,
-) -> Result<std::collections::HashSet<OsString>, MutationError> {
+) -> Result<collections::HashSet<OsString>, MutationError> {
     let failed = |source| MutationError::Filesystem {
         path: display_path(root, parent),
         source,
@@ -900,7 +903,7 @@ fn sibling_names(
         root.directory().read_dir(parent)
     }
     .map_err(failed)?;
-    let mut names = std::collections::HashSet::new();
+    let mut names = collections::HashSet::new();
     for entry in listed {
         names.insert(entry.map_err(failed)?.file_name());
     }
@@ -1302,7 +1305,7 @@ impl<'a> StagedCreate<'a> {
         let created = match entry.kind {
             EntryKind::Directory => directory.create_dir(path),
             EntryKind::File => {
-                let mut options = cap_std::fs::OpenOptions::new();
+                let mut options = cap_fs::OpenOptions::new();
                 options.write(true).create_new(true);
                 directory.open_with(path, &options).map(drop)
             }
@@ -1774,7 +1777,7 @@ fn copy_tree(
     let directory = root.directory();
     let mut stack = vec![(source.to_path_buf(), target.to_path_buf())];
     // Each copied directory stays private until the walk filled it.
-    let mut directories: Vec<(PathBuf, cap_std::fs::Permissions)> = Vec::new();
+    let mut directories: Vec<(PathBuf, cap_fs::Permissions)> = Vec::new();
     while let Some((from, to)) = stack.pop() {
         if notice.stop_requested() {
             return Err(MutationError::Stopped);
@@ -1834,13 +1837,13 @@ fn copy_tree(
     Ok(())
 }
 
-fn mode_permissions(mode: u32) -> cap_std::fs::Permissions {
-    cap_std::fs::Permissions::from_std(std::fs::Permissions::from_mode(mode))
+fn mode_permissions(mode: u32) -> cap_fs::Permissions {
+    cap_fs::Permissions::from_std(fs::Permissions::from_mode(mode))
 }
 
 /// Creates one directory that only its owner can enter.
 fn create_private_directory(directory: &Dir, path: &Path) -> io::Result<()> {
-    let mut builder = cap_std::fs::DirBuilder::new();
+    let mut builder = cap_fs::DirBuilder::new();
     builder.mode(PRIVATE_DIRECTORY_MODE);
     directory.create_dir_with(path, &builder)?;
     // A restrictive umask must not stop the copy of the content.
@@ -1868,11 +1871,7 @@ fn set_copied_mode(directory: &Dir, path: &Path, mode: u32, private: u32) -> io:
 /// The open of the source never blocks, and the new file is private until it
 /// holds the content.
 fn copy_file(directory: &Dir, source: &Path, target: &Path) -> io::Result<()> {
-    let (file, metadata) = open_regular(
-        directory,
-        source,
-        cap_std::fs::OpenOptions::new().read(true),
-    )?;
+    let (file, metadata) = open_regular(directory, source, cap_fs::OpenOptions::new().read(true))?;
     // A clone keeps the extended attributes and the access list of the source.
     #[cfg(target_vendor = "apple")]
     {
@@ -1886,14 +1885,14 @@ fn copy_file(directory: &Dir, source: &Path, target: &Path) -> io::Result<()> {
             return Ok(());
         }
     }
-    let mut options = cap_std::fs::OpenOptions::new();
+    let mut options = cap_fs::OpenOptions::new();
     options.write(true).create_new(true).mode(PRIVATE_FILE_MODE);
     let mut copy = directory.open_with(target, &options)?.into_std();
     io::copy(&mut file.into_std(), &mut copy)?;
     let mode = metadata.permissions().mode() & 0o7777;
     accept_mode(
         fail_at(FailurePoint::ModeChange)
-            .and_then(|()| copy.set_permissions(std::fs::Permissions::from_mode(mode))),
+            .and_then(|()| copy.set_permissions(fs::Permissions::from_mode(mode))),
         || Ok(copy.metadata()?.permissions().mode()),
         mode,
         PRIVATE_FILE_MODE,

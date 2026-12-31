@@ -7,6 +7,7 @@
 //! entries.
 
 use std::collections::VecDeque;
+use std::mem;
 
 use super::buffer::{BufferGeneration, BufferLines};
 use super::coordinates::CharPosition;
@@ -398,7 +399,7 @@ fn compose_one(step: &mut Vec<AppliedChange>, change: AppliedChange) {
         let kept_back = tail_new_end.saturating_sub(end);
         let back_from = end.saturating_sub(tail_new_start);
         let inserted = if last - first == 1 {
-            let mut inserted = std::mem::take(&mut step[first].inserted);
+            let mut inserted = mem::take(&mut step[first].inserted);
             let len = step[first].inserted_chars;
             let replaced =
                 byte_of(&inserted, kept_front, len)..byte_of(&inserted, len - kept_back, len);

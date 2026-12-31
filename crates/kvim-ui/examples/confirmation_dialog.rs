@@ -15,6 +15,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Style},
 };
+use std::error;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ChoiceId {
@@ -22,7 +23,7 @@ enum ChoiceId {
     DiscardChanges,
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn error::Error>> {
     let choices = [
         DialogChoice::new(ChoiceId::KeepEditing, "Keep editing"),
         DialogChoice::new(ChoiceId::DiscardChanges, "Discard changes").with_direct_key('d'),

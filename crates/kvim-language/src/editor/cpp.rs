@@ -5,6 +5,7 @@
 //! metadata, the indent rule, the language servers, and the external formatter.
 //! See `docs/language-services.md`.
 
+use crate::profile;
 use std::num::NonZeroU8;
 use std::sync::OnceLock;
 
@@ -80,7 +81,7 @@ impl CppAdapter {
 
 impl LanguageAdapter for CppAdapter {
     fn service_profile(&self) -> &'static crate::LanguageServiceProfile {
-        &crate::profile::CPP_PROFILE
+        &profile::CPP_PROFILE
     }
 
     fn catalog(&self) -> &'static LanguageCatalogEntry {

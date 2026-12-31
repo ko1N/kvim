@@ -10,6 +10,7 @@
 //!   example link that a module publishes resolves to a file that exists;
 //! - exactly one layer owns the terminal, and the presentation crate owns none
 //!   of it.
+#![cfg_attr(test, allow(clippy::absolute_paths))]
 
 use std::fs;
 use std::path::{Path, PathBuf};

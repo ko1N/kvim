@@ -5,6 +5,7 @@
 //! metadata, the indent rule, the language servers, and the external formatter.
 //! See `docs/language-services.md`.
 
+use crate::profile;
 use std::num::NonZeroU8;
 use std::sync::OnceLock;
 
@@ -84,7 +85,7 @@ impl JavascriptAdapter {
 
 impl LanguageAdapter for JavascriptAdapter {
     fn service_profile(&self) -> &'static crate::LanguageServiceProfile {
-        &crate::profile::JAVASCRIPT_PROFILE
+        &profile::JAVASCRIPT_PROFILE
     }
 
     fn catalog(&self) -> &'static LanguageCatalogEntry {

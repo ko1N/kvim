@@ -39,8 +39,10 @@
 //! // An empty query keeps the order of the source list.
 //! assert_eq!(score_candidate("", "main.rs", "src"), Some(0));
 //! ```
+#![cfg_attr(test, allow(clippy::absolute_paths))]
 
 use std::cmp::Reverse;
+use std::iter;
 
 /// The score of one matched character that follows the previous match.
 ///
@@ -99,10 +101,7 @@ pub fn score_candidate(query: &str, name: &str, directory: &str) -> Option<i32> 
     }
     score_text(
         query,
-        directory
-            .chars()
-            .chain(std::iter::once('/'))
-            .chain(name.chars()),
+        directory.chars().chain(iter::once('/')).chain(name.chars()),
     )
 }
 

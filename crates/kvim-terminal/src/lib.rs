@@ -25,6 +25,7 @@
 //! restores the terminal before the process stops.
 //! [`EventSource`] delivers normalized events. This crate produces events only.
 //! The event loop in `tui` consumes them.
+#![cfg_attr(test, allow(clippy::absolute_paths))]
 
 mod events;
 mod job;

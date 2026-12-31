@@ -1,11 +1,15 @@
+//! Drives one in-memory editor with a pointer press and commands, and checks the
+//! text that results.
+
 use kvim_embed::{
     CellPosition, MemoryEditor, PointerAction, PointerButton, PointerEvent, PointerModifiers,
 };
 use kvim_input::Command;
 use kvim_settings::EditorSettings;
 use ratatui::{buffer::Buffer, layout::Rect};
+use std::error;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn error::Error>> {
     let area = Rect::new(0, 0, 40, 6);
     let settings = EditorSettings::default();
     let mut editor = MemoryEditor::open("A host supplied this text.\n", settings, area)?;

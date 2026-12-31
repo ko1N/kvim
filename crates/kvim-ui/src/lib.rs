@@ -116,10 +116,10 @@
 //! assert_eq!(tree.surface(right), Some(&SurfaceId(2)));
 //! assert_eq!(tree.focus_direction(Direction::Left), LayoutChange::Changed);
 //! ```
+#![cfg_attr(test, allow(clippy::absolute_paths))]
 
 // The crate is one supported external package. Every published item names
 // its own contract, so no implementation API can reach a consumer by accident.
-#![deny(missing_docs)]
 
 mod band;
 mod cells;

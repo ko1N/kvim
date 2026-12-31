@@ -14,6 +14,7 @@
 //! `crates/kvim-syntax/examples/highlight.rs` is the dedicated example of this
 //! feature. It highlights one Rust fragment and prints the role of each range.
 
+use core::fmt;
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 
@@ -188,9 +189,9 @@ pub struct SyntaxHighlighter {
     cache: Vec<(&'static str, Query)>,
 }
 
-impl core::fmt::Debug for SyntaxHighlighter {
+impl fmt::Debug for SyntaxHighlighter {
     /// Names the cached languages, because a compiled query prints nothing.
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("SyntaxHighlighter")
             .field(

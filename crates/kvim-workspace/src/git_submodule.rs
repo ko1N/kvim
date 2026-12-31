@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::io;
+use std::mem;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
@@ -237,7 +238,7 @@ impl SubmoduleWalk {
         let Some(stdout) = answer else {
             return self.leave(root, SubmoduleState::Unconfirmed);
         };
-        self.stage = match std::mem::replace(&mut self.stage, Stage::Place) {
+        self.stage = match mem::replace(&mut self.stage, Stage::Place) {
             Stage::Place => {
                 // An invalid `.git` directory makes Git read the repository
                 // above, `core.worktree` can name any other directory, and a

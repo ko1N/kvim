@@ -4,6 +4,7 @@
 //! that it owns, the Tree-sitter grammar with its highlight query, the comment
 //! metadata, and the indent rule. See `docs/language-services.md`.
 
+use crate::profile;
 use std::num::NonZeroU8;
 use std::sync::OnceLock;
 
@@ -62,7 +63,7 @@ impl JsonAdapter {
 
 impl LanguageAdapter for JsonAdapter {
     fn service_profile(&self) -> &'static crate::LanguageServiceProfile {
-        &crate::profile::JSON_PROFILE
+        &profile::JSON_PROFILE
     }
 
     fn catalog(&self) -> &'static LanguageCatalogEntry {

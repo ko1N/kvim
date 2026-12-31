@@ -276,6 +276,7 @@ pub struct EditingState {
 }
 
 impl EditingState {
+    /// Creates the state of an editor that edits no text yet.
     #[must_use]
     pub fn new() -> Self {
         Self::default()

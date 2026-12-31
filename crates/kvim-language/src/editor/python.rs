@@ -5,6 +5,7 @@
 //! metadata, the indent rule, the language servers, and the external formatter.
 //! See `docs/language-services.md`.
 
+use crate::profile;
 use std::num::NonZeroU8;
 use std::sync::OnceLock;
 
@@ -105,7 +106,7 @@ impl PythonAdapter {
 
 impl LanguageAdapter for PythonAdapter {
     fn service_profile(&self) -> &'static crate::LanguageServiceProfile {
-        &crate::profile::PYTHON_PROFILE
+        &profile::PYTHON_PROFILE
     }
 
     fn catalog(&self) -> &'static LanguageCatalogEntry {

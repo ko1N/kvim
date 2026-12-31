@@ -6,7 +6,10 @@
 //! cargo run -p kvim-embed --example unified_command_line --features worktree
 //! ```
 
+use std::env;
+use std::error;
 use std::fs;
+use std::process;
 use std::time::Duration;
 
 use kvim_embed::{
@@ -17,8 +20,8 @@ use kvim_input::Command;
 use ratatui::layout::Rect;
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let root = std::env::temp_dir().join(format!("kvim-unified-command-{}", std::process::id()));
+async fn main() -> Result<(), Box<dyn error::Error>> {
+    let root = env::temp_dir().join(format!("kvim-unified-command-{}", process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("src"))?;
     fs::write(root.join("src/main.rs"), "fn main() {}\n")?;

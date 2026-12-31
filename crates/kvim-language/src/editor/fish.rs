@@ -5,6 +5,7 @@
 //! metadata, the indent rule, and the language servers. See
 //! `docs/language-services.md`.
 
+use crate::profile;
 use std::num::NonZeroU8;
 use std::sync::OnceLock;
 
@@ -54,7 +55,7 @@ impl FishAdapter {
 
 impl LanguageAdapter for FishAdapter {
     fn service_profile(&self) -> &'static crate::LanguageServiceProfile {
-        &crate::profile::FISH_PROFILE
+        &profile::FISH_PROFILE
     }
 
     fn catalog(&self) -> &'static LanguageCatalogEntry {

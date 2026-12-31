@@ -8,8 +8,9 @@ use ratatui::{
     layout::Rect,
     style::{Color, Style},
 };
+use std::error;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn error::Error>> {
     let area = Rect::new(0, 0, 12, 1);
     let mut target = Buffer::empty(area);
     let text = "edit 語 here";

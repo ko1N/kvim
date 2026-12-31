@@ -21,14 +21,23 @@
 //! (D-023). A newer request, the user, or the shutdown ends the work.
 //!
 //! See `docs/responsiveness.md` for the binding bounds and the shutdown order.
+#![cfg_attr(test, allow(clippy::absolute_paths))]
 
+use rustix::io;
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::fmt;
+use std::future;
+use std::io as std_io;
+use std::io::ErrorKind;
+use std::os::fd;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::thread;
 use std::time::Duration;
+use tokio::task;
 
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -67,7 +76,7 @@ pub use watch::{
 /// ```
 #[must_use]
 pub fn parallelism() -> usize {
-    std::thread::available_parallelism().map_or(1, usize::from)
+    thread::available_parallelism().map_or(1, usize::from)
 }
 
 /// The blocking threads that one [`FileWatcher`] uses at the same time.
@@ -389,16 +398,16 @@ pub enum RuntimeError {
     Timeout,
     /// The worker thread panicked or was aborted.
     #[error("background worker failed")]
-    WorkerFailure(#[source] tokio::task::JoinError),
+    WorkerFailure(#[source] task::JoinError),
     /// The command could not start.
     #[error("failed to spawn process")]
-    ProcessSpawn(#[source] std::io::Error),
+    ProcessSpawn(#[source] std_io::Error),
     /// The runtime could not read the process output.
     #[error("failed to read process output")]
-    ProcessRead(#[source] std::io::Error),
+    ProcessRead(#[source] std_io::Error),
     /// The runtime could not write the process input.
     #[error("failed to write process input")]
-    ProcessWrite(#[source] std::io::Error),
+    ProcessWrite(#[source] std_io::Error),
     /// The process wrote more to one stream than the bound of that stream.
     #[error("process wrote more than {limit} bytes to its {stream}")]
     OutputLimit {
@@ -479,8 +488,8 @@ pub enum OutputStream {
     Stderr,
 }
 
-impl std::fmt::Display for OutputStream {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for OutputStream {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Stdout => "standard output",
             Self::Stderr => "standard error",
@@ -1092,7 +1101,7 @@ async fn run_worker_job<T, F>(
     }
     let worker_cancellation = cancellation.clone();
     let abandoned = request.abandoned.clone();
-    let mut worker = tokio::task::spawn_blocking(move || job(worker_cancellation));
+    let mut worker = task::spawn_blocking(move || job(worker_cancellation));
     let result = match commit {
         Commit::Optional => tokio::select! {
             biased;
@@ -1190,7 +1199,7 @@ async fn stopped_by_caller(request: &RequestHandle, shutdown: &CancellationToken
 async fn expired(deadline: Option<Duration>) {
     match deadline {
         Some(deadline) => time::sleep(deadline).await,
-        None => std::future::pending().await,
+        None => future::pending().await,
     }
 }
 
@@ -1198,7 +1207,7 @@ async fn expired(deadline: Option<Duration>) {
 fn publish_worker_result<T>(
     results: &mpsc::UnboundedSender<RuntimeEvent<T>>,
     request: RequestHandle,
-    result: Result<T, tokio::task::JoinError>,
+    result: Result<T, task::JoinError>,
 ) where
     T: Send + 'static,
 {
@@ -1323,7 +1332,7 @@ async fn execute_process(process: ProcessRequest) -> Result<ProcessOutput, Runti
             // The command ended or closed its input before it read all of it.
             // Its exit status and its error text say why, so they are the
             // result.
-            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+            Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
             other => other.map_err(RuntimeError::ProcessWrite),
         }
     };
@@ -1427,19 +1436,19 @@ trait PipeEnd {
     ///
     /// `Ok(0)` reports an empty pipe and the end of the stream alike, because
     /// the caller reads no further in both cases.
-    fn read_present(&mut self, buffer: &mut [u8]) -> std::io::Result<usize>;
+    fn read_present(&mut self, buffer: &mut [u8]) -> std_io::Result<usize>;
 }
 
 #[cfg(unix)]
-impl<T: std::os::fd::AsFd> PipeEnd for T {
-    fn read_present(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+impl<T: fd::AsFd> PipeEnd for T {
+    fn read_present(&mut self, buffer: &mut [u8]) -> std_io::Result<usize> {
         // The runtime opened the pipe without blocking, so an empty pipe
         // answers at once.
         loop {
-            match rustix::io::read(self.as_fd(), &mut *buffer) {
+            match io::read(self.as_fd(), &mut *buffer) {
                 Ok(count) => return Ok(count),
-                Err(rustix::io::Errno::AGAIN) => return Ok(0),
-                Err(rustix::io::Errno::INTR) => {}
+                Err(io::Errno::AGAIN) => return Ok(0),
+                Err(io::Errno::INTR) => {}
                 Err(error) => return Err(error.into()),
             }
         }

@@ -1,4 +1,5 @@
 //! The options of the executable and their exit statuses, from the real binary.
+#![cfg_attr(test, allow(clippy::absolute_paths))]
 
 use std::process::Command;
 

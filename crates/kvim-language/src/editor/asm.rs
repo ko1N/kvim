@@ -5,6 +5,7 @@
 //! metadata, the indent rule, and the language servers. See
 //! `docs/language-services.md`.
 
+use crate::profile;
 use std::num::NonZeroU8;
 use std::sync::OnceLock;
 
@@ -27,7 +28,7 @@ impl AsmAdapter {
 
 impl LanguageAdapter for AsmAdapter {
     fn service_profile(&self) -> &'static crate::LanguageServiceProfile {
-        &crate::profile::ASM_PROFILE
+        &profile::ASM_PROFILE
     }
 
     fn catalog(&self) -> &'static LanguageCatalogEntry {

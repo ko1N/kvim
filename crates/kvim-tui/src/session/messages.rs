@@ -3,6 +3,7 @@
 //! Each report reaches the message line and the bounded log. The log also takes
 //! the reports that reach no message line. See `docs/windows.md`.
 
+use std::fmt;
 use std::path::Path;
 
 use kvim_core::TextBuffer;
@@ -59,7 +60,7 @@ pub enum MessageLevel {
 ///
 /// The reason comes before the path, so a narrow message line shows the reason
 /// even when a long path continues on more rows.
-pub(super) fn failure_text(verb: &str, reason: impl std::fmt::Display, path: &str) -> String {
+pub(super) fn failure_text(verb: &str, reason: impl fmt::Display, path: &str) -> String {
     let reason = reason.to_string();
     // A hint after the reason stays last, so the path follows the reason itself.
     match reason.split_once("; ") {

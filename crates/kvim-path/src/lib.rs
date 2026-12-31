@@ -23,18 +23,21 @@
 //! let _file = root.directory().open(source.as_path())?;
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+#![cfg_attr(test, allow(clippy::absolute_paths))]
 
 // The crate is one supported external package. Every published item names
 // its own contract, so no implementation API can reach a consumer by accident.
-#![deny(missing_docs)]
 
+use cap_std::fs as cap_fs;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io;
+use std::path;
 use std::path::{Component, Path, PathBuf};
+use std::time;
 
 use cap_std::ambient_authority;
 use cap_std::fs::Dir;
@@ -628,7 +631,7 @@ struct LinkIdentity {
     path: PathBuf,
     target: PathBuf,
     len: u64,
-    modified: Option<std::time::SystemTime>,
+    modified: Option<time::SystemTime>,
     #[cfg(unix)]
     device: u64,
     #[cfg(unix)]
@@ -636,7 +639,7 @@ struct LinkIdentity {
 }
 
 impl LinkIdentity {
-    fn new(path: PathBuf, target: PathBuf, metadata: &cap_std::fs::Metadata) -> Self {
+    fn new(path: PathBuf, target: PathBuf, metadata: &cap_fs::Metadata) -> Self {
         #[cfg(unix)]
         use cap_std::fs::MetadataExt as _;
 
@@ -770,7 +773,7 @@ impl WorktreeRelativePath {
             });
         }
         if bytes
-            .split(|byte| *byte == std::path::MAIN_SEPARATOR as u8)
+            .split(|byte| *byte == path::MAIN_SEPARATOR as u8)
             .any(|component| component == b".")
         {
             return Err(WorktreeRelativePathError::UnsupportedComponent {

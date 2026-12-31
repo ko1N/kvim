@@ -16,6 +16,7 @@
 //!
 //! `examples/edited_line.rs` holds one complete line of a host.
 
+use std::error;
 use std::fmt;
 
 use super::resolver::PromptEdit;
@@ -48,7 +49,7 @@ impl fmt::Display for EditedLineError {
     }
 }
 
-impl std::error::Error for EditedLineError {}
+impl error::Error for EditedLineError {}
 
 /// What one applied edit did to an [`EditedLine`].
 ///

@@ -5,6 +5,7 @@
 //! The session sends each request with the version of its buffer and rejects
 //! an answer for an older text. See `docs/language-services.md`.
 
+use std::iter;
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -585,7 +586,7 @@ impl Session {
     /// The focused window comes first. A hidden buffer has no window, so it
     /// answers the view of the start of its text.
     pub(super) fn view_of(&self, buffer: BufferId) -> WindowState {
-        std::iter::once(self.windows.focused_window())
+        iter::once(self.windows.focused_window())
             .chain(self.windows.window_ids())
             .find(|window| self.windows.buffer(*window) == Some(buffer))
             .and_then(|window| self.windows.state(window))

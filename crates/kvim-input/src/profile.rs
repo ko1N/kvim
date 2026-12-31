@@ -178,7 +178,10 @@ pub enum BindingReplacementError {
 pub enum BindingProfileError {
     /// One command has contradictory override declarations.
     #[error("the profile has contradictory overrides for {command}")]
-    ContradictoryOverride { command: Command },
+    ContradictoryOverride {
+        /// The command whose overrides contradict each other.
+        command: Command,
+    },
     /// The realized key registry violates a sequence or scope invariant.
     #[error(transparent)]
     Registry(#[from] RegistryError),

@@ -14,6 +14,7 @@
 //! [`LanguageServices`]: kvim_language::LanguageServices
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1345,7 +1346,7 @@ impl LanguageState {
     /// Takes the formatter run that the event loop must submit.
     pub(super) fn take_format_request(&mut self) -> Option<FormatterRequest> {
         let pending = self.format.as_mut()?;
-        match std::mem::replace(&mut pending.stage, FormatStage::Running) {
+        match mem::replace(&mut pending.stage, FormatStage::Running) {
             FormatStage::Queued(request) => Some(request),
             // The event loop already took the run, so it owns the answer.
             FormatStage::Running => None,

@@ -12,6 +12,8 @@
 //! reads or writes visible editor state. See `docs/files.md` and
 //! `docs/responsiveness.md`.
 //!
+#![cfg_attr(test, allow(clippy::absolute_paths))]
+
 #[cfg(feature = "services")]
 mod buffer;
 #[cfg(feature = "services")]

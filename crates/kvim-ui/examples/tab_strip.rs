@@ -10,6 +10,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
+use std::error;
 
 use kvim_ui::TabStrip;
 
@@ -40,7 +41,7 @@ const STRIP: Rect = Rect {
     height: 1,
 };
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn error::Error>> {
     let mut tabs = TabStrip::default();
     for surface in [Surface::Chat, Surface::Editor, Surface::Review] {
         tabs.open(surface, surface.label());

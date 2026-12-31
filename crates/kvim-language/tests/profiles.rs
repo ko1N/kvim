@@ -1,3 +1,7 @@
+//! The language profiles and the diagnostics registry that selects them.
+
+#![cfg_attr(test, allow(clippy::absolute_paths))]
+
 use std::path::Path;
 
 use kvim_settings::{CheckDepth, LanguageSettings};

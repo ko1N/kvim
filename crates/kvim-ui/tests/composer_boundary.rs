@@ -7,6 +7,7 @@
 //! The check scans production code only. It drops every line of a
 //! `#[cfg(test)]` module and every comment line, so a test fixture and a
 //! documentation example never trip it.
+#![cfg_attr(test, allow(clippy::absolute_paths))]
 
 use std::fs;
 use std::path::{Path, PathBuf};

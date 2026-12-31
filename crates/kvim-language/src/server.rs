@@ -216,7 +216,7 @@ pub(crate) struct RootMarkers {
 impl RootMarkers {
     /// Probes each distinct marker once with the existing unreadable-as-absent rule.
     pub(crate) fn probe<'a>(
-        root: &std::path::Path,
+        root: &path::Path,
         declarations: impl IntoIterator<Item = &'a LanguageServerDeclaration>,
     ) -> Self {
         let mut declared: HashSet<&'static str> = HashSet::new();

@@ -10,9 +10,12 @@
 //! holds for the frame header and the frame body. A session has no cumulative
 //! byte or message budget (D-022): a long session never reaches an end.
 
+use serde::de::Error;
 use std::fmt;
+use std::io;
 use std::marker::PhantomData;
 use std::path::{Component, Path, PathBuf};
+use std::str;
 
 use serde::de::{DeserializeSeed, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -127,13 +130,13 @@ pub enum LspError {
     NotInstalled,
     /// The launched executable is unavailable, with its operating-system cause.
     #[error("the language server executable is not installed")]
-    Unavailable(#[source] std::io::Error),
+    Unavailable(#[source] io::Error),
     /// The server process could not start.
     #[error("the language server process could not start")]
-    Spawn(#[source] std::io::Error),
+    Spawn(#[source] io::Error),
     /// The transport failed.
     #[error("the language server transport failed")]
-    Io(#[source] std::io::Error),
+    Io(#[source] io::Error),
     /// The session stopped, so it accepts no further request.
     #[error("the language server session stopped")]
     Stopped,
@@ -1162,7 +1165,7 @@ where
             break;
         }
     }
-    let header_text = std::str::from_utf8(&header).map_err(|_| LspError::MalformedFrame)?;
+    let header_text = str::from_utf8(&header).map_err(|_| LspError::MalformedFrame)?;
     let mut length = None;
     for line in header_text[..header_text.len() - 4].split("\r\n") {
         let Some((name, value)) = line.split_once(':') else {
@@ -1290,7 +1293,7 @@ where
                     } else {
                         (self.budget.limit, self.budget.limit.saturating_add(1))
                     });
-                    return Err(serde::de::Error::custom(format_args!(
+                    return Err(Error::custom(format_args!(
                         "{:?} array bound exceeded",
                         self.measure
                     )));

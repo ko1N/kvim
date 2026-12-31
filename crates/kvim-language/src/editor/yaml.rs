@@ -5,6 +5,7 @@
 //! metadata, the indent rule, the language servers, and the external formatter.
 //! See `docs/language-services.md`.
 
+use crate::profile;
 use std::num::NonZeroU8;
 use std::sync::OnceLock;
 
@@ -77,7 +78,7 @@ impl YamlAdapter {
 
 impl LanguageAdapter for YamlAdapter {
     fn service_profile(&self) -> &'static crate::LanguageServiceProfile {
-        &crate::profile::YAML_PROFILE
+        &profile::YAML_PROFILE
     }
 
     fn catalog(&self) -> &'static LanguageCatalogEntry {

@@ -3,7 +3,9 @@
 //! The defaults match the reference Neovim configuration. The first release does
 //! not read a configuration file. A later release adds a loader that overrides
 //! these fields. The crate depends on no other crate.
+#![cfg_attr(test, allow(clippy::absolute_paths))]
 
+use std::error;
 use std::fmt;
 use std::num::NonZeroU8;
 use std::time::Duration;
@@ -124,7 +126,7 @@ impl fmt::Display for SettingsError {
     }
 }
 
-impl std::error::Error for SettingsError {}
+impl error::Error for SettingsError {}
 
 /// The rule that reserves the sign column beside the line numbers.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

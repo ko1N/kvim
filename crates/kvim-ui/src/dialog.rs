@@ -5,6 +5,7 @@
 //! identity and maps an answer to its own action.
 
 use ratatui::{buffer::Buffer, layout::Rect, style::Style};
+use std::mem;
 use thiserror::Error;
 use unicode_width::UnicodeWidthChar;
 
@@ -1379,7 +1380,7 @@ fn wrap(text: &str, width: usize) -> Option<Vec<String>> {
             return None;
         }
         if cells > 0 && cells + character_cells > width {
-            lines.push(std::mem::take(&mut line));
+            lines.push(mem::take(&mut line));
             cells = 0;
         }
         line.push(character);

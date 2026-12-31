@@ -30,6 +30,7 @@
 //! assert_eq!(buffer.undo(), Some(cursor));
 //! assert_eq!(buffer.to_string(), "let x = 1;\n");
 //! ```
+#![cfg_attr(test, allow(clippy::absolute_paths))]
 
 mod buffer;
 mod coordinates;

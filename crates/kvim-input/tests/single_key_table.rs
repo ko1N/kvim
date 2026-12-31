@@ -10,6 +10,7 @@
 //! navigation before the mapping registry. The check drops every `*_tests.rs`
 //! file, every item below a `#[cfg(test)]` attribute, every comment, and the
 //! content of every string and character literal.
+#![cfg_attr(test, allow(clippy::absolute_paths))]
 
 use std::fs;
 use std::path::{Path, PathBuf};

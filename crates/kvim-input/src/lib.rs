@@ -53,6 +53,7 @@
 //! ```
 //!
 //! [`Key`]: kvim_keymap::Key
+#![cfg_attr(test, allow(clippy::absolute_paths))]
 
 mod command;
 mod command_line;

@@ -25,6 +25,7 @@
 //! [`Session`]: super::session::Session
 
 use std::collections::VecDeque;
+use std::error;
 use std::ffi::OsString;
 use std::fmt;
 use std::mem;
@@ -615,8 +616,8 @@ impl fmt::Display for EditorApplyError {
     }
 }
 
-impl std::error::Error for EditorApplyError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl error::Error for EditorApplyError {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         Some(&self.source)
     }
 }
