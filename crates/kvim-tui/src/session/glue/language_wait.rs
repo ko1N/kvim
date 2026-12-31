@@ -2,8 +2,6 @@
 //! the cursor, its withdrawal and its notice, and the delegates to
 //! [`LanguageWait`](crate::session::language_wait::LanguageWait).
 
-use std::time::Duration;
-
 use kvim_language::DocumentPosition;
 
 use crate::language::{
@@ -178,22 +176,6 @@ impl Session {
         });
         self.language_wait
             .refresh_older(buffer, behind, &mut self.out)
-    }
-
-    /// Returns the time at which the state of older findings appears.
-    pub(in crate::session) fn older_findings_deadline(&self) -> Option<Duration> {
-        self.language_wait.older_deadline()
-    }
-
-    /// Shows or removes the notice of a wait, after one transition.
-    pub(in crate::session) fn refresh_wait_notice(&mut self) -> Redraw {
-        let text = self.waiting_notice();
-        self.language_wait.refresh_notice(text, &mut self.out)
-    }
-
-    /// Returns the time at which the notice of the running wait appears.
-    pub(in crate::session) fn wait_deadline(&self) -> Option<Duration> {
-        self.language_wait.deadline()
     }
 
     /// Closes the open float and reports whether one was open.

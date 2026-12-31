@@ -101,7 +101,7 @@ impl Session {
             return Some(Redraw::Needed);
         }
         if self.host_probe_waits() && self.stops_background_work(holds) {
-            if self.stop_host_probe() {
+            if self.host.stop_probe(&mut self.out) {
                 self.stopped_work.push(StoppedWork::HostProbe);
             }
             return Some(Redraw::Needed);
@@ -137,7 +137,7 @@ impl Session {
 
     /// Reports whether input waits or is held, so the user cannot go on.
     fn holds_the_user(&self) -> bool {
-        self.has_held_input() || self.input_wait().is_some()
+        !self.hold.is_empty() || self.input_wait().is_some()
     }
 
     /// Reports whether `Ctrl-C` stops work that the user does not wait for.
@@ -673,7 +673,10 @@ impl Session {
     pub(crate) fn refresh_wait(&mut self) -> Redraw {
         self.drop_obsolete_question();
         let findings = self.refresh_older_findings();
-        self.refresh_wait_notice().or(findings)
+        let text = self.waiting_notice();
+        self.language_wait
+            .refresh_notice(text, &mut self.out)
+            .or(findings)
     }
 
     /// Records that the user pressed a key over the shown message.

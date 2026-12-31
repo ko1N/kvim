@@ -6,7 +6,7 @@
 //! recovery: the publication of a mutation and the workspace results.
 
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use kvim_input::{Command, PromptKind};
 use kvim_runtime::WatchBatch;
@@ -119,20 +119,6 @@ impl Session {
     /// Reports whether the file-tree sidebar owns the keys.
     pub(in crate::session) fn sidebar_has_focus(&self) -> bool {
         self.sidebar.has_focus(&self.windows)
-    }
-
-    /// Opens the sidebar, expands the ancestors of the active file, and selects
-    /// it.
-    ///
-    /// The sidebar then owns the keys, so the tree bindings act at once. A
-    /// second `Ctrl-E` reaches the sidebar table, which closes the sidebar and
-    /// returns the focus to the editor. See `docs/input-actions.md`.
-    pub(in crate::session) fn reveal_active_file(&mut self) -> Redraw {
-        let path = self.active_buffer().path().map(Path::to_path_buf);
-        self.sidebar
-            .reveal(path.as_deref(), &mut self.windows, &self.env, &mut self.out);
-        self.sync_context();
-        Redraw::Needed
     }
 
     /// Applies one semantic command while the sidebar holds the keys.
@@ -368,7 +354,8 @@ impl Session {
     ) {
         for (from, to) in moved {
             if !loaded.iter().any(|update| update.path == *to) {
-                self.queue_recovery_move(from.clone(), to.clone());
+                self.recovery
+                    .queue_move(from.clone(), to.clone(), &self.env);
             }
         }
     }

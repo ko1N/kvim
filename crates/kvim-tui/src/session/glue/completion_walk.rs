@@ -10,13 +10,6 @@ use crate::session::Session;
 use crate::session::types::Redraw;
 
 impl Session {
-    /// Asks for the workspace walk when the line first holds a path argument.
-    pub(in crate::session) fn sync_completion_walk(&mut self) {
-        self.prompt
-            .walk
-            .sync(self.prompt.line.as_ref(), &self.env.root);
-    }
-
     /// Takes the workspace walk that the open command line asked for.
     ///
     /// The session walks no directory, so the event loop hands the request to

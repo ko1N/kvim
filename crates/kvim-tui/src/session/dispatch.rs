@@ -1,5 +1,7 @@
 //! Command dispatch of [`Session`]: the precedence chain of one semantic command.
 
+use std::path::Path;
+
 use super::*;
 
 impl Session {
@@ -44,7 +46,7 @@ impl Session {
         // An open picker owns every key, so a picker key never reaches the
         // buffer of an editor window.
         if self.picker.open.is_some() {
-            return self.apply_picker_command(command).or(cleared);
+            return self.picker.command(command, &self.env).or(cleared);
         }
         // The sidebar owns its own keys while it holds the focus. A command
         // that the sidebar does not own falls through, so a leader sequence
@@ -69,7 +71,17 @@ impl Session {
                 return self.dispatch_recorded_motion(command, count, register, cleared);
             }
             CommandFamily::Search => return self.end_search().or(cleared),
-            CommandFamily::Sidebar => return self.reveal_active_file().or(cleared),
+            CommandFamily::Sidebar => {
+                // The sidebar opens, expands the ancestors of the active
+                // file, selects it, and owns the keys, so the tree bindings
+                // act at once. A second `Ctrl-E` reaches the sidebar table,
+                // which closes it. See `docs/input-actions.md`.
+                let path = self.active_buffer().path().map(Path::to_path_buf);
+                self.sidebar
+                    .reveal(path.as_deref(), &mut self.windows, &self.env, &mut self.out);
+                self.sync_context();
+                return Redraw::Needed.or(cleared);
+            }
             CommandFamily::InsertText => return self.dispatch_insert_text(command, cleared),
             CommandFamily::Rest => {}
         }

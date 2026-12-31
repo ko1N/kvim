@@ -14,11 +14,6 @@ use crate::session::{
 };
 
 impl Session {
-    /// Reports whether any input waits in the queue.
-    pub(in crate::session) fn has_held_input(&self) -> bool {
-        !self.hold.is_empty()
-    }
-
     /// Forgets every held input, as `Ctrl-C` does (D-023).
     pub(in crate::session) fn drop_held_input(&mut self) {
         self.hold.drop_all();
@@ -102,14 +97,6 @@ impl Session {
     /// and the older input stays behind it.
     pub(in crate::session) fn holds_input(&self) -> bool {
         !self.asks_about_result() && (self.input_wait().is_some() || !self.hold.is_empty())
-    }
-
-    /// Reports whether a held input runs now.
-    ///
-    /// A replayed input follows the one before it at once, so a pending
-    /// clipboard write of the replay had no time to reach the clipboard.
-    pub(in crate::session) const fn replays_input(&self) -> bool {
-        self.hold.replaying()
     }
 
     /// Holds one input behind the waiting operation.

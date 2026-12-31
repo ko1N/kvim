@@ -80,7 +80,9 @@ impl Session {
                 PromptEffect::ContextChanged => self.sync_context(),
                 PromptEffect::LineChanged => {
                     self.sync_picker_query();
-                    self.sync_completion_walk();
+                    self.prompt
+                        .walk
+                        .sync(self.prompt.line.as_ref(), &self.env.root);
                 }
                 PromptEffect::Accepted { kind, text } => {
                     // The picker lives exactly as long as its prompt, so the

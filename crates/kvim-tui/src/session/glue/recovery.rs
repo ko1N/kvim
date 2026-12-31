@@ -46,11 +46,6 @@ impl Session {
         state.queue_rename(buffer, from, &mut cx);
     }
 
-    /// Moves the undecided records of a renamed file that no buffer holds.
-    pub(in crate::session) fn queue_recovery_move(&mut self, from: PathBuf, to: PathBuf) {
-        self.recovery.queue_move(from, to, &self.env);
-    }
-
     /// Releases the name of an open whose buffer the session does not keep.
     pub(in crate::session) fn discard_open_recovery(
         &mut self,
@@ -196,7 +191,7 @@ impl Session {
             && self.editing.mode() == Mode::Normal
             && self.resolver.snapshot().phases.is_idle()
             && !self.holds_input()
-            && !self.replays_input();
+            && !self.hold.replaying();
         if free
             && let Some(question) =
                 self.recovery

@@ -462,8 +462,8 @@ impl Session {
         [
             overlay,
             notifications,
-            self.wait_deadline(),
-            self.older_findings_deadline(),
+            self.language_wait.deadline(),
+            self.language_wait.older_deadline(),
         ]
         .into_iter()
         .flatten()

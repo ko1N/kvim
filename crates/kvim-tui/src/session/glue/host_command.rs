@@ -129,15 +129,6 @@ impl Session {
         self.host.probe_waits()
     }
 
-    /// Drops the host probe that `Ctrl-C` stopped. A report that arrives later
-    /// reaches no running probe, so it changes nothing.
-    ///
-    /// Returns whether the event loop already took the request and must cancel
-    /// its job.
-    pub(in crate::session) fn stop_host_probe(&mut self) -> bool {
-        self.host.stop_probe(&mut self.out)
-    }
-
     /// Reports that one host probe produced no report.
     ///
     /// The user asked for the report, so the failure reaches the message line

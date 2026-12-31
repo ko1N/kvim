@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use kvim_input::{Command, PromptKind};
+use kvim_input::PromptKind;
 use kvim_language::DocumentPosition;
 use kvim_workspace::PickerSlot as RequestSlot;
 use kvim_workspace::{Acceptance, Candidate, PickerKind, PickerRequest, PickerResult};
@@ -46,11 +46,6 @@ impl Session {
                 Some(Candidate::buffer(root, id, path.as_deref(), file.name()))
             })
             .collect()
-    }
-
-    /// Applies one semantic command while a picker owns the keys.
-    pub(in crate::session) fn apply_picker_command(&mut self, command: Command) -> Redraw {
-        self.picker.command(command, &self.env)
     }
 
     /// Opens the accepted row and closes the picker.
