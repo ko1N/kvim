@@ -39,26 +39,25 @@ so the session reads no clock. The editor log stamps every entry with it, and
 the log drives no transition of its own. [`windows.md`](windows.md) owns the
 log.
 
-The notification overlay advances its spinner one frame for each frame
-interval, and it removes a finished item after its lifetime.
+The notification overlay advances its spinner one frame for each frame interval,
+and it removes a finished item after its lifetime.
 [`language-services.md`](language-services.md) owns that overlay. It runs no
-frame loop: it reports a time only while it holds a running item or a finished
-item, and every transition that it performs leaves a strictly later time
-behind.
+frame loop. It reports a time only while it holds a running item or a finished
+item. Every transition that it performs leaves a strictly later time behind.
 
 Two rules keep that path safe:
 
 - Report a time only when a transition can consume it. A reported time that no
   transition clears would keep the loop out of its wait forever, and the editor
   would stop serving input. The overlay therefore reports no time while the
-  pending sequence holds no key, because the rows list the keys that follow a
-  sequence and a pending count alone shows no overlay.
+  pending sequence holds no key. The rows list the keys that follow a sequence,
+  and a pending count alone shows no overlay.
 - Run at most one catch-up transition for each reported time. The loop records
   the time that it already served. A transition that leaves the same time behind
   never runs twice, so the loop always returns to waiting for an event. The rule
   bounds the failure, whatever produced the unclearable time.
 
-Every submission loop of the event loop is bounded by a named constant, so a
+Every submission loop of the event loop is bounded by a named constant. So a
 queue that offers the same work again can never hold the loop.
 
 ### Request Dispatch
@@ -68,7 +67,7 @@ loop waits again. One submission can queue the work of another owner: a
 formatting request that no language server accepts completes the save that
 waited for it. The dispatch therefore repeats inside a named bound. A request
 that stayed in its outbox would reach its service only after the next terminal
-event, and the user would see the result of a command follow an unrelated key.
+event. The user would see the result of a command follow an unrelated key.
 
 A refused submission is a state change like any other. It names its state on the
 message line, so the dispatch reports its own redraw request and the frame
@@ -122,7 +121,7 @@ below must always agree.
 | Notice of a wait | `WAIT_NOTICE_DELAY` | 1 s | After this time the message line names what kvim waits for. The user agreed this value (D-023). |
 | Held input | `HELD_INPUTS_MAX` | 16,380 inputs | Input waits for a clipboard read, a file load, or a closing save. The value is the typeahead of Neovim (4 * 0xfff), and one input is at least one byte, so kvim never holds less than Neovim (D-017). The held pastes also stay within the byte limit of one file, because more text than one buffer holds can never land. |
 
-kvim uses a smaller process-output maximum than ReviewGraph, which allows
+kvim uses a smaller process-output maximum than ReviewGraph. ReviewGraph allows
 129 MiB for large Git output. kvim edits bounded files and never captures a
 repository-sized result.
 
@@ -148,7 +147,7 @@ The workspace watcher is the one background service that produces a stream
 instead of a result for one request. It needs no publication gate, because no
 burst replaces another one: every burst names its own change. It owns the same
 duties as every other service. Its platform callback and its coalescing task run
-beside the event loop, its queues are bounded, and a full queue drops events and
+beside the event loop. Its queues are bounded. A full queue drops events and
 reports the drop instead of growing.
 
 The watcher performs one filesystem read of its own, for its registration. It
@@ -171,18 +170,18 @@ deferred registration loses no change. [`files.md`](files.md) owns the rule.
 
 That opening burst also carries the coverage of the registration. A registration
 that covers a part of the workspace therefore reports itself with the first
-published value, and the editor shows that report on the next frame. The report
+published value. The editor shows that report on the next frame. The report
 needs no second mechanism and no second frame. Every later batch reports its own
-coverage with the burst of the same window. [`files.md`](files.md) owns the
-rule and the once-for-each-session limit of that report.
+coverage with the burst of the same window. [`files.md`](files.md) owns the rule
+and the once-for-each-session limit of that report.
 
 The watcher performs one further read for each burst. A watch covers one
 directory alone, so a directory that appeared after the last walk needs its own
 watch. The coalescing task reads every directory that the burst names, walks
 each new subtree, and adds the new watches in one batch. It performs that work
 beside the event loop, on a blocking thread, and the event loop performs no
-watch call. The read follows the same rules as the walk at start, and the task
-skips a directory that already carries a watch, so one burst reads only the
+watch call. The read follows the same rules as the walk at start. The task skips
+a directory that already carries a watch. So one burst reads only the
 directories that it names and the new subtrees below them.
 
 ## Limit Relations
@@ -299,10 +298,10 @@ fixed size, and it never silently drops the oldest or newest event.
 ### Recorded Outcomes
 
 A background job that changes no visible state reports nothing on the message
-line. A user then reads no cause for a file that lost its highlighting, or for
-a path completion that stayed empty. The editor therefore records a selected
-set of these outcomes in the editor log. [`windows.md`](windows.md) owns the
-log, the entry shape, and the rule that collapses a repeated report.
+line. A user then reads no cause for a file that lost its highlighting, or for a
+path completion that stayed empty. The editor therefore records a selected set
+of these outcomes in the editor log. The document [`windows.md`](windows.md)
+owns the log, the entry shape, and the rule that collapses a repeated report.
 
 The editor records these outcomes:
 
@@ -329,10 +328,10 @@ of the four.
 
 The editor records no outcome that already reaches the message line. The
 formatter that the host does not hold, the formatter that refused a document,
-and the missing `git` command all reach it, so the `MESSAGE` entry beside them
-already holds the report. The editor also records no failed Git status read,
-because that failure names a directory outside a repository and a timeout with
-one value, and such an entry would name no outcome that a reader can act on.
+and the missing `git` command all reach it. So the `MESSAGE` entry beside them
+already holds the report. The editor also records no failed Git status read.
+That failure names a directory outside a repository and a timeout with one
+value. Such an entry would name no outcome that a reader can act on.
 
 ## Buffer Search
 
@@ -364,13 +363,18 @@ result. The previous visible state stays usable.
 
 ## Waiting For Slow Work
 
-A file open, a reload, a check of the loaded files, a save, a tree change that
-started, an external formatter, a definition, a hover, and a diagnostic pull
-have no deadline. They run until they end, until the user presses `Ctrl-C`, or
-until a newer request replaces them (D-023). A pull has no notice and no
-`Ctrl-C`; a newer text replaces it. The other deadlines stay: the workspace
-mutation, recovery checkpoint, picker, completion, analysis, and host probe
-jobs, each other external program, and the handshake, format, and shutdown of a
+These have no deadline:
+
+- a file open, a reload, and a check of the loaded files
+- a save and a tree change that started
+- an external formatter
+- a definition, a hover, and a diagnostic pull
+
+These run until they end, until the user presses `Ctrl-C`, or until a newer
+request replaces them (D-023). A pull has no notice and no `Ctrl-C`; a newer text
+replaces it. The other deadlines stay. They cover the workspace mutation,
+recovery checkpoint, picker, completion, analysis, and host probe jobs. They also
+cover each other external program, and the handshake, format, and shutdown of a
 language server. A clipboard read keeps its 10 seconds.
 
 After `WAIT_NOTICE_DELAY` the message line names what kvim waits for. The notice
@@ -410,9 +414,9 @@ No program can end a thread that waits inside a system call. After `Ctrl-C` the
 driver therefore abandons the file job with `PublicationGate::abandon_slot`. The
 runtime frees the worker slot and stops the tracking of the thread, so the
 thread delays no later request and no shutdown. Its late result never reaches
-the editor. A hung thread costs its stack and the data that it holds until the
-system call returns or the process ends. kvim sets no bound on the count,
-because each one needs its own `Ctrl-C`.
+the editor. A hung thread costs its stack and the data that it holds. It does so
+until the system call returns or the process ends. kvim sets no bound on the
+count. Each one needs its own `Ctrl-C`.
 
 ## Shutdown
 
@@ -483,13 +487,13 @@ when no buffer holds a record that waits or runs. A record that failed stays
 paused, so it does not keep the drain alive.
 
 A file request and the walk of a command-line completion follow the same rule.
-The driver submits them only while a worker is free. When every worker is busy,
-for example with the startup scans of a small worker count, the request stays
-queued in the editor, and `EditorDriver::recv` also waits for a free worker. The
-wait ends when a job ends, so the driver never retries without it. The host
-dispatches after every applied result, and that dispatch submits the request.
-An embedded host therefore never waits for an open or a completion that the
-editor refused, also with one worker. A request of another kind keeps the
+The driver submits them only while a worker is free. Every worker may be busy,
+for example with the startup scans of a small worker count. Then the request
+stays queued in the editor, and `EditorDriver::recv` also waits for a free
+worker. The wait ends when a job ends, so the driver never retries without it.
+The host dispatches after every applied result, and that dispatch submits the
+request. An embedded host therefore never waits for an open or a completion that
+the editor refused, also with one worker. A request of another kind keeps the
 saturated report that this section describes.
 
 The watcher, the language services, and the runtime each end through one
@@ -506,7 +510,7 @@ directory, so the wait ends after the directory read that runs at that moment
 (D-023).
 
 A handover process is the exception of step 3. It hands its input to a process
-that stays alive, as a clipboard write does, so a shutdown does not cancel it,
+that stays alive, as a clipboard write does. So a shutdown does not cancel it,
 and its own deadline bounds it. [`clipboard.md`](clipboard.md) owns that rule.
 
 Dropping a process future kills its child process. Dropping the runtime remains
@@ -529,10 +533,10 @@ unwinding available.
 
 ### Termination Signals
 
-The default action of `SIGTERM`, `SIGINT`, and `SIGHUP` ends the process while
-the editor still holds raw mode, the alternate screen, and the enhanced keyboard
-flags. No restore step runs, so a terminated editor would leave the terminal
-unusable.
+The default action of `SIGTERM`, `SIGINT`, and `SIGHUP` ends the process. The
+editor then still holds raw mode, the alternate screen, and the enhanced
+keyboard flags. No restore step runs, so a terminated editor would leave the
+terminal unusable.
 
 The terminal crate owns a termination source. It reports each of those three
 signals as one value. The event loop reads that value beside its terminal
@@ -565,8 +569,8 @@ outside raw mode. A parent in that group, for example `git commit`, stops too.
 
 The terminal crate owns a job-control source that reports `SIGTSTP` and
 `SIGCONT`. The event loop reads it in every wait. The request of the key and a
-`SIGTSTP` of another process take this one path: the loop restores the terminal
-through the ordinary restore steps, stops the process with `SIGSTOP`, and
+`SIGTSTP` of another process take this one path. The loop restores the terminal
+through the ordinary restore steps. It stops the process with `SIGSTOP`. It
 applies the setup steps again when the process continues. It then reads the
 terminal size and draws a complete frame, because the shell owned the screen.
 Background work is stopped with the process and continues with it. No write is
@@ -575,25 +579,25 @@ cancelled.
 A `SIGCONT` without that stop, after a `SIGSTOP` of another process, also draws
 a complete frame.
 
-A stopped process runs again only when another process continues it. A kvim
-that leads its session has no shell above it: a terminal emulator or a
-multiplexer started it directly. kvim does not stop there, because nothing
-could continue it.
+A stopped process runs again only when another process continues it. A kvim that
+leads its session has no shell above it. A terminal emulator or a multiplexer
+started it directly. kvim does not stop there, because nothing could continue
+it.
 
 ### Skipped Terminal Events
 
 A terminal event without a normalized form is skipped: a key release, a focus
 report, a Shift-modified pointer report, and an empty paste. A skipped event is
 no failure, and their number has no limit. The read yields to the event loop
-after each one, so a terminal that sends them without a pause cannot keep the
-loop from a termination signal or a completed request. Only a failed read of
-the terminal counts toward the end of the editor.
+after each one. So a terminal that sends them without a pause cannot keep the
+loop from a termination signal or a completed request. Only a failed read of the
+terminal counts toward the end of the editor.
 
 ### An Inherited Ignored `SIGCHLD`
 
 A program can start kvim while it ignores `SIGCHLD`. A process inherits that
-state. The system then drops the exit status of each child, so each wait ends
-with "No child processes", and no formatter, Git read, clipboard program, or
+state. The system then drops the exit status of each child. So each wait ends
+with "No child processes". No formatter, Git read, clipboard program, or
 language server works.
 
 The standalone program installs the `SIGCHLD` handler of its asynchronous
