@@ -11,13 +11,9 @@ fn cells(value: u8) -> NonZeroU8 {
 }
 
 #[test]
-fn follow_tab_width_resolves_to_the_tab_width() {
+fn a_shift_width_follows_the_tab_width_unless_it_names_cells() {
     assert_eq!(ShiftWidth::FollowTabWidth.resolve(cells(4)), cells(4));
     assert_eq!(ShiftWidth::FollowTabWidth.resolve(cells(8)), cells(8));
-}
-
-#[test]
-fn explicit_cells_resolve_to_themselves() {
     assert_eq!(ShiftWidth::Cells(cells(2)).resolve(cells(8)), cells(2));
 }
 
