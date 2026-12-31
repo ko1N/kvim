@@ -139,12 +139,14 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   `PAGE_CACHE_BYTES` holds 20 MiB. Slice 5 points it at the threshold constant.
   The tests are `tests/paged.rs`, because the unit tests of this crate wait for slice 3.
 
-- [ ] Slice 10: Keep the page index for the next open
+- [x] Slice 10: Keep the page index for the next open
   Goal: The index is written to the state directory and validated by the file identity and one checksum.
   Acceptance: A second open of an unchanged file reads no page for the index. A changed file ignores the stored index. The file has mode 0600.
   Verification: Workspace tests for a hit, a changed file, and a damaged index file.
   Depends on: 9
   Parallel: yes - one new file
+  Done. `write_page_index` and `read_page_index` keep the index below `kvim/page-index` of the state directory.
+  A hit costs one read of the last page for its checksum, and no index pass. Slice 11 calls both from the file lane.
 
 - [ ] Slice 11: Open and show a large file
   Goal: A file above the threshold opens with the paged storage. The view shows at once, the buffer grows with the index, and the winbar shows the progress.
