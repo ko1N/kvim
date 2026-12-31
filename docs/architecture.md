@@ -681,18 +681,21 @@ patch release must not intentionally break a documented public facade.
     use `u16`, and `RECOVERY_RECORD_BYTES_MAX` is `RECOVERY_BYTES_MAX` plus the 76-byte
     header plus `WORKTREE_PATH_BYTES_MAX`. The header constant counted 68 bytes before; the
     layout holds 76.
-  -  `kvim_ui`: `WINDOWS_MAX`, `SPLIT_DEPTH_MAX`, `COMPOSED_SURFACES_MAX`,
-    `SIDEBAR_WIDTH_MAX_CELLS`, `LIST_VIEWPORT_LINES_MAX`. `SIDEBAR_ROWS_MAX`,
-    `SIDEBAR_ROW_LINES_MAX`, `SIDEBAR_ROW_DEPTH_MAX`, `SIDEBAR_SECTIONS_MAX`,
-    `SIDEBAR_LABEL_CHARS_MAX`, `SIDEBAR_ACTION_CHARS_MAX`,
-    `SIDEBAR_ROW_DRAWS_MAX`, `TABS_MAX`, `BAND_SEGMENTS_MAX`,
-    `WHICH_KEY_HINTS_MAX`, `WHICH_KEY_TEXT_CHARS_MAX`,
-    `WHICH_KEY_LEGEND_ENTRIES_MAX`, and the `DIALOG_QUESTION_CHARS_MAX`,
-    `DIALOG_BODY_LINES_MAX`, `DIALOG_BODY_LINE_CHARS_MAX`, `DIALOG_CHOICES_MAX`,
-    `DIALOG_CHOICE_LABEL_CHARS_MAX`, `DIALOG_CHOICE_DESCRIPTION_CHARS_MAX`, and
-    `DIALOG_DIRECT_KEYS_MAX` constants. `kvim_embed` also drops its re-exports
-    of the `DIALOG_*` ones, and `kvim_embed` and `kvim_tui` drop
-    `FILE_SIDEBAR_ROWS_MAX` and `FILE_SIDEBAR_LABEL_CHARS_MAX`.
+  -  `kvim_ui` constants:
+    - `WINDOWS_MAX`, `SPLIT_DEPTH_MAX`, `COMPOSED_SURFACES_MAX`,
+      `SIDEBAR_WIDTH_MAX_CELLS`, `LIST_VIEWPORT_LINES_MAX`
+    - `SIDEBAR_ROWS_MAX`, `SIDEBAR_ROW_LINES_MAX`, `SIDEBAR_ROW_DEPTH_MAX`,
+      `SIDEBAR_SECTIONS_MAX`, `SIDEBAR_LABEL_CHARS_MAX`,
+      `SIDEBAR_ACTION_CHARS_MAX`, `SIDEBAR_ROW_DRAWS_MAX`
+    - `TABS_MAX`, `BAND_SEGMENTS_MAX`, `WHICH_KEY_HINTS_MAX`,
+      `WHICH_KEY_TEXT_CHARS_MAX`, `WHICH_KEY_LEGEND_ENTRIES_MAX`
+    - The `DIALOG_QUESTION_CHARS_MAX`, `DIALOG_BODY_LINES_MAX`,
+      `DIALOG_BODY_LINE_CHARS_MAX`, `DIALOG_CHOICES_MAX`,
+      `DIALOG_CHOICE_LABEL_CHARS_MAX`, `DIALOG_CHOICE_DESCRIPTION_CHARS_MAX`,
+      and `DIALOG_DIRECT_KEYS_MAX` constants
+    - `kvim_embed` also drops its re-exports of the `DIALOG_*` ones, and
+      `kvim_embed` and `kvim_tui` drop `FILE_SIDEBAR_ROWS_MAX` and
+      `FILE_SIDEBAR_LABEL_CHARS_MAX`.
   -  `kvim_tui` and `kvim_embed`: `EDITOR_EVENTS_MAX`, `EVENT_CAPACITY_MAX`,
     `ROW_SCAN_CHARS_MAX` (never public), `MESSAGE_CHARS_MAX`,
     `FILE_SIDEBAR_ROWS_MAX`, and `FILE_SIDEBAR_LABEL_CHARS_MAX`. The event queue
@@ -705,14 +708,18 @@ patch release must not intentionally break a documented public facade.
     `SourceAnnotation::new` returns `Self`, and `SOURCE_LINE_MAX` is
     2,147,483,647. A row, a message, and a log entry keep every character, and
     the log keeps 500 entries.
-  -  `kvim_ui` errors: `SplitError::WindowLimit` and `DepthLimit`. `TabError`
-    (the type: `TabStrip::open` returns `()`, and a label above
-    `TAB_LABEL_CHARS_MAX` keeps its start and ends in the new
-    `TAB_LABEL_CLIP_MARK`). `BandError` (the type); `WhichKeyError::Hints`,
-    `Text`, and `Legend`. `SidebarError::Rows`, `RowHeight`, `Depth`,
-    `Sections`, `Label`, and `VisibleOutput`; `DialogError::QuestionChars`,
-    `BodyLines`, `BodyLineChars`, `Choices`, `ChoiceLabelChars`, and
-    `ChoiceDescriptionChars`. `SidebarError::Action` loses `max`.
+  -  `kvim_ui` errors:
+    - `SplitError::WindowLimit` and `DepthLimit`
+    - `TabError` (the type: `TabStrip::open` returns `()`, and a label above
+      `TAB_LABEL_CHARS_MAX` keeps its start and ends in the new
+      `TAB_LABEL_CLIP_MARK`)
+    - `BandError` (the type)
+    - `WhichKeyError::Hints`, `Text`, and `Legend`
+    - `SidebarError::Rows`, `RowHeight`, `Depth`, `Sections`, `Label`, and
+      `VisibleOutput`
+    - `DialogError::QuestionChars`, `BodyLines`, `BodyLineChars`, `Choices`,
+      `ChoiceLabelChars`, and `ChoiceDescriptionChars`
+    - `SidebarError::Action` loses `max`.
   -  `kvim_ui` signatures: `ChromeBand::new` returns `Self`,
     `WhichKeyOverlay::new` returns `Self`, and `SidebarState::set_rows` and
     `set_sections` return `()`. A caller drops its `?` or `expect`. The window
@@ -891,49 +898,54 @@ patch release must not intentionally break a documented public facade.
     `LSP_MESSAGE_BYTES_MAX` is 2,147,483,647, `LSP_REQUESTS_MAX` is
     2,147,483,647 and wraps to 1, and `LSP_HEADER_BYTES_MAX` is 87.
     `ProtocolWriter::settle` ends the pending state of one request identity.
-  -  `kvim_lsp` (process and project): `LSP_SHUTDOWN_DEADLINE`,
-    `LSP_FORCED_CLEANUP_DEADLINE`, `LSP_PROJECT_CLOSE_DEADLINE`,
-    `LSP_RESULT_ID_BYTES_MAX`, `LSP_SERVER_ARGUMENTS_MAX`,
-    `LSP_SERVER_ARGUMENT_BYTES_MAX`, `LSP_SERVER_COMMAND_BYTES_MAX`,
-    `LSP_STDERR_BYTES_MAX`, `LSP_ENVELOPE_QUEUE_CAPACITY`,
-    `LSP_EVENT_QUEUE_CAPACITY`, `LSP_PROJECTS_MAX`, `LSP_SESSIONS_MAX`,
-    `LSP_OPEN_DOCUMENTS_MAX`, `LSP_MANAGER_PROCESSES_MAX`,
-    `LSP_MANAGER_DOCUMENTS_MAX`, `LSP_MANAGER_QUEUE_CAPACITY_MAX`,
-    `LSP_RELATED_INFORMATION_MAX`, `LSP_DIAGNOSTIC_MESSAGE_BYTES_MAX`.
-    `LSP_REQUEST_BYTES_MAX`, `LSP_SERVER_LANGUAGES_MAX`,
-    `LSP_LANGUAGE_BYTES_MAX`, `LSP_SERVER_SOURCE_BYTES_MAX`,
-    `LSP_DIAGNOSTIC_REFRESH_PULLS_MAX`, `ManagerLimits`, `ServerCloseIntent`,
-    `ServerCleanupError::ForcedTimeout`, `ServerReport::OutputBound`,
-    `DiagnosticsLimits::{related_information, message_bytes, protocol_bytes}`,
-    `ProjectDeclaration::{open_documents, queue_capacity}`,
-    `ProjectHandle::open_documents`. `LspBound::{InputBytes, OutputBytes,
-    Messages, RelatedInformation, SourceBytes, DiagnosticMessageBytes,
-    RequestBytes, Languages, ResultIdBytes, ServerArguments,
-    ServerArgumentBytes, ServerCommandBytes, Sessions, Projects, Processes,
-    QueueCapacity}`. `ProjectManager::new` takes no argument.
-    `ServerProcess::close` is async, takes no intent, and returns the collecting
-    task after the group received its kill. `shutdown` takes the writer alone
-    and waits for no answer. `ServerProcess::open` and `ServerSupervisor` take a
-    `ReportSink`, which waits for room, instead of a closure that never waits.
-    `LspError::EmptyLanguage` replaces the bound error of an empty language. The
-    result queue of a project holds one result, and `ProjectHandle::close` reads
-    the results that the driver still records.
-  -  `kvim_language`: `ANALYSIS_SOURCE_BYTES_MAX`, `ANALYSIS_SOURCE_LINES_MAX`,
-    `ANALYSIS_NODES_MAX`, `ANALYSIS_DEPTH_MAX`, `ANALYSIS_HIGHLIGHT_SPANS_MAX`,
-    `ANALYSIS_DEADLINE`, `BoundMeasure`, `AnalysisError::Bounds`,
-    `LANGUAGE_ADAPTERS_MAX`, `RegistryError::TooManyAdapters`.
-    `LANGUAGE_PROFILES_MAX`, `LANGUAGE_NAMES_MAX`,
-    `LANGUAGE_SELECTOR_BYTES_MAX`, `LANGUAGE_SERVICE_ID_BYTES_MAX`,
-    `LANGUAGE_SERVERS_MAX`, `LANGUAGE_ROOT_MARKERS_MAX`, `FORMATTER_ARGS_MAX`,
-    `LSP_REQUEST_QUEUE_CAPACITY`, `LSP_CONTENT_CHANGES_MAX`,
-    `LSP_FORMAT_EDITS_MAX`, `LSP_PROGRESS_CHARS_MAX`, and the re-exports of
-    every removed `kvim_syntax` and `kvim_lsp` item.
-    `DiagnosticsRegistryMeasure` loses `Arguments`, `Argument`, and `Command`,
-    and `DiagnosticsRegistryError::InvalidValue` also names an empty table.
-    `MarkupDocument::highlighted` takes a `CancellationSignal` after the
-    highlighter, and `kvim_language` re-exports `CancellationSignal` and
-    `NeverCancelled`. `LspError::Saturated` is removed with the request queue
-    bound.
+  -  `kvim_lsp` (process and project):
+    - `LSP_SHUTDOWN_DEADLINE`, `LSP_FORCED_CLEANUP_DEADLINE`,
+      `LSP_PROJECT_CLOSE_DEADLINE`, `LSP_RESULT_ID_BYTES_MAX`,
+      `LSP_SERVER_ARGUMENTS_MAX`, `LSP_SERVER_ARGUMENT_BYTES_MAX`,
+      `LSP_SERVER_COMMAND_BYTES_MAX`, `LSP_STDERR_BYTES_MAX`,
+      `LSP_ENVELOPE_QUEUE_CAPACITY`, `LSP_EVENT_QUEUE_CAPACITY`,
+      `LSP_PROJECTS_MAX`, `LSP_SESSIONS_MAX`, `LSP_OPEN_DOCUMENTS_MAX`,
+      `LSP_MANAGER_PROCESSES_MAX`, `LSP_MANAGER_DOCUMENTS_MAX`,
+      `LSP_MANAGER_QUEUE_CAPACITY_MAX`, `LSP_RELATED_INFORMATION_MAX`,
+      `LSP_DIAGNOSTIC_MESSAGE_BYTES_MAX`
+    - `LSP_REQUEST_BYTES_MAX`, `LSP_SERVER_LANGUAGES_MAX`,
+      `LSP_LANGUAGE_BYTES_MAX`, `LSP_SERVER_SOURCE_BYTES_MAX`,
+      `LSP_DIAGNOSTIC_REFRESH_PULLS_MAX`, `ManagerLimits`, `ServerCloseIntent`,
+      `ServerCleanupError::ForcedTimeout`, `ServerReport::OutputBound`,
+      `DiagnosticsLimits::{related_information, message_bytes, protocol_bytes}`,
+      `ProjectDeclaration::{open_documents, queue_capacity}`,
+      `ProjectHandle::open_documents`
+    - `LspBound::{InputBytes, OutputBytes, Messages, RelatedInformation,
+      SourceBytes, DiagnosticMessageBytes, RequestBytes, Languages,
+      ResultIdBytes, ServerArguments, ServerArgumentBytes, ServerCommandBytes,
+      Sessions, Projects, Processes, QueueCapacity}`
+    - `ProjectManager::new` takes no argument.
+    - `ServerProcess::close` is async, takes no intent, and returns the
+      collecting task after the group received its kill. `shutdown` takes the
+      writer alone and waits for no answer. `ServerProcess::open` and
+      `ServerSupervisor` take a `ReportSink`, which waits for room, instead of a
+      closure that never waits. `LspError::EmptyLanguage` replaces the bound
+      error of an empty language. The result queue of a project holds one
+      result, and `ProjectHandle::close` reads the results that the driver still
+      records.
+  -  `kvim_language`:
+    - `ANALYSIS_SOURCE_BYTES_MAX`, `ANALYSIS_SOURCE_LINES_MAX`,
+      `ANALYSIS_NODES_MAX`, `ANALYSIS_DEPTH_MAX`,
+      `ANALYSIS_HIGHLIGHT_SPANS_MAX`, `ANALYSIS_DEADLINE`, `BoundMeasure`,
+      `AnalysisError::Bounds`, `LANGUAGE_ADAPTERS_MAX`,
+      `RegistryError::TooManyAdapters`
+    - `LANGUAGE_PROFILES_MAX`, `LANGUAGE_NAMES_MAX`,
+      `LANGUAGE_SELECTOR_BYTES_MAX`, `LANGUAGE_SERVICE_ID_BYTES_MAX`,
+      `LANGUAGE_SERVERS_MAX`, `LANGUAGE_ROOT_MARKERS_MAX`, `FORMATTER_ARGS_MAX`,
+      `LSP_REQUEST_QUEUE_CAPACITY`, `LSP_CONTENT_CHANGES_MAX`,
+      `LSP_FORMAT_EDITS_MAX`, `LSP_PROGRESS_CHARS_MAX`, and the re-exports of
+      every removed `kvim_syntax` and `kvim_lsp` item
+    - `DiagnosticsRegistryMeasure` loses `Arguments`, `Argument`, and `Command`,
+      and `DiagnosticsRegistryError::InvalidValue` also names an empty table.
+      `MarkupDocument::highlighted` takes a `CancellationSignal` after the
+      highlighter, and `kvim_language` re-exports `CancellationSignal` and
+      `NeverCancelled`. `LspError::Saturated` is removed with the request queue
+      bound.
   - `kvim_tui`: `LANGUAGE_OUTBOX_MAX` and `HOST_PROGRAMS_MAX`. The language outbox has no
     fixed size, and a host report probes every declared program.
 - Slice 34 simplifies the embedding interface:
@@ -1288,13 +1300,15 @@ These dependencies run only on the bounded worker service.
   - Replaces: a local Rust grammar and local highlight queries.
   - May run: in `kvim-syntax` when its Cargo grammar feature is enabled.
   - Cost: generated C code and compile time.
--  The other 23 grammar crates: `tree-sitter-asm`, `tree-sitter-bash`,
-  `tree-sitter-c`, `tree-sitter-cpp`, `tree-sitter-css`, `tree-sitter-fish`,
-  `tree-sitter-glsl`, `tree-sitter-go`, `tree-sitter-hcl`. `tree-sitter-html`,
-  `tree-sitter-javascript`, `tree-sitter-json`, `tree-sitter-lua`,
-  `tree-sitter-md`, `tree-sitter-nix`, `tree-sitter-python`, `tree-sitter-scss`,
-  `tree-sitter-sequel`, `tree-sitter-toml-ng`, `tree-sitter-typescript`,
-  `tree-sitter-xml`, `tree-sitter-yaml`, and `tree-sitter-zig`
+-  The other 23 grammar crates:
+  - `tree-sitter-asm`, `tree-sitter-bash`, `tree-sitter-c`, `tree-sitter-cpp`,
+    `tree-sitter-css`, `tree-sitter-fish`, `tree-sitter-glsl`, `tree-sitter-go`,
+    `tree-sitter-hcl`
+  - `tree-sitter-html`, `tree-sitter-javascript`, `tree-sitter-json`,
+    `tree-sitter-lua`, `tree-sitter-md`, `tree-sitter-nix`,
+    `tree-sitter-python`, `tree-sitter-scss`, `tree-sitter-sequel`,
+    `tree-sitter-toml-ng`, `tree-sitter-typescript`, `tree-sitter-xml`,
+    `tree-sitter-yaml`, and `tree-sitter-zig`
   - Replaces: a local grammar and local highlight queries for each registered
     language. [`language-services.md`](language-services.md) owns the language
     table.
