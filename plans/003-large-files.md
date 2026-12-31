@@ -1,0 +1,254 @@
+# Large Files And The Remaining Limits
+
+Status: Draft, pending the answers of the user to the twelve questions of the design
+Target workflow: agent-orchestration
+Design: [`003-large-files-design.md`](003-large-files-design.md)
+
+## User Requirements
+
+- "I think we should also have large file support as a close follow up similar to sublime" (D-026).
+- "for very large files we should not load the complete file but rather stream it (mem mapped file maybe) like sublime did."
+- "We should handle much bigger datasets with sublimes streaming approach": no size cap; the disk bounds the size.
+- One threshold: a file below it loads completely with Tree-sitter colors; a file above it streams with `syntect` colors.
+- The threshold has an anchor in the real world (D-022). The user chooses its value (question 1).
+- Lists load more rows while the user scrolls. Recovery and undo files store only changes.
+
+## Constraints
+
+- `docs/decisions.md` and `docs/neovim-parity.md` are binding.
+- The user approves the design before slice 1 starts. The slices below can change with the answers.
+- The plan runs on the branch `large-files`. Nobody pushes it without a request.
+- Each limit has an anchor, or the design has no limit (D-022). The design holds the table.
+- The event loop reads no file and scans no text that is not resident.
+- kvim maps no file into memory. Each file read is a plain positioned read on a worker (D-026).
+- Follow mode keeps working: incoming highlights, merge, commit marks, and the change list of `docs/changes.md`.
+- Each slice follows the verification economy of `AGENTS.md`.
+
+## Non-Goals
+
+- A language server, a formatter, a merge, or commit marks for a large file.
+- Files that are not UTF-8, compressed files, and a hex view.
+- A save in place that writes only changed pages (question 10).
+- The Maschine integration (D-031).
+
+## Relevant Context
+
+- `docs/text-model.md`: Text Storage, Undo And Redo, Size Limits.
+- `docs/files.md`: Opening A File, Saving, External Change Detection, Persistent Undo Files, Unsaved-Edit Recovery, Picker Bounds.
+- `docs/responsiveness.md`: Buffer Search, Waiting For Slow Work. `docs/changes.md`: the reload path.
+- `docs/language-services.md`: Syntax Highlighting, Analysis Limits, The Document Synchronization.
+- `plans/001-limit-decisions.md`: Temporary values. `plans/001-audit-fixes.md`: Open Items, gate G-1.
+- Code: `kvim-core/src/{buffer,history,transaction}.rs`, `kvim-workspace/src/{file,open,recovery,undo_file,picker,ripgrep,walk}.rs`,
+  `kvim-syntax/src/highlight.rs`, `kvim-language/src/editor/`, `kvim-tui/src/session/{held_input,waiting,search,pickers}.rs`,
+  `kvim-lsp/src/diagnostics.rs`, `kvim-runtime/src/lib.rs`.
+
+## Slice Plan
+
+### Foundations
+
+- [ ] Slice 1: Record the design and decide `syntect`
+  Goal: `docs/text-model.md` and `docs/files.md` hold the approved design. `docs/decisions.md` records each answer. The D-011 review of `syntect` ends with the user's answer to questions 6 to 8.
+  Acceptance: `responsiveness.md`, `language-services.md`, `changes.md`, `settings.md`, and `embedding.md` link to the new sections. The threshold constant names its anchor.
+  Verification: `cargo nextest run -p kvim --test source_rules`, and the supply-chain check when a crate enters the manifest.
+  Depends on: the approval of the user
+  Parallel: no - every later slice reads it
+
+- [ ] Slice 2: Make the text reads of `kvim-core` fallible
+  Goal: Each read of buffer text returns a result with the typed value `NotResident`. The rope storage gets pinned ranges, and a read outside them fails on the loop side.
+  Acceptance: A snapshot with a blocking source never fails. The transaction and history code is unchanged. No behavior changes while every range is pinned.
+  Verification: `cargo check -p kvim-core` and the new unit tests of the pinned ranges.
+  Depends on: 1
+  Parallel: no - the interface of every reader
+
+- [ ] Slice 3: Pass the read result through `kvim-editor` and the readers of `kvim-tui` and `kvim-language`
+  Goal: Motions, operators, text objects, search, the renderer, and the language glue return `NotResident` instead of reading far text.
+  Acceptance: Every function stays pure. The workspace builds. This slice is split by crate when it passes 300 changed lines.
+  Verification: `cargo check` of the highest consumer, and the changed unit tests.
+  Depends on: 2
+  Parallel: yes by crate after the `kvim-editor` part
+
+- [ ] Slice 4: Run a command that needs far text on a worker
+  Goal: The session runs a command on a copy. With `NotResident` it holds the input and runs the same command on a worker over a snapshot. `Ctrl-C` stops it.
+  Acceptance: A pair jump, a text object, a counted motion, and `n` over far text leave the loop (gate G-1). The result applies only to the same revision. The wait notice names the command. No command applies twice.
+  Verification: Session tests for each command with a far target, for `Ctrl-C`, and for held input; one seeded random session run.
+  Depends on: 3
+  Parallel: no - the session
+
+- [ ] Slice 5: Replace the file bound by the threshold
+  Goal: `files.large_file_bytes` replaces `files.max_file_bytes`. `BufferBytesMax` ends. Each value that followed the file bound follows the threshold. A whole file up to the threshold loads with progress.
+  Acceptance: A file below the threshold opens, edits, and saves. A file above it is still refused with the present message, until slice 11. The relation test covers each derived value.
+  Verification: The changed tests of `kvim-settings`, `kvim-core`, and `kvim-workspace`; `source_rules`.
+  Depends on: 4
+  Parallel: no - constants across crates
+
+- [ ] Slice 6: Store only changes in the recovery record
+  Goal: The record holds the baseline and an appended log of transactions. A restart replays the log.
+  Acceptance: One edit of a 20 MiB file appends its change, not the text. A damaged tail keeps the changes before it. Old records are still listed and never deleted.
+  Verification: Recovery tests for append, replay, a damaged tail, and a changed baseline.
+  Depends on: 5
+  Parallel: yes with 7 - `recovery.rs`
+
+- [ ] Slice 7: Store only changes in the undo file
+  Goal: The undo file holds the hash of the saved text and a chain of changes with both texts. The three `UNDO_FILE_*` values end.
+  Acceptance: Undo after a restart reaches each kept step. The chain keeps the newest steps inside the text bound. A file of the old version is ignored.
+  Verification: Undo file tests for the walk, the bound, and each invalidation rule.
+  Depends on: 5
+  Parallel: yes with 6 - `undo_file.rs`
+
+### The paged storage
+
+- [ ] Slice 8: Add the piece tree and the page index to `kvim-core`
+  Goal: The paged storage answers every read and applies every transaction, with undo and redo. It reads page text through `PageSource`.
+  Acceptance: Each position conversion agrees with a rope of the same text. An edit shares the unchanged nodes. A page that splits a character or a `\r\n` pair reads correctly.
+  Verification: Unit tests, and one seeded random test that applies equal edits to both storages and compares them (`simulation-testing`).
+  Depends on: 2
+  Parallel: yes with 3 to 7 - new files of `kvim-core`
+
+- [ ] Slice 9: Add the index pass, the page reads, and the page cache to `kvim-workspace`
+  Goal: A worker builds the index in order and reports batches. A page service reads, checks the checksum and the identity, and keeps a cache of the threshold size.
+  Acceptance: Each read is a positioned read. A short read, a failed checksum, and a changed identity give typed results. A pinned page never leaves the cache. `Ctrl-C` and a closed buffer stop the pass.
+  Verification: Workspace tests with real files, including a file that shrinks and one that changes in place during the pass.
+  Depends on: 8
+  Parallel: yes with 10 - new unit `paged/`
+
+- [ ] Slice 10: Keep the page index for the next open (question 5)
+  Goal: The index is written to the state directory and validated by the file identity and one checksum.
+  Acceptance: A second open of an unchanged file reads no page for the index. A changed file ignores the stored index. The file has mode 0600.
+  Verification: Workspace tests for a hit, a changed file, and a damaged index file.
+  Depends on: 9
+  Parallel: yes - one new file
+
+- [ ] Slice 11: Open and show a large file
+  Goal: A file above the threshold opens with the paged storage. The view shows at once, the buffer grows with the index, and the winbar shows the progress.
+  Acceptance: Every motion and search works in the loaded part. `G` waits for the load with the notice, and `Ctrl-C` stops it. Each window pins its pages before its view changes. No frame reads a file. The opening notice names the features that are off.
+  Verification: Session tests with a page source of the test, and one terminal run with a file of 10 GiB.
+  Depends on: 4, 9
+  Parallel: no - the session
+
+- [ ] Slice 12: Edit a large file
+  Goal: Transactions, undo, redo, registers, and dot-repeat work on the paged storage. Until this slice a large file is read-only.
+  Acceptance: An edit before the end of the load keeps working while the buffer grows. A delete above the threshold works and fills no register, with a message. The change marks move with the edits.
+  Verification: Session tests for edits during the load, for undo, and for the register rule.
+  Depends on: 11
+  Parallel: no - the session
+
+- [ ] Slice 13: Draw and measure long lines by their visible part
+  Goal: A window keeps its horizontal place as a character. The renderer and the line input measure only what they draw.
+  Acceptance: A line of 1 GiB scrolls sideways and edits without a read of the complete line. The row scan and the line input cost no longer depend on the line length.
+  Verification: Render tests and unit tests of the line input; one test with a page source that counts its reads.
+  Depends on: 11
+  Parallel: yes with 12 - the renderer
+
+- [ ] Slice 14: Save a large file
+  Goal: The file lane streams the pieces into a staged file, renames it, and returns the new index. The buffer then holds one piece.
+  Acceptance: The old file is complete until the rename. A full disk and `Ctrl-C` remove the staged file. Undo across the save works while the old file stays open. The write in place uses the staged copy. Linux uses `copy_file_range` with a plain copy as the fallback.
+  Verification: Workspace tests for each outcome, and a session test for undo after a save.
+  Depends on: 12
+  Parallel: no - the save path
+
+- [ ] Slice 15: Recover and persist the changes of a large file
+  Goal: The change store is the recovery log. The undo file keeps the steps whose texts fit.
+  Acceptance: A stopped kvim restores every change of a large file. The baseline is the identity and the index checksum. A step above the bound stays in memory only.
+  Verification: Recovery and undo file tests for the paged storage.
+  Depends on: 6, 7, 12
+  Parallel: yes with 14
+
+- [ ] Slice 16: Handle an outside change of a large file
+  Goal: Growth continues the index and marks the new lines as incoming. Every other change follows the table of the design.
+  Acceptance: Follow mode jumps to new lines of a growing log. A replaced file reloads a clean buffer and keeps each view line. A shortened file gives no wrong text and no signal. A changed page under unsaved changes makes the buffer read-only.
+  Verification: Session tests for the four rows of the table, and one terminal run with a script that appends, shortens, and replaces a file.
+  Depends on: 12
+  Parallel: no - the reload path
+
+### Colors and language services
+
+- [ ] Slice 17: Add the `syntect` engine to `kvim-syntax`
+  Goal: A feature that is off by default adds the engine. It parses lines from a kept state and returns `SyntaxRole` spans.
+  Acceptance: The scope table gives each role. A line above 65,535 characters returns no span and a fresh state. The no-grammar, `grammar-rust`, and `all-grammars` builds pass with and without the feature.
+  Verification: Unit tests of the scope table and the states; the feature builds; `cargo deny check`.
+  Depends on: 1
+  Parallel: yes with 8 to 16 - `kvim-syntax` only
+
+- [ ] Slice 18: Apply the engine rule
+  Goal: `kvim-language` colors a large file, and a whole file whose first analysis is late, with `syntect` jobs for the visible lines.
+  Acceptance: One job runs and one waits for each buffer. A kept state exists for each page that a job passed. A jump into the middle starts one screen above the view. Tree-sitter colors replace the others when its analysis arrives.
+  Verification: Language tests for the rule and the states, and a render test for a large file.
+  Depends on: 11, 17
+  Parallel: no - the analysis path
+
+- [ ] Slice 19: Turn off the services that need the whole text
+  Goal: A large file gets no language server, no formatter, and no commit marks. A whole file keeps them up to the threshold.
+  Acceptance: Each refusal is typed and shows one message. `LSP_DOCUMENT_BYTES_MAX` follows the threshold. A formatter run and a server open build their text on a worker.
+  Verification: Language and session tests for each refusal and for a file just below the threshold.
+  Depends on: 11
+  Parallel: yes with 18
+
+- [ ] Slice 20: Restrict the highlight query walk to the visible lines
+  Goal: An analysis of a whole file walks the highlight query over the lines that the windows show.
+  Acceptance: An edit in a file near the threshold costs no walk of the complete tree. The spans of the visible lines are equal to a complete walk.
+  Verification: A test that compares both walks for each bundled grammar.
+  Depends on: 5
+  Parallel: yes - `kvim-syntax` and `kvim-language`
+
+### Lists and floats
+
+- [ ] Slice 21: Stream the output of a process
+  Goal: A process request can return its output in parts, and the reader waits while the consumer holds enough.
+  Acceptance: The Git status read and the search have no output bound. A closed picker ends its process. Nothing is dropped.
+  Verification: Runtime tests with a process that writes more than the pipe holds.
+  Depends on: 1
+  Parallel: yes - `kvim-runtime`
+
+- [ ] Slice 22: Load more rows while the user scrolls
+  Goal: The search picker, the file picker, and the selector hold the rows that the user reached. The four candidate bounds end.
+  Acceptance: A search with 100,000 matches scrolls to its last row. The file walk ranks every file of the workspace. The "first part" mark goes away.
+  Verification: Picker tests for the scroll, the rank, and a closed picker.
+  Depends on: 21
+  Parallel: no - `pickers.rs`
+
+- [ ] Slice 23: Let the language float scroll
+  Goal: The float keeps the complete answer and scrolls. The `FLOAT_*` and `MARKUP_*` bounds end, except the nesting depth.
+  Acceptance: A long hover answer shows every line. The note row for a clipped answer goes away.
+  Verification: Float tests for a long answer and for the scroll keys.
+  Depends on: 1
+  Parallel: yes - the float
+
+### Host and closeout
+
+- [ ] Slice 24: Give a host the large-file state
+  Goal: `kvim-embed` reports the storage and the load state of a buffer and reads a range. `max_file_bytes` and `TooLarge` end, with a migration note.
+  Acceptance: A call that needs the whole text of a large file returns a typed refusal. `report_source_change` works for a large file. One example shows the workflow. The external consumers build.
+  Verification: Embed tests, the doctest, the example, and `scripts/check-external-consumer.sh --local-source`.
+  Depends on: 16, 19
+  Parallel: no - the public interface
+
+- [ ] Slice 25: Close the plan
+  Goal: Every deferred check runs once, on Linux and on macOS. The throwaway tests go, and the documents state the final behavior.
+  Acceptance: The workspace tests, the doctests, the examples, Clippy, the feature matrix with the `syntect` feature, the MSRV build, the documentation build, and the Nix checks pass. `limit_anchors.txt` holds no temporary value of this plan. The Open Items of plan 001 for the limits, G-1, and the large files are closed there.
+  Verification: The commands of the closeout slice of plan 001, and `cargo deny check`.
+  Depends on: 1 to 24
+  Parallel: no
+
+## Risks And Questions
+
+- The design holds twelve open questions. Questions 1, 5, 6, 7, and 12 change this slice list.
+- Slices 2 to 4 change how every command reads text. They get the most careful review, before any paged code exists.
+- Slice 8 is the correctness core. Its random test compares both storages.
+- `syntect` 5.3.0 fails the supply-chain check through `bincode` 1.3.3 (question 6).
+- Slices 14 and 16 touch the paths that protect unsaved work.
+- The terminal runs with files of many GiB need disk space on the test machine. No test of the suite creates such a file.
+
+## Handoff Notes
+
+- Work from top to bottom. Slices 6 and 7, 9 and 10, 12 and 13, and 17 beside 8 to 16 can run in parallel.
+- A slice that grows above about 300 changed lines is split before the work continues. Slice 3 will split.
+- New units keep the files small (D-044): `paged/` in `kvim-workspace`, and `session/residency.rs` and `session/large_file.rs`.
+- Each new document sentence has 25 words at most. `source_rules` checks it.
+- The benchmarks of the design round were throwaway code in `/tmp`. A slice that needs a number measures again.
+
+## Open Items / Follow-ups
+
+- The answers of the user to the twelve questions.
+- The macOS chain after the closeout, with the watcher tests for a growing file.
+- Syntax files for the ten languages without one (question 7).
+- A `syntect` release without `bincode` removes the exception of question 6.
