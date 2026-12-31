@@ -7,3 +7,4 @@
 //! blocks here.
 
 mod confirm;
+mod prompt;

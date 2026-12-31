@@ -9,11 +9,11 @@ use kvim_input::{EditedLine, LineChange, PromptEdit, PromptKind, TreePrompt};
 use kvim_path::WORKTREE_PATH_BYTES_MAX;
 use kvim_ui::ListViewport;
 
-use super::Session;
+use super::effect::{Effects, Step};
 use super::pickers::CompletionWalk;
 use super::types::Redraw;
 use crate::completion::{
-    CompletionCycle, CompletionOutcome, LineCompletion, command_line_candidates,
+    CompletionCycle, CompletionOutcome, LineCompletion, PathContext, command_line_candidates,
 };
 use crate::tree::TREE_NAME_BYTES_MAX;
 
@@ -40,6 +40,30 @@ impl Default for PromptState {
     }
 }
 
+/// What a prompt call needs from the coordinator.
+///
+/// The prompt state changes only itself. An effect names the other state that
+/// the change reaches, and the coordinator applies it at once (D-039).
+#[derive(Debug, Eq, PartialEq)]
+#[must_use]
+pub(super) enum PromptEffect {
+    /// The prompt opened or closed, so the input context changed.
+    ContextChanged,
+    /// The text of the line changed, so the picker query and the completion
+    /// walk need a second look.
+    LineChanged,
+    /// The line was accepted. The prompt is closed and its text leaves with the
+    /// effect.
+    Accepted {
+        /// The prompt that read the line.
+        kind: PromptKind,
+        /// The accepted text.
+        text: String,
+    },
+    /// The prompt closed without an accepted line, so what it owned closes too.
+    Cancelled,
+}
+
 /// The text and the cursor position that one new prompt line starts with.
 ///
 /// The seed is the one place that decides where an opened prompt puts its
@@ -48,9 +72,9 @@ impl Default for PromptState {
 #[derive(Debug)]
 pub(super) struct PromptSeed {
     /// The text that the line starts with.
-    text: String,
+    pub(super) text: String,
     /// The cursor position, counted in characters of `text`.
-    cursor: usize,
+    pub(super) cursor: usize,
 }
 
 impl PromptSeed {
@@ -58,7 +82,7 @@ impl PromptSeed {
     ///
     /// A reader who opens a seeded prompt continues at the end of the seed,
     /// exactly as they continue after the text that they typed themselves.
-    fn after(text: String) -> Self {
+    pub(super) fn after(text: String) -> Self {
         let cursor = text.chars().count();
         Self { text, cursor }
     }
@@ -78,7 +102,7 @@ impl PromptSeed {
     /// at the end; a submitted rename to such a name is later refused, but
     /// the seed builds before any check runs, so it must not panic. See
     /// `docs/files.md`.
-    fn before_extension(text: String) -> Self {
+    pub(super) fn before_extension(text: String) -> Self {
         let cursor = Path::new(&text)
             .file_stem()
             .and_then(|stem| stem.to_str())
@@ -146,7 +170,7 @@ pub(crate) struct PromptLine {
 
 impl PromptLine {
     /// Opens the line of one prompt over the text and the cursor of a seed.
-    fn opened(kind: PromptKind, seed: PromptSeed) -> Self {
+    pub(super) fn opened(kind: PromptKind, seed: PromptSeed) -> Self {
         Self {
             kind,
             line: EditedLine::opened_at(seed.text, seed.cursor, prompt_chars_max(kind))
@@ -221,103 +245,76 @@ impl PromptLine {
     }
 }
 
-impl Session {
-    /// Opens one line prompt and moves input to it.
+impl PromptState {
+    /// Opens one line prompt over a seed.
     ///
-    /// The prompt returns input to the scope that owned it, so a file-tree
-    /// prompt returns the keys to the sidebar. [`Self::prompt_seed`] is the
-    /// one place that decides what text the line starts with and where its
-    /// cursor stands, so every caller opens a prompt the same way.
-    pub(super) fn open_prompt(&mut self, kind: PromptKind) -> Redraw {
-        let seed = self.prompt_seed(kind);
-        self.prompt.line = Some(PromptLine::opened(kind, seed));
-        // The new line asks for its own walk, and it asks when it first holds a
-        // path argument. A seeded rename line asks for none either, because
-        // `sync_completion_walk` only ever queues a walk for `CommandLine`.
-        self.prompt.walk = CompletionWalk::Unasked;
-        self.sync_context();
-        Redraw::Needed
-    }
-
-    /// Returns the text and the cursor that a new prompt line starts with.
-    ///
-    /// Every prompt starts empty, except the rename prompt, which starts with
-    /// the name of the selected entry. A reader who wants to change one
-    /// character of a long name then edits it in place, instead of typing the
-    /// whole name again. Every prompt places the cursor after its text,
-    /// except the rename prompt, which opens at the end of the stem, before
-    /// the extension, because a reader edits the stem more often. See
-    /// [`PromptSeed::before_extension`].
-    ///
-    /// A rename prompt while no entry is selected still starts empty; the
-    /// submitted rename then reports [`TreeRefusal::NoSelection`], exactly as
-    /// it did before the prompt seeded a name. See `docs/files.md`.
-    fn prompt_seed(&mut self, kind: PromptKind) -> PromptSeed {
-        match kind {
-            PromptKind::Tree(TreePrompt::Rename) => {
-                PromptSeed::before_extension(self.sidebar.tree.begin_rename().unwrap_or_default())
-            }
-            PromptKind::CommandLine
-            | PromptKind::Search
-            | PromptKind::Tree(
-                TreePrompt::AddFile | TreePrompt::AddDirectory | TreePrompt::Search,
-            )
-            | PromptKind::Picker => PromptSeed::after(String::new()),
+    /// The new line asks for its own walk, and it asks when it first holds a
+    /// path argument. A seeded rename line asks for none either, because the
+    /// walk only ever queues for `CommandLine`.
+    pub(super) fn open(&mut self, kind: PromptKind, seed: PromptSeed) -> Step<PromptEffect> {
+        self.line = Some(PromptLine::opened(kind, seed));
+        self.walk = CompletionWalk::Unasked;
+        Step {
+            redraw: Redraw::Needed,
+            effects: Effects::one(PromptEffect::ContextChanged),
         }
     }
 
     /// Applies one edit of the open prompt line.
     ///
     /// The line answers every edit that changes text or moves the cursor. The
-    /// two completion keys, the accept, and the cancel end a prompt that this
-    /// session owns, so the line reports them back and the arms below run them.
-    pub(super) fn apply_prompt(&mut self, edit: PromptEdit) -> Redraw {
-        let Some(prompt) = self.prompt.line.as_mut() else {
+    /// two completion keys, the accept, and the cancel end a prompt, so the line
+    /// reports them back and the arms below run them. `paths` holds the values
+    /// that a typed path expands with, and the completion keys read it.
+    pub(super) fn edit(
+        &mut self,
+        edit: PromptEdit,
+        paths: Option<&PathContext>,
+    ) -> Step<PromptEffect> {
+        let Some(prompt) = self.line.as_mut() else {
             debug_assert!(
                 false,
                 "the resolver reports a prompt edit only while one is open"
             );
-            return Redraw::Skipped;
+            return Step::done(Redraw::Skipped);
         };
-        // The prompt kind owns this policy so embedded hosts and this session
+        // The prompt kind owns this policy so embedded hosts and this unit
         // apply the same empty-backspace behavior. A backspace at the start of
         // written text and `Ctrl-W` still leave the prompt open.
         let empty_backspace_cancels = edit == PromptEdit::DeleteBackward
             && prompt.line.text().is_empty()
             && prompt.kind.cancels_on_empty_backspace();
         if empty_backspace_cancels {
-            self.close_prompt();
-            return Redraw::Needed;
+            return self.close();
         }
         match prompt.apply(edit) {
             LineChange::Deferred => match edit {
-                PromptEdit::CompleteNext => self.complete_prompt(CompletionCycle::Next),
-                PromptEdit::CompletePrevious => self.complete_prompt(CompletionCycle::Previous),
-                PromptEdit::Cancel => self.cancel_prompt(),
-                PromptEdit::Accept => self.accept_prompt(),
+                PromptEdit::CompleteNext => self.complete(CompletionCycle::Next, paths),
+                PromptEdit::CompletePrevious => self.complete(CompletionCycle::Previous, paths),
+                PromptEdit::Cancel => self.cancel(),
+                PromptEdit::Accept => self.accept(),
                 _ => {
                     debug_assert!(false, "`EditedLine` answers every other edit itself");
-                    Redraw::Skipped
+                    Step::done(Redraw::Skipped)
                 }
             },
-            change => self.line_changed(change),
+            change => Self::follow(change),
         }
     }
 
     /// Follows one change of the open prompt line.
-    pub(super) fn line_changed(&mut self, change: LineChange) -> Redraw {
+    pub(super) fn follow(change: LineChange) -> Step<PromptEffect> {
         match change {
             // A changed line changes what the picker searches for and what the
             // completion walk collects.
-            LineChange::TextChanged => {
-                self.sync_picker_query();
-                self.sync_completion_walk();
-                Redraw::Needed
-            }
+            LineChange::TextChanged => Step {
+                redraw: Redraw::Needed,
+                effects: Effects::one(PromptEffect::LineChanged),
+            },
             // A motion changes no text, so neither the picker query nor the
             // completion walk needs a second look.
-            LineChange::CursorMoved => Redraw::Needed,
-            LineChange::Unchanged | LineChange::Deferred => Redraw::Skipped,
+            LineChange::CursorMoved => Step::done(Redraw::Needed),
+            LineChange::Unchanged | LineChange::Deferred => Step::done(Redraw::Skipped),
         }
     }
 
@@ -326,10 +323,10 @@ impl Session {
     /// The open candidate list takes the cancel first and restores the typed
     /// text, so a second cancel closes the prompt. Only the command line
     /// completes, so no picker query changes here.
-    fn cancel_prompt(&mut self) -> Redraw {
-        let Some(prompt) = self.prompt.line.as_mut() else {
+    fn cancel(&mut self) -> Step<PromptEffect> {
+        let Some(prompt) = self.line.as_mut() else {
             debug_assert!(false, "the caller holds an open prompt");
-            return Redraw::Skipped;
+            return Step::done(Redraw::Skipped);
         };
         if let Some(completion) = prompt.completion.take() {
             let restored = prompt.line.write(completion.into_typed());
@@ -338,10 +335,9 @@ impl Session {
                 LineChange::TextChanged,
                 "the typed text stood inside the bound of this line before the menu opened"
             );
-            return Redraw::Needed;
+            return Step::done(Redraw::Needed);
         }
-        self.close_prompt();
-        Redraw::Needed
+        self.close()
     }
 
     /// Writes the next or the previous completion candidate into the prompt.
@@ -352,65 +348,68 @@ impl Session {
     ///
     /// The producer reads the collected workspace files and no directory, so
     /// the key never waits for the filesystem.
-    fn complete_prompt(&mut self, cycle: CompletionCycle) -> Redraw {
-        let paths = self.path_context();
-        let PromptState {
+    fn complete(
+        &mut self,
+        cycle: CompletionCycle,
+        paths: Option<&PathContext>,
+    ) -> Step<PromptEffect> {
+        let Self {
             line,
             walk: completion_walk,
-        } = &mut self.prompt;
+        } = self;
         let Some(prompt) = line.as_mut() else {
             debug_assert!(
                 false,
                 "the resolver reports a prompt edit only while one is open"
             );
-            return Redraw::Skipped;
+            return Step::done(Redraw::Skipped);
         };
         if prompt.kind != PromptKind::CommandLine {
-            return Redraw::Skipped;
+            return Step::done(Redraw::Skipped);
         }
         let outcome = prompt.complete(
-            |line| command_line_candidates(line, completion_walk.files(), Some(&paths)),
+            |line| command_line_candidates(line, completion_walk.files(), paths),
             cycle,
         );
         match outcome {
             // A line that names no command, and a path that the collected files
             // do not hold, are both normal states of a line that the user still
             // types, so the miss reports nothing.
-            CompletionOutcome::Missed => Redraw::Skipped,
-            CompletionOutcome::Completed | CompletionOutcome::Listed => Redraw::Needed,
+            CompletionOutcome::Missed => Step::done(Redraw::Skipped),
+            CompletionOutcome::Completed | CompletionOutcome::Listed => Step::done(Redraw::Needed),
         }
     }
 
-    /// Runs the accepted prompt line and closes the prompt.
-    fn accept_prompt(&mut self) -> Redraw {
-        let Some(prompt) = self.prompt.line.take() else {
-            debug_assert!(false, "the caller holds an open prompt");
-            return Redraw::Skipped;
-        };
-        // The picker lives exactly as long as its prompt, so the accepted row
-        // leaves the session with it.
-        let picker = self.picker.open.take();
-        self.close_prompt();
-        match prompt.kind {
-            PromptKind::CommandLine => self.run_command_line(prompt.line.text()),
-            PromptKind::Search => self.run_search(prompt.line.text()),
-            PromptKind::Tree(tree) => self.run_tree_prompt(tree, prompt.line.text()),
-            PromptKind::Picker => self.accept_picker(picker.as_ref()),
-        }
-    }
-
-    /// Closes the open prompt and restores the editor mode.
+    /// Takes the accepted prompt line and closes the prompt.
     ///
-    /// A picker owns its own prompt, so the closed prompt also closes the
-    /// picker. The editor state below the overlay never changed, so the
-    /// previous view returns exactly as it was.
-    fn close_prompt(&mut self) {
-        self.prompt.line = None;
-        self.picker.open = None;
-        // The completion belongs to the command line, so its walk and its files
-        // leave the session with it and fill no list of a later line.
-        self.prompt.walk = CompletionWalk::Unasked;
-        self.sync_context();
+    /// The coordinator runs the text. The picker lives exactly as long as its
+    /// prompt, so the accepted row leaves the picker with the effect.
+    fn accept(&mut self) -> Step<PromptEffect> {
+        let Some(prompt) = self.line.take() else {
+            debug_assert!(false, "the caller holds an open prompt");
+            return Step::done(Redraw::Skipped);
+        };
+        self.walk = CompletionWalk::Unasked;
+        Step {
+            redraw: Redraw::Skipped,
+            effects: Effects::one(PromptEffect::Accepted {
+                kind: prompt.kind,
+                text: prompt.line.text().to_owned(),
+            }),
+        }
+    }
+
+    /// Closes the open prompt.
+    ///
+    /// The completion belongs to the command line, so its walk and its files
+    /// leave with it and fill no list of a later line.
+    fn close(&mut self) -> Step<PromptEffect> {
+        self.line = None;
+        self.walk = CompletionWalk::Unasked;
+        Step {
+            redraw: Redraw::Needed,
+            effects: Effects::one(PromptEffect::Cancelled),
+        }
     }
 }
 
