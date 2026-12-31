@@ -109,31 +109,32 @@ that.
 
 Recovery uses a facade-owned `WorktreeRecoveryId` for each undecided record of a
 file-backed buffer. `WorktreeEvent::RecoveryCandidate { id, path, status }`
-announces it, for host ownership, with that identity, the addressed editor through `id.instance()`, a
-bounded file location, and `WorktreeRecoveryStatus`: `Current`, `FileChanged`,
-or `FileGone`. `WorktreeEditor::recovery_candidates` lists every candidate that
-still waits, newest first for each file. The host decides each one through
+announces it, for host ownership. The event carries that identity, the addressed
+editor through `id.instance()`, a bounded file location, and
+`WorktreeRecoveryStatus`. The status is `Current`, `FileChanged`, or `FileGone`.
+`WorktreeEditor::recovery_candidates` lists every candidate that still waits,
+newest first for each file. The host decides each one through
 `WorktreeEditor::decide_recovery` with `WorktreeRecoveryDecision::Restore`,
 `Discard`, or `Defer`. The method returns a `WorktreeRecoveryError` when it
-accepts nothing: a wrong instance, a stale identity, a buffer that already has
-an unfinished decision, or a full event queue. The file work runs on a worker,
-so the result arrives as `WorktreeEvent::RecoveryDecided { id, outcome }`. The
-outcome is a `WorktreeRecoveryOutcome` or a `WorktreeRecoveryRefused`: a running
-editor holds the record, the record is gone, the buffer closed, or a file
-operation failed. Restore is one undoable replacement for each status, and the
-restored record becomes the record of the editor. Discard deletes only the
-addressed record and keeps the buffer text. Defer keeps both values, and the
-candidate stays listed (D-018, D-019, [`files.md`](files.md)).
-`WorktreeEditor::record_warning` writes one warning of the host into the editor
-log. These filesystem capabilities exist only with the `worktree` feature.
-`MemoryEditor` remains filesystem-free and publishes no recovery identity or
-event.
+accepts nothing. The cases are a wrong instance, a stale identity, a buffer that
+already has an unfinished decision, or a full event queue. The file work runs on
+a worker, so the result arrives as `WorktreeEvent::RecoveryDecided { id, outcome
+}`. The outcome is a `WorktreeRecoveryOutcome` or a `WorktreeRecoveryRefused`.
+The reason is one of these: a running editor holds the record, the record is
+gone, the buffer closed, or a file operation failed. Restore is one undoable
+replacement for each status, and the restored record becomes the record of the
+editor. Discard deletes only the addressed record and keeps the buffer text.
+Defer keeps both values, and the candidate stays listed (D-018, D-019,
+[`files.md`](files.md)). `WorktreeEditor::record_warning` writes one warning of
+the host into the editor log. These filesystem capabilities exist only with the
+`worktree` feature. `MemoryEditor` remains filesystem-free and publishes no
+recovery identity or event.
 
 `WorktreeCompletion` carries that identity privately. `WorktreeEditor::apply`
 returns `Result<WorktreeUpdate, WorktreeApplyError>`. A wrong editor returns
-`WorktreeApplyErrorKind::WrongInstance` before it advances elapsed time,
-releases or consumes a reservation, changes visible state, applies a service
-result, or publishes an event. The error retains the completion, and
+`WorktreeApplyErrorKind::WrongInstance`. It does so before it advances elapsed
+time, releases or consumes a reservation, changes visible state, applies a
+service result, or publishes an event. The error retains the completion, and
 `WorktreeApplyError::into_completion` returns it for routing to its owner.
 Facade signatures expose no `kvim-tui` identity, completion, result, or error
 type.
@@ -229,11 +230,11 @@ the host the only owner of physical key and paste arbitration. In that mode,
 mutation. Resolver-independent resize input remains accepted.
 
 `WorktreeInput::Resize` carries a size and no position. The editor keeps the
-origin of its accepted rectangle and takes the new size, so an editor that a
+origin of its accepted rectangle and takes the new size. So an editor that a
 host placed away from the origin stays in its place. `WorktreeEditor::resize`
 moves the rectangle. A size without a cell changes nothing and returns
-`WorktreeUpdate::Unchanged`: a terminal can report such a size for a moment, and
-its next report carries the real size.
+`WorktreeUpdate::Unchanged`. A terminal can report such a size for a moment. Its
+next report carries the real size.
 
 The direct `command`, `literal`, and `paste` methods are semantic APIs. They do
 not run or claim a physical binding. Hosts can use them for menus, command
@@ -263,16 +264,16 @@ host-leader, focused-context, and kvim manifest bindings into one generic
 scope before registry validation. Duplicate sequences and unreachable prefixes
 therefore fail with typed errors, independent of registration order.
 
-A host names its own tables. `WorktreeHostScope` is one opaque host table
-index, and `WorktreeMergedScope::Host`
-carries it exactly as `WorktreeMergedScope::Editor` carries one kvim context.
-A host surface that holds several modes therefore contributes one table for
-each mode, and one sequence means one thing in each of them: two host modes
-that bind the same sequence are no conflict, and a duplicate inside one host
-table still fails. `WorktreeHostScope::CHAT` is the first table, which a host
-with one flat surface uses. `WorktreeBindingModel::host_context` projects the
-focused host table, and `chat_context` is that call over `CHAT`. Kvim reads the
-index and never the meaning behind it, so a host concept stays opaque to kvim.
+A host names its own tables. `WorktreeHostScope` is one opaque host table index,
+and `WorktreeMergedScope::Host` carries it exactly as
+`WorktreeMergedScope::Editor` carries one kvim context. A host surface that
+holds several modes therefore contributes one table for each mode. One sequence
+means one thing in each of them. Two host modes that bind the same sequence are
+no conflict. A duplicate inside one host table still fails.
+`WorktreeHostScope::CHAT` is the first table, which a host with one flat surface
+uses. `WorktreeBindingModel::host_context` projects the focused host table, and
+`chat_context` is that call over `CHAT`. Kvim reads the index and never the
+meaning behind it, so a host concept stays opaque to kvim.
 
 The host-global scope receives first refusal through the existing
 `DispatchContext` order, in every host table. A host focus includes host groups
@@ -287,10 +288,10 @@ and one which-key model; no facade resolver runs in parallel.
 
 The binding tables have no count bound (D-022). Neovim has no limit on the
 number of mappings, and a declared table is as long as its source in the host.
-This holds for the host bindings of one model, for its host tables, for its
-conflict overrides, for the overrides of a `BindingProfile`, and for the
-merged registry. One bound remains: a key sequence holds at most 50 keys, the
-length of one Neovim mapping (`:help limits`). `PENDING_KEYS_MAX` and
+This holds for the host bindings of one model, for its host tables, and for its
+conflict overrides. It holds for the overrides of a `BindingProfile`, and for
+the merged registry. One bound remains: a key sequence holds at most 50 keys,
+the length of one Neovim mapping (`:help limits`). `PENDING_KEYS_MAX` and
 `kvim_keymap::SEQUENCE_KEYS_MAX` both hold this value.
 
 Composition rejects duplicate and strict-prefix conflicts by default. An
@@ -343,15 +344,16 @@ surfaces. Embedded ownership keeps the existing chrome, sidebar, cursor,
 viewport, and which-key behavior.
 
 `WorktreeEditor::file_sidebar_snapshot` returns `None` for embedded ownership.
-When the host owns the sidebar, it publishes the facade-owned rows. Each row carries a stable semantic
-identity derived from its validated contained path or its parent and notice
-kind. The root label, the depth, and the paths have published bounds; labels
-and the snapshot row list have none. Rows also carry kind and expansion/loading state, selection,
-Git state, symbolic-link state, held or generated dimming, typed notice kind,
-a bounded search span in Unicode scalar-value character positions, semantic
-icon role, and the exact one-cell icon glyph used by Kvim. Notice rows carry no
-path. Snapshot reads copy loaded state only and perform no filesystem or Git
-work.
+When the host owns the sidebar, it publishes the facade-owned rows. Each row
+carries a stable semantic identity derived from its validated contained path or
+its parent and notice kind. The root label, the depth, and the paths have
+published bounds; labels and the snapshot row list have none. Rows also carry
+kind and expansion/loading state, selection, Git state, symbolic-link state, and
+held or generated dimming. They also carry typed notice kind and a bounded
+search span in Unicode scalar-value character positions. They also carry
+semantic icon role and the exact one-cell icon glyph used by Kvim. Notice rows
+carry no path. Snapshot reads copy loaded state only and perform no filesystem
+or Git work.
 
 `FileSidebarCommand::Select` accepts a current `FileSidebarRowId` for pointer
 selection. Only selectable entry identities can move selection. A notice,
@@ -373,12 +375,12 @@ loop, search, match spans, and semantic page movement.
 
 The status snapshot is now a supported publication, not a planned addition.
 `WorktreeEditor::status` returns a cheap borrowed `EditorStatusSnapshot` for one
-`WorktreeInstanceId`. It includes the editing mode, active contained or outside path,
-modified state, one-based logical cursor position, access, bounded diagnostic
-counts, and formatter availability with format-on-save state. It contains no
-preformatted labels or private implementation values. The host polls it after
-an applied transition, typically after `WorktreeUpdate::Redraw`; no separate
-status event exists.
+`WorktreeInstanceId`. It includes the editing mode, active contained or outside
+path, modified state, and one-based logical cursor position. It also includes
+access, bounded diagnostic counts, and formatter availability with
+format-on-save state. It contains no preformatted labels or private
+implementation values. The host polls it after an applied transition, typically
+after `WorktreeUpdate::Redraw`; no separate status event exists.
 
 Embedded statusline rendering and facade publication derive mode, cursor, and
 formatter state from the same semantic session facts. A host-owned statusline
@@ -414,12 +416,12 @@ same cancel-before-focus ordering as other pending input.
 ### Editor Sidebar Publication
 
 Host-owned sidebar rows publish bounded identity, path, depth, kind, loading,
-selection, Git, symlink, held or generated dimming, typed notice kind,
-character-indexed search match, semantic icon role, and exact icon-glyph facts.
-Kvim publishes its tree separately and never accepts or merges host tree rows.
-`FileSidebarCommand::Select` selects a current selectable row identity. It
-returns `FileSidebarOutcome::NotSelected` without moving selection for a stale,
-absent, notice, or inert identity.
+selection, Git, and symlink facts. They also publish held or generated dimming,
+typed notice kind, character-indexed search match, semantic icon role, and exact
+icon-glyph facts. Kvim publishes its tree separately and never accepts or merges
+host tree rows. `FileSidebarCommand::Select` selects a current selectable row
+identity. It returns `FileSidebarOutcome::NotSelected` without moving selection
+for a stale, absent, notice, or inert identity.
 
 The facade also owns one optional source-change emphasis independently from source presentation
 and diagnostics. It names one contained path and a bounded, nonempty ordered list of one-based
@@ -470,18 +472,21 @@ refusal and changes no selection or cursor. Returning to an unchanged target res
 presentation. An edit of the target clears it. A reload keeps it only when every range still fits;
 otherwise, the reload clears it rather than clamping a range.
 
-Kvim places the cursor at the first line of the selected range. It reserves one panel row from
-the focused source viewport when at least two body rows exist. It scrolls that viewport until the
-range starts three rows below its top, so the reader sees the code above the range. The end of the
-file clamps that offset. A range that fits the viewport gives up context rows to keep its last row
-visible. A range that is taller than the viewport keeps its context rows. The embedded profile
-reaches the same navigation from Normal mode through `]a` and `[a`, the standalone profile leaves
-both keys unclaimed, and no scope of either profile binds `Ctrl-]`. See
-[`input-actions.md`](input-actions.md). Kvim
-paints the range as source decoration with its own semantic theme role. This decoration changes
-no text, offsets, or line mapping and remains distinct from diagnostics. Kvim also paints a compact message and `current/total` panel in its reserved row. It owns the
-panel geometry, sheds the message before the counter in narrow areas, and omits the panel when
-fewer than two body rows exist. Rendering reads held visible state only and performs no input or output.
+Kvim places the cursor at the first line of the selected range. It reserves one
+panel row from the focused source viewport when at least two body rows exist. It
+scrolls that viewport until the range starts three rows below its top, so the
+reader sees the code above the range. The end of the file clamps that offset. A
+range that fits the viewport gives up context rows to keep its last row visible.
+A range that is taller than the viewport keeps its context rows. The embedded
+profile reaches the same navigation from Normal mode through `]a` and `[a`. The
+standalone profile leaves both keys unclaimed. No scope of either profile binds
+`Ctrl-]`. See [`input-actions.md`](input-actions.md). Kvim paints the range as
+source decoration with its own semantic theme role. This decoration changes no
+text, offsets, or line mapping and remains distinct from diagnostics. Kvim also
+paints a compact message and `current/total` panel in its reserved row. It owns
+the panel geometry, sheds the message before the counter in narrow areas, and
+omits the panel when fewer than two body rows exist. Rendering reads held
+visible state only and performs no input or output.
 
 `kvim-tui` implements presentation privately and does not define another
 supported high-level integration.
@@ -512,16 +517,17 @@ clipboard capabilities through `WorktreeCapabilities`. These services are
 optional. The standalone `kvim` binary enables the production policies that it
 uses. See [`clipboard.md`](clipboard.md).
 
-The standalone binary is one such host. It is the only layer that owns raw
-mode, the alternate screen, standard input, standard output, the terminal event
-stream, termination signals, panic restoration, cursor application, redraw
-scheduling, and shutdown order. `kvim-tui` owns none of these.
+The standalone binary is one such host. It is the only layer that owns raw mode,
+the alternate screen, standard input, standard output, and the terminal event
+stream. It is also the only layer that owns termination signals, panic
+restoration, cursor application, redraw scheduling, and shutdown order.
+`kvim-tui` owns none of these.
 
 The host must not ignore `SIGCHLD` while the editor runs. With an ignored
-`SIGCHLD` the system drops the exit status of each child process, so the
+`SIGCHLD` the system drops the exit status of each child process. So the
 formatters, the Git reads, the clipboard programs, and the language servers of
-the editor all fail with "No child processes". kvim never changes the signals
-of its host. The standalone binary installs a handler at its start. See
+the editor all fail with "No child processes". Still, kvim never changes the
+signals of its host. The standalone binary installs a handler at its start. See
 [`responsiveness.md`](responsiveness.md).
 
 The host keeps every event loop free from filesystem, process, Git, LSP,
@@ -545,11 +551,10 @@ without a runtime of its own:
   context, as `select!` and a timeout do. Such a drop gives up the writes that
   did not end.
 - A synchronous call enters the private runtime for its own length only.
-- `ready`, `close`, `shutdown`, and `WorktreeDrain::complete` enter the private
+-  `ready`, `close`, `shutdown`, and `WorktreeDrain::complete` enter the private
   runtime inside each poll and leave it before the poll returns. The runtime of
-  the host stays the current one between two polls, so a task that the host
-  starts runs on the host runtime, and several editors can wait in one
-  `select!`.
+  the host stays the current one between two polls. So a task that the host
+  starts runs on the host runtime. Several editors can wait in one `select!`.
 
 Closing one editor cannot cancel or drain another editor's services. Every
 completion carries its instance identity. Several editors can use one root or
@@ -570,12 +575,12 @@ remaining tasks, reservations, and event delivery until `complete` returns.
 
 Every command carries one `CommandAuthority`: `Read`, `Text`, or `Workspace`.
 `kvim-input` owns that classification, and its match is exhaustive, so a new
-command cannot reach an editor without an authority decision. A view-only
-editor refuses every command above `Read` before any owner sees it. It refuses
-literal text, paste, save, format, and workspace mutation at their own entry
-points as well, so no second path reaches the buffer or the filesystem. An open
-question and an open prompt line still accept literal text, because neither one
-changes a file.
+command cannot reach an editor without an authority decision. A view-only editor
+refuses every command above `Read` before any owner sees it. It refuses literal
+text, paste, save, format, and workspace mutation at their own entry points as
+well. So no second path reaches the buffer or the filesystem. An open question
+and an open prompt line still accept literal text, because neither one changes a
+file.
 
 The editor accepts resolved surface commands, literal text, bounded paste, and
 time. It does not run another key-sequence resolver. Input reduction returns an
@@ -619,26 +624,26 @@ must forward the register carried by its resolution result. A host that drops
 that name sends the operation to the unnamed register. See
 [`clipboard.md`](clipboard.md).
 
-The host scope type must distinguish every `BindingScope` that the preset
-uses. Kvim reuses one key across several tables. `j` is the clearest case: it
-reaches `MoveDown` in Normal mode, a different motion in the sidebar, and a
-motion under a waiting operator in the operator-pending table. A host scope
-type that collapses two of those tables onto one hands `Registry::from_bindings`
-two commands for one sequence in one scope. Construction then fails with
+The host scope type must distinguish every `BindingScope` that the preset uses.
+Kvim reuses one key across several tables. `j` is the clearest case. It reaches
+`MoveDown` in Normal mode, a different motion in the sidebar, and a motion under
+a waiting operator in the operator-pending table. A host scope type that
+collapses two of those tables onto one hands `Registry::from_bindings` two
+commands for one sequence in one scope. Construction then fails with
 `RegistryError::DuplicateSequence`, at startup and never at dispatch. The safe
-shape is one host scope variant for one `BindingScope`, for example a host
-enum variant `Editor(BindingScope)`.
+shape is one host scope variant for one `BindingScope`, for example a host enum
+variant `Editor(BindingScope)`.
 
 `Resolver::idle_which_key` lists the top-level bindings of every scope of a
 context, with no pending prefix. A host that binds its own escape in the
-host-global scope should read this method too: it is what keeps that escape
+host-global scope should read this method too. It is what keeps that escape
 discoverable beside the editor's own bindings. See
 [`input-actions.md`](input-actions.md).
 
 `WorkspaceComposer::idle_which_key` is the same list for a host that composes
 its workspace through the composer. It builds the context itself, from the
 overlay ownership, the host-global scope, and the published context of the
-surface that owns input, so the host rebuilds no context of its own. The call
+surface that owns input. So the host rebuilds no context of its own. The call
 takes no elapsed time and changes no state, because the which-key delay and the
 overlay state govern `WorkspaceComposer::which_key` alone.
 
@@ -652,35 +657,33 @@ there instead, because every key of that list runs at that moment.
 See [`input-actions.md`](input-actions.md).
 
 The idle list can be long. Kvim's own preset holds 81 distinct first keys in
-Normal mode, 56 in Visual mode, and 48 in the sidebar, and the list spans up to
+Normal mode, 56 in Visual mode, and 48 in the sidebar. The list spans up to
 three scopes. `WhichKeyOverlay` pages the list and has no bound of its own.
 
 One frame of columns holds far fewer rows than that bound. The overlay pages an
-accepted list: `WhichKeyOverlay::at_page` names the page, and the render
-returns one `kvim_ui::WhichKeyPlacement` that names the drawn rows, the size of
-the list, the drawn page, and the number of pages. Its
-`WhichKeyRowPlacement` values carry each visible source hint index and the exact
-clipped, half-open row rectangle used by rendering. `row_at` uses those
-rectangles for pointer hit-testing. Bind one key that steps the page, and paint
-the reported position beside the overlay.
+accepted list. `WhichKeyOverlay::at_page` names the page. The render returns one
+`kvim_ui::WhichKeyPlacement`. It names the drawn rows, the size of the list, the
+drawn page, and the number of pages. Its `WhichKeyRowPlacement` values carry
+each visible source hint index and the exact clipped, half-open row rectangle
+used by rendering. `row_at` uses those rectangles for pointer hit-testing. Bind
+one key that steps the page, and paint the reported position beside the overlay.
 See [`input-actions.md`](input-actions.md).
 
 `WhichKeyOverlay::new` takes one `kvim_ui::WhichKeyFooter` and one
 `kvim_ui::WhichKeyMarker` beside the hints. Supply the breadcrumb of the keys
-the reader already pressed, the legend of the keys that navigate the overlay,
-and the marker glyph that points from a key to its label. The widget names no
-text and no color of its own, so a host that supplies none draws an empty footer
-and no marker column. The legend has no bound of its own, and the footer clips it at its width.
-See [`architecture.md`](architecture.md).
+the reader already pressed and the legend of the keys that navigate the overlay.
+Supply also the marker glyph that points from a key to its label. The widget
+names no text and no color of its own, so a host that supplies none draws an
+empty footer and no marker column. The legend has no bound of its own, and the
+footer clips it at its width. See [`architecture.md`](architecture.md).
 
 `BindingScope::RegisterSelection` binds no key. It waits for one register name,
 so any input that neither a binding nor its text fallback takes ends it. The
-scope states that rule itself, through
-`kvim_keymap::UnboundInput::Cancels` in the published
-`kvim_keymap::InputContextSnapshot`. A host that owns the resolver states the
-same rule for a scope of its own, so it spends no host-global chord on the
-cancel. `BindingScope::unbound_input` returns the declaration of every kvim
-scope, and a host that maps kvim's scopes onto its own tables must carry that
+scope states that rule itself, through `kvim_keymap::UnboundInput::Cancels` in
+the published `kvim_keymap::InputContextSnapshot`. A host that owns the resolver
+states the same rule for a scope of its own, so it spends no host-global chord
+on the cancel. `BindingScope::unbound_input` returns the declaration of every
+kvim scope. A host that maps kvim's scopes onto its own tables must carry that
 value into the snapshot it publishes.
 
 The resolver answers such input with `Dispatch::Cancelled`, and the composer
@@ -740,7 +743,7 @@ row band, so focus changes move no row content.
 When a label reaches the reserved Git cell, the final three visible text cells
 fade toward the effective row background. The Git mark retains its own style in
 the last cell. Short labels retain their normal color. These rules apply to the
-built-in complete surface and do not publish file-row payloads or a custom row
+built-in complete surface. They do not publish file-row payloads or a custom row
 painter through `WorktreeEditor`. [`windows.md`](windows.md) owns the selection
 mark rule.
 
@@ -761,9 +764,9 @@ shape and owns no terminal sequence.
 
 ### The Prompt Line
 
-A prompt reads one line of text. kvim publishes the verbs of that line already,
-and it publishes the line itself, so a host holds both halves and no host
-writes a line without a cursor.
+A prompt reads one line of text. kvim publishes the verbs of that line already.
+It publishes the line itself, so a host holds both halves and no host writes a
+line without a cursor.
 
 `kvim_input::EditedLine` is that line. It holds the text and one cursor
 position, and it owns every change of the text, so the two can never disagree.
@@ -771,15 +774,15 @@ The position counts characters, because a character is the unit that a reader
 inserts and deletes. It never passes the number of characters of the text, so
 it always names a character boundary.
 
-`EditedLine::apply` takes one `PromptEdit` and reports one `LineChange`:
-`TextChanged` when the text changed, `CursorMoved` when only the cursor moved,
+`EditedLine::apply` takes one `PromptEdit` and reports one `LineChange`.
+`TextChanged` when the text changed, `CursorMoved` when only the cursor moved.
 `Unchanged` when the edit changed nothing, and `Deferred` when the line answers
 no such edit. The three text edits and the six motions change the line. The two
-completion keys, the accept, and the cancel report `Deferred`, because a
-candidate list and a prompt belong to the host and never to one line.
-`EditedLine::insert`, `EditedLine::delete_backward`,
-`EditedLine::delete_word_backward`, and `EditedLine::write` name the same edits
-directly, for a host that reads a key table of its own.
+completion keys, the accept, and the cancel report `Deferred`. A candidate list
+and a prompt belong to the host and never to one line. `EditedLine::insert`,
+`EditedLine::delete_backward`, `EditedLine::delete_word_backward`, and
+`EditedLine::write` name the same edits directly, for a host that reads a key
+table of its own.
 
 `EditedLine::text` and `EditedLine::cursor` answer what a host edits.
 `EditedLine::cursor_offset` answers the byte offset of the cursor. A ratatui
@@ -788,17 +791,17 @@ clips, paints, and returns the terminal cursor position without a fake glyph.
 The line counts characters and never cells, so terminal geometry stays in
 `kvim-ui`.
 
-The host states the bound. `EditedLine::opened` and `EditedLine::opened_at`
-take the largest number of characters that the line accepts, and that bound
-refuses rather than cuts: an insert above it changes nothing and reports
-`Unchanged`, so no reader loses a character in silence. `opened` places the
-cursor after the whole seed, and `opened_at` places it where the host names.
+The host states the bound. `EditedLine::opened` and `EditedLine::opened_at` take
+the largest number of characters that the line accepts. That bound refuses
+rather than cuts. An insert above it changes nothing and reports `Unchanged`, so
+no reader loses a character in silence. `opened` places the cursor after the
+whole seed, and `opened_at` places it where the host names.
 
-The line names no prompt kind, no prefix, and no completion. kvim's own prompt
-is that line plus its kind and its candidate list, so the command line, the
-search prompt, the picker query, and the four file-tree prompts all edit
-through the published rules. `crates/kvim-tui/src/session/prompt.rs` holds no
-second cursor arithmetic.
+The line names no prompt kind, no prefix, and no completion. The prompt of kvim
+is that line plus its kind and its candidate list. So the command line, the
+search prompt, the picker query, and the four file-tree prompts all edit through
+the published rules. `crates/kvim-tui/src/session/prompt.rs` holds no second
+cursor arithmetic.
 
 [`input-actions.md`](input-actions.md) owns the rules and the bounds.
 `crates/kvim-input/examples/edited_line.rs` holds one complete line model of a
@@ -807,20 +810,20 @@ terminal cursor.
 
 ### The Candidate Menu
 
-A prompt line offers candidates for the text that a reader typed. kvim
-publishes that menu, so a host writes no second one and no second appearance
-can drift.
+A prompt line offers candidates for the text that a reader typed. Then kvim
+publishes that menu, so a host writes no second one and no second appearance can
+drift.
 
 `LineCompletion` is the model. `LineCompletion::open` takes the typed text, the
 candidates of the host, the character bound of its prompt line, and one
-`CompletionCycle` that names the direction of the key that opened the menu.
-`LineCompletion::cycle` moves the selection and wraps at both ends.
+`CompletionCycle`. The cycle names the direction of the key that opened the
+menu. `LineCompletion::cycle` moves the selection and wraps at both ends.
 `LineCompletion::selected` returns the candidate that the prompt line shows,
 `LineCompletion::candidates` returns every candidate, and
 `LineCompletion::selected_row` names the selected one among them.
-`LineCompletion::outcome` reports one `CompletionOutcome`: `Missed` while no
-candidate answered the line, `Completed` while one candidate answered it alone,
-and `Listed` while several candidates need a choice.
+`LineCompletion::outcome` reports one `CompletionOutcome`. It is `Missed` while
+no candidate answered the line, `Completed` while one candidate answered it
+alone, and `Listed` while several candidates need a choice.
 `LineCompletion::into_typed` returns the typed text and drops the menu, so a
 cancelled menu restores the prompt line exactly.
 
@@ -834,8 +837,8 @@ split removes.
 `LineCompletion` is not a `kvim_ui::Selector`. A selector ranks candidates
 against a query through `kvim-fuzzy`, keeps a viewport, and stops at the first
 and the last row. A menu receives candidates that a producer already filtered by
-the typed prefix, ranks nothing, wraps at both ends, and restores the typed text
-on a cancel. The two behaviours differ, so the facade publishes two types
+the typed prefix. It ranks nothing, wraps at both ends, and restores the typed
+text on a cancel. The two behaviours differ, so the facade publishes two types
 instead of bending either one.
 
 #### One Menu Painter
@@ -849,20 +852,20 @@ else:
 - one `Theme`, the palette that the host already holds for its own surfaces;
 - the menu, which carries every fact that the painter draws.
 
-The painter owns the layout. The menu takes the last rows of the band and
-starts at the left edge of it, so it sits under the prompt line that it
-describes and covers no band below. It keeps one cell beside its text on both
-sides, and it carries no rail and no border. The selected row takes the popup
-selection color of the palette.
+The painter owns the layout. The menu takes the last rows of the band and starts
+at the left edge of it. So it sits under the prompt line that it describes and
+covers no band below. It keeps one cell beside its text on both sides, and it
+carries no rail and no border. The selected row takes the popup selection color
+of the palette.
 
 The painter draws nothing while the menu holds one candidate alone, because one
 candidate needs no choice.
 
 `COMPLETION_ROWS_MAX` bounds the rows and `COMPLETION_COLUMNS_MAX` bounds the
-width. A menu with more candidates than rows spends its last row on `...`, and a
-candidate wider than the menu loses its start behind a `<`.
-The candidate list has no bound of its own: `LineCompletion::open` returns
-`None` only when no candidate survives, and the menu scrolls over the rest.
+width. A menu with more candidates than rows spends its last row on `...`. A
+candidate wider than the menu loses its start behind a `<`. The candidate list
+has no bound of its own: `LineCompletion::open` returns `None` only when no
+candidate survives, and the menu scrolls over the rest.
 
 kvim's own command line draws through this one call.
 `crates/kvim-tui/src/render.rs` holds no second menu-drawing path, so the look
@@ -889,9 +892,9 @@ of one rank shed the later one first. The list has no bound of its own.
 The band names no subject, no color, and no glyph. A host fills it with its own
 parts and paints them with its own palette. A host reaches these values in
 `kvim-ui`, the crate that already holds `SidebarCanvas` and the other drawing
-values, so the band adds no dependency to a host that draws kvim rows today.
+values. So the band adds no dependency to a host that draws kvim rows today.
 
-The statusline and the winbar of kvim draw through this same band, so the
+The statusline and the winbar of kvim draw through this same band. So the
 precedence that a host keeps is the precedence that the standalone editor shows.
 `crates/kvim-tui/src/chrome.rs` and `crates/kvim-tui/src/buffer_view.rs` hold no
 shedding rule of their own.
@@ -902,24 +905,24 @@ segment from that value.
 
 `WorktreeEditor::input_context` answers a different question. It publishes one
 `InputContextSnapshot`, and its `scope` names the owner of the keys. The owner
-is `BindingScope::Mode(Mode)` while the editor holds them, and it names a
-prompt, the file sidebar, or the picker while one of those reads them. A host
-that builds its mode segment from the scope alone therefore loses its mode
-label whenever a prompt opens. The standalone editor keeps the mode on its
-statusline through a prompt, and a host reaches the same fact through
+is `BindingScope::Mode(Mode)` while the editor holds them. It names a prompt,
+the file sidebar, or the picker while one of those reads them. A host that
+builds its mode segment from the scope alone therefore loses its mode label
+whenever a prompt opens. The standalone editor keeps the mode on its statusline
+through a prompt, and a host reaches the same fact through
 `WorktreeEditor::mode`.
 
 `crates/kvim-ui/examples/chrome_band.rs` is one complete host of one band.
 
 ## Confirmation Dialog Lifecycle
 
-`kvim-embed` is the supported high-level host boundary for dialogs. A host
-opens at most one bounded action-agnostic dialog through its editor facade. It
-supplies a question, optional bounded body lines, named choices, unique direct
-keys, a safe default, a safe cancel choice, and the body-area `Rect` in which
-the dialog may render. The facade refuses invalid or oversized input with a
-typed error, including a body too small for the popup and a narrow-screen
-geometry that cannot satisfy the minimum layout.
+`kvim-embed` is the supported high-level host boundary for dialogs. A host opens
+at most one bounded action-agnostic dialog through its editor facade. It
+supplies a question, optional bounded body lines, named choices, and unique
+direct keys. It also supplies a safe default, a safe cancel choice, and the
+body-area `Rect` in which the dialog may render. The facade refuses invalid or
+oversized input with a typed error. This includes a body too small for the popup
+and a narrow-screen geometry that cannot satisfy the minimum layout.
 
 The facade returns the caller-owned stable identity of the selected choice for
 keyboard, cancellation, or pointer activation. `Enter` selects the focused
@@ -1008,10 +1011,10 @@ event, never through both. The three events are coalesced latches beside the
 queue. The editor holds one current command session and one focus, so a newer
 unread request of a kind replaces the older one. `CloseRequested` leaves behind
 every other event of the editor. `WorktreeEditor::run_state` reports the same
-end as a state. A refused operation performs no side effect. The
-event queue has no fixed size: it holds one mandatory event for each operation
-that the host started and did not drain yet, so no operation is refused for want
-of room and no event is dropped.
+end as a state. A refused operation performs no side effect. The event queue has
+no fixed size. It holds one mandatory event for each operation that the host
+started and did not drain yet. So no operation is refused for want of room, and
+no event is dropped.
 
 ## Slow Work And The End Of An Editor
 
@@ -1123,25 +1126,25 @@ rename prompt's rule that an empty line stays open. See
 The host supplies the elapsed time with each reduction, and that time reaches
 the which-key overlay alone. `WorkspaceComposer::reduce` therefore takes the
 same `Option<Duration>` that `Resolver::dispatch` takes. `None` states that the
-host draws no which-key overlay, so pending input arms no timer and a host that
+host draws no which-key overlay. So pending input arms no timer, and a host that
 reads no clock holds one composer, and one resolver, inside pure state.
 
 An open overlay is not a pending phase. It owns the keyboard; it does not wait
 for the rest of a sequence. The context that an overlay publishes to
 `WorkspaceComposer::open_overlay` is therefore idle, even when the overlay reads
-one line: the surface keeps its own prompt phase to itself. A context that is
-not idle makes the overlay unclosable, because `close_overlay` addresses the
-surface that owns input, which is the overlay, and the only reset that empties a
+one line. The surface keeps its own prompt phase to itself. A context that is
+not idle makes the overlay unclosable. This is because `close_overlay` addresses
+the surface that owns input, which is the overlay. The only reset that empties a
 prompt phase is that close.
 
 An open overlay owns input while it stays open, so an overlay key never reaches
 the focused surface below it. The focused region and the focused surface stay
 unchanged while the overlay is open. This rule covers the focused scope alone.
 The resolver still evaluates the host-global scope between the overlay and the
-focused scope, so a key that the overlay does not bind can still reach a
+focused scope. So a key that the overlay does not bind can still reach a
 host-global binding while the overlay is open. A host that binds keys in the
-host-global scope must silence that scope itself while an overlay is open,
-with `WorkspaceComposer::set_global_scope(None)`, or a host-global binding
+host-global scope must silence that scope itself while an overlay is open, with
+`WorkspaceComposer::set_global_scope(None)`. Otherwise a host-global binding
 fires while the overlay waits for its answer.
 
 A focus or overlay transition that needs surface state returns one bounded,
@@ -1156,12 +1159,12 @@ does not change and no reset is needed.
 
 `close_focused` commits at once and never returns `CancelPending`. A close needs
 no reset handshake, because the surface that would have to reset is the surface
-that goes away: its count, operator, register, text-object, and prompt phases
+that goes away. Its count, operator, register, text-object, and prompt phases
 die with the region. An open overlay keeps input ownership and its own state,
 because no close removes an overlay. A close ends every waiting proposal, since
 the topology that the proposal addressed changed under it; the host proposes
 again after the close. A tree that holds one window reports
-`CloseOutcome::LastWindow` and changes nothing, so the host decides whether its
+`CloseOutcome::LastWindow` and changes nothing. So the host decides whether its
 workspace ends. [`windows.md`](windows.md) owns the tree behavior of a close.
 
 One layout pass returns sidebar, surface, and overlay placements inside the
@@ -1182,17 +1185,17 @@ and consuming shutdown.
 
 `WorktreeEditor::input` accepts normalized terminal-neutral input when
 `WorktreeBindingMode::FacadeResolved` is selected. This includes the shared
-pointer vocabulary: terminal-cell position, non-Shift modifiers, buttons,
-press, release, drag, motion, and wheel. `WorktreeEditor::pointer` accepts the
-same input in both binding modes because pointer dispatch does not use key
+pointer vocabulary: terminal-cell position, non-Shift modifiers, buttons, press,
+release, drag, motion, and wheel. `WorktreeEditor::pointer` accepts the same
+input in both binding modes because pointer dispatch does not use key
 arbitration. `MemoryEditor::pointer` accepts the same one-surface pointer
 vocabulary without terminal dependencies. A `WorktreeEditor` that owns its
 window tree also answers a press and a drag on one published layout border by
-moving that border, so an embedded editor resizes its own panes without a host
-resize rule. [`windows.md`](windows.md) owns that rule. A host-resolved editor instead uses
-`semantic_dispatch` for keys after its own physical arbitration. The
-binary does not access `Session`, `EditorDriver`, runtime handles, or completion
-payloads.
+moving that border. So an embedded editor resizes its own panes without a host
+resize rule. [`windows.md`](windows.md) owns that rule. A host-resolved editor
+instead uses `semantic_dispatch` for keys after its own physical arbitration.
+The binary does not access `Session`, `EditorDriver`, runtime handles, or
+completion payloads.
 
 The composer remains available as a lower-level component for hosts that own
 opaque surfaces and provide compatible context-reset behavior. It is not a
@@ -1219,8 +1222,8 @@ owns package stability, MSRV, ratatui compatibility, and the exact feature
 matrix.
 
 A consumer of a private repository needs three more settings. It sets
-`net.git-fetch-with-cli = true` in its Cargo configuration, because Cargo's
-built-in libgit2 client fails SSH agent authentication with the error
+`net.git-fetch-with-cli = true` in its Cargo configuration. It does so because
+Cargo's built-in libgit2 client fails SSH agent authentication with the error
 `attempted ssh-agent authentication, but no usernames succeeded: 'git'`. That
 setting makes Cargo run the `git` executable itself, so the build environment
 must hold `git` and `openssh`. A hermetic build environment without them fails
@@ -1286,7 +1289,7 @@ No example requires a user-installed server, network access, terminal ownership,
 or this repository as input.
 
 `crates/kvim/tests/repository_policy.rs` enforces this policy. It checks that
-every public feature module names an example file that exists, that no other
-example replaces a feature example, and that every example link of the published
-documentation resolves. [`architecture.md`](architecture.md) names the complete
-set of release gates.
+every public feature module names an example file that exists. It checks that no
+other example replaces a feature example. It checks that every example link of
+the published documentation resolves. [`architecture.md`](architecture.md) names
+the complete set of release gates.
