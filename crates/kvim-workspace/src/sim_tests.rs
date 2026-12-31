@@ -35,7 +35,9 @@ use super::temp::TempDir;
 
 /// The seeds of one run of the suite. A seed that once failed stays here
 /// (temporary, D-022).
-const SEEDS: [u64; 16] = [1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 987, 1597];
+const SEEDS: [u64; 16] = [
+    1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 987, 1597,
+];
 
 /// The steps of one run (temporary, D-022).
 const STEPS_MAX: usize = 80;
@@ -81,8 +83,10 @@ impl Simulation {
         let directory = TempDir::new("save-simulation");
         directory.write("main.rs", "v0\n");
         let root = Arc::new(WorktreeRoot::open(&directory.path).expect("the worktree exists"));
-        let mut settings = FileSettings::default();
-        settings.atomic_save = rng.next_u64() % 3 != 0;
+        let settings = FileSettings {
+            atomic_save: rng.next_u64() % 3 != 0,
+            ..FileSettings::default()
+        };
         let relative = WorktreeRelativePath::new("main.rs").expect("the path is valid");
         let loaded = file::load(&root, &relative, &settings).expect("the file loads");
         Self {
@@ -139,7 +143,8 @@ impl Simulation {
     fn edit(&mut self) {
         self.text = self.next_content("edit");
         self.clean = false;
-        self.trace.push(format!("edit -> {} bytes", self.text.len()));
+        self.trace
+            .push(format!("edit -> {} bytes", self.text.len()));
     }
 
     fn external_write(&mut self) {
@@ -315,16 +320,34 @@ fn the_save_path_keeps_its_invariants_under_every_seed() {
     for seed in seeds() {
         let _ = run(seed, &mut coverage);
     }
-    assert!(coverage.committed_atomic > 0, "no atomic save committed: {coverage:?}");
-    assert!(coverage.committed_in_place > 0, "no save in place committed: {coverage:?}");
-    assert!(coverage.conflict > 0, "no save met a conflict: {coverage:?}");
-    assert!(coverage.forced_over_a_change > 0, "no forced save replaced a change: {coverage:?}");
+    assert!(
+        coverage.committed_atomic > 0,
+        "no atomic save committed: {coverage:?}"
+    );
+    assert!(
+        coverage.committed_in_place > 0,
+        "no save in place committed: {coverage:?}"
+    );
+    assert!(
+        coverage.conflict > 0,
+        "no save met a conflict: {coverage:?}"
+    );
+    assert!(
+        coverage.forced_over_a_change > 0,
+        "no forced save replaced a change: {coverage:?}"
+    );
     assert!(
         coverage.indeterminate_after_rename > 0,
         "no save failed after the rename: {coverage:?}"
     );
-    assert!(coverage.indeterminate_partial > 0, "no save in place stopped part way: {coverage:?}");
-    assert!(coverage.indeterminate_sync > 0, "no save in place failed to sync: {coverage:?}");
+    assert!(
+        coverage.indeterminate_partial > 0,
+        "no save in place stopped part way: {coverage:?}"
+    );
+    assert!(
+        coverage.indeterminate_sync > 0,
+        "no save in place failed to sync: {coverage:?}"
+    );
     assert!(
         coverage.directory_sync_unsupported > 0,
         "no save met a file system without a directory sync: {coverage:?}"

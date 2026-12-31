@@ -9,11 +9,9 @@ use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::process;
 use std::task::{Context, Waker};
-use std::thread;
 use std::time::Duration;
 use tokio::process as tokio_process;
 use tokio::runtime;
-use tokio::time;
 
 use kvim_embed::{
     SurfaceOwnership, WorktreeBindingMode, WorktreeEditor, WorktreePresentation, WorktreeShutdown,
