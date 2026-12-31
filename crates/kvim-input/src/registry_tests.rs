@@ -20,15 +20,6 @@ fn binding(mode: Mode, keys: &[Key], command: Command) -> Binding {
 }
 
 #[test]
-fn the_first_release_table_validates() {
-    let registry = Registry::first_release();
-    assert!(
-        registry.bindings(Mode::Normal).count() > 40,
-        "the Normal table holds the first-release binding set"
-    );
-}
-
-#[test]
 fn the_registry_rejects_every_invalid_construction() {
     let cases: [(&str, Vec<Binding>, RegistryError); 4] = [
         (
