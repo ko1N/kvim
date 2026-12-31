@@ -18,9 +18,8 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::str;
 use std::sync::Arc;
-use std::time::Duration;
 
-use kvim_path::{WorktreeRelativePath, WorktreeRoot};
+use kvim_path::{WORKTREE_PATH_BYTES_MAX, WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{OutputBound, ProcessOutput, ProcessRequest};
 
 use crate::git_filter::{ATTRIBUTE_ARGUMENTS, FilterDrivers, LIST_ARGUMENTS, write_paths};
@@ -29,30 +28,12 @@ use crate::git_submodule::{SubmoduleState, SubmoduleStep, SubmoduleWalk};
 /// The external command that reads the repository state.
 pub const GIT_PROGRAM: &str = "git";
 
-/// The largest number of status records that one snapshot keeps.
-///
-/// A workspace above this bound leaves the remaining entries unmarked. The
-/// marks are decoration, so the tree stays fully usable.
-pub const GIT_STATUS_ENTRIES_MAX: usize = 4096;
-
-/// The largest output that one status read captures, in bytes.
-pub const GIT_STATUS_OUTPUT_BYTES_MAX: usize = 1024 * 1024;
-
 /// The largest output that the prefix read of one status captures, in bytes.
 ///
-/// The answer is one path below the top level of the repository, so the bound
-/// follows the path bound of one worktree entry.
-pub const GIT_PREFIX_OUTPUT_BYTES_MAX: usize = 8 * 1024;
-
-/// The deadline of one status read.
-pub const GIT_STATUS_DEADLINE: Duration = Duration::from_secs(5);
-
-/// The largest number of directory levels that one bounded path walk inspects.
-///
-/// The roll-up onto the directories above one entry and the lookup of an
-/// inherited state both stop here, so no malformed path can cost unbounded
-/// time.
-pub const GIT_PATH_DEPTH_MAX: usize = 64;
+/// The answer is one line: the path from the top level of the repository to the
+/// worktree root, which is a suffix of that root, plus its line ending. The
+/// bound follows from the path bound of one worktree (D-022).
+pub const GIT_PREFIX_OUTPUT_BYTES_MAX: usize = WORKTREE_PATH_BYTES_MAX + 1;
 
 /// The configuration that every Git command of kvim overrides.
 ///
@@ -565,7 +546,9 @@ impl GitStatusRequest {
             ),
             GitStatusStage::Drivers(_) => (
                 self.policy.filter_listing(),
-                OutputBound::Bytes(GIT_STATUS_OUTPUT_BYTES_MAX),
+                // The listing is as large as the filter attributes that the index
+                // names, which Git itself holds.
+                OutputBound::Unbounded,
             ),
             // The listings name every tracked file, so they have no bound
             // instead of the bound of the status records.
@@ -584,7 +567,9 @@ impl GitStatusRequest {
             GitStatusStage::Records(_, drivers, _, _) => (
                 self.policy
                     .command_without_filters(&STATUS_ARGUMENTS, drivers),
-                OutputBound::Bytes(GIT_STATUS_OUTPUT_BYTES_MAX),
+                // One record for each changed path: as large as the index that
+                // Git itself holds, so no mark is missing.
+                OutputBound::Unbounded,
             ),
             GitStatusStage::Submodules(_, walk) => {
                 let request = walk.command(&self.policy);
@@ -593,7 +578,8 @@ impl GitStatusRequest {
             }
         };
         request.stdout_bound = stdout_bound;
-        request.deadline = Some(GIT_STATUS_DEADLINE);
+        // No deadline: a newer request, `Ctrl-C`, or the exit ends the read (D-023).
+        request.deadline = None;
         request
     }
 
@@ -736,8 +722,7 @@ impl GitStatusSnapshot {
     ///
     /// The parser drops every record that names no known type, every record
     /// that holds too few fields, every record whose path leaves the workspace
-    /// root, and the last record when the output bound stopped inside it. It
-    /// keeps at most [`GIT_STATUS_ENTRIES_MAX`] records.
+    /// root, and the last record when the output bound stopped inside it.
     ///
     /// A file of `filtered` never reads as modified and never as unchanged: it
     /// takes [`GitStatus::NotChecked`], unless Git reports a fact that needs no
@@ -756,8 +741,7 @@ impl GitStatusSnapshot {
         };
         let records: Vec<&[u8]> = stdout.split(|byte| *byte == 0).collect();
         let mut index = 0;
-        let mut kept = 0;
-        while index < records.len() && kept < GIT_STATUS_ENTRIES_MAX {
+        while index < records.len() {
             let record = records[index];
             index += 1;
             // A renamed entry writes its original path as one further record,
@@ -776,7 +760,6 @@ impl GitStatusSnapshot {
             let Some(path) = contained_path(prefix, record.path) else {
                 continue;
             };
-            kept += 1;
             let status = if filtered.contains(path.as_path()) && record.needs_content {
                 GitStatus::NotChecked
             } else {
@@ -811,7 +794,6 @@ impl GitStatusSnapshot {
             return Some(*state);
         }
         path.ancestors()
-            .take(GIT_PATH_DEPTH_MAX)
             .take_while(|ancestor| !ancestor.as_os_str().is_empty())
             .find_map(|ancestor| self.subtrees.get(ancestor).copied())
     }
@@ -849,7 +831,6 @@ impl GitStatusSnapshot {
         for ancestor in path
             .ancestors()
             .skip(1)
-            .take(GIT_PATH_DEPTH_MAX)
             .take_while(|ancestor| !ancestor.as_os_str().is_empty())
         {
             merge(&mut self.entries, ancestor, status);

@@ -536,17 +536,20 @@ impl MutationPlan {
     ///
     /// A copy checks the notice for each entry. A stopped copy removes its
     /// staged part and returns [`MutationError::Stopped`].
-    pub(crate) fn apply_noting(self, notice: &WriteNotice) -> DurableOutcome<MutationOutcome, MutationError> {
+    pub(crate) fn apply_noting(
+        self,
+        notice: &WriteNotice,
+    ) -> DurableOutcome<MutationOutcome, MutationError> {
         let affected = self.changed.clone();
         let root = &self.root;
         let result = match &self.work {
             PlannedWork::Create(entries) => create(root, entries),
             PlannedWork::Copy(relocations) => {
                 transfer(root, TransferMode::Copy, relocations, notice)
-            },
+            }
             PlannedWork::Move(relocations) => {
                 transfer(root, TransferMode::Move, relocations, notice)
-            },
+            }
             PlannedWork::Discard(paths) => discard(root, paths),
         };
         match result {
@@ -1445,8 +1448,7 @@ impl<'a> StagedTransfer<'a> {
                     relocation.origin.as_path(),
                     &temporary,
                     self.notice,
-                )
-                {
+                ) {
                     // A refused copy can stop before it creates the entry.
                     let recovery: Vec<RecoveryFailure> = remove_tree(directory, &temporary)
                         .err()

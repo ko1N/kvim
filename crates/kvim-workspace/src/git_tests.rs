@@ -11,8 +11,8 @@ use kvim_runtime::{
 use crate::temp::{TempDir, TempRepository, isolate_from_host};
 
 use super::{
-    GIT_STATUS_DEADLINE, GIT_STATUS_ENTRIES_MAX, GIT_STATUS_OUTPUT_BYTES_MAX, GitStatus,
-    GitStatusFailure, GitStatusRead, GitStatusRequest, GitStatusSnapshot, RepositoryPrefix,
+    GitStatus, GitStatusFailure, GitStatusRead, GitStatusRequest, GitStatusSnapshot,
+    RepositoryPrefix,
 };
 
 /// The largest number of commands of one status read without a submodule.
@@ -252,20 +252,16 @@ fn a_path_that_holds_spaces_stays_one_field() {
 }
 
 #[test]
-fn the_record_list_stops_at_the_entry_bound() {
+fn the_record_list_keeps_every_entry() {
     let mut output = String::new();
-    for index in 0..GIT_STATUS_ENTRIES_MAX + 8 {
+    for index in 0..10_000 {
         output.push_str(&format!("? src/file-{index}.rs\0"));
     }
     let snapshot = snapshot(&output);
     assert_eq!(
-        state(&snapshot, "src/file-0.rs"),
-        Some(GitStatus::Untracked)
-    );
-    assert_eq!(
-        state(&snapshot, &format!("src/file-{GIT_STATUS_ENTRIES_MAX}.rs")),
-        None,
-        "the entry bound keeps the snapshot finite"
+        state(&snapshot, "src/file-9999.rs"),
+        Some(GitStatus::Untracked),
+        "no mark is missing"
     );
 }
 
@@ -390,11 +386,8 @@ fn the_status_stage_carries_the_bounds_of_one_status_read() {
         Some("."),
         "the pathspec follows the separator, so a root cannot become a flag"
     );
-    assert_eq!(
-        command.stdout_bound,
-        OutputBound::Bytes(GIT_STATUS_OUTPUT_BYTES_MAX)
-    );
-    assert_eq!(command.deadline, Some(GIT_STATUS_DEADLINE));
+    assert_eq!(command.stdout_bound, OutputBound::Unbounded);
+    assert_eq!(command.deadline, None);
 }
 
 #[test]

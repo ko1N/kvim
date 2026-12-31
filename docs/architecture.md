@@ -630,6 +630,10 @@ patch release must not intentionally break a documented public facade.
 - Slice 29 removes more limits that no anchor supported:
   - `kvim_core`: `UNDO_HISTORY_BYTES_MAX`. The undo history keeps up to
     `UNDO_HISTORY_ENTRIES_MAX` steps, whatever the bytes of their text.
+  - `kvim_workspace`: `GIT_STATUS_ENTRIES_MAX`, `GIT_STATUS_OUTPUT_BYTES_MAX`,
+    `GIT_STATUS_DEADLINE`, and `GIT_PATH_DEPTH_MAX`. A status read keeps every record, has
+    no byte bound and no deadline, and `GIT_PREFIX_OUTPUT_BYTES_MAX` is
+    `WORKTREE_PATH_BYTES_MAX + 1`.
 - `kvim_embed::MemoryEditor::text` returns the text that a save writes, so it
   ends with a line ending also when the host text had none. A host text that
   would pass the byte limit with that ending is refused (D-012).

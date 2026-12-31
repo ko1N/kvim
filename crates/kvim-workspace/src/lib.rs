@@ -81,9 +81,8 @@ pub use named::NamedPathError;
 // does not re-export the lower-level fuzzy API. See `docs/files.md`.
 #[cfg(feature = "services")]
 pub use git::{
-    GIT_PATH_DEPTH_MAX, GIT_PREFIX_OUTPUT_BYTES_MAX, GIT_PROGRAM, GIT_STATUS_DEADLINE,
-    GIT_STATUS_ENTRIES_MAX, GIT_STATUS_OUTPUT_BYTES_MAX, GitExecutionPolicy, GitStatus,
-    GitStatusFailure, GitStatusRead, GitStatusRequest, GitStatusSnapshot,
+    GIT_PREFIX_OUTPUT_BYTES_MAX, GIT_PROGRAM, GitExecutionPolicy, GitStatus, GitStatusFailure,
+    GitStatusRead, GitStatusRequest, GitStatusSnapshot,
 };
 #[cfg(feature = "services")]
 pub use mutation::{

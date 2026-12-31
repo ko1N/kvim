@@ -15,8 +15,8 @@ use crate::BufferId;
 use crate::clipboard::FileClipboard;
 use crate::durable::{DurableOutcome, FailurePoint, RecoveryAction, inject_failure};
 use crate::mutation::{
-    FileOperation, MutationError, MutationPlan, OpenBuffer, Overwrite,
-    TakenDestination, TransferMode,
+    FileOperation, MutationError, MutationPlan, OpenBuffer, Overwrite, TakenDestination,
+    TransferMode,
 };
 use crate::temp::TempDir;
 use crate::tree::{
@@ -571,7 +571,9 @@ fn an_unrepresentable_inspected_name_reports_truncation() {
 #[test]
 fn a_deep_path_expands_to_its_leaf() {
     let directory = TempDir::new("tree-depth");
-    let relative = (0..40).map(|level| format!("d{level}/")).collect::<String>();
+    let relative = (0..40)
+        .map(|level| format!("d{level}/"))
+        .collect::<String>();
     directory.file(&format!("{relative}leaf.rs"), "");
     let root = root_of(&directory);
     let mut deepest = root.clone();

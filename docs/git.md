@@ -308,12 +308,11 @@ marks of the last successful read.
 
 | Bound | Constant | Value | Rationale |
 |---|---|---|---|
-| Captured output | `GIT_STATUS_OUTPUT_BYTES_MAX` | 1 MiB | The collapsed ignored listing keeps one status far below this value. |
+| Output of the status and the driver listings | `OutputBound::Unbounded` | none | One record for each changed path: the size follows the index that Git itself holds, so no mark is missing. |
 | Output of the tracked and attribute listings | `OutputBound::Unbounded` | none | Both name every tracked file, so their size follows the repository. |
 | Output of one submodule command after the first | `OutputBound::Unbounded` | none | The listing follows the submodule. |
-| Records of one snapshot | `GIT_STATUS_ENTRIES_MAX` | 4096 | A larger set of changes leaves the remaining entries unmarked, and the marks are decoration. |
-| Deadline of one status command | `GIT_STATUS_DEADLINE` | 5 s | One status read of a large repository finishes far below this value. |
-| Levels of one path walk | `GIT_PATH_DEPTH_MAX` | 64 | The search for the repository, the roll-up, and the inherited lookup each stop here, so no malformed path costs unbounded time. |
+| Output of the prefix read | `GIT_PREFIX_OUTPUT_BYTES_MAX` | `WORKTREE_PATH_BYTES_MAX` + 1 | The answer is one line: a suffix of the worktree root. |
+| Deadline of one status command | none | none | A newer request, `Ctrl-C`, or the exit ends the read (D-023). |
 
 The parser is pure and defensive. It drops a record that names no known type, a
 record with too few fields, a record whose path holds a root component or a
