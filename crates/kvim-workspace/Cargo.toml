@@ -48,6 +48,8 @@ rustix = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The seeded simulator of the save path
+rand_chacha.workspace = true
 # Runtime
 #
 # The Git tests drive one real status read through the bounded process service,

@@ -66,6 +66,13 @@ pub(crate) fn inject_failure(point: FailurePoint) {
     FAILURE_POINT.with(|current| current.set(Some(point)));
 }
 
+/// Drops an injected failure that no operation reached, so it cannot fire in a
+/// later operation.
+#[cfg(test)]
+pub(crate) fn clear_failure() {
+    FAILURE_POINT.with(|current| current.set(None));
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn fail_at(point: FailurePoint) -> io::Result<()> {
     if point == FailurePoint::ModeChange && FAILURE_POINT.with(Cell::get) == Some(point) {

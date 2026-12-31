@@ -60,6 +60,9 @@ pub mod temp;
 #[cfg(all(test, feature = "services"))]
 mod tests;
 
+#[cfg(all(test, feature = "services"))]
+mod sim_tests;
+
 #[cfg(feature = "services")]
 pub use buffer::{
     BufferId, Buffers, ExternalChange, FileBuffer, SCRATCH_BUFFER_NAME, SaveApplyOutcome,

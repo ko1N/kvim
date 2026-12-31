@@ -883,6 +883,7 @@ dependencies = [
  "kvim-runtime",
  "kvim-settings",
  "kvim-ui",
+ "rand_chacha",
  "rustix",
  "thiserror",
  "tokio",
