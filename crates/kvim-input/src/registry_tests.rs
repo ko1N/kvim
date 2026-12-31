@@ -436,6 +436,34 @@ fn the_leader_write_group_reaches_the_three_write_commands() {
 }
 
 #[test]
+fn the_change_keys_reach_their_commands_and_the_leader_lists_the_change_group() {
+    let registry = Registry::first_release();
+    for (keys, expected) in [
+        (&[ch(']'), ch('c')][..], Command::NextChange),
+        (&[ch('['), ch('c')][..], Command::PreviousChange),
+        (&[leader(), ch('g'), ch('p')][..], Command::ShowChange),
+        (&[leader(), ch('g'), ch('x')][..], Command::MarkChangesSeen),
+    ] {
+        assert_eq!(registry.command(Mode::Normal, keys), Some(expected));
+        assert_eq!(registry.command(Mode::Insert, keys), None);
+        assert_eq!(expected.authority(), CommandAuthority::Read);
+    }
+    let rows = registry.rows_for_prefix(Mode::Normal, &[leader()]);
+    let group = rows
+        .iter()
+        .find(|row| row.key_label().to_string() == "g")
+        .expect("the leader reaches the change group");
+    assert_eq!(group.target, WhichKeyTarget::Group { commands: 2 });
+    assert_eq!(group.group, CommandGroup::Buffer);
+    let labels: Vec<String> = registry
+        .rows_for_prefix(Mode::Normal, &[leader(), ch('g')])
+        .iter()
+        .map(|row| row.key_label().to_string())
+        .collect();
+    assert_eq!(labels, ["p", "x"]);
+}
+
+#[test]
 fn the_close_keys_close_the_window_and_the_unload_key_stays() {
     let registry = Registry::first_release();
     assert_eq!(

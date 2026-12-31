@@ -248,3 +248,19 @@ fn a_seen_range_keeps_its_previous_lines_until_its_lines_change_again() {
     assert_eq!(range.previous_lines(9), ["old 2"]);
     assert_eq!(runs(&changes), [(2, 3, Incoming), (9, 10, Conflict)]);
 }
+
+#[test]
+fn a_step_finds_the_next_or_the_previous_start_and_never_wraps() {
+    let changes = [(1, 3), (5, 6), (8, 10)];
+    assert_eq!(step(&changes, 0, true), Some(1));
+    assert_eq!(step(&changes, 1, true), Some(5));
+    assert_eq!(step(&changes, 8, true), None);
+    assert_eq!(
+        step(&changes, 9, false),
+        Some(8),
+        "a line inside steps to its start"
+    );
+    assert_eq!(step(&changes, 5, false), Some(1));
+    assert_eq!(step(&changes, 1, false), None);
+    assert_eq!(step(&[], 0, true), None);
+}

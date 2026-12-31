@@ -67,10 +67,6 @@ pub(crate) struct ChangeRange {
     previous: Vec<PreviousLines>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the keys that move between changes read the runs")
-)]
 impl ChangeRange {
     /// Returns the first line of the run.
     pub(crate) const fn first(&self) -> usize {
@@ -255,7 +251,13 @@ impl IncomingChanges {
                 previous: previous.clone(),
                 lines: hunk.old,
             };
-            self.add(buffer, generation, (first, end), ChangeKind::Incoming, lines);
+            self.add(
+                buffer,
+                generation,
+                (first, end),
+                ChangeKind::Incoming,
+                lines,
+            );
         }
     }
 
@@ -287,7 +289,13 @@ impl IncomingChanges {
                 previous: file.clone(),
                 lines: conflict.file,
             };
-            self.add(buffer, generation, (first, end), ChangeKind::Conflict, lines);
+            self.add(
+                buffer,
+                generation,
+                (first, end),
+                ChangeKind::Conflict,
+                lines,
+            );
         }
     }
 
@@ -373,10 +381,6 @@ impl IncomingChanges {
     /// Ends every incoming range of one buffer, as `Space gx` asks.
     ///
     /// Conflicts stay. Returns whether a range ended.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the keys that show one change read it")
-    )]
     pub(crate) fn mark_all_seen(&mut self, buffer: BufferId, generation: BufferGeneration) -> bool {
         self.mark_seen_where(buffer, generation, |_| true)
     }
@@ -416,10 +420,6 @@ impl IncomingChanges {
     }
 
     /// Returns the range that holds one line, a seen one when no other does.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the keys that show one change read it")
-    )]
     pub(crate) fn at(
         &self,
         buffer: BufferId,
@@ -460,6 +460,26 @@ pub(crate) fn kind_of(ranges: &[ChangeRange], line: usize) -> Option<ChangeKind>
         .get(at)
         .filter(|range| range.holds(line))
         .map(|range| range.kind)
+}
+
+/// Returns the first line of the next or the previous change from `line`.
+///
+/// The changes ascend as `(first, end)`. The next change starts below the
+/// line. The previous change starts above it, so a line inside a change
+/// steps to the start of that change. Neither step wraps.
+pub(crate) fn step(changes: &[(usize, usize)], line: usize, forward: bool) -> Option<usize> {
+    if forward {
+        changes
+            .iter()
+            .map(|change| change.0)
+            .find(|&first| first > line)
+    } else {
+        changes
+            .iter()
+            .map(|change| change.0)
+            .rev()
+            .find(|&first| first < line)
+    }
 }
 
 #[cfg(test)]

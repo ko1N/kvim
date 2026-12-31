@@ -66,6 +66,7 @@ impl Session {
             }
             CommandFamily::Language => return self.dispatch_language(command, cleared),
             CommandFamily::Source => return self.dispatch_source(command, cleared),
+            CommandFamily::Changes => return self.dispatch_changes(command, count, cleared),
             CommandFamily::Jump => return self.dispatch_jump(command, cleared),
             CommandFamily::RecordedMotion => {
                 return self.dispatch_recorded_motion(command, count, register, cleared);
@@ -239,6 +240,27 @@ impl Session {
         moved.unwrap_or(Redraw::Skipped).or(cleared)
     }
 
+    /// Steps between the changes of the buffer, shows one, or ends them.
+    ///
+    /// The steps record no jump, as the diagnostic steps do.
+    fn dispatch_changes(
+        &mut self,
+        command: Command,
+        count: Option<NonZeroU32>,
+        cleared: Redraw,
+    ) -> Redraw {
+        match command {
+            Command::NextChange => self.step_change(true, count).or(cleared),
+            Command::PreviousChange => self.step_change(false, count).or(cleared),
+            Command::ShowChange => self.show_change().or(cleared),
+            Command::MarkChangesSeen => self.mark_changes_seen().or(cleared),
+            _ => {
+                debug_assert!(false, "the change family names four commands");
+                cleared
+            }
+        }
+    }
+
     /// Steps through the jump list of the focused window.
     ///
     /// Both steps read the recorded positions and start no request of their
@@ -313,6 +335,8 @@ enum CommandFamily {
     Language,
     /// Moves between source annotations.
     Source,
+    /// Steps between the changes of a buffer, shows one, or ends them.
+    Changes,
     /// Steps through the jump list.
     Jump,
     /// A motion that records a jump.
@@ -349,6 +373,10 @@ const fn family(command: Command) -> CommandFamily {
         | Command::ToggleComment
         | Command::ToggleFormatOnSave => CommandFamily::Language,
         Command::NextSourceAnnotation | Command::PreviousSourceAnnotation => CommandFamily::Source,
+        Command::NextChange
+        | Command::PreviousChange
+        | Command::ShowChange
+        | Command::MarkChangesSeen => CommandFamily::Changes,
         Command::JumpBack | Command::JumpForward => CommandFamily::Jump,
         Command::MoveFirstLine
         | Command::MoveLastLine

@@ -1807,6 +1807,22 @@ commands.
 [`changes.md`](changes.md#navigation) names the keys of the change marks and of follow
 mode (D-045). They join the tables of this document with their actions.
 
+### Changes
+
+| Keys | Command | Modes |
+|---|---|---|
+| `]c` | Move to the next change: `next-change` | Normal |
+| `[c` | Move to the previous change: `previous-change` | Normal |
+| `Space gp` | Show the previous text of the change under the cursor: `show-change` | Normal |
+| `Space gx` | Mark every incoming change of the buffer as seen: `mark-changes-seen` | Normal |
+
+`]c` and `[c` visit the incoming changes while the buffer holds one, and the commit
+changes otherwise. The cursor lands on the first non-blank character of the first line
+of the change, and the visit marks the change as seen. A count steps over several
+changes. Neither key wraps, and a step past the last or the first change reports that
+fact. Like `]d` and `[d`, the steps record no jump. The which-key overlay lists
+`Space g` as one group. See [`changes.md`](changes.md#navigation).
+
 ### Source Presentation
 
 | Keys | Command | Modes | Profile |

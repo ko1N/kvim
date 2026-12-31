@@ -48,6 +48,9 @@ struct BufferMarks {
     /// The revision and the key that the marks describe.
     compared: Option<BufferRevision>,
     marks: Option<LineMarks>,
+    /// The committed text that the marks compare with. The hunks of the
+    /// marks name its lines.
+    marks_base: Option<Arc<TextBuffer>>,
 }
 
 /// The facts of the editor that a scan for the next job reads.
@@ -127,6 +130,7 @@ impl CommitDifferenceJob {
             key: self.key,
             revision: self.revision,
             marks,
+            base: self.base,
         }
     }
 }
@@ -137,6 +141,7 @@ pub(crate) struct CommitDifferenceResult {
     key: ReadKey,
     revision: BufferRevision,
     marks: LineMarks,
+    base: Arc<TextBuffer>,
 }
 
 /// The running jobs that a newer request replaced, which the driver cancels.
@@ -173,6 +178,13 @@ impl CommitMarks {
     /// Returns the marks of one buffer, or `None` while it has none.
     pub(crate) fn marks(&self, buffer: BufferId) -> Option<&LineMarks> {
         self.buffers.get(&buffer)?.marks.as_ref()
+    }
+
+    /// Returns the committed text that the marks of one buffer compare with.
+    ///
+    /// A file that the commit does not hold has none.
+    pub(crate) fn marks_base(&self, buffer: BufferId) -> Option<&TextBuffer> {
+        self.buffers.get(&buffer)?.marks_base.as_deref()
     }
 
     /// Returns the next read of a committed text, while none runs.
@@ -354,6 +366,7 @@ impl CommitMarks {
         }
         marks.compared = Some(result.revision);
         marks.marks = Some(result.marks);
+        marks.marks_base = Some(result.base);
         true
     }
 
@@ -371,14 +384,13 @@ impl CommitMarks {
 
     /// Records the committed state of one buffer.
     fn settle(&mut self, buffer: BufferId, key: ReadKey, base: Base) {
-        let marks = match base {
-            Base::Absent => Some(LineMarks::AllAdded),
-            Base::Unknown => None,
+        let (marks, marks_base) = match base {
+            Base::Absent => (Some(LineMarks::AllAdded), None),
+            Base::Unknown => (None, None),
             // The marks of the older text stay until the difference returns.
-            Base::Text(_) => self
-                .buffers
-                .get(&buffer)
-                .and_then(|held| held.marks.clone()),
+            Base::Text(_) => self.buffers.get(&buffer).map_or((None, None), |held| {
+                (held.marks.clone(), held.marks_base.clone())
+            }),
         };
         self.buffers.insert(
             buffer,
@@ -387,6 +399,7 @@ impl CommitMarks {
                 base,
                 compared: None,
                 marks,
+                marks_base,
             },
         );
     }

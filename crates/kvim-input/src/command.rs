@@ -261,6 +261,13 @@ semantic_commands! {
     NextSourceAnnotation => ("next-source-annotation", "Next source annotation"),
     PreviousSourceAnnotation => ("previous-source-annotation", "Previous source annotation"),
     ToggleFormatOnSave => ("toggle-format-on-save", "Toggle format-on-save"),
+
+    // The changes of a buffer: incoming changes first, commit changes
+    // otherwise. See `docs/changes.md`.
+    NextChange => ("next-change", "Next change"),
+    PreviousChange => ("previous-change", "Previous change"),
+    ShowChange => ("show-change", "Show previous text of change"),
+    MarkChangesSeen => ("mark-changes-seen", "Mark changes seen"),
 }
 
 /// What one command can durably change.
@@ -465,7 +472,11 @@ impl Command {
             | Self::PreviousDiagnostic
             | Self::NextSourceAnnotation
             | Self::PreviousSourceAnnotation
-            | Self::ToggleFormatOnSave => CommandAuthority::Read,
+            | Self::ToggleFormatOnSave
+            | Self::NextChange
+            | Self::PreviousChange
+            | Self::ShowChange
+            | Self::MarkChangesSeen => CommandAuthority::Read,
         }
     }
 }
@@ -581,7 +592,11 @@ impl Command {
             | Self::CloseBuffer
             | Self::UnloadBuffer
             | Self::OpenFilePicker
-            | Self::OpenRipgrepPicker => CommandGroup::Buffer,
+            | Self::OpenRipgrepPicker
+            | Self::NextChange
+            | Self::PreviousChange
+            | Self::ShowChange
+            | Self::MarkChangesSeen => CommandGroup::Buffer,
 
             Self::TreeOpenEntry
             | Self::TreeToggleEntry

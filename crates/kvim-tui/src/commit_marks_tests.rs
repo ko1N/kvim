@@ -55,3 +55,19 @@ fn equal_texts_mark_nothing_and_a_new_file_marks_every_line() {
     assert_eq!(kinds("a\nb\n", "a\nb\n"), vec![None, None]);
     assert_eq!(LineMarks::AllAdded.kind(7), Some(HunkKind::Added));
 }
+
+#[test]
+fn the_runs_of_one_hunk_form_one_change_with_its_committed_lines() {
+    let (marks, count) = marks("a\nb\nc\nd\n", "a\nB\nY\nc\nd\nE\n");
+    assert_eq!(marks.changes(count), [(1, 3), (5, 6)]);
+    assert_eq!(marks.committed_lines(2), Some(LineSpan::new(1, 2)));
+    assert_eq!(marks.committed_lines(5), Some(LineSpan::new(4, 4)));
+    assert_eq!(marks.committed_lines(0), None);
+
+    assert_eq!(LineMarks::AllAdded.changes(3), [(0, 3)]);
+    assert!(LineMarks::AllAdded.changes(0).is_empty());
+    assert_eq!(
+        LineMarks::AllAdded.committed_lines(1),
+        Some(LineSpan::default())
+    );
+}

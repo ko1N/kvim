@@ -69,9 +69,13 @@ An incoming highlight stays until the user saw the change. The rule needs no tim
 - `]c` and `[c` therefore mark each change that they visit.
 - `Space gx` marks every incoming change of the buffer as seen.
 - A commit ends nothing by itself. The incoming layer is about the user's attention, not about Git.
+- A seen change paints nothing, but it keeps its previous text, so `Space gp` still shows it.
+  A new outside change of its lines ends it.
 
 A second outside change of the same lines joins the first range. An edit of the user moves
 the ranges with the text, as findings move today. A range whose lines the user deletes ends.
+The joined range keeps the previous text of each part in line order. A second change that lies wholly inside older ranges adds no previous text,
+because the older ranges already hold the text before both changes.
 
 ### Navigation
 
