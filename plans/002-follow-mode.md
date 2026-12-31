@@ -91,12 +91,13 @@ Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
   Depends on: 4
   Parallel: yes with 7 - `changes.rs`, the theme, and the renderer
 
-- [ ] Slice 7: Read the committed text and paint the commit marks
+- [x] Slice 7: Read the committed text and paint the commit marks
   Goal: A guarded `git cat-file` read returns the text of one path at `HEAD`. A worker job computes the difference to the buffer, and the number column shows it.
   Acceptance: The read runs no filter and passes the execution policy. One job runs and one waits for each buffer. A new `HEAD` starts a new read. An untracked file is added as a whole. A workspace without a repository shows no mark and no error.
   Verification: Git tests with a real repository, a session test for an obsolete job, and a render test for the three colors.
   Depends on: 2
   Parallel: yes with 6 - `git.rs` and the gutter
+  Done. The status read adds `--branch`, so its snapshot names the commit of `HEAD`. `git cat-file --batch` reads `<commit>:./<path>`. One read and one difference run at a time for the whole editor, and a buffer whose state is stale waits as the next request. The `changes.commit_marks` setting waits for `ChangeSettings` of slice 6.
 
 ### Keys and the follow window
 
