@@ -482,7 +482,7 @@ impl MemoryEditor {
             .outcome()
         {
             CommandOutcome::Changed => LiteralOutcome::Changed,
-            CommandOutcome::Rejected => LiteralOutcome::Rejected,
+            CommandOutcome::Rejected | CommandOutcome::RegisterRejected => LiteralOutcome::Rejected,
             _ => LiteralOutcome::Refused,
         };
         self.reconcile_window();

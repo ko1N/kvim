@@ -166,11 +166,21 @@ pub enum CommandOutcome {
     /// The command names a search or a bracket jump, but no query is active and
     /// no match exists.
     SearchMissed,
-    /// The result would pass the buffer byte limit or the register byte
-    /// limit, so the command changed nothing.
+    /// The result would pass the buffer byte limit, so the command changed
+    /// nothing.
     Rejected,
+    /// The result would pass the register byte limit, so the command changed
+    /// nothing.
+    RegisterRejected,
     /// The command names no behavior of this module.
     Unhandled,
+}
+
+impl CommandOutcome {
+    /// Reports whether a size limit refused the command.
+    pub(crate) const fn refused(self) -> bool {
+        matches!(self, Self::Rejected | Self::RegisterRejected)
+    }
 }
 
 /// The result of one motion lookup.
@@ -1445,7 +1455,7 @@ impl EditingState {
                 )),
                 ..EditPlan::unchanged()
             };
-            if self.commit(context, window, plan) == CommandOutcome::Rejected {
+            if self.commit(context, window, plan).refused() {
                 self.modal = Modal::Normal;
                 return CommandOutcome::Rejected;
             }
@@ -1505,13 +1515,13 @@ impl EditingState {
             };
             return match plan {
                 Some(plan) => self.commit(context, window, plan),
-                None => CommandOutcome::Rejected,
+                None => CommandOutcome::RegisterRejected,
             };
         }
 
         let Some(plan) = edit::plan_paste(context.buffer, window.cursor, &value, placement, times)
         else {
-            return CommandOutcome::Rejected;
+            return CommandOutcome::RegisterRejected;
         };
         let command = match placement {
             PastePlacement::After => Command::PasteAfter,
@@ -1667,7 +1677,7 @@ impl EditingState {
             }
             for action in actions {
                 let typed = state.type_action(draft, view, action, AutoIndent::PreviousLine);
-                if typed == CommandOutcome::Rejected {
+                if typed.refused() {
                     return typed;
                 }
             }
@@ -1730,7 +1740,7 @@ impl EditingState {
             self.register,
         ))));
         let outcome = self.commit(context, window, plan);
-        if outcome == CommandOutcome::Rejected {
+        if outcome.refused() {
             self.modal = previous;
         } else {
             self.settle(context.buffer, window);
@@ -1799,7 +1809,7 @@ impl EditingState {
             // An append that the register cannot keep stops the whole command,
             // so a delete removes no text that no register holds.
             if !context.registers.accepts(self.register, &value) {
-                return CommandOutcome::Rejected;
+                return CommandOutcome::RegisterRejected;
             }
             context.registers.write(self.register, value);
         }

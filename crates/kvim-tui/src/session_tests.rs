@@ -795,3 +795,15 @@ fn a_count_of_nine_digits_runs_without_a_hang() {
     type_keys(&mut session, "999999999l");
     assert_eq!(session.status().cursor.column().get(), 3);
 }
+
+#[test]
+fn a_put_above_the_register_limit_names_the_register() {
+    let (_directory, _path, mut session) = opened_file("session-put-register", "main.rs", "one\n");
+    type_keys(&mut session, "yy");
+    type_keys(&mut session, "999999999p");
+    assert_eq!(
+        message(&session),
+        "the register would pass its size limit; nothing changed"
+    );
+    assert_eq!(session.buffer().to_string(), "one\n");
+}

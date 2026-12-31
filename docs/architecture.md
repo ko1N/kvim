@@ -595,6 +595,39 @@ patch release must not intentionally break a documented public facade.
   adds `FocusGained`. A host forwards the focus-gained event of its terminal, and the
   editor checks its loaded files against the disk. `kvim_terminal::RestoreStep` adds
   `FocusReporting`.
+- Slice 27 removes limits that no anchor supported. Each removed item below is gone from
+  the public API, and a consumer that named it drops the use:
+  - `kvim_core`: `TRANSACTION_CHANGES_MAX`, `INDENT_COLUMNS_MAX`, and
+    `TransactionError::TooManyChanges`.
+  - `kvim_editor`: `SEARCH_QUERY_CHARS_MAX`, `SearchError::TooLong`,
+    `TEXT_OBJECT_SCAN_CHARS_MAX`, and `INSERT_TEXT_BYTES_MAX`. A literal insert above
+    64 KiB is no longer `kvim_embed::LiteralOutcome::Rejected`; only the buffer limit
+    rejects it. `CommandOutcome` adds `RegisterRejected`, which a register limit reports.
+    `Rejected` now means the buffer limit alone.
+  - `kvim_keymap`: `PASTE_BYTES_MAX` (also re-exported by `kvim_terminal`),
+    `PasteError::TooLong`, `BINDINGS_MAX`, `SCOPES_MAX`, `COMMAND_ID_BYTES_MAX`,
+    `COMMAND_LABEL_BYTES_MAX`, `POINTER_EVENTS_COALESCE_MAX`,
+    `PointerWheelError::TooManyTicks`, and the `RegistryError` variants `TooManyScopes`,
+    `TooManyBindings`, `CommandIdTooLong`, and `CommandLabelTooLong`. A key sequence holds
+    up to 50 keys (`SEQUENCE_KEYS_MAX`, and `PENDING_KEYS_MAX` in `kvim_settings`).
+  - `kvim_input`: `COMMAND_LINE_CHARS_MAX`, `CommandLineError::TooLong`,
+    `BINDING_MANIFEST_ENTRIES_MAX`, `BINDING_OVERRIDES_MAX`, `BINDING_REPLACEMENTS_MAX`, and
+    the `BindingProfileError` variants `TooManyOverrides` and `TooManyReplacements`.
+  - `kvim_ui`: `LINE_INPUT_PREFIX_CHARS_MAX`, `LINE_INPUT_TEXT_CHARS_MAX`, and the
+    `LineInputError` variants `PrefixChars` and `TextChars`.
+  - `kvim_settings`: `MOUSE_SCROLL_ROWS_MAX`, `MOUSE_DOUBLE_CLICK_INTERVAL_MAX`, and
+    `SettingsError::InvalidDuration`. `COUNT_MAX` is 999,999,999, and a larger count runs
+    as that value.
+  - `kvim_embed`: `WorktreeHostScope::new` returns `Self`, and `WorktreeHostScopeError` is
+    removed. The constants `WORKTREE_HOST_BINDINGS_MAX`, `WORKTREE_HOST_SCOPES_MAX`,
+    `WORKTREE_BINDING_OVERRIDES_MAX`, `WORKTREE_OWNER_LABEL_BYTES_MAX`, and
+    `WORKTREE_GROUP_LABEL_BYTES_MAX` are removed. So are the `OwnerLabelTooLong` and
+    `GroupLabelTooLong` variants of `WorktreeHostBindingError`, and the `TooManyHostBindings`,
+    `TooManyOverrides`, `OwnerLabelTooLong`, `GroupLabelTooLong`, and `TooManyProjectedBindings`
+    variants of `WorktreeBindingCompositionError`. A host clips its owner and group labels
+    itself. The `SequenceTooLong` variants stay, with the limit of 50 keys.
+    `EditorCommandSessionError::InvalidCompletion` is no longer raised for a line above 1,024
+    characters.
 - `kvim_embed::MemoryEditor::text` returns the text that a save writes, so it
   ends with a line ending also when the host text had none. A host text that
   would pass the byte limit with that ending is refused (D-012).

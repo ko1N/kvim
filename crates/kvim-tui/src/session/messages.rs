@@ -236,6 +236,13 @@ impl Session {
                 );
                 Redraw::Needed
             }
+            CommandOutcome::RegisterRejected => {
+                self.set_message(
+                    "the register would pass its size limit; nothing changed",
+                    MessageLevel::Error,
+                );
+                Redraw::Needed
+            }
             CommandOutcome::Changed | CommandOutcome::Applied => Redraw::Needed,
             // An aborted operator and an unhandled command leave the visible
             // state as it was.

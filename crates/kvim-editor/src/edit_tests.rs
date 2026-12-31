@@ -2842,6 +2842,24 @@ fn a_huge_count_of_a_put_refuses_at_once() {
     );
     let outcome = session.apply(Command::PasteAfter, NonZeroU32::new(999_999_999));
 
-    assert_eq!(outcome, CommandOutcome::Rejected);
+    assert_eq!(outcome, CommandOutcome::RegisterRejected);
     assert_eq!(session.text(), "abc\n");
+}
+
+#[test]
+fn a_put_that_passes_the_buffer_limit_names_the_buffer() {
+    let line = "y".repeat(2 * 1024 * 1024);
+    let mut session = Session::new(&format!("{line}\n"));
+    set_register(
+        &mut session,
+        RegisterValue::characterwise("X".repeat(3 * 1024 * 1024)).expect("the value is bounded"),
+    );
+    let outcome = session.apply(Command::PasteAfter, None);
+
+    assert_eq!(
+        outcome,
+        CommandOutcome::Rejected,
+        "the register accepts the text"
+    );
+    assert_eq!(session.text().len(), 2 * 1024 * 1024 + 1);
 }

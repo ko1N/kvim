@@ -661,7 +661,7 @@ impl EditingState {
         let outcome = self.commit(context, window, plan);
         if let Some(held) = held {
             match &action {
-                _ if outcome == CommandOutcome::Rejected => {
+                _ if outcome.refused() => {
                     self.hold_indent(held.line, held.width);
                 }
                 InsertAction::LineBreak => {
@@ -720,7 +720,7 @@ impl EditingState {
                 for _ in 1..repetitions {
                     let (revision, cursor) = (draft.buffer.revision(), view.cursor);
                     let repeated = state.run_typed_again(draft, view, &session);
-                    if repeated == CommandOutcome::Rejected {
+                    if repeated.refused() {
                         return repeated;
                     }
                     // A repeat that changes nothing leaves the same state, so
@@ -779,7 +779,7 @@ impl EditingState {
                 OpenDirection::Below,
                 AutoIndent::PreviousLine,
             );
-            if self.commit(context, window, plan) == CommandOutcome::Rejected {
+            if self.commit(context, window, plan).refused() {
                 return CommandOutcome::Rejected;
             }
             if let Some(held) = held {
@@ -790,7 +790,7 @@ impl EditingState {
         for action in actions {
             let outcome =
                 self.type_action(context, window, action.clone(), AutoIndent::PreviousLine);
-            if outcome == CommandOutcome::Rejected {
+            if outcome.refused() {
                 return outcome;
             }
         }
