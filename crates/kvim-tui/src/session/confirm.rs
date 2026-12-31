@@ -16,18 +16,14 @@ use kvim_ui::{
 };
 use kvim_workspace::{BufferId, FileIdentity, NamedEntry, TakenDestination};
 
-use super::Session;
-use super::file_ops::reload::UnsavedText;
-use super::file_ops::save::{FormatBeforeSave, SaveAllRun, SaveGoal, SaveRun};
+use super::RecoveryDecision;
+use super::effect::{Effects, Step};
+use super::file_ops::save::{FormatBeforeSave, SaveAllRun};
 use super::question::{Answers, QuestionFace, QuestionInput};
 use super::recovery_question::RecoveryQuestion;
 use super::types::Redraw;
 use crate::language::AfterSave;
 use crate::tree::TreeChange;
-
-#[cfg(test)]
-use super::messages::MessageLevel;
-use super::messages::failure_text;
 
 /// Converts one terminal-neutral Kvim key to the dialog vocabulary.
 pub(super) fn dialog_key(key: Key) -> DialogKey {
@@ -138,7 +134,7 @@ pub(super) enum YesNo {
 /// The private action stays beside it so an answer can never name editor work.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Confirmation {
-    face: QuestionFace<YesNo>,
+    pub(super) face: QuestionFace<YesNo>,
     pub(super) action: ConfirmedAction,
 }
 
@@ -157,7 +153,7 @@ impl Confirmation {
     }
 
     #[cfg(test)]
-    fn focused_answer(&self) -> YesNo {
+    pub(super) fn focused_answer(&self) -> YesNo {
         *self
             .face
             .dialog()
@@ -205,7 +201,7 @@ impl OpenQuestion {
         }
     }
 
-    fn awaits_frame(&self) -> bool {
+    pub(super) fn awaits_frame(&self) -> bool {
         match self {
             Self::Confirm(confirmation) => confirmation.face.awaits_frame(),
             Self::Recovery(question) => question.face.awaits_frame(),
@@ -213,7 +209,7 @@ impl OpenQuestion {
     }
 
     #[cfg(test)]
-    fn confirmation(&self) -> &Confirmation {
+    pub(super) fn confirmation(&self) -> &Confirmation {
         match self {
             Self::Confirm(confirmation) => confirmation,
             Self::Recovery(_) => panic!("the open question asks about a recovery record"),
@@ -221,7 +217,7 @@ impl OpenQuestion {
     }
 
     #[cfg(test)]
-    fn placement(&self) -> Option<kvim_ui::DialogPlacement<YesNo>> {
+    pub(super) fn placement(&self) -> Option<kvim_ui::DialogPlacement<YesNo>> {
         self.confirmation().face.placement()
     }
 
@@ -245,20 +241,33 @@ pub(crate) enum ConfirmationRequest {
     Refused,
 }
 
-impl Session {
-    /// Opens one confirmation and moves input to it.
+/// What a confirmation needs from the coordinator.
+///
+/// The unit closes its question and returns the action of the answer, because
+/// the action changes state of other parts (D-039).
+#[derive(Debug)]
+#[must_use]
+pub(super) enum ConfirmEffect {
+    /// The open question changed, so the input context changed.
+    ContextChanged,
+    /// The answer was yes: perform the action.
+    Perform(ConfirmedAction),
+    /// The answer was no: the action destroys nothing, and waiting work goes on.
+    Declined(ConfirmedAction),
+    /// The answer belongs to the question about a recovery record.
+    Recovery(QuestionInput<RecoveryDecision>),
+}
+
+impl Confirmations {
+    /// Opens one confirmation, unless another question waits.
     ///
-    /// The confirmation returns input to the owner that held it, exactly as a
-    /// prompt does, so a question of the file-tree sidebar returns the keys to
-    /// the sidebar, and a question over an open prompt returns them to that
-    /// prompt. At most one question waits, so a request while another one waits
-    /// opens nothing and changes nothing.
-    pub(crate) fn open_confirmation(
+    /// The caller refreshes the input context after [`ConfirmationRequest::Opened`].
+    pub(super) fn open_question(
         &mut self,
         question: impl Into<String>,
         action: ConfirmedAction,
     ) -> ConfirmationRequest {
-        if self.confirmation.open.is_some() {
+        if self.open.is_some() {
             return ConfirmationRequest::Refused;
         }
         let question: String = question.into();
@@ -280,27 +289,21 @@ impl Session {
         .expect("Kvim's fixed yes/no dialog meets every published bound")
         .with_icon('⚠')
         .expect("the warning sign occupies one terminal cell");
-        self.confirmation.open = Some(OpenQuestion::Confirm(Confirmation {
+        self.open = Some(OpenQuestion::Confirm(Confirmation {
             face: QuestionFace::new(Some(dialog), text, YES_NO),
             action,
         }));
-        self.sync_context();
         ConfirmationRequest::Opened
     }
 
     /// Reports whether the open question waits for the frame that shows it.
-    ///
-    /// Input that the shell reads before that frame cannot answer it.
-    pub(crate) fn question_awaits_frame(&self) -> bool {
-        self.confirmation
-            .open
-            .as_ref()
-            .is_some_and(OpenQuestion::awaits_frame)
+    pub(super) fn question_awaits_frame(&self) -> bool {
+        self.open.as_ref().is_some_and(OpenQuestion::awaits_frame)
     }
 
     /// Drives one portable key through the generic dialog.
-    pub(super) fn drive_confirmation_key(&mut self, key: DialogKey) -> Redraw {
-        if let Some(OpenQuestion::Confirm(confirmation)) = &self.confirmation.open
+    pub(super) fn key(&mut self, key: DialogKey) -> Step<ConfirmEffect> {
+        if let Some(OpenQuestion::Confirm(confirmation)) = &self.open
             && matches!(
                 confirmation.action,
                 ConfirmedAction::OverwriteChanged { .. }
@@ -309,87 +312,66 @@ impl Session {
             // The answer writes over work of another program, so it follows
             // Neovim: only `y` writes, and no focus and no `Enter` answers.
             if !confirmation.face.is_visible() {
-                return Redraw::Skipped;
+                return Step::done(Redraw::Skipped);
             }
             return match key {
-                DialogKey::Char('y' | 'Y') => self.answer_confirmation(YesNo::Yes),
+                DialogKey::Char('y' | 'Y') => self.answer(YesNo::Yes),
                 DialogKey::Char('n' | 'N') | DialogKey::Esc | DialogKey::CtrlC => {
-                    self.answer_confirmation(YesNo::No)
+                    self.answer(YesNo::No)
                 }
-                _ => Redraw::Skipped,
+                _ => Step::done(Redraw::Skipped),
             };
         }
-        let input = match self.confirmation.open.as_mut() {
+        let input = match self.open.as_mut() {
             Some(OpenQuestion::Confirm(confirmation)) => confirmation.face.key(key),
             Some(OpenQuestion::Recovery(question)) => {
-                let input = question.face.key(key);
-                return self.answer_recovery(input);
+                return Step::recovery(question.face.key(key));
             }
             None => {
                 debug_assert!(false, "dialog input requires one open confirmation");
-                return Redraw::Skipped;
+                return Step::done(Redraw::Skipped);
             }
         };
-        self.apply_confirmation_input(input)
-    }
-
-    fn apply_confirmation_input(&mut self, input: QuestionInput<YesNo>) -> Redraw {
-        match input {
-            QuestionInput::Answered(answer) => self.answer_confirmation(answer),
-            QuestionInput::Moved => Redraw::Needed,
-            QuestionInput::Ignored => Redraw::Skipped,
-        }
+        self.apply_input(input)
     }
 
     /// Drives one portable pointer event through the last rendered placement.
-    pub(super) fn drive_confirmation_pointer(&mut self, event: DialogPointerEvent) -> Redraw {
-        let input = match self.confirmation.open.as_mut() {
+    pub(super) fn pointer(&mut self, event: DialogPointerEvent) -> Step<ConfirmEffect> {
+        let input = match self.open.as_mut() {
             Some(OpenQuestion::Confirm(confirmation)) => confirmation.face.pointer(event),
             Some(OpenQuestion::Recovery(question)) => {
-                let input = question.face.pointer(event);
-                return self.answer_recovery(input);
+                return Step::recovery(question.face.pointer(event));
             }
             None => {
                 debug_assert!(false, "dialog input requires one open confirmation");
-                return Redraw::Skipped;
+                return Step::done(Redraw::Skipped);
             }
         };
-        self.apply_confirmation_input(input)
+        self.apply_input(input)
     }
 
-    /// Closes the open confirmation and runs only its affirmative action.
-    pub(super) fn answer_confirmation(&mut self, answer: YesNo) -> Redraw {
-        let Some(OpenQuestion::Confirm(confirmation)) = self.confirmation.open.take() else {
+    fn apply_input(&mut self, input: QuestionInput<YesNo>) -> Step<ConfirmEffect> {
+        match input {
+            QuestionInput::Answered(answer) => self.answer(answer),
+            QuestionInput::Moved => Step::done(Redraw::Needed),
+            QuestionInput::Ignored => Step::done(Redraw::Skipped),
+        }
+    }
+
+    /// Closes the open confirmation and returns its action as an effect.
+    pub(super) fn answer(&mut self, answer: YesNo) -> Step<ConfirmEffect> {
+        let Some(OpenQuestion::Confirm(confirmation)) = self.open.take() else {
             debug_assert!(false, "an answer requires one open confirmation");
-            return Redraw::Skipped;
+            return Step::done(Redraw::Skipped);
         };
-        self.sync_context();
-        match (answer, confirmation.action) {
-            // The writes that waited for the change still run.
-            (YesNo::No, ConfirmedAction::Overwrite { .. }) => {
-                self.start_waiting().or(Redraw::Needed)
-            }
-            (
-                answer,
-                ConfirmedAction::OverwriteChanged {
-                    buffer,
-                    found,
-                    then,
-                    format,
-                    run,
-                },
-            ) => {
-                let redraw = match answer {
-                    YesNo::Yes => {
-                        self.start_buffer_save(buffer, then, format, run, SaveGoal::Approved(found))
-                    }
-                    YesNo::No => self.keep_changed_file(buffer, then, run),
-                };
-                // The operations that waited for this save run now.
-                self.start_waiting().or(redraw).or(Redraw::Needed)
-            }
-            (YesNo::No, _) => Redraw::Needed,
-            (YesNo::Yes, action) => self.perform_confirmed(action).or(Redraw::Needed),
+        let mut effects = Effects::one(ConfirmEffect::ContextChanged);
+        effects.push(match answer {
+            YesNo::Yes => ConfirmEffect::Perform(confirmation.action),
+            YesNo::No => ConfirmEffect::Declined(confirmation.action),
+        });
+        Step {
+            redraw: Redraw::Needed,
+            effects,
         }
     }
 
@@ -398,7 +380,7 @@ impl Session {
     /// answer.
     pub(super) fn asks_about_result(&self) -> bool {
         matches!(
-            &self.confirmation.open,
+            &self.open,
             Some(OpenQuestion::Confirm(Confirmation {
                 action: ConfirmedAction::OverwriteChanged { .. }
                     | ConfirmedAction::Overwrite { .. },
@@ -407,116 +389,20 @@ impl Session {
         )
     }
 
-    /// Continues after a save that leaves a changed file as it is.
-    ///
-    /// A closing save then acts as `:q`, as Neovim does, and a write of every
-    /// modified buffer goes on with the next buffer.
-    fn keep_changed_file(
-        &mut self,
-        buffer: BufferId,
-        then: AfterSave,
-        run: Option<SaveAllRun>,
-    ) -> Redraw {
-        if let Some(run) = run {
-            return self.advance_save_all(run, SaveRun::Kept);
-        }
-        match then {
-            AfterSave::Stay => Redraw::Needed,
-            AfterSave::CloseWindow(window) => self.close_saved_window(window, buffer),
+    /// Drops the question about a recovery record; its record stays undecided.
+    pub(super) fn drop_recovery(&mut self) {
+        if matches!(self.open, Some(OpenQuestion::Recovery(_))) {
+            self.open = None;
         }
     }
+}
 
-    /// Asks before a save replaces a file that changed on disk (D-009).
-    pub(super) fn ask_overwrite_changed(
-        &mut self,
-        buffer: BufferId,
-        found: FileIdentity,
-        then: AfterSave,
-        format: FormatBeforeSave,
-        run: Option<SaveAllRun>,
-    ) -> Redraw {
-        let Some(name) = self.buffers.get(buffer).map(|file| file.name().to_owned()) else {
-            return Redraw::Skipped;
-        };
-        // The record of a recovery question stays undecided, so kvim asks
-        // about it again after this answer.
-        if matches!(self.confirmation.open, Some(OpenQuestion::Recovery(_))) {
-            self.confirmation.open = None;
-        }
-        // A half-typed key sequence ends here, so it cannot run after the
-        // answer.
-        let _ = self.resolver.cancel();
-        let action = ConfirmedAction::OverwriteChanged {
-            buffer,
-            found,
-            then,
-            format,
-            run: run.clone(),
-        };
-        let question = format!("{name} changed on disk. Overwrite it? (y/n)");
-        if self.open_confirmation(question, action) == ConfirmationRequest::Opened {
-            return Redraw::Needed;
-        }
-        // Another question owns the keys, so kvim keeps the file.
-        self.fail_save(
-            format!(
-                "{}; use :w! to overwrite it",
-                failure_text("save", "the file changed on disk", &name)
-            ),
-            run,
-        )
-    }
-
-    /// Opens one question of an action that destroys data.
-    ///
-    /// Every question of this entry point follows a key that the user pressed,
-    /// and an open question owns every key, so no second question can reach this
-    /// point. A refusal therefore names a defect, and it destroys nothing. The
-    /// overwrite question follows a worker result instead, so it opens the
-    /// confirmation directly and handles the refusal itself.
-    pub(super) fn ask_confirmation(&mut self, question: String, action: ConfirmedAction) -> Redraw {
-        match self.open_confirmation(question, action) {
-            ConfirmationRequest::Opened => {}
-            ConfirmationRequest::Refused => debug_assert!(
-                false,
-                "the resolver hands every key to the open confirmation"
-            ),
-        }
-        Redraw::Needed
-    }
-
-    /// Performs the action that one confirmed question named.
-    fn perform_confirmed(&mut self, action: ConfirmedAction) -> Redraw {
-        match action {
-            // The tree stages the removal here, not when the question opened,
-            // so a watcher event that dropped the entry meanwhile refuses it.
-            ConfirmedAction::DeleteEntries { entries } => {
-                let staged = self.sidebar.tree.stage_delete(entries);
-                self.start_tree_mutation(staged)
-            }
-            // The worker stages the operation again here, so a destination
-            // that changed while the question waited refuses the overwrite.
-            ConfirmedAction::Overwrite {
-                change,
-                destinations,
-            } => self.start_tree_overwrite(change, destinations),
-            // The reload names its buffer, so it reads the file of the buffer
-            // that the question named, never of the focused window.
-            ConfirmedAction::DiscardOnReload { buffer } => {
-                self.reload_buffer(buffer, UnsavedText::Discard)
-            }
-            ConfirmedAction::OverwriteChanged { .. } => {
-                debug_assert!(
-                    false,
-                    "the answer handles the question about a changed file"
-                );
-                Redraw::Skipped
-            }
-            #[cfg(test)]
-            ConfirmedAction::Report => {
-                self.set_message("the confirmation reached its action", MessageLevel::Info);
-                Redraw::Needed
-            }
+impl Step<ConfirmEffect> {
+    /// The step of an input that belongs to the recovery question.
+    fn recovery(input: QuestionInput<RecoveryDecision>) -> Self {
+        Self {
+            redraw: Redraw::Skipped,
+            effects: Effects::one(ConfirmEffect::Recovery(input)),
         }
     }
 }
