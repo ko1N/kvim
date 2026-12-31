@@ -52,7 +52,7 @@ use super::theme::{Theme, ThemeRole};
 pub(super) const TREE_TITLE_ROWS: u16 = 1;
 
 /// The mark that the header shows while a search still reads directories.
-const SEARCH_PROGRESS_MARK: &str = "… ";
+const READ_PROGRESS_MARK: &str = "… ";
 
 /// The largest number of bytes that one entry name accepts.
 ///
@@ -1746,10 +1746,10 @@ fn render_header(
         FileTreeIcons::Shown => format!("{} ", directory_icon(Expansion::Expanded).glyph),
     };
     let mark = " ".repeat(MARK_CELLS);
-    // A search that still reads directories marks the header as in progress.
-    // The mark stands before the path, which a narrow sidebar clips.
-    let progress = if sidebar.tree().search_reads_waiting() > 0 {
-        SEARCH_PROGRESS_MARK
+    // A directory read that still waits marks the header as in progress. The
+    // mark stands before the path, which a narrow sidebar clips.
+    let progress = if sidebar.tree().reads_waiting() > 0 {
+        READ_PROGRESS_MARK
     } else {
         ""
     };

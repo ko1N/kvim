@@ -1108,6 +1108,10 @@ A directory that the user opens while the search runs therefore survives the
 end of that search. `Esc` and `Ctrl-C` both end the search, and an empty query
 ends it as well.
 
+The sidebar header shows `… ` before the root path while a directory read
+waits: an open directory without its first listing, or a read of a search. A
+refresh of a listed directory keeps its old listing and shows no mark.
+
 kvim reads no Git ignore rules for the tree in the first release. The dimmed
 generated names above are a fixed presentation list, not a Git ignore rule.
 

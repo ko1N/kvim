@@ -871,6 +871,22 @@ impl FileTree {
             .map_or(0, |search| search.waiting.len())
     }
 
+    /// Returns the number of open directories that wait for their first
+    /// listing, and the number of search reads that wait.
+    ///
+    /// The value is 0 when every open directory shows a listing and no search
+    /// reads, so a caller shows a progress mark while it is larger. A refresh
+    /// of a listed directory keeps its old listing and counts for nothing.
+    #[must_use]
+    pub fn reads_waiting(&self) -> usize {
+        let opened = self
+            .expanded
+            .keys()
+            .filter(|path| !self.directories.contains_key(*path))
+            .count();
+        opened + self.search_reads_waiting()
+    }
+
     /// Returns the query of the active search, or `None`.
     #[must_use]
     pub fn search_query(&self) -> Option<&str> {

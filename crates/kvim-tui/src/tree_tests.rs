@@ -3732,3 +3732,20 @@ fn the_leader_belongs_to_the_leader_in_the_sidebar() {
         "`<leader>ff` opens the file picker from the sidebar"
     );
 }
+
+#[test]
+fn the_header_marks_a_directory_read_that_still_waits() {
+    let (_dir, mut session) = search_workspace();
+    assert!(!sidebar_row(&session, 0).contains('…'));
+
+    // The selection moves to `closed`, which opens without a listing.
+    press(&mut session, 'k');
+    press(&mut session, 'l');
+    assert!(
+        sidebar_row(&session, 0).contains('…'),
+        "the plain directory read waits"
+    );
+
+    drain(&mut session);
+    assert!(!sidebar_row(&session, 0).contains('…'));
+}
