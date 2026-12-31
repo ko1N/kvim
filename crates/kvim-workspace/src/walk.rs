@@ -16,6 +16,7 @@
 //! supported pattern subset that `docs/files.md` records. It reads no global
 //! ignore file and no Git configuration, because it starts no Git process.
 
+use crate::identity::metadata_identity;
 use std::collections::{BTreeSet, VecDeque};
 use std::io::Read as _;
 use std::path::Path;
@@ -285,21 +286,6 @@ impl RulesRead {
             truncated: true,
             oversized: None,
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct MetadataIdentity {
-    device: u64,
-    inode: u64,
-}
-
-fn metadata_identity(metadata: &cap_std::fs::Metadata) -> MetadataIdentity {
-    use cap_std::fs::MetadataExt as _;
-
-    MetadataIdentity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
     }
 }
 

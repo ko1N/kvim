@@ -29,6 +29,8 @@ mod git_submodule;
 #[cfg(feature = "services")]
 mod hash;
 #[cfg(feature = "services")]
+mod identity;
+#[cfg(feature = "services")]
 mod mutation;
 #[cfg(feature = "services")]
 mod open;

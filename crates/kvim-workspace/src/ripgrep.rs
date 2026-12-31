@@ -5,6 +5,7 @@
 //! output into candidates. The parser is pure and defensive: a malformed line
 //! is dropped, never a panic. See `docs/files.md`.
 
+use crate::identity::metadata_identity;
 use std::str;
 
 use kvim_path::{ResolvedTargetState, WorktreeRelativePath, WorktreeRoot};
@@ -220,21 +221,6 @@ fn parse_line(root: &WorktreeRoot, line: &str) -> Result<Option<Candidate>, ()> 
         column,
         text,
     )))
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct MetadataIdentity {
-    device: u64,
-    inode: u64,
-}
-
-fn metadata_identity(metadata: &cap_std::fs::Metadata) -> MetadataIdentity {
-    use cap_std::fs::MetadataExt as _;
-
-    MetadataIdentity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-    }
 }
 
 #[cfg(test)]

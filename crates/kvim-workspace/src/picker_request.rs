@@ -6,6 +6,7 @@
 //! worker or process service runs it, and the event loop applies the result as
 //! one state transition. See `docs/files.md` and `docs/responsiveness.md`.
 
+use crate::identity::metadata_identity;
 use std::io::{self, BufRead, BufReader};
 use std::path::PathBuf;
 use std::str;
@@ -397,21 +398,6 @@ fn read_clipped_line(reader: &mut impl BufRead) -> io::Result<Option<ClippedLine
         text: Ok(kept),
         clipped,
     }))
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct MetadataIdentity {
-    device: u64,
-    inode: u64,
-}
-
-fn metadata_identity(metadata: &cap_std::fs::Metadata) -> MetadataIdentity {
-    use cap_std::fs::MetadataExt as _;
-
-    MetadataIdentity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-    }
 }
 
 #[cfg(test)]

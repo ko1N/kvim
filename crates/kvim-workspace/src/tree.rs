@@ -16,6 +16,7 @@
 //! cycle, and [`WorktreeRelativePath`] refuses a path that the host cannot
 //! name.
 
+use crate::identity::metadata_identity;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::ops::Bound;
@@ -257,21 +258,6 @@ fn child_path(
         |directory| directory.as_path().join(name),
     );
     WorktreeRelativePath::new(path)
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct MetadataIdentity {
-    device: u64,
-    inode: u64,
-}
-
-fn metadata_identity(metadata: &cap_std::fs::Metadata) -> MetadataIdentity {
-    use cap_std::fs::MetadataExt as _;
-
-    MetadataIdentity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-    }
 }
 
 /// Whether the tree shows dotfiles and the names of [`HIDDEN_NAMES`].
