@@ -57,12 +57,13 @@ Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
   Depends on: 1
   Parallel: yes - `kvim-core` only
 
-- [ ] Slice 3: Name the changed files in a watch burst
+- [x] Slice 3: Name the changed files in a watch burst
   Goal: `WatchBatch` holds the set of changed files beside its directories. An ignored path enters neither set.
   Acceptance: A content change, a created file, and a renamed file each name their path. A lost event still marks the burst as incomplete. No new constant appears.
   Verification: The pure burst tests of `watch_tests.rs`, and one watcher test with a real directory.
   Depends on: 1
   Parallel: yes - `watch.rs` only
+  Done. The burst types moved to `watch/burst.rs`, so `watch.rs` stays below 1,200 lines.
 
 ### Outside changes
 
