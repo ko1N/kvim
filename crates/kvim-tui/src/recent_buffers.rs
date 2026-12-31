@@ -10,9 +10,8 @@ use kvim_workspace::BufferId;
 /// Loaded buffers from the least to the most recently used.
 ///
 /// The order holds one entry for each loaded buffer at most. The session
-/// forgets a buffer when it leaves the buffer list, so the size is bounded by
-/// `BUFFERS_MAX` through the list itself. It is a structural bound, not a
-/// tunable limit.
+/// forgets a buffer when it leaves the buffer list, so the size follows the
+/// list itself. It is a structural bound, not a tunable limit.
 #[derive(Debug, Default)]
 pub(super) struct RecentBuffers {
     order: Vec<BufferId>,

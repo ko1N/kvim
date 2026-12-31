@@ -62,8 +62,8 @@ pub(in crate::session) enum SaveGoal {
 /// The write of every modified buffer, which runs one save at a time.
 ///
 /// The editor runs one file operation at a time, so the run keeps the buffers
-/// that still wait for their save. The buffer list bounds itself at
-/// [`BUFFERS_MAX`] entries, so the queue needs no bound of its own.
+/// that still wait for their save. The queue holds one entry for each loaded
+/// buffer at most, so it needs no bound of its own.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SaveAllRun {
     /// The buffers that still wait for their save, in queue order.

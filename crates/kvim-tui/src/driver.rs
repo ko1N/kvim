@@ -39,13 +39,12 @@ use kvim_runtime::{
     parallelism,
 };
 use kvim_workspace::{
-    BUFFERS_MAX, FileResult, GitStatusFailure, GitStatusRead, PickerResult, PickerSlot,
-    WorkspaceResult,
+    FileResult, GitStatusFailure, GitStatusRead, PickerResult, PickerSlot, WorkspaceResult,
 };
 
 use super::clipboard::{command_failure, refused_submission};
 use super::embed::EditorInstanceId;
-use super::language::{LANGUAGE_OUTBOX_MAX, LanguageRequest, Refusal, dispatch_request};
+use super::language::{LanguageRequest, Refusal, dispatch_request};
 use super::picker::PickerFailure;
 use super::session::{
     AnalysisResult, FileRequestFailure, HELD_INPUTS_MAX, HostProbeFailure, JOB_ANALYSIS,
@@ -800,12 +799,6 @@ const PICKER_DISPATCH_MAX: usize = 2;
 /// `docs/responsiveness.md`.
 const WORKSPACE_DISPATCH_MAX: usize = 1;
 
-/// The language requests that one loop iteration sends.
-///
-/// The session holds a bounded outbox and one fresh open for each loaded
-/// buffer, so this bound covers every request that one transition can produce.
-const LANGUAGE_DISPATCH_MAX: usize = LANGUAGE_OUTBOX_MAX + BUFFERS_MAX;
-
 /// The submission passes that one loop iteration runs.
 ///
 /// One pass can queue the work of another owner: a formatting request that no
@@ -942,10 +935,9 @@ fn submit_language_work(
     mut language: Option<&mut LanguageServices>,
 ) -> Redraw {
     let mut redraw = Redraw::Skipped;
-    for _ in 0..LANGUAGE_DISPATCH_MAX {
-        let Some(request) = editor.take_language_request() else {
-            return redraw;
-        };
+    // The session holds a bounded outbox and one fresh open for each loaded
+    // buffer, and each request leaves the outbox once, so the loop ends.
+    while let Some(request) = editor.take_language_request() {
         let result = match (language.as_deref_mut(), &request) {
             (Some(language), LanguageRequest::Start { path }) => {
                 language.revive(path);
@@ -969,10 +961,6 @@ fn submit_language_work(
             return redraw;
         }
     }
-    debug_assert!(
-        editor.take_language_request().is_none(),
-        "one transition produces fewer requests than the dispatch bound"
-    );
     redraw
 }
 

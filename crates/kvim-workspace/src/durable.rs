@@ -8,12 +8,6 @@ use std::path::{Path, PathBuf};
 #[cfg(any(test, feature = "test-support"))]
 use std::cell::Cell;
 
-/// The maximum number of restoration or cleanup failures in one report.
-pub const RECOVERY_FAILURES_MAX: usize = 128;
-
-/// The maximum number of paths that one indeterminate report can name.
-pub const INDETERMINATE_PATHS_MAX: usize = 128;
-
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FailurePoint {
@@ -198,39 +192,6 @@ impl fmt::Display for RecoveryAction {
     }
 }
 
-/// A public indeterminate report exceeded one of its collection bounds.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct IndeterminateLimitError {
-    recovery_failures: usize,
-    affected_paths: usize,
-}
-
-impl IndeterminateLimitError {
-    /// Returns the supplied number of recovery failures.
-    #[must_use]
-    pub const fn recovery_failures(self) -> usize {
-        self.recovery_failures
-    }
-
-    /// Returns the supplied number of affected paths.
-    #[must_use]
-    pub const fn affected_paths(self) -> usize {
-        self.affected_paths
-    }
-}
-
-impl fmt::Display for IndeterminateLimitError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "indeterminate report has {} recovery failures and {} affected paths; each limit is {}",
-            self.recovery_failures, self.affected_paths, INDETERMINATE_PATHS_MAX
-        )
-    }
-}
-
-impl Error for IndeterminateLimitError {}
-
 /// A filesystem failure after the operation could no longer prove no change.
 #[derive(Debug)]
 pub struct Indeterminate<E> {
@@ -240,24 +201,13 @@ pub struct Indeterminate<E> {
 }
 
 impl<E> Indeterminate<E> {
-    /// Creates an indeterminate report after validating both collection bounds.
+    /// Creates an indeterminate report.
     ///
-    /// # Errors
-    ///
-    /// Returns [`IndeterminateLimitError`] when either supplied collection is
-    /// larger than its published bound.
-    pub fn new(
-        primary: E,
-        recovery: Vec<RecoveryFailure>,
-        affected: Vec<PathBuf>,
-    ) -> Result<Self, IndeterminateLimitError> {
-        if recovery.len() > RECOVERY_FAILURES_MAX || affected.len() > INDETERMINATE_PATHS_MAX {
-            return Err(IndeterminateLimitError {
-                recovery_failures: recovery.len(),
-                affected_paths: affected.len(),
-            });
-        }
-        Ok(Self::from_operation(primary, recovery, affected))
+    /// The collections have no bound of their own: one entry stands for each
+    /// path that the operation touched, and the operation holds those paths
+    /// already.
+    pub fn new(primary: E, recovery: Vec<RecoveryFailure>, affected: Vec<PathBuf>) -> Self {
+        Self::from_operation(primary, recovery, affected)
     }
 
     pub(crate) fn from_operation(
@@ -265,14 +215,6 @@ impl<E> Indeterminate<E> {
         recovery: Vec<RecoveryFailure>,
         mut affected: Vec<PathBuf>,
     ) -> Self {
-        assert!(
-            recovery.len() <= RECOVERY_FAILURES_MAX,
-            "an internal durable operation must preserve recovery failures within its owning bound"
-        );
-        assert!(
-            affected.len() <= INDETERMINATE_PATHS_MAX,
-            "an internal durable operation must name affected paths within its owning bound"
-        );
         affected.sort();
         affected.dedup();
         Self {

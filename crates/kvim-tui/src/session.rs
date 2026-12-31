@@ -176,8 +176,8 @@ pub struct Session {
     buffers: Buffers,
     active: BufferId,
     /// The loaded buffers in use order, which picks the buffer that follows an
-    /// unload (D-001). Its size is bounded by the buffer list itself
-    /// (`BUFFERS_MAX`), a structural bound and not a tunable limit.
+    /// unload (D-001). Its size follows the buffer list itself, a structural
+    /// bound and not a tunable limit.
     recent: RecentBuffers,
     /// The file operation that waits for the bounded worker service.
     file_outbox: Option<FileRequest>,

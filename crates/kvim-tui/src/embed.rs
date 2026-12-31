@@ -49,7 +49,7 @@ use kvim_runtime::{EventReceiver, FileWatcher, Runtime, RuntimeLimits};
 use kvim_settings::{EditorSettings, SettingsError};
 use kvim_terminal::TerminalEvent;
 use kvim_ui::Direction;
-use kvim_workspace::{BUFFERS_MAX, FileOperation};
+use kvim_workspace::FileOperation;
 
 use super::clipboard::ClipboardAccess;
 use super::driver::{Completed, DriverApplyError, EditorDriver, EditorWork, ShutdownDrain};
@@ -543,20 +543,12 @@ impl EditorOutbox {
         }
     }
 
-    /// Queues one validated recovery candidate when bounded capacity remains.
+    /// Queues one validated recovery candidate.
     ///
-    /// A full queue returns the candidate unchanged. The session retains it
-    /// until a host read makes capacity available.
-    pub(super) fn note_recovery(
-        &mut self,
-        identity: RecoveryIdentity,
-        status: RecoveryStatus,
-    ) -> Result<(), Box<(RecoveryIdentity, RecoveryStatus)>> {
-        if self.recovery.len() >= BUFFERS_MAX {
-            return Err(Box::new((identity, status)));
-        }
+    /// The session publishes each candidate once, so the queue holds one entry
+    /// for each recovery record of a loaded buffer, and nothing is refused.
+    pub(super) fn note_recovery(&mut self, identity: RecoveryIdentity, status: RecoveryStatus) {
         self.recovery.push_back((identity, status));
-        Ok(())
     }
 
     /// Takes the next event of this instance.
@@ -714,28 +706,16 @@ pub(super) fn fits(area: Rect, buffer: Rect) -> bool {
             <= u32::from(buffer.y) + u32::from(buffer.height)
 }
 
-/// The largest number of events that one complete drain returns.
-///
-/// The bounded mandatory queue and bounded recovery queue hold full events.
-/// The five coalesced latches sit beside them.
-const DRAINED_EVENTS_MAX: usize = EDITOR_EVENTS_MAX + BUFFERS_MAX + 5;
-
 /// Takes every event that one editor still holds.
 ///
-/// The bound above covers the queues and every latch, so the loop always ends.
+/// The queues hold their events and each of the five latches holds one, and a
+/// drain produces no new event, so the loop always ends.
 fn drain_published(editor: &mut Session) -> Vec<PublishedEvent> {
     editor.publish_unreturned_request();
     let mut events = Vec::new();
-    for _ in 0..DRAINED_EVENTS_MAX {
-        let Some(event) = editor.take_event() else {
-            return events;
-        };
+    while let Some(event) = editor.take_event() {
         events.push(event);
     }
-    debug_assert!(
-        false,
-        "the bounded queues and five latches hold at most DRAINED_EVENTS_MAX events"
-    );
     events
 }
 

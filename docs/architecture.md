@@ -628,6 +628,13 @@ patch release must not intentionally break a documented public facade.
 - Slice 29 removes more limits that no anchor supported:
   - `kvim_core`: `UNDO_HISTORY_BYTES_MAX`. The undo history keeps up to
     `UNDO_HISTORY_ENTRIES_MAX` steps, whatever the bytes of their text.
+  - `kvim_workspace`: `BUFFERS_MAX`, `RELOAD_TARGETS_MAX`, `RECOVERY_FAILURES_MAX`,
+    `INDETERMINATE_PATHS_MAX`, and `IndeterminateLimitError`. `Indeterminate::new` returns
+    `Self`. `Buffers::insert` returns `None` only when the 32-bit identity counter is
+    spent. `RECOVERY_NAMES_MAX` is a `u16` with the value 588, `UndecidedRecord` indexes
+    use `u16`, and `RECOVERY_RECORD_BYTES_MAX` is `RECOVERY_BYTES_MAX` plus the 76-byte
+    header plus `WORKTREE_PATH_BYTES_MAX`. The header constant counted 68 bytes before; the
+    layout holds 76.
   - `kvim_ui`: `WINDOWS_MAX`, `SPLIT_DEPTH_MAX`, `COMPOSED_SURFACES_MAX`,
     `SIDEBAR_WIDTH_MAX_CELLS`, `LIST_VIEWPORT_LINES_MAX`, `SIDEBAR_ROWS_MAX`,
     `SIDEBAR_ROW_LINES_MAX`, `SIDEBAR_ROW_DEPTH_MAX`, `SIDEBAR_SECTIONS_MAX`,

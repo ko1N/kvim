@@ -186,8 +186,7 @@ fn an_indeterminate_save_keeps_dirty_state_and_queues_reconciliation() {
         SaveError::Write(std::io::Error::other("metadata failed")),
         Vec::new(),
         vec![path.clone()],
-    )
-    .expect("the report stays inside its collection bounds");
+    );
     let _ = session.apply_file_result(FileResult::Saved {
         buffer: request.buffer,
         requested: request.target.as_path().to_path_buf(),
@@ -240,8 +239,7 @@ fn a_partly_written_file_names_the_copy_of_its_old_text() {
         },
         Vec::new(),
         vec![path],
-    )
-    .expect("the report stays inside its collection bounds");
+    );
     let _ = session.apply_file_result(FileResult::Saved {
         buffer: request.buffer,
         requested: request.target.as_path().to_path_buf(),

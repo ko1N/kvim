@@ -6,7 +6,7 @@ use kvim_language::{LanguageFormatter, LanguageServerId};
 use kvim_path::WorktreeRelativePath;
 use kvim_ui::WindowId;
 use kvim_workspace::{
-    BUFFERS_MAX, BufferId, FileBuffer, FilePath, FileRequest, FileTarget, OpenRequest, OpenedFile,
+    BufferId, FileBuffer, FilePath, FileRequest, FileTarget, OpenRequest, OpenedFile,
     SCRATCH_BUFFER_NAME,
 };
 
@@ -396,7 +396,7 @@ impl Session {
         let Some(id) = self.buffers.insert(loaded) else {
             self.discard_open_recovery(recovery, path);
             self.set_message(
-                format!("the editor holds the maximum of {BUFFERS_MAX} buffers"),
+                "the editor cannot issue another buffer identity",
                 MessageLevel::Error,
             );
             return Redraw::Needed;

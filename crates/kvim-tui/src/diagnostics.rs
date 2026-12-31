@@ -25,8 +25,7 @@ use kvim_language::{
 };
 use kvim_settings::{COUNT_MAX, FILE_BYTES_MAX, PENDING_KEYS_MAX};
 use kvim_workspace::{
-    BUFFERS_MAX, GIT_PROGRAM, PICKER_CANDIDATES_MAX, RIPGREP_MATCHES_MAX, RIPGREP_PROGRAM,
-    UNDO_FILE_STEPS_MAX,
+    GIT_PROGRAM, PICKER_CANDIDATES_MAX, RIPGREP_MATCHES_MAX, RIPGREP_PROGRAM, UNDO_FILE_STEPS_MAX,
 };
 
 /// The name of the buffer that holds one host report.
@@ -406,7 +405,6 @@ fn report(facts: &HostFacts) -> String {
         "clipboard transfer",
         &format!("{COPIED_TEXT_BYTES_MAX} bytes"),
     ));
-    text.push_str(&report_row("loaded buffers", &BUFFERS_MAX.to_string()));
     text.push_str(&report_row(
         "picker candidates",
         &PICKER_CANDIDATES_MAX.to_string(),

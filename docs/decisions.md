@@ -198,6 +198,11 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   2026-12-25 the user chose "Up to 8 per file".
 - Consequences/constraints: Existing records stay valid as the first record. The record
   format does not change. A save, `:q!`, and `:e!` delete the record of the session only.
+- Amendment (2026-12-27, Fable): One file has at most 588 records, the number of swap names
+  that Neovim tries for one file. The name index is a `u16`, and a scan lists the directory
+  once instead of probing each name. The warning text stays, with the new number: "{name}
+  holds 588 recovery records; new edits have no crash protection until you restore or discard
+  one with :recover".
 - Owning architecture section: [Unsaved-Edit Recovery](files.md#unsaved-edit-recovery)
 
 **D-019 - A lock file marks the recovery record of a running editor**

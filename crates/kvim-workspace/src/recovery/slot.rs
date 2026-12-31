@@ -1,7 +1,7 @@
 //! The record names of one file, their lock files, and their life cycle.
 //!
 //! One file has [`RECOVERY_NAMES_MAX`] record names (D-018): `<hash>.kvr`, then
-//! `<hash>.1.kvr` to `<hash>.7.kvr`. Each editor session takes one free name
+//! `<hash>.1.kvr` to `<hash>.587.kvr`. Each editor session takes one free name
 //! for each file that it holds, and it writes and deletes only that record. A
 //! valid record at another name is undecided: only an explicit decision of the
 //! user restores or discards it.
@@ -35,7 +35,7 @@
 //! that this session wrote there or adopted for a restore. It deletes only a
 //! record that it wrote.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
@@ -59,9 +59,9 @@ use crate::open::{
 
 /// The largest number of recovery records that one file holds.
 ///
-/// The user agreed on 8 (D-018). Ordinary use needs 1 to 3, and the bound keeps
-/// the records of one file below 32 MiB.
-pub const RECOVERY_NAMES_MAX: u8 = 8;
+/// The value is 588, the number of swap names that Neovim tries for one file
+/// (D-018). Ordinary use needs 1 to 3. The name index is a `u16`.
+pub const RECOVERY_NAMES_MAX: u16 = 588;
 
 /// The extension of the lock file beside one record.
 const RECOVERY_LOCK_EXTENSION: &str = "lock";
@@ -75,7 +75,7 @@ fn held() -> MutexGuard<'static, BTreeMap<PathBuf, Arc<AtomicBool>>> {
 }
 
 /// The record path of one name under an injected state directory.
-pub(super) fn record_name(state: &Path, target: &Path, index: u8) -> PathBuf {
+pub(super) fn record_name(state: &Path, target: &Path, index: u16) -> PathBuf {
     debug_assert!(
         index < RECOVERY_NAMES_MAX,
         "a name index comes from the loop"
@@ -87,6 +87,58 @@ pub(super) fn record_name(state: &Path, target: &Path, index: u8) -> PathBuf {
         format!("{hash:016x}.{index}.{RECOVERY_RECORD_EXTENSION}")
     };
     state.join(RECOVERY_DIRECTORY).join(name)
+}
+
+/// The names of one file that exist on disk, found by one directory listing.
+///
+/// A scan of all [`RECOVERY_NAMES_MAX`] names would otherwise probe each record
+/// and each lock file by itself.
+#[derive(Debug, Default)]
+struct PresentNames {
+    records: BTreeSet<u16>,
+    locks: BTreeSet<u16>,
+}
+
+impl PresentNames {
+    /// Lists the recovery directory once and keeps the names of `target`.
+    fn of(state: &Path, target: &Path) -> io::Result<Self> {
+        let hash = content_hash(target.as_os_str().as_encoded_bytes());
+        let prefix = format!("{hash:016x}");
+        let mut present = Self::default();
+        let entries = match fs::read_dir(state.join(RECOVERY_DIRECTORY)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(present),
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let name = entry?.file_name();
+            let Some(rest) = name.to_str().and_then(|name| name.strip_prefix(&prefix)) else {
+                continue;
+            };
+            let Some(rest) = rest.strip_prefix('.') else {
+                continue;
+            };
+            // `kvr` and `lock` hold the name 0, and `N.kvr` and `N.lock` hold N.
+            let (index, extension) = match rest.split_once('.') {
+                None => (0, rest),
+                Some((number, extension)) => {
+                    let Ok(index) = number.parse::<u16>() else {
+                        continue;
+                    };
+                    (index, extension)
+                }
+            };
+            if index >= RECOVERY_NAMES_MAX {
+                continue;
+            }
+            if extension == RECOVERY_RECORD_EXTENSION {
+                present.records.insert(index);
+            } else if extension == RECOVERY_LOCK_EXTENSION {
+                present.locks.insert(index);
+            }
+        }
+        Ok(present)
+    }
 }
 
 /// The held lock of one name. The drop releases it.
@@ -191,7 +243,7 @@ enum NameState {
 fn inspect(
     state: &Path,
     target: &Path,
-    index: u8,
+    index: u16,
     closing: &Arc<AtomicBool>,
 ) -> io::Result<NameState> {
     let path = record_name(state, target, index);
@@ -324,7 +376,7 @@ fn take_free(
 /// A valid record that waits for a decision of the user.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UndecidedRecord {
-    index: u8,
+    index: u16,
     record: RecoveryRecord,
     written: SystemTime,
 }
@@ -440,6 +492,7 @@ impl RecoveryHandle {
             Own::Unclaimed | Own::Exhausted => Vec::new(),
         };
         let holds_name = !held.is_empty();
+        let present = PresentNames::of(&shared.state, &owned.target)?;
         for index in 0..RECOVERY_NAMES_MAX {
             let path = record_name(&shared.state, &owned.target, index);
             if held.contains(&path.as_path()) {
@@ -447,8 +500,8 @@ impl RecoveryHandle {
             }
             // An absent name needs no lock file once the session holds a name.
             if (holds_name || own.is_some())
-                && !path.exists()
-                && !path.with_extension(RECOVERY_LOCK_EXTENSION).exists()
+                && !present.records.contains(&index)
+                && !present.locks.contains(&index)
             {
                 continue;
             }
@@ -671,8 +724,15 @@ impl RecoveryHandle {
         let (state, closing) = (&self.0.state, &self.0.closing);
         let mut moved = Vec::new();
         let mut failures = Vec::new();
+        let present = match PresentNames::of(state, from) {
+            Ok(present) => present,
+            Err(source) => {
+                failures.push(RecoveryError::Lock(source));
+                return (moved, failures);
+            }
+        };
         for index in 0..RECOVERY_NAMES_MAX {
-            if !record_name(state, from, index).exists() {
+            if !present.records.contains(&index) {
                 continue;
             }
             let Ok(NameState::Undecided(lock, record, written, _)) =

@@ -15,12 +15,6 @@ use super::file::{FileIdentity, FileTarget, render_content};
 use super::mutation::{BufferPathUpdate, OpenBuffer};
 use super::recovery::RecoveryBaseline;
 
-/// The largest number of buffers that one editor keeps loaded.
-///
-/// The bound protects the editor against an unbounded buffer list. One daily
-/// Rust session opens far fewer files than this value.
-pub const BUFFERS_MAX: usize = 128;
-
 /// The name of a buffer that holds no file.
 pub const SCRATCH_BUFFER_NAME: &str = "[Scratch]";
 
@@ -367,16 +361,12 @@ impl Buffers {
 
     /// Adds one buffer and returns its new identity.
     ///
-    /// Returns `None` when the list already holds [`BUFFERS_MAX`] buffers.
+    /// The list has no bound of its own: the system refuses memory or a file
+    /// descriptor before the identities run out. Returns `None` only when the
+    /// 32-bit identity counter has issued every identity.
     pub fn insert(&mut self, buffer: FileBuffer) -> Option<BufferId> {
-        if self.entries.len() >= BUFFERS_MAX {
-            return None;
-        }
         let id = BufferId(self.next);
-        self.next = self
-            .next
-            .checked_add(1)
-            .expect("a u32 counts more buffers than one session opens");
+        self.next = self.next.checked_add(1)?;
         self.entries.insert(id, buffer);
         Some(id)
     }

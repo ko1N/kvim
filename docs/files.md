@@ -227,9 +227,8 @@ no target changed and keeps the causal error. `Committed(T)` proves the new
 target state.
 
 `Indeterminate(Indeterminate<E>)` preserves the first operation error, every
-bounded recovery failure, and the bounded affected-path set. Its public
-constructor rejects collections above `RECOVERY_FAILURES_MAX` or
-`INDETERMINATE_PATHS_MAX`.
+recovery failure, and the affected-path set. Its public constructor takes any
+collections, because each entry names a path that the operation touched.
 
 Atomic save becomes committed when the directory that holds the renamed file is
 synchronized. A failure of that synchronization, or a metadata or readback
@@ -243,9 +242,8 @@ Workspace mutation staging remains reversible. A failure before any durable
 change returns `Unchanged`. A failure after one commit rename, failed rollback,
 or cleanup after commit returns `Indeterminate`.
 
-Recovery reports keep at most `RECOVERY_FAILURES_MAX` failures. Affected paths
-keep at most `INDETERMINATE_PATHS_MAX` paths. One mutation has no path count
-bound.
+Recovery reports keep every failure, and affected paths keep every path. One
+mutation has no path count bound.
 
 An `Indeterminate` outcome retains mandatory event capacity and schedules
 bounded reconciliation for every affected path. The editor keeps affected
@@ -786,9 +784,9 @@ Recovery records live in:
 The state directory is the one that [Persistent Undo Files](#location)
 describes. Without it, kvim writes and reads no recovery record.
 
-One file has at most 8 records (D-018). The first record name is a stable hash
+One file has at most 588 records (D-018). The first record name is a stable hash
 of the absolute target path, `<hash>.kvr`. The names `<hash>.1.kvr` to
-`<hash>.7.kvr` follow. The record stores the complete target path, so a hash
+`<hash>.587.kvr` follow. The record stores the complete target path, so a hash
 collision cannot select a record for another target. A damaged record counts as
 a free name.
 

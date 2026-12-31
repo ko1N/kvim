@@ -10,7 +10,7 @@ use std::sync::Arc;
 use kvim_core::TextBuffer;
 use kvim_input::CommandLineCommand;
 use kvim_ui::WindowId;
-use kvim_workspace::{BUFFERS_MAX, FileBuffer, PickerRequest};
+use kvim_workspace::{FileBuffer, PickerRequest};
 
 use super::Session;
 use super::messages::MessageLevel;
@@ -236,10 +236,10 @@ impl Session {
         Redraw::Needed
     }
 
-    /// Reports that the buffer list holds no room for another buffer.
+    /// Reports that the editor has issued every buffer identity.
     fn report_buffer_limit(&mut self) {
         self.set_message(
-            format!("the editor holds the maximum of {BUFFERS_MAX} buffers"),
+            "the editor cannot issue another buffer identity",
             MessageLevel::Error,
         );
     }

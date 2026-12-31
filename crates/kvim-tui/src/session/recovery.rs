@@ -1094,9 +1094,7 @@ impl Session {
             else {
                 continue;
             };
-            if self.events.note_recovery(identity, status).is_err() {
-                return;
-            }
+            self.events.note_recovery(identity, status);
             candidate.event_pending = false;
         }
     }

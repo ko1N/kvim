@@ -15,7 +15,7 @@ use kvim_settings::FileSettings;
 
 use crate::durable::DurableOutcome;
 
-use super::buffer::{BUFFERS_MAX, BufferId};
+use super::buffer::BufferId;
 use super::file::{self, FileChange, FileIdentity, FileTarget, OpenError, SaveError};
 use super::recovery::{RecoveryHandle, RecoveryScan};
 use super::undo_file::{self, UndoRecord};
@@ -145,11 +145,6 @@ pub struct SaveAsRequest {
     pub notice: WriteNotice,
 }
 
-/// The largest number of buffers that one reload request checks.
-///
-/// One request checks every loaded buffer, so the buffer list is the bound.
-pub const RELOAD_TARGETS_MAX: usize = BUFFERS_MAX;
-
 /// What one reload target asks the worker to do with its file.
 ///
 /// The event loop owns the unsaved state of a buffer, so it selects the trigger
@@ -186,7 +181,7 @@ pub struct ReloadTarget {
 /// The buffers to check against their files.
 #[derive(Debug)]
 pub struct ReloadRequest {
-    /// The buffers to check, bounded by [`RELOAD_TARGETS_MAX`].
+    /// The buffers to check: one target for each loaded buffer.
     pub targets: Vec<ReloadTarget>,
     /// The load and save policy of this editor.
     pub files: FileSettings,
@@ -383,14 +378,9 @@ impl FileRequest {
 
 /// Checks every target of one reload request against its file.
 fn reload(request: &ReloadRequest) -> Vec<ReloadedBuffer> {
-    debug_assert!(
-        request.targets.len() <= RELOAD_TARGETS_MAX,
-        "the editor holds at most BUFFERS_MAX buffers, so it names at most that many targets"
-    );
     request
         .targets
         .iter()
-        .take(RELOAD_TARGETS_MAX)
         .map(|target| ReloadedBuffer {
             buffer: target.buffer,
             outcome: check(target, &request.files, request.state_directory.as_deref()),

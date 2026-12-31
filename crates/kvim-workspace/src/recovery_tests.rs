@@ -231,3 +231,25 @@ fn recovery_path_uses_the_injected_state_directory() {
     );
     assert!(path.extension().is_some_and(|extension| extension == "kvr"));
 }
+
+#[test]
+fn the_largest_record_fits_the_record_bound() {
+    // The text at its bound, the longest path, and the baseline with its largest
+    // variant fill every field of the layout.
+    let record = RecoveryRecord {
+        target: PathBuf::from("x".repeat(kvim_path::WORKTREE_PATH_BYTES_MAX)),
+        baseline: RecoveryBaseline::Saved {
+            len_bytes: u64::MAX,
+            content_hash: u64::MAX,
+        },
+        revision: BufferRevision::from_parts(u64::MAX, u64::MAX),
+        text: "a".repeat(usize::try_from(kvim_settings::RECOVERY_BYTES_MAX).expect("fits")),
+    };
+
+    assert!(record.encode().len() as u64 <= RECOVERY_RECORD_BYTES_MAX);
+    assert_eq!(
+        record.encode().len() as u64,
+        RECOVERY_RECORD_BYTES_MAX,
+        "the bound is the exact size of the largest record"
+    );
+}

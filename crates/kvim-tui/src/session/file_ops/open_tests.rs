@@ -8,8 +8,11 @@ use ratatui::layout::Rect;
 use kvim_input::{Command, Mode};
 use kvim_path::FileLocation;
 use kvim_terminal::{Key, KeyCode, TerminalEvent};
+use kvim_workspace::FileRequest;
 use kvim_workspace::temp::TempDir;
-use kvim_workspace::{BUFFERS_MAX, FileRequest};
+
+/// The buffers that the long-list test opens, above the old limit of 128.
+const BUFFERS_OPENED: usize = 140;
 
 use crate::__private::EditorEvent;
 use crate::clipboard::SessionClipboard;
@@ -659,26 +662,28 @@ fn one_file_reaches_one_buffer_however_the_user_spells_its_path() {
         .expect("the buffer holds the file")
         .to_path_buf();
 
-    let remaining = BUFFERS_MAX - session.buffers().len();
+    // The list has no bound of its own, so it holds more buffers than the old
+    // limit of 128.
+    let remaining = BUFFERS_OPENED - session.buffers().len();
     for index in 0..remaining {
         let other = directory.write(&format!("other-{index}.rs"), "other\n");
         session.open_path(other);
         run_file_request(&mut session);
     }
-    assert_eq!(session.buffers().len(), BUFFERS_MAX);
+    assert_eq!(session.buffers().len(), BUFFERS_OPENED);
 
     // The canonical display path reuses the buffer without a filesystem read,
-    // even when no new buffer can enter the list.
+    // even when the list is long.
     session.open_path(loaded_path);
     assert!(session.take_file_request().is_none());
     assert_eq!(session.active(), first);
 
-    // A contained symbolic-link spelling also deduplicates after its read at
-    // capacity, because publication checks identity before insertion.
+    // A contained symbolic-link spelling also deduplicates after its read in a
+    // long list, because publication checks identity before insertion.
     session.open_path(link);
     run_file_request(&mut session);
     assert_eq!(session.active(), first);
-    assert_eq!(session.buffers().len(), BUFFERS_MAX);
+    assert_eq!(session.buffers().len(), BUFFERS_OPENED);
 }
 
 #[test]

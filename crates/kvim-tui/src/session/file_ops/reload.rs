@@ -10,8 +10,7 @@ use kvim_editor::ColumnLimit;
 use kvim_ui::WindowId;
 use kvim_workspace::{
     BufferId, ExternalChange, FileBuffer, FileIdentity, FileRequest, FileTarget, OpenError,
-    OpenedFile, RELOAD_TARGETS_MAX, ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger,
-    ReloadedBuffer,
+    OpenedFile, ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger, ReloadedBuffer,
 };
 
 use crate::session::Session;
@@ -182,10 +181,6 @@ impl Session {
         }
         self.reload_due = false;
         let ids = self.buffers.ids();
-        debug_assert!(
-            ids.len() <= RELOAD_TARGETS_MAX,
-            "the buffer list bounds itself at BUFFERS_MAX entries"
-        );
         let mut targets = Vec::new();
         let mut pending = Vec::new();
         for id in ids {

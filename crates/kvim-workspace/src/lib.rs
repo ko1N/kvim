@@ -58,16 +58,12 @@ mod tests;
 
 #[cfg(feature = "services")]
 pub use buffer::{
-    BUFFERS_MAX, BufferId, Buffers, ExternalChange, FileBuffer, SCRATCH_BUFFER_NAME,
-    SaveApplyOutcome,
+    BufferId, Buffers, ExternalChange, FileBuffer, SCRATCH_BUFFER_NAME, SaveApplyOutcome,
 };
 #[cfg(feature = "services")]
 pub use clipboard::FileClipboard;
 #[cfg(feature = "services")]
-pub use durable::{
-    DurableOutcome, INDETERMINATE_PATHS_MAX, Indeterminate, IndeterminateLimitError,
-    RECOVERY_FAILURES_MAX, RecoveryAction, RecoveryFailure,
-};
+pub use durable::{DurableOutcome, Indeterminate, RecoveryAction, RecoveryFailure};
 #[cfg(feature = "services")]
 mod named;
 #[cfg(feature = "services")]
@@ -108,9 +104,9 @@ pub use recovery::{
 };
 #[cfg(feature = "services")]
 pub use request::{
-    FilePath, FileRequest, FileResult, OpenRequest, OpenedFile, OpenedRecovery, RELOAD_TARGETS_MAX,
-    RecoveryLookup, ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger, ReloadedBuffer,
-    SaveAsRequest, SaveRequest, SavedBuffer,
+    FilePath, FileRequest, FileResult, OpenRequest, OpenedFile, OpenedRecovery, RecoveryLookup,
+    ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger, ReloadedBuffer, SaveAsRequest,
+    SaveRequest, SavedBuffer,
 };
 #[cfg(feature = "services")]
 pub use ripgrep::{

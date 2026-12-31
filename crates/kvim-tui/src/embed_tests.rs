@@ -533,8 +533,7 @@ fn an_indeterminate_mutation_publishes_uncertainty_and_queues_both_reconciliatio
             io::Error::other("restore failed"),
         )],
         vec![path.clone()],
-    )
-    .expect("the report stays inside its collection bounds");
+    );
 
     let _ = session.apply_workspace_result(WorkspaceResult::Mutated {
         outcome: DurableOutcome::Indeterminate(report),

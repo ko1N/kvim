@@ -26,7 +26,7 @@ fn record(text: &str) -> RecoveryRecord {
 }
 
 /// Writes a record at one name and gives it a distinct write time.
-fn store(state: &Path, index: u8, text: &str) -> PathBuf {
+fn store(state: &Path, index: u16, text: &str) -> PathBuf {
     let path = record_name(state, &target(), index);
     assert!(matches!(
         write_recovery_record(&path, &record(text)),
@@ -103,7 +103,7 @@ fn a_session_takes_a_free_name_and_lists_the_others_newest_first() {
 }
 
 #[test]
-fn a_file_has_eight_names() {
+fn a_file_has_588_names() {
     let directory = TempDir::new("slot-limit");
     let state = &directory.path;
     let holders: Vec<RecoveryHandle> = (0..RECOVERY_NAMES_MAX)
@@ -114,11 +114,11 @@ fn a_file_has_eight_names() {
         })
         .collect();
 
-    let (ninth, scan) = claimed(state);
+    let (extra, scan) = claimed(state);
     assert_eq!(scan.protection, Protection::Unprotected);
     assert!(scan.open_elsewhere);
     assert!(matches!(
-        ninth.write(&record("lost")),
+        extra.write(&record("lost")),
         DurableOutcome::Committed(Protection::Unprotected)
     ));
     assert!(!entries(state).iter().any(|name| name.ends_with(".kvr")));

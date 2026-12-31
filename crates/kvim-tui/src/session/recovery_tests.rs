@@ -216,7 +216,7 @@ fn a_file_without_a_free_name_edits_without_protection() {
     let mut session = recovery_session(&directory, &path);
     assert_eq!(
         message(&session),
-        "main.rs holds 8 recovery records; new edits have no crash protection until you \
+        "main.rs holds 588 recovery records; new edits have no crash protection until you \
          restore or discard one with :recover"
     );
     type_keys(&mut session, "iB");

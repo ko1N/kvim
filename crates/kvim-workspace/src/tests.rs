@@ -410,14 +410,13 @@ fn a_non_atomic_save_can_create_a_new_file() {
 }
 
 #[test]
-fn public_indeterminate_reports_reject_unbounded_affected_paths() {
-    let affected = (0..=crate::INDETERMINATE_PATHS_MAX)
+fn public_indeterminate_reports_keep_every_affected_path() {
+    let affected: Vec<PathBuf> = (0..1_000)
         .map(|index| PathBuf::from(format!("path-{index}")))
         .collect();
-    let error = crate::Indeterminate::new(io::Error::other("uncertain"), Vec::new(), affected)
-        .expect_err("the public constructor rejects an oversized path list");
+    let report = crate::Indeterminate::new(io::Error::other("uncertain"), Vec::new(), affected);
 
-    assert_eq!(error.affected_paths(), crate::INDETERMINATE_PATHS_MAX + 1);
+    assert_eq!(report.affected_paths().len(), 1_000);
 }
 
 #[test]

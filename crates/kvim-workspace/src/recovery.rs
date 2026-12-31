@@ -8,6 +8,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use kvim_core::BufferRevision;
+use kvim_path::WORKTREE_PATH_BYTES_MAX;
+use kvim_settings::RECOVERY_BYTES_MAX;
 use thiserror::Error;
 
 use super::durable::{
@@ -28,12 +30,20 @@ pub use slot::{
 pub const RECOVERY_RECORD_VERSION: u32 = 2;
 
 /// The largest complete recovery record that the reader accepts.
-pub const RECOVERY_RECORD_BYTES_MAX: u64 = 4 * 1024 * 1024 + 128 * 1024;
+///
+/// The record holds the text of one buffer, at most [`RECOVERY_BYTES_MAX`], the
+/// fixed header, and the path of its file, at most [`WORKTREE_PATH_BYTES_MAX`],
+/// so the sum follows from the layout (D-022).
+pub const RECOVERY_RECORD_BYTES_MAX: u64 =
+    RECOVERY_BYTES_MAX + RECOVERY_HEADER_BYTES + WORKTREE_PATH_BYTES_MAX as u64;
 
 const RECOVERY_RECORD_MAGIC: [u8; 8] = *b"KVIMRECV";
 const RECOVERY_DIRECTORY: &str = "kvim/recovery";
 const RECOVERY_RECORD_EXTENSION: &str = "kvr";
-const RECOVERY_HEADER_BYTES: u64 = 8 + 4 + 8 + 8 + 8 + 8 + 8 + 8 + 8;
+/// The fixed bytes of one record: the magic, the version, and eight 64-bit
+/// fields (the path length, the baseline tag, length, and hash, the generation,
+/// the version, the text length, and the text hash).
+const RECOVERY_HEADER_BYTES: u64 = 8 + 4 + 8 * 8;
 
 /// The disk state that a recovery record expects before restoration.
 #[derive(Clone, Debug, Eq, PartialEq)]
