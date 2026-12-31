@@ -44,7 +44,7 @@ use super::cells::text_cells;
 use super::highlight::role_pieces;
 use super::session::{PromptLine, Redraw};
 use super::theme::{Theme, ThemeRole};
-use feed::SearchFeed;
+use feed::{FileListing, SearchFeed};
 
 /// The share of the picker width that the preview receives, in percent.
 pub(super) const PREVIEW_WIDTH_PERCENT: u16 = 75;
@@ -131,11 +131,12 @@ const PICKER_HINTS: [PickerHint; 3] = [
 /// The message that a picker without a matching row shows.
 const NO_RESULT_NOTE: &str = "no result";
 
-/// The message that a truncated candidate list shows.
+/// The message of a list whose source omitted an entry, such as an unreadable
+/// file or a link that leaves the workspace.
 ///
 /// The note is short, because the narrow list column of a split picker clips
 /// a longer one, and a clipped note says nothing.
-const TRUNCATED_NOTE: &str = "first part only";
+const TRUNCATED_NOTE: &str = "some entries omitted";
 
 /// The message that a failed preview shows.
 const NO_PREVIEW_NOTE: &str = "no preview";
@@ -335,6 +336,8 @@ pub(super) struct PickerState {
     ignore_note: Option<String>,
     /// The streamed search, while one runs.
     search: Option<SearchFeed>,
+    /// The files of the walk, which a worker ranks for each query.
+    listing: Option<FileListing>,
     /// The visible result rows of the last layout.
     rows_visible: usize,
 }
@@ -359,6 +362,7 @@ impl PickerState {
             notice: None,
             ignore_note: None,
             search: None,
+            listing: None,
             rows_visible: 0,
         };
         match kind {
@@ -455,8 +459,10 @@ impl PickerState {
     /// Replaces the query and starts the work that the new query needs.
     pub(super) fn set_query(&mut self, query: &str) {
         self.picker.set_query(query);
-        if self.picker.kind() == PickerKind::Search {
-            self.start_search();
+        match self.picker.kind() {
+            PickerKind::Search => self.start_search(),
+            PickerKind::Files => self.queue_rank(),
+            PickerKind::Buffers | PickerKind::Changes => {}
         }
         self.publish_notice();
         self.refresh_preview();
@@ -532,7 +538,14 @@ impl PickerState {
                 if self.picker.kind() == PickerKind::Search && query != self.picker.query() {
                     return Redraw::Skipped;
                 }
-                self.picker.set_candidates(candidates, coverage);
+                if self.picker.kind() == PickerKind::Files {
+                    // The worker ranks the files, so the list holds only the
+                    // best rows.
+                    self.listing = Some(FileListing::new(candidates, coverage));
+                    self.queue_rank();
+                } else {
+                    self.picker.set_candidates(candidates.to_vec(), coverage);
+                }
                 self.ignore_note = (!oversized_ignore_files.is_empty()).then(|| {
                     format!(
                         "ignore file too large: {}",
@@ -549,6 +562,12 @@ impl PickerState {
                 coverage,
                 complete,
             } => self.apply_matches(&query, candidates, coverage, complete),
+            PickerResult::Ranked {
+                query,
+                candidates,
+                matched,
+                total,
+            } => self.apply_ranked(&query, candidates, (matched, total)),
             PickerResult::Preview { key, outcome } => {
                 if self.preview_pending.as_ref() != Some(&key) {
                     // The reader already moved past this row.
@@ -587,6 +606,9 @@ impl PickerState {
             PickerSlot::Candidates => {
                 self.source_outbox = None;
                 self.search = None;
+                if let Some(listing) = self.listing.as_mut() {
+                    listing.pending = false;
+                }
             }
             PickerSlot::Preview => {
                 self.preview_outbox = None;
@@ -925,7 +947,7 @@ fn render_counter(
     query_cells: usize,
 ) {
     let picker = state.picker();
-    let counter = format!("{} / {}", picker.matches().len(), picker.candidate_count());
+    let counter = format!("{} / {}", picker.match_count(), picker.candidate_count());
     let counter_cells = u16::try_from(text_cells(&counter)).unwrap_or(u16::MAX);
     let query_cells = u16::try_from(query_cells).unwrap_or(u16::MAX);
     let needed = query_cells

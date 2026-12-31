@@ -15,9 +15,7 @@
 //! The example needs no editor, no filesystem, and no terminal. It prints what
 //! the selector answers and asserts every fact that it prints.
 
-use kvim_ui::{
-    CandidateCoverage, ListMotion, SELECTOR_CANDIDATES_MAX, Selector, SelectorCandidate,
-};
+use kvim_ui::{CandidateCoverage, ListMotion, Selector, SelectorCandidate};
 
 /// The identity of one task of this host. The selector copies it and reads
 /// nothing inside it.
@@ -131,7 +129,7 @@ fn main() {
     );
     println!("the selection stayed on {before:?} and moved to row 0");
 
-    show_the_bounds();
+    show_a_long_list();
     show_the_window();
     draw_from_a_shared_selector();
 }
@@ -205,20 +203,18 @@ fn print_rows(selector: &Selector<TaskId>) {
     }
 }
 
-/// Shows the two bounds that one selector enforces.
+/// Shows that one selector keeps every candidate and every typed character.
 ///
-/// A host that offers more candidates than the bound keeps learns that the
-/// list is short, so it narrows its own source instead of showing a silent
-/// part of it. A query that passes the character bound keeps its first
-/// characters, so the ranking cost of one keystroke stays fixed.
-fn show_the_bounds() {
+/// The host already holds its list, so the selector adds no bound. A host that
+/// streams its source adds each part at the end of the list.
+fn show_a_long_list() {
     let mut selector = Selector::default();
-    let offered = SELECTOR_CANDIDATES_MAX + 1;
+    let offered = 10_000;
     selector.set_candidates(
         (0..offered)
             .map(|index| {
                 SelectorCandidate::new(
-                    TaskId(u32::try_from(index).expect("the bound stays inside u32")),
+                    TaskId(u32::try_from(index).expect("the count stays inside u32")),
                     format!("task {index}"),
                     "Backlog",
                 )
@@ -226,11 +222,17 @@ fn show_the_bounds() {
             .collect(),
         CandidateCoverage::Complete,
     );
-    assert!(
-        selector.is_truncated(),
-        "the host offered {offered} candidates, and the bound keeps {SELECTOR_CANDIDATES_MAX}"
+    selector.extend_candidates(
+        vec![SelectorCandidate::new(
+            TaskId(u32::MAX),
+            "late task",
+            "Backlog",
+        )],
+        CandidateCoverage::Complete,
     );
-    println!("the selector reports the truncation of {offered} candidates");
+    assert!(!selector.is_truncated(), "the selector drops no candidate");
+    assert_eq!(selector.matches().len(), offered + 1);
+    println!("the selector keeps all {} candidates", offered + 1);
 
     let typed = "t".repeat(4096);
     selector.set_query(&typed);

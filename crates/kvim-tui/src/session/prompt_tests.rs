@@ -74,7 +74,7 @@ fn accept_takes_the_line_and_closes_the_prompt() {
 #[test]
 fn cancel_closes_the_prompt_and_resets_the_walk() {
     let mut state = opened(PromptKind::CommandLine);
-    state.walk = CompletionWalk::Taken(Vec::new());
+    state.walk = CompletionWalk::Taken(Vec::new().into());
 
     let step = state.edit(PromptEdit::Cancel, None);
 

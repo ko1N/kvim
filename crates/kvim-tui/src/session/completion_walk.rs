@@ -35,7 +35,7 @@ pub(super) enum CompletionWalk {
         session: u64,
         request: u64,
         line: String,
-        files: Option<Vec<Candidate>>,
+        files: Option<Arc<[Candidate]>>,
     },
     /// The line asked for the walk, and the request waits for the event loop.
     Queued(PickerRequest),
@@ -44,7 +44,7 @@ pub(super) enum CompletionWalk {
     /// The files stay empty while the walk runs, and after a cancelled or timed
     /// out walk, so the completion then offers no path and the command line
     /// stays usable.
-    Taken(Vec<Candidate>),
+    Taken(Arc<[Candidate]>),
 }
 
 impl CompletionWalk {
@@ -62,7 +62,7 @@ impl CompletionWalk {
     /// The recorded state outlives the request, so the next character of the
     /// same line queues no second walk.
     pub(super) fn take_request(&mut self) -> Option<PickerRequest> {
-        match mem::replace(self, Self::Taken(Vec::new())) {
+        match mem::replace(self, Self::Taken(Arc::new([]))) {
             Self::Queued(request) => Some(request),
             Self::HostQueued {
                 session,

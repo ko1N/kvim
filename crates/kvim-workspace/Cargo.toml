@@ -15,6 +15,7 @@ default = ["services"]
 services = [
   "dep:cap-std",
   "dep:kvim-core",
+  "dep:kvim-fuzzy",
   "dep:kvim-runtime",
   "dep:kvim-settings",
   "dep:kvim-ui",
@@ -32,6 +33,7 @@ test-support = ["services"]
 [dependencies]
 # kvim crates
 kvim-core = { workspace = true, optional = true }
+kvim-fuzzy = { workspace = true, optional = true }
 kvim-path.workspace = true
 kvim-runtime = { workspace = true, optional = true }
 kvim-settings = { workspace = true, optional = true }

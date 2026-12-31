@@ -156,3 +156,46 @@ fn a_named_pipe_has_no_preview_and_holds_no_worker() {
         "{result:?}"
     );
 }
+
+#[test]
+fn a_rank_returns_the_best_rows_and_counts_every_match() {
+    let dir = TempDir::new("picker-rank");
+    let root = WorktreeRoot::open(&dir.path).expect("the fixture root exists");
+    let listing: Vec<super::Candidate> = (0..100)
+        .map(|index| {
+            let path = WorktreeRelativePath::new(format!("file{index}.rs"))
+                .expect("the fixture path is valid");
+            super::Candidate::file(&root, path)
+        })
+        .collect();
+    let request = super::PickerRequest::Rank {
+        listing: listing.into(),
+        query: "file1".to_owned(),
+        rows: 3,
+    };
+
+    let super::PickerResult::Ranked {
+        query,
+        candidates,
+        matched,
+        total,
+    } = request.run(&CancellationToken::new())
+    else {
+        panic!("a rank publishes ranked rows");
+    };
+
+    assert_eq!(query, "file1");
+    assert_eq!(
+        candidates.len(),
+        3,
+        "the rank keeps the rows that the list wants"
+    );
+    assert_eq!(
+        candidates[0].name(),
+        "file1.rs",
+        "the best match comes first"
+    );
+    // A fuzzy query keeps `file1`, `file10` to `file19`, and each `file<n>1`.
+    assert_eq!(matched, 19);
+    assert_eq!(total, 100);
+}

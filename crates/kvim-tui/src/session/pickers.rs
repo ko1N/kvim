@@ -40,6 +40,8 @@ impl PickerSlot {
     pub(super) fn open(&mut self, kind: PickerKind, buffers: Vec<Candidate>, env: &Env) {
         let mut picker = PickerState::open(kind, Arc::clone(&env.root), buffers);
         picker.set_preview_rows(usize::from(env.area.height));
+        // The walk asks for its first rank with the rows of the layout.
+        picker.reconcile(usize::from(picker_areas(env.area).results.height));
         self.open = Some(picker);
     }
 

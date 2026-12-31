@@ -105,15 +105,23 @@ fn the_selection_follows_its_candidate_into_a_replaced_list() {
 }
 
 #[test]
-fn a_candidate_list_above_the_bound_reports_the_truncation() {
-    let (_directory, root) = root("picker-bound");
+fn a_ranked_list_counts_every_file_and_a_streamed_list_grows() {
+    let (_directory, root) = root("picker-ranked");
     let mut picker = Picker::new(PickerKind::Files, root.as_path().to_path_buf());
-    let candidates = (0..super::PICKER_CANDIDATES_MAX + 8)
-        .map(|index| file(&root, &format!("file{index}.rs")))
-        .collect();
-    picker.set_candidates(candidates, CandidateCoverage::Complete);
-    assert!(picker.is_truncated());
-    assert_eq!(picker.matches().len(), super::PICKER_CANDIDATES_MAX);
+    let best = vec![file(&root, "main.rs"), file(&root, "mainly.rs")];
+    picker.set_ranked(best, (2, 100_000), CandidateCoverage::Complete);
+    assert_eq!(picker.match_count(), 2);
+    assert_eq!(picker.candidate_count(), 100_000);
+    assert!(!picker.is_truncated());
+
+    let mut search = Picker::new(PickerKind::Search, root.as_path().to_path_buf());
+    search.set_candidates(vec![file(&root, "a.rs")], CandidateCoverage::Complete);
+    search.extend_candidates(vec![file(&root, "b.rs")], CandidateCoverage::Complete);
+    assert_eq!(search.match_count(), 2);
+    assert_eq!(
+        search.candidate(1).map(super::Candidate::name),
+        Some("b.rs")
+    );
 }
 
 #[test]
@@ -197,4 +205,42 @@ fn the_change_picker_keeps_the_given_order_for_an_empty_query() {
         .collect();
     assert_eq!(names, ["z.rs", "a.rs", "m.rs"]);
     assert_eq!(PickerKind::Changes.title(), "Changes");
+}
+
+#[test]
+fn a_search_with_100_000_matches_scrolls_to_its_last_row() {
+    const PARTS: usize = 100;
+    const PER_PART: usize = 1000;
+    let (_directory, root) = root("picker-many");
+    let relative = WorktreeRelativePath::new("a.rs").expect("the fixture path is valid");
+    let mut picker = Picker::new(PickerKind::Search, root.as_path().to_path_buf());
+    picker.set_query("needle");
+    for part in 0..PARTS {
+        let candidates = (0..PER_PART)
+            .map(|offset| {
+                let line = part * PER_PART + offset;
+                Candidate::matched(&root, relative.clone(), line, 0, "needle")
+            })
+            .collect();
+        if part == 0 {
+            picker.set_candidates(candidates, CandidateCoverage::Complete);
+        } else {
+            picker.extend_candidates(candidates, CandidateCoverage::Complete);
+        }
+    }
+    let last = PARTS * PER_PART - 1;
+    assert_eq!(picker.match_count(), last + 1);
+    assert_eq!(
+        picker.selected_row(),
+        Some(0),
+        "the parts keep the selection"
+    );
+
+    picker.select_row(last);
+    assert_eq!(picker.selected_row(), Some(last));
+    assert!(matches!(
+        picker.accept(),
+        Some(Acceptance::OpenFile { line, .. }) if line == last
+    ));
+    assert!(!picker.is_truncated());
 }

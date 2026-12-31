@@ -258,14 +258,32 @@ fn apply_motion_reconciles_the_window_after_a_direct_jump() {
 }
 
 #[test]
-fn a_candidate_list_above_the_bound_reports_the_truncation() {
+fn a_long_candidate_list_keeps_every_candidate_and_grows_at_its_end() {
+    const COUNT: usize = 10_000;
     let mut selector = Selector::default();
-    let candidates = (0..SELECTOR_CANDIDATES_MAX + 8)
+    let candidates = (0..COUNT)
         .map(|index| SelectorCandidate::new(Entry::First, format!("entry{index}"), ""))
         .collect();
     selector.set_candidates(candidates, CandidateCoverage::Complete);
-    assert!(selector.is_truncated());
-    assert_eq!(selector.matches().len(), SELECTOR_CANDIDATES_MAX);
+    assert!(!selector.is_truncated());
+    assert_eq!(selector.matches().len(), COUNT);
+
+    selector.apply_motion(ListMotion::LastRow);
+    selector.extend_candidates(
+        vec![SelectorCandidate::new(Entry::Second, "late", "")],
+        CandidateCoverage::Complete,
+    );
+    assert_eq!(selector.matches().len(), COUNT + 1);
+    assert_eq!(
+        selector.selected_row(),
+        Some(COUNT - 1),
+        "the selection stays"
+    );
+    selector.set_query("late");
+    assert_eq!(
+        selector.selected().map(SelectorCandidate::name),
+        Some("late")
+    );
 }
 
 #[test]

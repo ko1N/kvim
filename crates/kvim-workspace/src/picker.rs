@@ -18,14 +18,6 @@ use kvim_ui::{CandidateCoverage, ListMotion, Selector, SelectorCandidate};
 use super::buffer::BufferId;
 use super::git::GitStatus;
 
-/// The largest number of candidates that one picker keeps.
-///
-/// One repository holds more files than a reader ever inspects. The bound keeps
-/// one keystroke inside the latency budget of `docs/responsiveness.md`. The
-/// value equals `kvim_ui::SELECTOR_CANDIDATES_MAX`, because the picker holds
-/// its candidates inside one `Selector`.
-pub const PICKER_CANDIDATES_MAX: usize = kvim_ui::SELECTOR_CANDIDATES_MAX;
-
 /// The largest number of characters that one matched line shows.
 ///
 /// The value is the widest row that a terminal reports (`u16`).
@@ -492,6 +484,10 @@ pub struct Picker {
     /// host identity. A match or a selection therefore names one position of
     /// `candidates` directly.
     selector: Selector<usize>,
+    /// The counts of a list that a worker ranked: the files that the query
+    /// keeps, and every file of the walk. The picker then holds only the best
+    /// rows.
+    ranked: Option<(usize, usize)>,
 }
 
 impl Picker {
@@ -504,6 +500,7 @@ impl Picker {
             query: String::new(),
             candidates: Vec::new(),
             selector: Selector::default(),
+            ranked: None,
         }
     }
 
@@ -525,7 +522,8 @@ impl Picker {
         &self.query
     }
 
-    /// Reports whether the source found more candidates than the bound keeps.
+    /// Reports whether the source omitted a candidate, such as a file that it
+    /// could not read.
     #[must_use]
     pub const fn is_truncated(&self) -> bool {
         self.selector.is_truncated()
@@ -533,19 +531,12 @@ impl Picker {
 
     /// Replaces the candidates and ranks them again.
     ///
-    /// The list stops at [`PICKER_CANDIDATES_MAX`], and a longer list reports
-    /// the truncation.
-    ///
     /// The selection follows its candidate into the new list: the first new
     /// candidate that equals the selected one stays selected while the query
     /// keeps it. Without such a candidate the selection returns to the best
     /// row.
     pub fn set_candidates(&mut self, candidates: Vec<Candidate>, coverage: CandidateCoverage) {
-        let coverage = if candidates.len() > PICKER_CANDIDATES_MAX {
-            CandidateCoverage::Truncated
-        } else {
-            coverage
-        };
+        self.ranked = None;
         let selected = self
             .selector
             .selected()
@@ -553,7 +544,6 @@ impl Picker {
             .filter(|index| *index < self.candidates.len())
             .map(|index| self.candidates.swap_remove(index));
         self.candidates = candidates;
-        self.candidates.truncate(PICKER_CANDIDATES_MAX);
         let followed = selected.and_then(|selected| {
             self.candidates
                 .iter()
@@ -580,13 +570,7 @@ impl Picker {
     /// them. The selection stays on its row.
     pub fn extend_candidates(&mut self, candidates: Vec<Candidate>, coverage: CandidateCoverage) {
         let start = self.candidates.len();
-        let room = PICKER_CANDIDATES_MAX.saturating_sub(start);
-        let coverage = if candidates.len() > room {
-            CandidateCoverage::Truncated
-        } else {
-            coverage
-        };
-        self.candidates.extend(candidates.into_iter().take(room));
+        self.candidates.extend(candidates);
         let selector_candidates = self.candidates[start..]
             .iter()
             .enumerate()
@@ -623,14 +607,39 @@ impl Picker {
         self.candidates.get(index)
     }
 
+    /// Replaces the candidates with the best rows of a list that a worker
+    /// ranked against the current query.
+    ///
+    /// `matched` counts the files that the query keeps, and `total` counts
+    /// every file. The counter beside the query shows both.
+    pub fn set_ranked(
+        &mut self,
+        candidates: Vec<Candidate>,
+        (matched, total): (usize, usize),
+        coverage: CandidateCoverage,
+    ) {
+        self.set_candidates(candidates, coverage);
+        self.ranked = Some((matched, total));
+    }
+
     /// Returns the number of candidates that the query ranks against.
     ///
-    /// The count follows [`Picker::set_candidates`], so it already stops at
-    /// [`PICKER_CANDIDATES_MAX`]. It is the denominator of the match counter
-    /// that the picker shows beside its query.
+    /// It is the denominator of the match counter that the picker shows beside
+    /// its query. A ranked list counts every file of its walk.
     #[must_use]
     pub fn candidate_count(&self) -> usize {
-        self.candidates.len()
+        self.ranked
+            .map_or(self.candidates.len(), |(_, total)| total)
+    }
+
+    /// Returns the number of candidates that the query keeps.
+    ///
+    /// It is the numerator of the match counter. A ranked list counts every
+    /// file that the worker matched, also beyond the rows that it holds.
+    #[must_use]
+    pub fn match_count(&self) -> usize {
+        self.ranked
+            .map_or(self.matches().len(), |(matched, _)| matched)
     }
 
     /// Returns the selected candidate, or `None` while no row matches.

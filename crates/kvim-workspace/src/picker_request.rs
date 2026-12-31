@@ -17,6 +17,7 @@ use std::sync::Arc;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
+use kvim_fuzzy::rank;
 use kvim_path::{WorktreeConfinementError, WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{ProcessPart, ProcessRequest};
 use kvim_ui::CandidateCoverage;
@@ -140,6 +141,16 @@ pub enum PickerRequest {
         /// The query that the search sends to `rg`.
         query: String,
     },
+    /// Rank the files of one walk against one query on the worker service.
+    Rank {
+        /// The files of the walk.
+        listing: Arc<[Candidate]>,
+        /// The query that ranks the files.
+        query: String,
+        /// The best rows that the picker keeps: the rows that the user reached
+        /// and one screen more.
+        rows: usize,
+    },
     /// Read the region around one selected line on the worker service.
     Preview(PreviewKey),
 }
@@ -151,8 +162,9 @@ pub enum PickerResult {
     Candidates {
         /// The query that the search used, or an empty query for a walk.
         query: String,
-        /// The collected candidates.
-        candidates: Vec<Candidate>,
+        /// The collected candidates. The list is shared, so a rank reads it
+        /// on the worker service without a copy.
+        candidates: Arc<[Candidate]>,
         /// States whether the source stopped at one of its bounds.
         coverage: CandidateCoverage,
         /// The ignore files that the walk did not apply, because they exceed
@@ -173,6 +185,17 @@ pub enum PickerResult {
         /// Whether the search ended with this part.
         complete: bool,
     },
+    /// One rank of the files of a walk finished.
+    Ranked {
+        /// The query that ranked the files.
+        query: String,
+        /// The best rows, with the best first.
+        candidates: Vec<Candidate>,
+        /// The number of files that the query keeps.
+        matched: usize,
+        /// The number of files of the walk.
+        total: usize,
+    },
     /// One preview read finished.
     Preview {
         /// The selection that the preview describes.
@@ -187,7 +210,7 @@ impl PickerRequest {
     #[must_use]
     pub const fn slot(&self) -> PickerSlot {
         match self {
-            Self::Files { .. } | Self::Search { .. } => PickerSlot::Candidates,
+            Self::Files { .. } | Self::Search { .. } | Self::Rank { .. } => PickerSlot::Candidates,
             Self::Preview(_) => PickerSlot::Preview,
         }
     }
@@ -197,7 +220,7 @@ impl PickerRequest {
     pub fn command(&self) -> Option<ProcessRequest> {
         match self {
             Self::Search { root, query } => Some(ripgrep_command(root, query)),
-            Self::Files { .. } | Self::Preview(_) => None,
+            Self::Files { .. } | Self::Rank { .. } | Self::Preview(_) => None,
         }
     }
 
@@ -222,8 +245,31 @@ impl PickerRequest {
                         .files
                         .into_iter()
                         .map(|path| Candidate::file(&root, path))
-                        .collect(),
+                        .collect::<Vec<_>>()
+                        .into(),
                     coverage: CandidateCoverage::from_truncated(outcome.truncated),
+                }
+            }
+            Self::Rank {
+                listing,
+                query,
+                rows,
+            } => {
+                let ranked = rank(
+                    &query,
+                    listing
+                        .iter()
+                        .map(|candidate| (candidate.name(), candidate.directory())),
+                );
+                PickerResult::Ranked {
+                    query,
+                    matched: ranked.len(),
+                    total: listing.len(),
+                    candidates: ranked
+                        .iter()
+                        .take(rows)
+                        .filter_map(|index| listing.get(*index).cloned())
+                        .collect(),
                 }
             }
             Self::Preview(key) => {
@@ -242,7 +288,7 @@ impl PickerRequest {
                 );
                 PickerResult::Candidates {
                     query,
-                    candidates: Vec::new(),
+                    candidates: Arc::new([]),
                     coverage: CandidateCoverage::Complete,
                     oversized_ignore_files: Vec::new(),
                 }

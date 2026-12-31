@@ -955,6 +955,7 @@ version = "0.1.0"
 dependencies = [
  "cap-std",
  "kvim-core",
+ "kvim-fuzzy",
  "kvim-path",
  "kvim-runtime",
  "kvim-settings",

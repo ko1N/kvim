@@ -31,15 +31,8 @@ use kvim_path::{ResolvedTargetState, WorktreeDirectoryPath, WorktreeRelativePath
 
 use kvim_settings::FILE_BYTES_MAX;
 
-use super::picker::PICKER_CANDIDATES_MAX;
 use super::tree::{EntryKind, Truncation, read_directory};
 use crate::open::open_regular;
-
-/// The largest number of files that one walk collects.
-///
-/// Temporary, D-022: the value follows [`PICKER_CANDIDATES_MAX`] until the
-/// picker loads its rows on demand. The list shows its first part and says so.
-pub const WALK_FILES_MAX: usize = PICKER_CANDIDATES_MAX;
 
 /// The largest ignore file that the walk reads, in bytes.
 ///
@@ -61,8 +54,8 @@ const SEPARATOR: char = '/';
 pub struct WalkOutcome {
     /// The validated paths of the files, in directory order.
     pub files: Vec<WorktreeRelativePath>,
-    /// Reports whether the list misses a file: the walk reached
-    /// [`WALK_FILES_MAX`], was cancelled, or could not read an entry.
+    /// Reports whether the list misses a file: the walk was cancelled, or it
+    /// could not read an entry.
     pub truncated: bool,
     /// The ignore files larger than [`IGNORE_FILE_BYTES_MAX`], which the walk
     /// did not apply. The caller names them in a message.
@@ -75,7 +68,8 @@ pub struct WalkOutcome {
 /// cancellation token before every directory, so a superseded walk stops as
 /// early as one directory read allows.
 ///
-/// The walk stops at [`WALK_FILES_MAX`] files and reports the truncation.
+/// The walk has no file bound: the workspace bounds the list, and the picker
+/// ranks it on the worker service (D-046).
 ///
 /// # Examples
 ///
@@ -89,7 +83,7 @@ pub struct WalkOutcome {
 /// let root = Arc::new(WorktreeRoot::open(std::env::current_dir()?)?);
 /// let outcome = walk_files(root, &CancellationToken::new());
 /// // A complete walk found every file that the ignore rules keep.
-/// assert!(!outcome.truncated || outcome.files.len() <= kvim_workspace::WALK_FILES_MAX);
+/// assert!(outcome.truncated || !outcome.files.is_empty());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[must_use]
@@ -163,10 +157,6 @@ pub fn walk_files(root: Arc<WorktreeRoot>, cancellation: &CancellationToken) -> 
             {
                 outcome.truncated = true;
                 continue;
-            }
-            if outcome.files.len() >= WALK_FILES_MAX {
-                outcome.truncated = true;
-                return outcome;
             }
             outcome.files.push(path);
         }

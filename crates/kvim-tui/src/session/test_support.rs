@@ -455,7 +455,7 @@ pub(super) fn apply_completion_walk(session: &mut Session, files: Vec<Candidate>
     assert_eq!(
         session.apply_completion_result(PickerResult::Candidates {
             query: String::new(),
-            candidates: files,
+            candidates: files.into(),
             coverage: CandidateCoverage::Complete,
             oversized_ignore_files: Vec::new(),
         }),

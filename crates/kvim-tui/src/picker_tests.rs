@@ -1688,3 +1688,51 @@ async fn the_search_picker_asks_for_rows_only_when_the_user_scrolls_to_them() {
     ));
     runtime.shutdown().await;
 }
+
+#[test]
+fn the_file_picker_ranks_every_file_and_loads_rows_while_the_user_scrolls() {
+    // Far more files than two screens, so the list holds only a part of them.
+    const FILES: usize = 200;
+    let (_dir, mut session) = numbered_workspace(FILES);
+    open_picker(&mut session, "ff");
+    let walk = session.take_picker_request().expect("the picker walks");
+    let _ = session.apply_picker_result(walk.run(&CancellationToken::new()));
+    let rank = session
+        .take_picker_request()
+        .expect("the walk asks for a rank");
+    let PickerRequest::Rank { rows, .. } = &rank else {
+        panic!("the walk asks the worker for a rank: {rank:?}");
+    };
+    assert!(
+        *rows < FILES,
+        "the list asks for two screens, not {rows} rows"
+    );
+    let _ = session.apply_picker_result(rank.run(&CancellationToken::new()));
+    drain(&mut session);
+    assert!(
+        query_row(&session).ends_with(&format!("{FILES} / {FILES}")),
+        "the counter counts every file of the walk: {}",
+        query_row(&session)
+    );
+
+    // Each step asks the worker for the rows below the selection, so the
+    // selection reaches the last file.
+    let mut seen = std::collections::BTreeSet::new();
+    seen.insert(selected_name(&session));
+    for _ in 1..FILES {
+        press_ctrl(&mut session, 'j');
+        drain(&mut session);
+        seen.insert(selected_name(&session));
+    }
+    assert_eq!(seen.len(), FILES, "the selection reached every file");
+
+    // The worker ranks every file, also the ones that the list never held.
+    type_keys(&mut session, "row199");
+    drain(&mut session);
+    assert_eq!(selected_name(&session), "row199.rs");
+    assert!(
+        query_row(&session).ends_with(&format!("1 / {FILES}")),
+        "the counter counts the matched files: {}",
+        query_row(&session)
+    );
+}

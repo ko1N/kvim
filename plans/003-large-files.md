@@ -204,7 +204,7 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   Depends on: 1
   Parallel: yes - `kvim-runtime`
 
-- [ ] Slice 22: Load more rows while the user scrolls
+- [x] Slice 22: Load more rows while the user scrolls
   Goal: The search picker, the file picker, and the selector hold the rows that the user reached. The four candidate bounds end.
   Acceptance: A search with 100,000 matches scrolls to its last row. The file walk ranks every file of the workspace. The "first part" mark goes away.
   Verification: Picker tests for the scroll, the rank, and a closed picker.

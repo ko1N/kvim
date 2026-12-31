@@ -785,9 +785,9 @@ container string. The selector ranks the two through `kvim-fuzzy`.
 directory the same way. A tied score breaks by the combined character width of
 the name and the container, then by the earlier candidate of the source list.
 
-The candidate list stops at `SELECTOR_CANDIDATES_MAX`, which is 4096, and a
-longer list reports the truncation. The query has no size bound. The candidate
-bound matches the bound that `PICKER_CANDIDATES_MAX` states in `kvim-workspace`.
+The candidate list has no bound, because the host already holds it (D-046). A
+host that streams its source adds each part with `extend_candidates`. The query
+has no size bound.
 
 The selection follows its candidate across one refiltering while the query still
 matches it, so a further character never moves the reader to another row. A

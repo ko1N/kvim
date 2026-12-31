@@ -44,16 +44,6 @@ use std::mem;
 
 use crate::list::{ListItem, ListMotion, ListPlacement, ListViewport, ListWindow};
 
-/// The largest number of candidates that one selector holds.
-///
-/// A host may offer more candidates than a reader ever narrows through one
-/// query. The bound keeps one keystroke proportional to a fixed candidate
-/// count, and a host that offers more candidates than this needs a narrower
-/// source instead of a larger selector.
-///
-/// Anchor: temporary until lists that load rows on demand (D-022).
-pub const SELECTOR_CANDIDATES_MAX: usize = 4096;
-
 /// One candidate that one host offers to a selector.
 ///
 /// The selector ranks the name and the container string through
@@ -265,7 +255,7 @@ pub struct Selector<R> {
     /// the query still matches it, so the selection never jumps under the
     /// reader.
     selected: Option<usize>,
-    /// Reports whether the host offered more candidates than the bound keeps.
+    /// Reports whether the host omitted a candidate of its source.
     truncated: bool,
     /// The one window over the matched rows. It owns the window height, the
     /// scroll margin, the first visible row, the total row count, and the
@@ -317,8 +307,8 @@ impl<R> Selector<R> {
 
     /// Replaces the candidates and ranks them again.
     ///
-    /// The list stops at [`SELECTOR_CANDIDATES_MAX`], and a longer list
-    /// reports the truncation.
+    /// The selector has no candidate bound: the host already holds the list,
+    /// and one rank is one pass over it.
     ///
     /// The selection follows its candidate into the new list: the first new
     /// candidate whose [`SelectorCandidate::id`] equals the selected one stays
@@ -352,10 +342,8 @@ impl<R> Selector<R> {
     ) where
         R: PartialEq,
     {
-        self.truncated =
-            coverage == CandidateCoverage::Truncated || candidates.len() > SELECTOR_CANDIDATES_MAX;
+        self.truncated = coverage == CandidateCoverage::Truncated;
         let mut previous = mem::replace(&mut self.candidates, candidates);
-        self.candidates.truncate(SELECTOR_CANDIDATES_MAX);
         // The stored selection is a position of the old list, so it names an
         // unrelated candidate of the new one.
         self.selected = self
@@ -394,9 +382,8 @@ impl<R> Selector<R> {
         coverage: CandidateCoverage,
     ) {
         let start = self.candidates.len();
-        let room = SELECTOR_CANDIDATES_MAX.saturating_sub(start);
-        self.truncated |= coverage == CandidateCoverage::Truncated || candidates.len() > room;
-        self.candidates.extend(candidates.into_iter().take(room));
+        self.truncated |= coverage == CandidateCoverage::Truncated;
+        self.candidates.extend(candidates);
         if self.query.is_empty() {
             self.matches.extend(start..self.candidates.len());
             if self.selected.is_none() {

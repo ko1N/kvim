@@ -373,3 +373,19 @@ fn a_comment_and_an_empty_line_name_no_pattern() {
     assert_eq!(Pattern::parse(""), None);
     assert_eq!(Pattern::parse("/"), None);
 }
+
+#[test]
+fn the_walk_has_no_file_bound() {
+    // More files than the old list of 4096 rows held.
+    const FILES: usize = 5000;
+    let dir = TempDir::new("walk-many");
+    for index in 0..FILES {
+        dir.file(&format!("d{}/f{index}.rs", index % 50), "");
+    }
+    let root = Arc::new(WorktreeRoot::open(&dir.path).expect("the fixture root exists"));
+
+    let outcome = walk_files(root, &CancellationToken::new());
+
+    assert_eq!(outcome.files.len(), FILES);
+    assert!(!outcome.truncated);
+}

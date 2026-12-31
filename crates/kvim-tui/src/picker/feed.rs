@@ -1,9 +1,14 @@
-//! The streamed search of the search picker: the rows that it holds and the
-//! parts that it asks for. See `docs/files.md` and `docs/large-files.md`.
+//! The lists that load rows: the streamed search and the ranked file walk.
+//!
+//! Each list holds the rows that the user reached and one screen more, and it
+//! asks for more when the user scrolls to its end. See `docs/files.md` and
+//! `docs/large-files.md`.
+
+use std::sync::Arc;
 
 use kvim_runtime::PartDemand;
 use kvim_ui::CandidateCoverage;
-use kvim_workspace::{Candidate, PICKER_CANDIDATES_MAX};
+use kvim_workspace::{Candidate, PickerRequest};
 
 use super::super::session::Redraw;
 use super::PickerState;
@@ -39,7 +44,75 @@ impl SearchFeed {
     }
 }
 
+/// The files of one walk, which a worker ranks for each query.
+#[derive(Debug)]
+pub(super) struct FileListing {
+    /// Every file of the walk.
+    files: Arc<[Candidate]>,
+    /// Whether the walk omitted a file.
+    coverage: CandidateCoverage,
+    /// Whether a rank runs whose answer the list waits for.
+    pub(super) pending: bool,
+}
+
+impl FileListing {
+    /// Keeps the files of one finished walk.
+    pub(super) const fn new(files: Arc<[Candidate]>, coverage: CandidateCoverage) -> Self {
+        Self {
+            files,
+            coverage,
+            pending: false,
+        }
+    }
+}
+
 impl PickerState {
+    /// Asks the worker for the best rows of the walk under the current query.
+    ///
+    /// A newer rank replaces the older one in the same slot, so only the
+    /// newest answer reaches the list.
+    pub(super) fn queue_rank(&mut self) {
+        let rows = self.wanted_rows();
+        let Some(listing) = self.listing.as_mut() else {
+            return;
+        };
+        listing.pending = true;
+        self.source_outbox = Some(PickerRequest::Rank {
+            listing: Arc::clone(&listing.files),
+            query: self.picker.query().to_owned(),
+            rows,
+        });
+    }
+
+    /// Applies the best rows of one rank of the walk.
+    pub(super) fn apply_ranked(
+        &mut self,
+        query: &str,
+        candidates: Vec<Candidate>,
+        counts: (usize, usize),
+    ) -> Redraw {
+        let Some(listing) = self.listing.as_mut() else {
+            return Redraw::Skipped;
+        };
+        if query != self.picker.query() {
+            // The rank of the newer query is already queued.
+            return Redraw::Skipped;
+        }
+        listing.pending = false;
+        let coverage = listing.coverage;
+        self.picker.set_ranked(candidates, counts, coverage);
+        self.publish_notice();
+        self.refresh_preview();
+        self.ask_rows();
+        Redraw::Needed
+    }
+
+    /// Returns the rows that the user reached and one screen more.
+    fn wanted_rows(&self) -> usize {
+        self.first_row
+            .saturating_add(self.rows_visible.saturating_mul(2))
+    }
+
     /// Applies one part of the search of the current query.
     pub(super) fn apply_matches(
         &mut self,
@@ -81,18 +154,21 @@ impl PickerState {
     /// Asks for the next part while the list holds fewer rows than the user
     /// reached and one screen more.
     pub(super) fn ask_rows(&mut self) {
-        let wanted = self
-            .first_row
-            .saturating_add(self.rows_visible.saturating_mul(2));
+        let wanted = self.wanted_rows();
         let held = self.picker.matches().len();
-        let full = self.picker.candidate_count() >= PICKER_CANDIDATES_MAX;
+        if let Some(listing) = self.listing.as_ref() {
+            if !listing.pending && held < wanted && held < self.picker.match_count() {
+                self.queue_rank();
+            }
+            return;
+        }
         let Some(feed) = self.search.as_mut() else {
             return;
         };
         let Some(demand) = feed.demand.as_ref() else {
             return;
         };
-        if feed.asked || full || held >= wanted {
+        if feed.asked || held >= wanted {
             return;
         }
         demand.ask_next();

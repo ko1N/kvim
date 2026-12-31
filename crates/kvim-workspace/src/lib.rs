@@ -98,8 +98,8 @@ pub use mutation::{
 };
 #[cfg(feature = "services")]
 pub use picker::{
-    Acceptance, Candidate, CandidateTarget, PICKER_CANDIDATES_MAX, PICKER_MATCH_CHARS_MAX, Picker,
-    PickerKind, PreviewTarget,
+    Acceptance, Candidate, CandidateTarget, PICKER_MATCH_CHARS_MAX, Picker, PickerKind,
+    PreviewTarget,
 };
 #[cfg(feature = "services")]
 pub use picker_request::{
@@ -138,4 +138,4 @@ pub use undo_file::{
     UndoFileError, UndoRecord, read_record, undo_file_path, write_record,
 };
 #[cfg(feature = "services")]
-pub use walk::{IGNORE_FILE_BYTES_MAX, WALK_FILES_MAX, WalkOutcome, walk_files};
+pub use walk::{IGNORE_FILE_BYTES_MAX, WalkOutcome, walk_files};

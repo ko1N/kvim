@@ -1848,19 +1848,19 @@ buffer highlight.
 
 ### Picker Bounds
 
-[`large-files.md`](large-files.md#lists-and-floats) owns the target: lists that load rows while the user scrolls (D-046).
-The candidate bounds below are temporary.
+[`large-files.md`](large-files.md#lists-and-floats) owns the rule: lists load rows while the user scrolls (D-046).
+No picker has a candidate bound. Each list holds the rows that the user reached and one screen more.
 
-kvim stops at the first limit, shows the first part of the result, and reports
-the truncated state above the result list. A walk, a search, and a preview have
-no deadline: a newer key, a newer selection, or `Esc` stops them (D-023). A
-query and a completion list have no size bound.
+The walk collects every file of the workspace. A worker ranks the files for each
+query and returns the best rows, and the counter counts every file. The search
+streams its matches in parts, as stated above. A list whose source omitted an
+entry shows the note "some entries omitted". A walk, a search, a rank, and a
+preview have no deadline: a newer key, a newer selection, or `Esc` stops them
+(D-023). A query and a completion list have no size bound.
 
 | Bound | Constant | Value | Rationale |
 |---|---|---|---|
-| Candidates of one picker | `PICKER_CANDIDATES_MAX` | 4096 | One reader never inspects more rows, and the bound keeps one keystroke inside the latency budget. The value equals `SELECTOR_CANDIDATES_MAX` of `kvim-ui`, because the picker holds its candidates inside one `Selector`. |
 | Characters of one matched line | `PICKER_MATCH_CHARS_MAX` | 65,535 | The widest row that a terminal reports (`u16`). A longer line shows its start and a mark. |
-| Files of one walk | `WALK_FILES_MAX` | 4096 | The value is `PICKER_CANDIDATES_MAX`, so the walk collects no file that the picker drops. |
 | Bytes of one ignore file | `IGNORE_FILE_BYTES_MAX` | 4 MiB | The value is `FILE_BYTES_MAX`, the bound of one file that the editor loads. A larger file applies no rule, and the picker message names it. |
 | Columns of one matched line | `RIPGREP_COLUMNS_MAX` | 65,535 | The value is `PICKER_MATCH_CHARS_MAX`. `rg --max-columns-preview` sends the start of a longer line instead of omitting it. |
 | Part of one search | `RIPGREP_PART_BYTES` | 64 KiB | A buffer size, not a limit: what one full pipe of Linux holds. The output has no bound, because the user asks for each further part. |
