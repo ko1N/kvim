@@ -188,7 +188,16 @@ impl DiagnosticsRegistry {
     pub fn new(
         profiles: &'static [LanguageServiceProfile],
     ) -> Result<Self, DiagnosticsRegistryError> {
-        validate_profiles(profiles)?;
+        Self::new_with_payload_limit(profiles, LANGUAGE_INITIALIZATION_OPTIONS_BYTES_MAX)
+    }
+
+    /// [`Self::new`] with one payload limit for both serialized values, so a
+    /// test crosses the limit without a payload of two gibibytes.
+    pub(crate) fn new_with_payload_limit(
+        profiles: &'static [LanguageServiceProfile],
+        payload_limit: usize,
+    ) -> Result<Self, DiagnosticsRegistryError> {
+        validate_profiles(profiles, payload_limit)?;
         Ok(Self { profiles })
     }
 
@@ -392,7 +401,10 @@ fn required_ascii(
     bound(profile, server, measure, value.len(), limit)
 }
 
-fn validate_profiles(profiles: &[LanguageServiceProfile]) -> Result<(), DiagnosticsRegistryError> {
+fn validate_profiles(
+    profiles: &[LanguageServiceProfile],
+    payload_limit: usize,
+) -> Result<(), DiagnosticsRegistryError> {
     if profiles.is_empty() {
         return Err(DiagnosticsRegistryError::Bound {
             profile: "",
@@ -505,12 +517,15 @@ fn validate_profiles(profiles: &[LanguageServiceProfile]) -> Result<(), Diagnost
                 });
             }
         }
-        validate_servers(profile)?;
+        validate_servers(profile, payload_limit)?;
     }
     Ok(())
 }
 
-fn validate_servers(profile: &LanguageServiceProfile) -> Result<(), DiagnosticsRegistryError> {
+fn validate_servers(
+    profile: &LanguageServiceProfile,
+    payload_limit: usize,
+) -> Result<(), DiagnosticsRegistryError> {
     bound(
         profile.id,
         None,
@@ -617,7 +632,7 @@ fn validate_servers(profile: &LanguageServiceProfile) -> Result<(), DiagnosticsR
                     Some(index),
                     DiagnosticsRegistryMeasure::InitializationOptions,
                     options.len(),
-                    LANGUAGE_INITIALIZATION_OPTIONS_BYTES_MAX,
+                    payload_limit.min(LANGUAGE_INITIALIZATION_OPTIONS_BYTES_MAX),
                 )?;
                 if let Some(value) = server.settings(settings) {
                     let bytes = serde_json::to_vec(&value).map_err(|error| {
@@ -633,7 +648,7 @@ fn validate_servers(profile: &LanguageServiceProfile) -> Result<(), DiagnosticsR
                         Some(index),
                         DiagnosticsRegistryMeasure::WorkspaceSettings,
                         bytes.len(),
-                        LANGUAGE_WORKSPACE_SETTINGS_BYTES_MAX,
+                        payload_limit.min(LANGUAGE_WORKSPACE_SETTINGS_BYTES_MAX),
                     )?;
                 }
             }

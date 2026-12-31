@@ -31,8 +31,8 @@ use super::session::{
 };
 use crate::server::{LanguageServerId, ServerFormatting};
 use kvim_lsp::{
-    LSP_EVENT_QUEUE_CAPACITY, LSP_OUTPUT_BYTES_MAX, ProjectId, ServerId, ServerLaunchRequest,
-    TransportFactory, WorkspaceRoot, read_frame,
+    LSP_EVENT_QUEUE_CAPACITY, ProjectId, ServerId, ServerLaunchRequest, TransportFactory,
+    WorkspaceRoot, read_frame,
 };
 
 /// The prepared byte streams that [`pipe`] hands to one session.
@@ -73,19 +73,15 @@ pub const INCREMENTAL_SYNC: i64 = 2;
 pub struct MockServer {
     input: DuplexStream,
     output: DuplexStream,
-    read_bytes: usize,
 }
 
 impl MockServer {
     /// Reads the next message that the session sent.
     pub async fn read_message(&mut self) -> Value {
-        let body = time::timeout(
-            TEST_DEADLINE,
-            read_frame(&mut self.output, &mut self.read_bytes, LSP_OUTPUT_BYTES_MAX),
-        )
-        .await
-        .expect("the session sends a message before the test deadline")
-        .expect("the session writes a valid frame");
+        let body = time::timeout(TEST_DEADLINE, read_frame(&mut self.output))
+            .await
+            .expect("the session sends a message before the test deadline")
+            .expect("the session writes a valid frame");
         serde_json::from_slice(&body).expect("the session writes valid JSON")
     }
 
@@ -243,7 +239,6 @@ pub fn pipe() -> (Transport, MockServer) {
         MockServer {
             input: server_input,
             output: server_output,
-            read_bytes: 0,
         },
     )
 }

@@ -20,9 +20,9 @@ use kvim_syntax::{Grammar, SyntaxHighlighter};
 
 use super::LanguageAdapter;
 use super::{
-    ANALYSIS_DEPTH_MAX, ANALYSIS_NODES_MAX,
-    Analysis, AnalysisError, AnalysisInput, BoundMeasure, IndentLevel,
-    IndentRule, IndentScope, IndentSpan, analysis, enforce_count, previous_tree, validate_source,
+    ANALYSIS_DEPTH_MAX, ANALYSIS_NODES_MAX, Analysis, AnalysisError, AnalysisInput, BoundMeasure,
+    IndentLevel, IndentRule, IndentScope, IndentSpan, analysis, enforce_count, previous_tree,
+    validate_source,
 };
 
 /// Parses one buffer version and collects its highlight spans.

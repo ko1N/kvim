@@ -1778,6 +1778,7 @@ impl DiagnosticsConversation {
                         .writer
                         .notify("$/cancelRequest", json!({ "id": number }))
                         .await?;
+                    attempt.writer.settle(number);
                 }
                 return Ok(None);
             };
@@ -1838,6 +1839,7 @@ impl DiagnosticsConversation {
             if id != number || awaiting {
                 continue;
             }
+            attempt.writer.settle(id);
             if let Some(error) = envelope.error {
                 if !refresh_aware
                     || error.code != LSP_SERVER_CANCELLED

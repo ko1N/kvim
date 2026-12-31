@@ -832,6 +832,12 @@ patch release must not intentionally break a documented public facade.
     `SyntaxHighlighter::highlight` and `highlight_tree` lose their `limits`
     argument. A highlight returns every span and every syntax error, and only
     the cancellation signal stops it.
+  - `kvim_lsp`: `LSP_INPUT_BYTES_MAX`, `LSP_OUTPUT_BYTES_MAX`, `LSP_MESSAGES_MAX`, and
+    the `LspBound` variants `InputBytes`, `OutputBytes`, and `Messages`.
+    `read_frame` takes the reader alone, without a byte budget and a limit.
+    `LSP_MESSAGE_BYTES_MAX` is 2,147,483,647, `LSP_REQUESTS_MAX` is
+    2,147,483,647 and wraps to 1, and `LSP_HEADER_BYTES_MAX` is 87.
+    `ProtocolWriter::settle` ends the pending state of one request identity.
   - `kvim_language`: `ANALYSIS_HIGHLIGHT_SPANS_MAX`,
     `BoundMeasure::HighlightSpans`, and the re-exports of the removed
     `kvim_syntax` items.

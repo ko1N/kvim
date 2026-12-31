@@ -21,7 +21,7 @@ use crate::process::{
     LaunchedServer, ServerLaunchError, ServerLaunchRequest, ServerLauncher, ServerProcessHandle,
     ServerTerminate, ServerWait, Transport, TransportFactory,
 };
-use crate::protocol::{LSP_OUTPUT_BYTES_MAX, LspBound, LspError, RpcId, read_frame};
+use crate::protocol::{LspBound, LspError, RpcId, read_frame};
 
 use super::{
     Attempt, AttemptEnd, LSP_EVENT_QUEUE_CAPACITY, LSP_OPEN_DOCUMENTS_MAX, ManagerLimits,
@@ -55,19 +55,15 @@ type Answers = Arc<Mutex<Vec<(RequestKey, String)>>>;
 struct MockServer {
     input: DuplexStream,
     output: DuplexStream,
-    read_bytes: usize,
 }
 
 impl MockServer {
     /// Reads the next message, or `None` after the session ended.
     async fn read_message(&mut self) -> Option<Value> {
-        let body = time::timeout(
-            TEST_DEADLINE,
-            read_frame(&mut self.output, &mut self.read_bytes, LSP_OUTPUT_BYTES_MAX),
-        )
-        .await
-        .expect("the session writes before the test deadline")
-        .ok()?;
+        let body = time::timeout(TEST_DEADLINE, read_frame(&mut self.output))
+            .await
+            .expect("the session writes before the test deadline")
+            .ok()?;
         serde_json::from_slice(&body).ok()
     }
 
@@ -110,7 +106,6 @@ fn pipe() -> (Transport, MockServer) {
         MockServer {
             input: server_input,
             output: server_output,
-            read_bytes: 0,
         },
     )
 }

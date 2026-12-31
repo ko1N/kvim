@@ -962,6 +962,7 @@ impl Session<'_> {
         let Some(pending) = self.pending.remove(&id) else {
             return Ok(());
         };
+        self.writer.settle(id);
         if pending.id.is_none()
             && let Some(error) = &envelope.error
             && matches!(error.code, LSP_SERVER_CANCELLED | LSP_CONTENT_MODIFIED)
@@ -1381,6 +1382,7 @@ impl Session<'_> {
             self.writer
                 .notify("$/cancelRequest", json!({ "id": protocol_id }))
                 .await?;
+            self.writer.settle(protocol_id);
             let Some(request) = pending.id else {
                 continue;
             };

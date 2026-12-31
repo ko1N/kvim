@@ -6,9 +6,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use super::{
-    NeverCancelled, SyntaxHighlighter, bundled,
-};
+use super::{NeverCancelled, SyntaxHighlighter, bundled};
 
 #[test]
 fn every_bundled_language_has_a_unique_stable_identifier() {
@@ -35,9 +33,7 @@ fn an_identifier_that_no_feature_bundles_selects_nothing() {
 
 #[cfg(feature = "grammar-rust")]
 mod rust {
-    use super::{
-        AtomicBool, AtomicUsize, NeverCancelled, Ordering, SyntaxHighlighter,
-    };
+    use super::{AtomicBool, AtomicUsize, NeverCancelled, Ordering, SyntaxHighlighter};
     use crate::{HighlightFailure, SyntaxRole};
 
     /// Returns the bundled Rust language.
@@ -81,11 +77,7 @@ mod rust {
     fn a_malformed_fragment_still_carries_spans_and_names_its_errors() {
         let mut highlighter = SyntaxHighlighter::new();
         let highlighted = highlighter
-            .highlight(
-                rust(),
-                "fn main( {\n    let value = ;\n",
-                &NeverCancelled,
-            )
+            .highlight(rust(), "fn main( {\n    let value = ;\n", &NeverCancelled)
             .expect("a malformed fragment is no failure");
 
         assert!(
@@ -104,11 +96,7 @@ mod rust {
         assert_eq!(highlighter.cached_languages(), 0);
         for _ in 0..3 {
             highlighter
-                .highlight(
-                    rust(),
-                    "fn main() {}\n",
-                    &NeverCancelled,
-                )
+                .highlight(rust(), "fn main() {}\n", &NeverCancelled)
                 .expect("the fragment stays inside every bound");
         }
         assert_eq!(
@@ -125,11 +113,7 @@ mod rust {
         let signal = || cancelled.load(Ordering::Relaxed);
 
         let error = highlighter
-            .highlight(
-                rust(),
-                "fn main() {}\n",
-                &signal,
-            )
+            .highlight(rust(), "fn main() {}\n", &signal)
             .expect_err("a cancelled request publishes nothing");
         assert_eq!(error, HighlightFailure::Cancelled);
 
@@ -137,11 +121,7 @@ mod rust {
         // leaves no unusable value behind.
         cancelled.store(false, Ordering::Relaxed);
         let highlighted = highlighter
-            .highlight(
-                rust(),
-                "fn main() {}\n",
-                &signal,
-            )
+            .highlight(rust(), "fn main() {}\n", &signal)
             .expect("the second request runs to its end");
         assert!(!highlighted.spans().is_empty());
     }

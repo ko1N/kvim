@@ -18,9 +18,9 @@ use std::time::Duration;
 
 use kvim_language::{DiagnosticsRegistry, HeadlessDiagnosticsProject};
 use kvim_lsp::{
-    ChangedFile, DiagnosticsOutcome, DocumentRevision, LSP_MESSAGE_BYTES_MAX, LaunchedServer,
-    ManagerLimits, ProjectId, ProjectManager, ServerLaunchError, ServerLaunchRequest,
-    ServerLauncher, ServerProcessHandle, ServerTerminate, ServerWait, WaitPolicy, read_frame,
+    ChangedFile, DiagnosticsOutcome, DocumentRevision, LaunchedServer, ManagerLimits, ProjectId,
+    ProjectManager, ServerLaunchError, ServerLaunchRequest, ServerLauncher, ServerProcessHandle,
+    ServerTerminate, ServerWait, WaitPolicy, read_frame,
 };
 use kvim_path::WorktreeRelativePath;
 use kvim_settings::LanguageSettings;
@@ -188,11 +188,10 @@ async fn serve_fixture(
     mut terminated: oneshot::Receiver<()>,
     exited: oneshot::Sender<()>,
 ) {
-    let mut read_bytes = 0;
     loop {
         let body = tokio::select! {
             _ = &mut terminated => break,
-            result = read_frame(&mut input, &mut read_bytes, LSP_MESSAGE_BYTES_MAX * 8) => {
+            result = read_frame(&mut input) => {
                 let Ok(body) = result else { break };
                 body
             }

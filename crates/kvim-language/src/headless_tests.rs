@@ -16,9 +16,8 @@ use tokio::time;
 use tokio_util::sync::CancellationToken;
 
 use kvim_lsp::{
-    ChangedFile, DiagnosticsOutcome, DocumentRevision, LSP_MESSAGE_BYTES_MAX, LaunchedServer,
-    ServerEvent, ServerOutcome, ServerProcessHandle, ServerReport, ServerTerminate, ServerWait,
-    WaitPolicy, read_frame,
+    ChangedFile, DiagnosticsOutcome, DocumentRevision, LaunchedServer, ServerEvent, ServerOutcome,
+    ServerProcessHandle, ServerReport, ServerTerminate, ServerWait, WaitPolicy, read_frame,
 };
 
 use kvim_settings::CheckDepth;
@@ -203,11 +202,9 @@ async fn serve_fixture(
         let _ = exited.send(());
         return;
     }
-    let mut read_bytes = 0;
     let mut document_text = String::new();
     loop {
-        let Ok(body) = read_frame(&mut input, &mut read_bytes, LSP_MESSAGE_BYTES_MAX * 8).await
-        else {
+        let Ok(body) = read_frame(&mut input).await else {
             break;
         };
         let message: Value = serde_json::from_slice(&body).unwrap();

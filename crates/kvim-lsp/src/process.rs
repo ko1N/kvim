@@ -1357,6 +1357,7 @@ async fn await_response(
         if id != expected {
             continue;
         }
+        writer.settle(id);
         if let Some(error) = envelope.error {
             return Err(error.to_error());
         }

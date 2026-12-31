@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 use tokio::io::{AsyncWriteExt, duplex};
 
 use super::{
-    ArrayBudget, LSP_HEADER_BYTES_MAX, LSP_MESSAGE_BYTES_MAX, LSP_OUTPUT_BYTES_MAX, LspBound,
-    LspError, RpcResponseError, WorkspaceRoot, deserialize_bounded_array, enforce, read_frame,
+    ArrayBudget, LSP_HEADER_BYTES_MAX, LSP_MESSAGE_BYTES_MAX, LSP_REQUESTS_MAX, LspBound, LspError,
+    ProtocolWriter, RpcResponseError, WorkspaceRoot, deserialize_bounded_array, enforce,
+    read_frame,
 };
 
 /// The capacity of the in-memory pipe that stands in for one server stream.
@@ -34,13 +35,10 @@ async fn reads_a_frame_that_arrives_in_pieces() {
         }
     });
 
-    let mut output_bytes = 0;
-    let body = read_frame(&mut reader, &mut output_bytes, LSP_OUTPUT_BYTES_MAX)
+    let body = read_frame(&mut reader)
         .await
         .expect("a split header and a split body still form one frame");
     assert_eq!(body, br#"{"a":"bcde"}"#);
-    // The budget counts the header bytes and the body bytes together.
-    assert_eq!(output_bytes, 34);
     feeder.await.expect("the feeder ends");
 }
 
@@ -54,8 +52,7 @@ async fn rejects_a_header_above_its_bound() {
             .await;
     });
 
-    let mut output_bytes = 0;
-    let error = read_frame(&mut reader, &mut output_bytes, LSP_OUTPUT_BYTES_MAX)
+    let error = read_frame(&mut reader)
         .await
         .expect_err("the header passes its bound");
     assert!(matches!(
@@ -79,12 +76,10 @@ async fn rejects_a_body_above_its_bound() {
             .await;
     });
 
-    let mut output_bytes = 0;
-    let error = read_frame(&mut reader, &mut output_bytes, LSP_OUTPUT_BYTES_MAX)
+    let error = read_frame(&mut reader)
         .await
         .expect_err("the body passes its bound");
-    // The bound stops the read before the body arrives, so no allocation
-    // grows with the claimed length.
+    // The bound stops the read before the body arrives.
     assert!(matches!(
         error,
         LspError::Bounds {
@@ -93,8 +88,71 @@ async fn rejects_a_body_above_its_bound() {
             ..
         }
     ));
-    assert_eq!(output_bytes, 0);
     feeder.await.expect("the feeder ends");
+}
+
+#[tokio::test]
+async fn a_header_that_names_more_bytes_than_the_server_sends_ends_the_read() {
+    let (mut writer, mut reader) = duplex(PIPE_BYTES);
+    let feeder = tokio::spawn(async move {
+        // The header claims the largest body, and the stream ends after four
+        // bytes. The reader allocates what arrived, not what the header named.
+        let header = format!("Content-Length: {LSP_MESSAGE_BYTES_MAX}\r\n\r\nabcd");
+        let _ = writer.write_all(header.as_bytes()).await;
+    });
+
+    let error = read_frame(&mut reader)
+        .await
+        .expect_err("the stream ends inside the body");
+    assert!(matches!(error, LspError::Io(_)));
+    feeder.await.expect("the feeder ends");
+}
+
+#[test]
+fn the_header_bound_holds_the_largest_header_of_the_two_defined_fields() {
+    let header = format!(
+        "Content-Length: {LSP_MESSAGE_BYTES_MAX}\r\n\
+         Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n"
+    );
+
+    assert_eq!(header.len(), LSP_HEADER_BYTES_MAX);
+}
+
+#[tokio::test]
+async fn the_request_identity_starts_again_at_one_and_skips_a_pending_request() {
+    let mut sent = Vec::new();
+    let mut writer = ProtocolWriter::new(&mut sent);
+    let first = writer
+        .request("a", serde_json::json!({}))
+        .await
+        .expect("the first request is sent");
+    assert_eq!(first, 1);
+    // One request waits for its answer while the counter reaches the end.
+    writer.next_id = u64::try_from(LSP_REQUESTS_MAX).expect("the bound fits u64");
+    let last = writer
+        .request("b", serde_json::json!({}))
+        .await
+        .expect("the last identity is sent");
+    assert_eq!(last, 2_147_483_647);
+
+    let again = writer
+        .request("c", serde_json::json!({}))
+        .await
+        .expect("the counter starts again");
+    assert_eq!(
+        again, 2,
+        "the identity 1 is still pending, so it is skipped"
+    );
+
+    writer.settle(1);
+    writer.next_id = 1;
+    assert_eq!(
+        writer
+            .request("d", serde_json::json!({}))
+            .await
+            .expect("the settled identity returns"),
+        1
+    );
 }
 
 #[tokio::test]
@@ -104,8 +162,7 @@ async fn rejects_a_frame_without_a_content_length() {
         let _ = writer.write_all(b"Content-Type: json\r\n\r\n{}").await;
     });
 
-    let mut output_bytes = 0;
-    let error = read_frame(&mut reader, &mut output_bytes, LSP_OUTPUT_BYTES_MAX)
+    let error = read_frame(&mut reader)
         .await
         .expect_err("a frame without a length is malformed");
     assert!(matches!(error, LspError::MalformedFrame));
@@ -146,13 +203,13 @@ fn nested_arrays_share_one_element_budget() {
 }
 
 #[test]
-fn one_helper_enforces_every_cumulative_budget() {
+fn one_helper_enforces_every_bound() {
     assert!(enforce(4, 4, LspBound::Requests).is_ok());
-    let error = enforce(5, 4, LspBound::OutputBytes).expect_err("five passes the limit of four");
+    let error = enforce(5, 4, LspBound::MessageBytes).expect_err("five passes the limit of four");
     assert!(matches!(
         error,
         LspError::Bounds {
-            measure: LspBound::OutputBytes,
+            measure: LspBound::MessageBytes,
             limit: 4,
             actual: 5,
         }

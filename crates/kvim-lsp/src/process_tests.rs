@@ -1004,8 +1004,7 @@ async fn the_handshake_names_the_process_of_the_client() {
         &tokio_util::sync::CancellationToken::new(),
     )
     .await;
-    let mut read = 0;
-    let body = crate::protocol::read_frame(&mut server, &mut read, usize::MAX)
+    let body = crate::protocol::read_frame(&mut server)
         .await
         .expect("the handshake writes its request");
     let request: Value = serde_json::from_slice(&body).expect("the request is JSON");

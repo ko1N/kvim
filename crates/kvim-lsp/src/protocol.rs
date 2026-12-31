@@ -1,4 +1,4 @@
-//! Bounded JSON-RPC framing, protocol limits, and workspace containment.
+//! JSON-RPC framing, protocol limits, and workspace containment.
 //! Adapted from ReviewGraph (MIT), src/analysis/lsp.rs.
 //!
 //! The code in this file speaks the Language Server Protocol (LSP) only. It
@@ -6,9 +6,9 @@
 //! program, the arguments, the language identifier, and the initialization
 //! options as data. See `docs/language-services.md`.
 //!
-//! Every read and every write passes one bound. [`enforce`] applies each bound,
-//! so one rule holds for the frame header, the frame body, and the cumulative
-//! session budgets.
+//! Every frame passes one bound. [`enforce`] applies each bound, so one rule
+//! holds for the frame header and the frame body. A session has no cumulative
+//! byte or message budget (D-022): a long session never reaches an end.
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -24,22 +24,29 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use kvim_path::{WorktreeRelativePath, WorktreeRoot};
 
 /// The largest frame header that one message may carry, in bytes.
-pub const LSP_HEADER_BYTES_MAX: usize = 256;
+///
+/// Anchor: the two header fields that the protocol defines. The length field
+/// holds at most ten digits, because [`LSP_MESSAGE_BYTES_MAX`] has ten, and the
+/// content type field has its one defined value.
+pub const LSP_HEADER_BYTES_MAX: usize = "Content-Length: ".len()
+    + 10
+    + "\r\n".len()
+    + "Content-Type: application/vscode-jsonrpc; charset=utf-8".len()
+    + "\r\n".len()
+    + "\r\n".len();
 
 /// The largest frame body that one message may carry, in bytes.
-pub const LSP_MESSAGE_BYTES_MAX: usize = 8 * 1024 * 1024;
+///
+/// Anchor: the protocol counts the body length in a signed 32-bit integer
+/// (D-022). The reader allocates as the bytes arrive, so a header that names
+/// more bytes than the server sends costs nothing.
+pub const LSP_MESSAGE_BYTES_MAX: usize = 2_147_483_647;
 
-/// The bytes that one session may write to its server.
-pub const LSP_INPUT_BYTES_MAX: usize = 512 * 1024 * 1024;
-
-/// The bytes that one session may read from its server.
-pub const LSP_OUTPUT_BYTES_MAX: usize = 512 * 1024 * 1024;
-
-/// The requests that one session may send.
-pub const LSP_REQUESTS_MAX: usize = 1_000_000;
-
-/// The messages that one session may read.
-pub const LSP_MESSAGES_MAX: usize = 4_000_000;
+/// The largest request identifier that one session sends.
+///
+/// Anchor: the protocol names an integer identifier in 32 bits (D-022). The
+/// identifier after this one starts at 1 again and skips a pending request.
+pub const LSP_REQUESTS_MAX: usize = 2_147_483_647;
 
 /// The JSON-RPC error code that reports an unknown method.
 const RPC_METHOD_NOT_FOUND: i64 = -32601;
@@ -56,14 +63,8 @@ pub enum LspBound {
     /// Nothing reached the stream, so the failure belongs to that one message
     /// and the session continues.
     OutgoingMessageBytes,
-    /// The bytes written to the server in one session.
-    InputBytes,
-    /// The bytes read from the server in one session.
-    OutputBytes,
-    /// The requests sent in one session.
+    /// The requests of one session that wait for an answer.
     Requests,
-    /// The messages read in one session.
-    Messages,
     /// The documents that one session holds open.
     OpenDocuments,
     /// The content changes of one document synchronization.
@@ -260,12 +261,7 @@ impl LspError {
             | Self::UnsupportedEncoding => true,
             Self::Bounds { measure, .. } => matches!(
                 measure,
-                LspBound::HeaderBytes
-                    | LspBound::MessageBytes
-                    | LspBound::InputBytes
-                    | LspBound::OutputBytes
-                    | LspBound::Requests
-                    | LspBound::Messages
+                LspBound::HeaderBytes | LspBound::MessageBytes | LspBound::Requests
             ),
             _ => false,
         }
@@ -923,8 +919,10 @@ impl RpcResponseError {
 
 /// Writes bounded JSON-RPC frames to one server.
 ///
-/// The writer owns the request identity counter and the cumulative input
-/// budget of the session.
+/// The writer owns the request identity counter and the set of requests that
+/// wait for an answer. The identity starts at 1 and rises to
+/// [`LSP_REQUESTS_MAX`]. Then it starts at 1 again and skips a pending
+/// request, so a long session never reaches an end.
 ///
 /// # Examples
 ///
@@ -950,9 +948,10 @@ impl RpcResponseError {
 /// ```
 pub struct ProtocolWriter<W> {
     stream: W,
-    input_bytes: usize,
-    requests: usize,
     next_id: u64,
+    /// The identities that wait for an answer. A caller settles one when its
+    /// answer arrives or when it cancels the request.
+    outstanding: std::collections::BTreeSet<u64>,
 }
 
 impl<W> ProtocolWriter<W>
@@ -963,9 +962,35 @@ where
     pub const fn new(stream: W) -> Self {
         Self {
             stream,
-            input_bytes: 0,
-            requests: 0,
             next_id: 1,
+            outstanding: std::collections::BTreeSet::new(),
+        }
+    }
+
+    /// Records that one request no longer waits for an answer.
+    ///
+    /// The identity can come back after the counter wrapped around.
+    pub fn settle(&mut self, id: u64) {
+        self.outstanding.remove(&id);
+    }
+
+    /// Takes the next identity that no pending request holds.
+    fn take_id(&mut self) -> Result<u64, LspError> {
+        if self.outstanding.len() >= LSP_REQUESTS_MAX {
+            return Err(LspError::Bounds {
+                measure: LspBound::Requests,
+                limit: LSP_REQUESTS_MAX,
+                actual: self.outstanding.len(),
+            });
+        }
+        let last = u64::try_from(LSP_REQUESTS_MAX).unwrap_or(u64::MAX);
+        loop {
+            let id = self.next_id;
+            self.next_id = if id >= last { 1 } else { id + 1 };
+            if !self.outstanding.contains(&id) {
+                self.outstanding.insert(id);
+                return Ok(id);
+            }
         }
     }
 
@@ -976,24 +1001,22 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`LspError::Bounds`] above the request or the byte budget, and
+    /// Returns [`LspError::Bounds`] for a body above the message bound, and
     /// [`LspError::Io`] when the transport fails.
     pub async fn request(&mut self, method: &str, params: Value) -> Result<u64, LspError> {
-        self.requests = self.requests.saturating_add(1);
-        enforce(self.requests, LSP_REQUESTS_MAX, LspBound::Requests)?;
-        let id = self.next_id;
-        self.next_id = self.next_id.checked_add(1).ok_or(LspError::Bounds {
-            measure: LspBound::Requests,
-            limit: LSP_REQUESTS_MAX,
-            actual: usize::MAX,
-        })?;
-        self.write(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        }))
-        .await?;
+        let id = self.take_id()?;
+        if let Err(error) = self
+            .write(&json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": method,
+                "params": params,
+            }))
+            .await
+        {
+            self.settle(id);
+            return Err(error);
+        }
         Ok(id)
     }
 
@@ -1065,34 +1088,25 @@ where
             LspBound::OutgoingMessageBytes,
         )?;
         let header = format!("Content-Length: {}\r\n\r\n", body.len());
-        let frame_bytes = header.len().saturating_add(body.len());
-        let next = self.input_bytes.saturating_add(frame_bytes);
-        enforce(next, LSP_INPUT_BYTES_MAX, LspBound::InputBytes)?;
         // One buffer holds the complete frame, so the queue of a session takes
         // a frame in one piece and its writer task never sends half of one.
         let mut frame = header.into_bytes();
         frame.extend_from_slice(&body);
         self.stream.write_all(&frame).await.map_err(LspError::Io)?;
         self.stream.flush().await.map_err(LspError::Io)?;
-        self.input_bytes = next;
         Ok(())
     }
 }
 
-/// Reads bounded JSON-RPC frames from one server.
-///
-/// The reader owns the cumulative output budget and the message budget of the
-/// session.
+/// Reads JSON-RPC frames from one server.
 ///
 /// The type stays inside this crate. [`ServerProcess`] owns the only reader of
-/// one session, and a consumer that frames its own stream calls [`read_frame`]
-/// with budgets that it owns.
+/// one session, and a consumer that frames its own stream calls
+/// [`read_frame`].
 ///
 /// [`ServerProcess`]: crate::ServerProcess
 pub(crate) struct ProtocolReader<R> {
     stream: R,
-    output_bytes: usize,
-    messages: usize,
 }
 
 impl<R> ProtocolReader<R>
@@ -1101,11 +1115,7 @@ where
 {
     /// Creates a reader over one server output stream.
     pub const fn new(stream: R) -> Self {
-        Self {
-            stream,
-            output_bytes: 0,
-            messages: 0,
-        }
+        Self { stream }
     }
 
     /// Reads the next message.
@@ -1118,16 +1128,9 @@ where
     ///
     /// Returns [`LspError::Io`] when the stream ends or fails,
     /// [`LspError::MalformedFrame`] for a bad header, and [`LspError::Bounds`]
-    /// above one budget.
+    /// above the header or the message bound.
     pub async fn read_envelope(&mut self) -> Result<RpcEnvelope, LspError> {
-        self.messages = self.messages.saturating_add(1);
-        enforce(self.messages, LSP_MESSAGES_MAX, LspBound::Messages)?;
-        let body = read_frame(
-            &mut self.stream,
-            &mut self.output_bytes,
-            LSP_OUTPUT_BYTES_MAX,
-        )
-        .await?;
+        let body = read_frame(&mut self.stream).await?;
         let envelope: RpcEnvelope = serde_json::from_slice(&body).map_err(LspError::Json)?;
         if envelope.jsonrpc != "2.0" {
             return Err(LspError::MalformedResponse);
@@ -1139,39 +1142,32 @@ where
 /// Reads one frame and bounds the header and the body separately.
 ///
 /// A split header or a split body is normal on a pipe, so the reader collects
-/// the header byte by byte and then reads the exact body length.
+/// the header byte by byte and then reads the exact body length. The body
+/// buffer grows as the bytes arrive, so a header that names more bytes than the
+/// server sends allocates nothing.
 ///
 /// # Examples
 ///
 /// ```
-/// use kvim_lsp::{LSP_OUTPUT_BYTES_MAX, LspBound, LspError, read_frame};
+/// use kvim_lsp::{LspError, read_frame};
 ///
 /// let runtime = tokio::runtime::Builder::new_current_thread().build()?;
 /// runtime.block_on(async {
 ///     let body = r#"{"jsonrpc":"2.0","id":1,"result":null}"#;
 ///     let frame = format!("Content-Length: {}\r\n\r\n{body}", body.len());
 ///
-///     let mut read = 0;
-///     let first = read_frame(&mut frame.as_bytes(), &mut read, LSP_OUTPUT_BYTES_MAX).await?;
+///     let first = read_frame(&mut frame.as_bytes()).await?;
 ///     assert_eq!(first, body.as_bytes());
-///     assert_eq!(read, frame.len(), "the budget counts every byte that the server sent");
 ///
-///     // The cumulative budget is the stopping rule, so no server can flood a session.
-///     let mut spent = LSP_OUTPUT_BYTES_MAX;
-///     assert!(matches!(
-///         read_frame(&mut frame.as_bytes(), &mut spent, LSP_OUTPUT_BYTES_MAX).await,
-///         Err(LspError::Bounds { measure: LspBound::OutputBytes, .. })
-///     ));
+///     // A stream that ends inside the body is an error, not a short frame.
+///     let cut = &frame.as_bytes()[..frame.len() - 1];
+///     assert!(matches!(read_frame(&mut &*cut).await, Err(LspError::Io(_))));
 ///
 ///     Ok::<(), LspError>(())
 /// })?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-pub async fn read_frame<R>(
-    reader: &mut R,
-    output_bytes: &mut usize,
-    output_limit: usize,
-) -> Result<Vec<u8>, LspError>
+pub async fn read_frame<R>(reader: &mut R) -> Result<Vec<u8>, LspError>
 where
     R: AsyncRead + Unpin,
 {
@@ -1204,12 +1200,16 @@ where
     }
     let length = length.ok_or(LspError::MalformedFrame)?;
     enforce(length, LSP_MESSAGE_BYTES_MAX, LspBound::MessageBytes)?;
-    let frame_bytes = header.len().saturating_add(length);
-    let next = output_bytes.saturating_add(frame_bytes);
-    enforce(next, output_limit, LspBound::OutputBytes)?;
-    let mut body = vec![0_u8; length];
-    reader.read_exact(&mut body).await.map_err(LspError::Io)?;
-    *output_bytes = next;
+    let mut body = Vec::new();
+    let wanted = u64::try_from(length).map_err(|_| LspError::MalformedFrame)?;
+    let read = (&mut *reader)
+        .take(wanted)
+        .read_to_end(&mut body)
+        .await
+        .map_err(LspError::Io)?;
+    if read != length {
+        return Err(LspError::Io(std::io::ErrorKind::UnexpectedEof.into()));
+    }
     Ok(body)
 }
 

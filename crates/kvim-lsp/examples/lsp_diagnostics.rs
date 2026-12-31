@@ -23,9 +23,9 @@ use std::time::Duration;
 
 use kvim_lsp::{
     ChangedFile, CompletionPolicy, DiagnosticsHub, DiagnosticsOutcome, DiagnosticsServer,
-    DocumentRevision, LSP_MESSAGE_BYTES_MAX, LanguageId, ManagerLimits, ProjectDeclaration,
-    ProjectId, ProjectManager, ServerDeclaration, ServerId, ServerLaunchRequest, ServerOutcome,
-    TransportFactory, WaitPolicy, WorkspaceRoot, read_frame,
+    DocumentRevision, LanguageId, ManagerLimits, ProjectDeclaration, ProjectId, ProjectManager,
+    ServerDeclaration, ServerId, ServerLaunchRequest, ServerOutcome, TransportFactory, WaitPolicy,
+    WorkspaceRoot, read_frame,
 };
 use kvim_path::WorktreeRelativePath;
 use serde_json::{Value, json};
@@ -165,12 +165,10 @@ async fn request_diagnostics() -> Result<(), Box<dyn Error>> {
 async fn serve_fixture() -> Result<(), Box<dyn Error>> {
     let mut input = stdin();
     let mut output = stdout();
-    let mut read_bytes = 0_usize;
     let mut document = String::new();
     let mut uri = String::new();
     loop {
-        let Ok(body) = read_frame(&mut input, &mut read_bytes, LSP_MESSAGE_BYTES_MAX * 8).await
-        else {
+        let Ok(body) = read_frame(&mut input).await else {
             return Ok(());
         };
         let message: Value = serde_json::from_slice(&body)?;

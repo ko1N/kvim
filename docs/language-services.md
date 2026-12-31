@@ -834,8 +834,9 @@ server of the same language keeps serving the buffer.
 The session owns:
 
 - bounded JSON-RPC framing, with separate header and body limits,
-- cumulative session budgets for input bytes, output bytes, requests, and
-  messages, all enforced by one bounds helper,
+- no cumulative budget for bytes, requests, or messages (D-022): a long session
+  never reaches an end, and the request identity starts again at 1 after
+  `LSP_REQUESTS_MAX` and skips a pending request,
 - the child-process lifecycle, including start, `initialize`, `shutdown`,
   `exit`, and the next attempt after a failure,
 - the standard error of the child, which one background task drains and records
@@ -1259,9 +1260,7 @@ no server today. kvim implements the mode because the protocol defines it, and
 because a later release can declare a server that uses it.
 
 One full change carries the text of the document, exactly as one `didOpen` does,
-so `LSP_MESSAGE_BYTES_MAX` bounds both by the same rule. A full session spends
-the cumulative `LSP_INPUT_BYTES_MAX` budget in proportion to the size of the
-document, because each change carries that text again.
+so `LSP_MESSAGE_BYTES_MAX` bounds both by the same rule.
 
 ### The End Of One Request
 
@@ -1919,12 +1918,9 @@ row below must always agree.
 | Servers of one adapter | `LANGUAGE_SERVERS_MAX` | 4 servers | One language splits its work over a type checker, a linter, and few other tools. Four declarations cover that practice and still bound the merge of one buffer. |
 | Root markers of one server | `LANGUAGE_ROOT_MARKERS_MAX` | 16 markers | One linter names every file name that can hold its configuration. The reference `eslint` configuration names twelve of them, so sixteen covers that practice and still bounds the probe of one workspace. |
 | Sessions of one project | `LSP_SESSIONS_MAX` | 16 sessions | One project mixes few languages, and a session starts only when a caller opens a document of its language. Sixteen exceeds normal practice and still bounds one project's child processes. |
-| Frame header | `LSP_HEADER_BYTES_MAX` | 256 B | One `Content-Length` header and one optional `Content-Type` header fit far below this value, so a header that never ends stops early. |
-| Frame body | `LSP_MESSAGE_BYTES_MAX` | 8 MiB | One `didOpen` carries a complete file, and one full `didChange` carries the same text. [`text-model.md`](text-model.md) bounds one file at 4 MiB, so 8 MiB keeps headroom for JSON escaping. A larger body of the server ends the session. A larger body of kvim is not written and fails alone. |
-| Session input | `LSP_INPUT_BYTES_MAX` | 512 MiB | The cumulative bytes that one session writes. A day of editing stays far below this value for an incremental server, and an unbounded write loop stops. A full server receives the text of the document in every change, so its session spends this budget in proportion to that size. |
-| Session output | `LSP_OUTPUT_BYTES_MAX` | 512 MiB | The cumulative bytes that one session reads. The value matches the input budget, so neither direction can grow without limit. |
-| Session requests | `LSP_REQUESTS_MAX` | 1,000,000 requests | One keystroke starts at most one request, so this budget covers a long session and still bounds a request loop. |
-| Session messages | `LSP_MESSAGES_MAX` | 4,000,000 messages | A server sends progress and diagnostics without a request, so the message budget is larger than the request budget. |
+| Frame header | `LSP_HEADER_BYTES_MAX` | 87 B (derived) | The two header fields that the protocol defines: `Content-Length` with at most ten digits, and `Content-Type` with its one defined value. A header that never ends stops early. The session ends with a message. |
+| Frame body | `LSP_MESSAGE_BYTES_MAX` | 2,147,483,647 B | The protocol counts the body length in a signed 32-bit integer (D-022). The reader allocates as the bytes arrive, so a header that names more bytes than the server sends costs nothing, and a complete document that needs JSON escapes fits. A larger body of the server ends the session with a message that names the size. A larger body of kvim is not written and fails alone. |
+| Request identity | `LSP_REQUESTS_MAX` | 2,147,483,647 | The protocol names an integer identifier in 32 bits (D-022). The identity after the last starts at 1 again and skips a pending request. |
 | Open documents of one headless project | `LSP_OPEN_DOCUMENTS_MAX` | 64 documents | The documents that one project reserves from its manager. An editor session has no such count: it holds one document for each loaded buffer of its language, as Neovim does, and the buffer list of the editor bounds them. |
 | Request queue | `LSP_REQUEST_QUEUE_CAPACITY` | 64 requests | The queue absorbs one burst of editor requests. A full queue returns a saturated result instead of waiting on the event loop. |
 | Result queue | `LSP_EVENT_QUEUE_CAPACITY` | 256 results | The queue matches the runtime result queue of [`responsiveness.md`](responsiveness.md), so one slow frame does not stall a session. |

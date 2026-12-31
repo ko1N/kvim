@@ -264,8 +264,17 @@ fn rejects_marker_dimensions() {
     ));
 }
 
+/// The payload limit of the tests below. The real limit is two gibibytes.
+const TEST_PAYLOAD_LIMIT: usize = 1024;
+
 fn oversized(_: LanguageSettings) -> Value {
-    Value::String("x".repeat(LSP_MESSAGE_BYTES_MAX + 1))
+    Value::String("x".repeat(TEST_PAYLOAD_LIMIT + 1))
+}
+
+fn registry_with_test_payload_limit(
+    profile: LanguageServiceProfile,
+) -> Result<DiagnosticsRegistry, DiagnosticsRegistryError> {
+    DiagnosticsRegistry::new_with_payload_limit(Box::leak(Box::new([profile])), TEST_PAYLOAD_LIMIT)
 }
 
 #[test]
@@ -273,7 +282,13 @@ fn rejects_serialized_options_and_settings_bounds() {
     let mut options = server();
     options.initialization_options = oversized;
     assert!(matches!(
-        registry(profile("demo", &["demo"], &[], &[], servers(vec![options]))),
+        registry_with_test_payload_limit(profile(
+            "demo",
+            &["demo"],
+            &[],
+            &[],
+            servers(vec![options])
+        )),
         Err(DiagnosticsRegistryError::Bound {
             measure: DiagnosticsRegistryMeasure::InitializationOptions,
             ..
@@ -282,7 +297,7 @@ fn rejects_serialized_options_and_settings_bounds() {
     let mut settings = server();
     settings.workspace_settings = Some(oversized);
     assert!(matches!(
-        registry(profile(
+        registry_with_test_payload_limit(profile(
             "demo",
             &["demo"],
             &[],
