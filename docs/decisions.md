@@ -434,6 +434,8 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
 - Rationale: 40 rounds take about 30 seconds in a debug build, and the complete run takes
   about 7 minutes. On 2026-12-26 the user chose "40 of 600 rounds".
 - Consequences/constraints: The seeds are fixed, so a failure is reproducible.
+- Amendment (2026-12-27, Fable): The reason is now the states, not the run time (D-022).
+  The 40 fixed seeds reach every state that the test lists, and `run_seeds` asserts it.
 - Owning architecture section: none; the test file states the rule.
 
 **D-022 - A limit never rests on a measurement of one machine**

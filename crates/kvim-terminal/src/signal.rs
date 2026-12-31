@@ -20,6 +20,8 @@ use tokio::sync::mpsc;
 ///
 /// The editor takes each request before the next one matters, and the listener
 /// waits while the queue is full, so one slot is enough.
+///
+/// Anchor: not a limit. The sender waits, so one slot loses no request (D-022).
 const TERMINATION_QUEUE_CAPACITY: usize = 1;
 
 /// One operating system signal that asks the editor to end.

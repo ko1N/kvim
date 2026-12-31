@@ -58,6 +58,8 @@ pub const WORKTREE_PATH_BYTES_MAX: usize = 4096;
 pub const WORKTREE_PATH_COMPONENTS_MAX: usize = WORKTREE_PATH_BYTES_MAX / 2;
 
 /// The maximum number of symbolic links resolved for one target.
+///
+/// Anchor: the operating system follows at most 40 links (`MAXSYMLINKS`), so more is a loop (D-022).
 pub const WORKTREE_SYMLINKS_MAX: usize = 40;
 
 /// Where one file lies, as an editor names it to a host.

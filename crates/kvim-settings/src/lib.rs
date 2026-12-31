@@ -14,12 +14,16 @@ use std::time::Duration;
 ///
 /// The limit protects the editor against unbounded memory use. ReviewGraph uses
 /// the same bound for analysis sources.
+///
+/// Anchor: temporary until the large-file design (D-026, D-022).
 pub const FILE_BYTES_MAX: u64 = 4 * 1024 * 1024;
 
 /// The largest recovery record text that kvim stores, in bytes.
 ///
 /// Recovery stores one complete dirty file-backed buffer. The realized recovery
 /// limit cannot exceed the realized file limit.
+///
+/// Anchor: equal to `FILE_BYTES_MAX`, temporary with it (D-026, D-022).
 pub const RECOVERY_BYTES_MAX: u64 = FILE_BYTES_MAX;
 
 /// The largest count that the input resolver accepts before one command.

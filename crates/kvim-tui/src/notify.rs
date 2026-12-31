@@ -39,6 +39,8 @@ const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "�
 ///
 /// A period that divides into nothing would leave a deadline that no transition
 /// clears, and the event loop would stop serving input.
+///
+/// Anchor: a layout value, not a limit. The content stays reachable by scrolling or clipping (D-022).
 const SPINNER_FRAME_MIN: Duration = Duration::from_millis(1);
 
 /// The state of one progress item.

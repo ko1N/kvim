@@ -50,6 +50,8 @@ use crate::list::{ListItem, ListMotion, ListPlacement, ListViewport, ListWindow}
 /// query. The bound keeps one keystroke proportional to a fixed candidate
 /// count, and a host that offers more candidates than this needs a narrower
 /// source instead of a larger selector.
+///
+/// Anchor: temporary until lists that load rows on demand (D-022).
 pub const SELECTOR_CANDIDATES_MAX: usize = 4096;
 
 /// One candidate that one host offers to a selector.

@@ -69,9 +69,13 @@ pub(super) const TREE_NAME_BYTES_MAX: usize = 255;
 ///
 /// Lossy conversion can encode each validated path byte as one three-byte
 /// replacement character. The optional home abbreviation adds two bytes.
+///
+/// Anchor: arithmetic from `WORKTREE_PATH_BYTES_MAX` (D-022).
 pub const FILE_SIDEBAR_ROOT_LABEL_BYTES_MAX: usize = WORKTREE_PATH_BYTES_MAX * 3 + 2;
 
 /// The largest published row depth.
+///
+/// Anchor: arithmetic from `WORKTREE_PATH_BYTES_MAX`, because a component takes two bytes at least (D-022).
 pub const FILE_SIDEBAR_DEPTH_MAX: u16 = WORKTREE_PATH_COMPONENTS_MAX as u16;
 
 /// The marker of one expanded directory row, while the tree hides its icons.

@@ -20,6 +20,8 @@ use super::session::MessageLevel;
 /// and it still holds several groups of reports from a component that fails and
 /// starts again. That case is the one that a reader opens the log for, and its
 /// first report usually names the cause. See `docs/windows.md`.
+///
+/// Anchor: Neovim keeps a message history, and the value is a round number above one session (D-022).
 pub(super) const LOG_ENTRIES_MAX: usize = 500;
 
 /// The name of the buffer that holds one snapshot of the log.

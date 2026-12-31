@@ -69,6 +69,8 @@ pub(super) fn changes_exceed_text(changes: &[ContentChange], text_bytes: usize) 
 /// still needs. The bound keeps one long hover text or one long diagnostic from
 /// filling the window. The overlay replaces the last row with a note when it
 /// holds more rows than the bound allows.
+///
+/// Anchor: temporary until a float that scrolls (D-022).
 pub const FLOAT_ROWS_MAX: usize = 16;
 
 /// The terminal cells that one floating overlay row occupies.
@@ -83,6 +85,8 @@ pub const FLOAT_COLUMNS_MAX: usize = 96;
 /// The overlay shows at most [`FLOAT_ROWS_MAX`] rows and replaces the last one
 /// with a note as soon as it holds more, so one extra row is enough to report
 /// that the float hides content.
+///
+/// Anchor: temporary until a float that scrolls (D-022).
 const FLOAT_SOURCE_ROWS_MAX: usize = FLOAT_ROWS_MAX + 1;
 
 /// The characters that one source row of a float keeps.
@@ -90,6 +94,8 @@ const FLOAT_SOURCE_ROWS_MAX: usize = FLOAT_ROWS_MAX + 1;
 /// The overlay shows at most [`FLOAT_ROWS_MAX`] rows of [`FLOAT_COLUMNS_MAX`]
 /// cells, so no character beyond this bound can ever become visible text. The
 /// bound keeps one pathological message small before any wrapping runs.
+///
+/// Anchor: temporary until a float that scrolls (D-022).
 const FLOAT_SOURCE_CHARS_MAX: usize = FLOAT_ROWS_MAX * FLOAT_COLUMNS_MAX;
 
 /// One document synchronization or one question for the language services.

@@ -79,6 +79,8 @@ use crate::layout::fits;
 /// The bound keeps the overlay short for a prefix that reaches many commands,
 /// even in a tall terminal. A list that outgrows one frame of columns holds
 /// several pages, and the overlay reports the page it drew.
+///
+/// Anchor: a layout value, not a limit. The content stays reachable by scrolling or clipping (D-022).
 pub const WHICH_KEY_COLUMN_ROWS_MAX: usize = 10;
 
 /// The share of the body band that the overlay may cover.

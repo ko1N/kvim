@@ -35,15 +35,21 @@ pub const UNDO_FILE_VERSION: u32 = 1;
 /// Each step costs one complete text comparison when kvim writes the file, so
 /// the bound also bounds the save cost. The remaining steps stay in memory for
 /// the running session.
+///
+/// Anchor: temporary until an undo file that stores edits (D-022).
 pub const UNDO_FILE_STEPS_MAX: usize = 64;
 
 /// The largest amount of replacement text that one undo file keeps.
+///
+/// Anchor: temporary until an undo file that stores edits (D-022).
 pub const UNDO_FILE_CHANGE_BYTES_MAX: usize = 1024 * 1024;
 
 /// The largest undo file that kvim reads or writes, in bytes.
 ///
 /// The value holds one base text of the maximum file size and the bounded
 /// change chain above it.
+///
+/// Anchor: temporary until an undo file that stores edits (D-022).
 pub const UNDO_FILE_BYTES_MAX: u64 = 8 * 1024 * 1024;
 
 /// The directory name that holds every undo file.

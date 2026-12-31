@@ -28,6 +28,8 @@ pub const PICKER_CANDIDATES_MAX: usize = kvim_ui::SELECTOR_CANDIDATES_MAX;
 /// The largest number of characters that one matched line shows.
 ///
 /// The value is the widest row that a terminal reports (`u16`).
+///
+/// Anchor: the type of a terminal column, `u16` (D-022).
 pub const PICKER_MATCH_CHARS_MAX: usize = 65_535;
 
 /// The number of cells between two columns of one result row.

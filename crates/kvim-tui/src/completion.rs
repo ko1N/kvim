@@ -56,12 +56,16 @@ use super::theme::{Theme, ThemeRole};
 /// The menu covers the text below it while the user reads the prompt line, so a
 /// long candidate set never fills the terminal. The menu reports the candidates
 /// that it hides. See `docs/windows.md`.
+///
+/// Anchor: a layout value, not a limit. The content stays reachable by scrolling or clipping (D-022).
 pub const COMPLETION_ROWS_MAX: usize = 8;
 
 /// The largest number of cells that the menu occupies.
 ///
 /// A command name is short, and a path candidate is long, so the bound keeps a
 /// wide menu off the text beside it. A narrower band bounds the menu further.
+///
+/// Anchor: a layout value, not a limit. The content stays reachable by scrolling or clipping (D-022).
 pub const COMPLETION_COLUMNS_MAX: u16 = 48;
 
 /// The number of cells that the menu keeps beside its text.

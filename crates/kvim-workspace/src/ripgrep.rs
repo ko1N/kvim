@@ -17,9 +17,13 @@ use super::picker::{Candidate, PICKER_MATCH_CHARS_MAX};
 pub const RIPGREP_PROGRAM: &str = "rg";
 
 /// The largest number of matches that one search keeps.
+///
+/// Anchor: temporary until streamed process output (D-022).
 pub const RIPGREP_MATCHES_MAX: usize = 1024;
 
 /// The largest output that one search captures, in bytes.
+///
+/// Anchor: temporary until streamed process output (D-022).
 pub const RIPGREP_OUTPUT_BYTES_MAX: usize = 1024 * 1024;
 
 /// The largest number of characters that one matched line keeps.

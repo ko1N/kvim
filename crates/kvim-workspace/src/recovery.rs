@@ -44,6 +44,8 @@ const RECOVERY_RECORD_EXTENSION: &str = "kvr";
 /// The fixed bytes of one record: the magic, the version, and eight 64-bit
 /// fields (the path length, the baseline tag, length, and hash, the generation,
 /// the version, the text length, and the text hash).
+///
+/// Anchor: arithmetic over the fields of the record layout, not a limit (D-018).
 const RECOVERY_HEADER_BYTES: u64 = 8 + 4 + 8 * 8;
 
 /// The disk state that a recovery record expects before restoration.

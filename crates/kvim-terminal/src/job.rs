@@ -14,6 +14,8 @@ use tokio::sync::mpsc;
 /// The number of job-control signals that one source holds.
 ///
 /// The listener waits while the queue is full, so one slot is enough.
+///
+/// Anchor: not a limit. The sender waits, so one slot loses no signal (D-022).
 const JOB_QUEUE_CAPACITY: usize = 1;
 
 /// One job-control signal of the process.

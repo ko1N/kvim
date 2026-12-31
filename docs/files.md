@@ -303,7 +303,7 @@ keys. [`windows.md`](windows.md) owns the window that takes the focus after a
 close. The keys then act on the buffer that this window shows. A close keeps
 Insert mode, and it ends a selection.
 
-The buffer list holds at most 128 buffers. A running editor always keeps one
+The buffer list has no bound of its own. A running editor always keeps one
 loaded buffer, so a window always shows text.
 
 ## Saving

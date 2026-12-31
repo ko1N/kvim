@@ -21,8 +21,10 @@ use super::*;
 /// The number of seeds of the complete run. It is the bound of the crate audit
 /// of this session, which the user approved for this test.
 const SEQUENCES: u64 = 600;
-/// The number of seeds that the normal test run executes, which the user chose
-/// (D-021).
+/// The number of seeds that the normal test run executes (D-021).
+///
+/// Anchor: the 40 fixed seeds reach every state of [`Reached`], which
+/// `run_seeds` asserts. The run time is no reason (D-022).
 const SEQUENCES_NORMAL: u64 = 40;
 /// A sequence holds `STEPS_MIN` steps and up to `STEPS_SPAN - 1` more. Both
 /// values come from the same audit run.

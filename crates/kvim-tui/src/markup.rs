@@ -34,6 +34,8 @@ const RULE_GLYPH: &str = "─";
 ///
 /// The field holds one marker and one blank, and the narrowest marker of a list
 /// is the bullet of one cell.
+///
+/// Anchor: a layout value, not a limit. The content stays reachable by scrolling or clipping (D-022).
 const FLOAT_LIST_FIELD_CELLS_MIN: usize = 2;
 
 /// The cells that the list field of one document holds at most.
@@ -41,6 +43,8 @@ const FLOAT_LIST_FIELD_CELLS_MIN: usize = 2;
 /// A list of more items than the field holds digits for indents every one of
 /// its rows, and the float shows at most [`FLOAT_ROWS_MAX`] rows, so a wider
 /// field would spend the width of the float on numbers that no row shows.
+///
+/// Anchor: a layout value, not a limit. The content stays reachable by scrolling or clipping (D-022).
 const FLOAT_LIST_FIELD_CELLS_MAX: usize = 6;
 
 /// What one piece of one float row is.

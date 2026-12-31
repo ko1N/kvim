@@ -500,8 +500,12 @@ pub enum EditorFormatterState {
 pub const WAIT_NOTICE_DELAY: Duration = __private::WAIT_NOTICE_DELAY;
 
 /// Maximum bytes in the published worktree-root label.
+///
+/// Anchor: arithmetic from `WORKTREE_PATH_BYTES_MAX` (D-022).
 pub const FILE_SIDEBAR_ROOT_LABEL_BYTES_MAX: usize = __private::FILE_SIDEBAR_ROOT_LABEL_BYTES_MAX;
 /// Maximum depth of one published file-sidebar row.
+///
+/// Anchor: arithmetic from `WORKTREE_PATH_BYTES_MAX` (D-022).
 pub const FILE_SIDEBAR_DEPTH_MAX: u16 = __private::FILE_SIDEBAR_DEPTH_MAX;
 
 /// Stable semantic kind of one file-sidebar notice.

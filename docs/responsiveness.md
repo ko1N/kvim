@@ -185,6 +185,25 @@ watch call. The read follows the same rules as the walk at start, and the task
 skips a directory that already carries a watch, so one burst reads only the
 directories that it names and the new subtrees below them.
 
+## Limit Relations
+
+Some limits only make sense together. Their crates cannot import each other, so
+one test reads them all.
+
+The test `limit_relations` of `kvim-embed` checks these relations:
+
+- One text bound holds for the buffer, the file, the recovery text, the ignore
+  file, and the document that a language server reads.
+- A copy and a register hold that bound and the two bytes of one CRLF ending.
+- A recovery record holds the largest text and the longest path.
+- The path depth follows from the path bytes, because a component takes two
+  bytes at least.
+- The pending keys equal the longest key sequence of the keymap.
+- One protocol message holds one document with every byte escaped.
+- The blocking threads of the executor cover every worker permit.
+
+A limit moves with its relation, or the test fails (D-022).
+
 ## Request Identity And Publication
 
 Each request carries editor instance identity and `BufferId` where applicable.

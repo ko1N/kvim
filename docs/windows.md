@@ -1118,16 +1118,15 @@ no entry needs one. See [`responsiveness.md`](responsiveness.md). A reader needs
 the order of the reports and the distance between two of them, and the elapsed
 time gives both.
 
-The log keeps at most 256 entries. A new entry above that count removes the
+The log keeps at most 500 entries. A new entry above that count removes the
 oldest entry, so the newest reports always survive. The number holds every
 report of a normal session, and it still holds several groups of reports from a
 component that fails and starts again, which is the case that a reader opens the
 log for. A smaller number loses the first report of such a group, which is the
 report that usually names the cause.
 
-The text of one entry keeps at most as many characters as the message line
-keeps. One long report therefore never fills the log. A message-line entry also
-loses no character that the message line showed.
+The text of one entry has no length bound, and a control character becomes one
+blank. A message-line entry loses no character that the message line showed.
 
 That bound counts the text of the entry alone. It counts no other field. The
 time, the severity, the source, and the count each add characters to the
