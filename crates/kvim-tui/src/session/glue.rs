@@ -17,6 +17,7 @@ mod pickers;
 mod pointer;
 mod prompt;
 mod recovery;
+mod save;
 mod search;
 mod sidebar;
 mod source_view;

@@ -40,7 +40,7 @@ impl Session {
 
     /// Returns the request path of one typed path, or the reason why the border
     /// of the editor refuses it.
-    pub(super) fn file_path(&self, typed: &Path) -> Result<FilePath, String> {
+    pub(in crate::session) fn file_path(&self, typed: &Path) -> Result<FilePath, String> {
         if self.files.reach == FileReach::AnyPath {
             return Ok(FilePath::Named(typed.to_path_buf()));
         }
@@ -126,7 +126,7 @@ impl Session {
     /// keeps the configuration of its formatters. A file outside the
     /// workspace takes its own directory, because the workspace does not
     /// describe it.
-    pub(super) fn formatter_directory(&self, target: &FileTarget) -> PathBuf {
+    pub(in crate::session) fn formatter_directory(&self, target: &FileTarget) -> PathBuf {
         let outside = target.contained().is_none();
         match target.as_path().parent() {
             Some(parent) if outside => parent.to_path_buf(),
