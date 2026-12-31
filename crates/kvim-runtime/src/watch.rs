@@ -60,7 +60,11 @@ use kvim_path::{
 
 mod burst;
 
-pub use burst::{WatchBatch, WatchCoverage, WatchEvent, WatchEventError, WatchFidelity, WatchKind};
+use burst::NamedPaths;
+
+pub use burst::{
+    WatchBatch, WatchCoverage, WatchEvent, WatchEventError, WatchFidelity, WatchKind, is_ignored,
+};
 
 /// The time that one burst collects events before the service publishes it.
 ///
@@ -188,8 +192,18 @@ impl MarkState {
     /// A path whose directory lies outside the root, or whose directory the
     /// worktree path type refuses, marks the burst as lost. The watched root
     /// itself is such a path: the platform names it when the root disappears.
+    ///
+    /// Every kind also names the path as one changed file, unless the path is
+    /// a watched directory or the root. A path that the worktree path type
+    /// refuses marks the burst as lost instead.
     fn mark(&mut self, root: &WorktreeRoot, path: &Path, kind: WatchKind) {
         self.change.touched = true;
+        match directory_path(root, path) {
+            Some(WorktreeDirectoryPath::Root) => {}
+            Some(directory) if self.watched.contains(&directory) => {}
+            Some(WorktreeDirectoryPath::Relative(file)) => self.change.files.name(file),
+            None => self.change.lost = true,
+        }
         if !kind.changes_listing() {
             return;
         }
@@ -251,24 +265,6 @@ fn mark_notify_result(
     if marked {
         marks.wake.notify_one();
     }
-}
-
-/// Reports whether one ignored name lies on the path below the watched root.
-///
-/// The comparison starts below the root, so a workspace whose own directory
-/// carries an ignored name still reports every change inside it.
-#[must_use]
-pub fn is_ignored(root: &Path, path: &Path, ignored: &[&str]) -> bool {
-    let Ok(relative) = path.strip_prefix(root) else {
-        // A path outside the watched root belongs to no workspace directory.
-        return true;
-    };
-    relative.components().any(|component| {
-        component
-            .as_os_str()
-            .to_str()
-            .is_some_and(|name| ignored.contains(&name))
-    })
 }
 
 /// The directories of one walk, and whether the walk left one out.
@@ -417,6 +413,12 @@ const WATCH_FOLLOWS_PATH: bool = cfg!(target_os = "macos");
 struct RegistrationChange {
     /// The directories whose listing may have changed.
     changed: BTreeSet<WorktreeDirectoryPath>,
+    /// The changed paths that name no watched directory, the last named one
+    /// at the end.
+    ///
+    /// Each entry names one entry of a watched directory, so the structure
+    /// bounds the set (D-022).
+    files: NamedPaths<WorktreeRelativePath>,
     /// The watched directories that were removed, renamed, or changed in an
     /// unnamed way.
     ///
@@ -538,6 +540,7 @@ impl Registration {
         if !change.keeps_registration() {
             batch.set_coverage(self.follow(change));
         }
+        batch.files = self.files_of(change);
         batch
     }
 
@@ -566,6 +569,24 @@ impl Registration {
             batch.directories.insert(directory.display_path(&self.root));
         }
         batch
+    }
+
+    /// Returns the changed files of one window, without a watched directory.
+    ///
+    /// The call runs after the watches follow the window, so a directory that
+    /// appeared in it already carries its watch and names no file.
+    fn files_of(&self, change: &RegistrationChange) -> NamedPaths<PathBuf> {
+        let mut files = change.files.clone();
+        files.retain(|file| {
+            !self
+                .directories
+                .contains(&WorktreeDirectoryPath::Relative(file.clone()))
+        });
+        let mut named = NamedPaths::default();
+        for file in files.in_order() {
+            named.name(self.root.as_path().join(file.as_path()));
+        }
+        named
     }
 
     /// Makes the watches follow the directories that one burst changed.
@@ -825,8 +846,8 @@ fn directory_path(root: &WorktreeRoot, path: &Path) -> Option<WorktreeDirectoryP
 /// coalescing task. The task reads the tree once, to place its watches, and it
 /// reads every directory that one burst names, to place the watches of a
 /// directory that appeared after that walk. The service performs no other
-/// filesystem read: it names the directories that changed and leaves every read
-/// to the caller.
+/// filesystem read: it names the directories and the files that changed and
+/// leaves every read to the caller.
 ///
 /// Every read runs inside that task, so [`FileWatcher::start`] returns before
 /// the first watch exists and the consumer draws its first frame at once.

@@ -4,8 +4,8 @@
 //! watcher in the parent module fills them, and a consumer reads them. See
 //! `docs/files.md` and `docs/changes.md`.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use thiserror::Error;
@@ -106,8 +106,9 @@ pub enum WatchFidelity {
     /// The platform lost at least one event of the window, an event named a
     /// path that its root refuses, or no watch observed the window at all.
     ///
-    /// The named directories are incomplete, so a consumer that needs the
-    /// complete state must read every directory that it holds.
+    /// The named directories and files are incomplete, so a consumer that
+    /// needs the complete state must read every directory and file that it
+    /// holds.
     Dropped,
 }
 
@@ -168,7 +169,8 @@ impl WatchCoverage {
 /// The coalesced filesystem changes of one window.
 ///
 /// The value is the whole result of one burst: the directories whose listing may
-/// have changed, and whether the platform lost an event.
+/// have changed, the files that changed, and whether the platform lost an
+/// event.
 ///
 /// # Examples
 ///
@@ -193,6 +195,11 @@ impl WatchCoverage {
 /// )?);
 ///
 /// assert_eq!(batch.directories(), [root.as_path().join("src")]);
+/// // Each file keeps its own name, and the last named file comes last.
+/// assert_eq!(
+///     batch.files(),
+///     [root.as_path().join("src/main.rs"), root.as_path().join("src/lib.rs")]
+/// );
 /// assert_eq!(batch.fidelity(), WatchFidelity::Complete);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -200,6 +207,7 @@ impl WatchCoverage {
 pub struct WatchBatch {
     root: Option<Arc<WorktreeRoot>>,
     pub(super) directories: BTreeSet<PathBuf>,
+    pub(super) files: NamedPaths<PathBuf>,
     fidelity: WatchFidelity,
     coverage: WatchCoverage,
 }
@@ -218,6 +226,11 @@ impl WatchBatch {
     /// change alone, so a write inside one file never asks for a directory read.
     /// A burst names watched directories only, so the number of watched
     /// directories bounds it (D-022).
+    ///
+    /// Every kind names the path of the event as one changed file, so a
+    /// content change, a created file, and both names of a rename each reach
+    /// the consumer. Each entry names one entry of a watched directory, so the
+    /// structure bounds the set (D-022).
     pub fn push(&mut self, event: &WatchEvent) {
         match self.root.as_ref() {
             Some(root) if root != &event.root => {
@@ -227,6 +240,7 @@ impl WatchBatch {
             Some(_) => {}
             None => self.root = Some(Arc::clone(&event.root)),
         }
+        self.files.name(event.path.clone());
         if !event.kind.changes_listing() {
             return;
         }
@@ -256,6 +270,7 @@ impl WatchBatch {
             self.root = later.root;
         }
         self.directories.extend(later.directories);
+        self.files.extend(later.files);
         if later.fidelity == WatchFidelity::Dropped {
             self.fidelity = WatchFidelity::Dropped;
         }
@@ -287,6 +302,16 @@ impl WatchBatch {
         self.directories.iter().cloned().collect()
     }
 
+    /// Returns the changed files, the file that the watcher named last at the
+    /// end.
+    ///
+    /// A path can name a directory that carries no watch, such as one that the
+    /// host refused. The read of the consumer finds that out.
+    #[must_use]
+    pub fn files(&self) -> Vec<PathBuf> {
+        self.files.in_order()
+    }
+
     /// Returns the root that validated this burst, or `None` before any event.
     #[must_use]
     pub fn root(&self) -> Option<&WorktreeRoot> {
@@ -297,5 +322,78 @@ impl WatchBatch {
     #[must_use]
     pub const fn fidelity(&self) -> WatchFidelity {
         self.fidelity
+    }
+}
+
+/// Reports whether one ignored name lies on the path below the watched root.
+///
+/// The comparison starts below the root, so a workspace whose own directory
+/// carries an ignored name still reports every change inside it.
+#[must_use]
+pub fn is_ignored(root: &Path, path: &Path, ignored: &[&str]) -> bool {
+    let Ok(relative) = path.strip_prefix(root) else {
+        // A path outside the watched root belongs to no workspace directory.
+        return true;
+    };
+    relative.components().any(|component| {
+        component
+            .as_os_str()
+            .to_str()
+            .is_some_and(|name| ignored.contains(&name))
+    })
+}
+
+/// A set of paths in the order of their last naming.
+///
+/// A path that is named again moves to the end, so the newest change comes
+/// last. Each path appears once, so the paths that the owner names bound the
+/// set (D-022).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct NamedPaths<P: Ord> {
+    /// The rank of the last naming of each path.
+    ranks: BTreeMap<P, u64>,
+    /// The rank of the next naming.
+    next: u64,
+}
+
+impl<P: Ord> Default for NamedPaths<P> {
+    fn default() -> Self {
+        Self {
+            ranks: BTreeMap::new(),
+            next: 0,
+        }
+    }
+}
+
+impl<P: Ord + Clone> NamedPaths<P> {
+    /// Names one path, after every path named before it.
+    pub(super) fn name(&mut self, path: P) {
+        self.ranks.insert(path, self.next);
+        // One naming for each event of one process cannot reach the end of
+        // the rank range.
+        self.next = self.next.saturating_add(1);
+    }
+
+    /// Names every path of a later set, in its own order.
+    pub(super) fn extend(&mut self, later: Self) {
+        for path in later.in_order() {
+            self.name(path);
+        }
+    }
+
+    /// Keeps the paths for which `keep` returns true.
+    pub(super) fn retain(&mut self, mut keep: impl FnMut(&P) -> bool) {
+        self.ranks.retain(|path, _| keep(path));
+    }
+
+    /// Returns the paths, the last named one at the end.
+    pub(super) fn in_order(&self) -> Vec<P> {
+        let mut ranked: Vec<(u64, &P)> = self
+            .ranks
+            .iter()
+            .map(|(path, rank)| (*rank, path))
+            .collect();
+        ranked.sort_unstable_by_key(|(rank, _)| *rank);
+        ranked.into_iter().map(|(_, path)| path.clone()).collect()
     }
 }

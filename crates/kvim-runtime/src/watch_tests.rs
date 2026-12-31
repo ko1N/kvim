@@ -1384,3 +1384,194 @@ fn a_refused_directory_keeps_the_watches_after_it_in_the_batch() {
         assert!(watched.iter().any(|watch| watch.path == path), "{name}");
     }
 }
+
+#[test]
+fn each_event_kind_names_its_path_as_a_changed_file() {
+    for kind in [
+        WatchKind::Created,
+        WatchKind::Removed,
+        WatchKind::Renamed,
+        WatchKind::Modified,
+        WatchKind::Unknown,
+    ] {
+        let mut batch = WatchBatch::default();
+        batch.push(&event("/work/src/main.rs", kind));
+        assert_eq!(batch.files(), [event_directory("src/main.rs")], "{kind:?}");
+    }
+}
+
+#[test]
+fn the_file_that_the_watcher_named_last_comes_last() {
+    let mut batch = WatchBatch::default();
+    batch.push(&event("/work/src/b.rs", WatchKind::Modified));
+    batch.push(&event("/work/src/a.rs", WatchKind::Modified));
+    batch.push(&event("/work/src/b.rs", WatchKind::Modified));
+    assert_eq!(
+        batch.files(),
+        [event_directory("src/a.rs"), event_directory("src/b.rs")],
+        "a path named again moves to the end and appears once"
+    );
+
+    let mut later = WatchBatch::default();
+    later.push(&event("/work/src/a.rs", WatchKind::Modified));
+    later.push(&event("/work/docs/c.md", WatchKind::Created));
+    batch.merge(later);
+    assert_eq!(
+        batch.files(),
+        [
+            event_directory("src/b.rs"),
+            event_directory("src/a.rs"),
+            event_directory("docs/c.md"),
+        ],
+        "a merged burst names its files after the waiting ones"
+    );
+}
+
+#[test]
+fn the_marks_name_each_changed_file_and_no_watched_directory() {
+    let tree = TempTree::new("files");
+    let root = tree.root();
+    let marks = WatchMarks::default();
+    marks.set_watched(
+        [
+            WorktreeDirectoryPath::Root,
+            relative("src"),
+            relative("src/tui"),
+        ]
+        .into(),
+    );
+    let modify = EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Content));
+    let create = EventKind::Create(notify::event::CreateKind::File);
+    let rename = EventKind::Modify(ModifyKind::Name(notify::event::RenameMode::Both));
+    let remove = EventKind::Remove(notify::event::RemoveKind::Folder);
+
+    for result in [
+        platform_event(modify, tree.path.join("src/main.rs")),
+        platform_event(create, tree.path.join("src/new.rs")),
+        Ok(notify::Event::new(rename)
+            .add_path(tree.path.join("src/old.rs"))
+            .add_path(tree.path.join("docs/moved.rs"))),
+        platform_event(remove, tree.path.join("src/tui")),
+        platform_event(modify, tree.path.clone()),
+        platform_event(modify, tree.path.join("target/debug/out.o")),
+        platform_event(create, tree.path.join("src/.git/index")),
+    ] {
+        mark_notify_result(result, &marks, &root, &IGNORED);
+    }
+    let change = marks.take();
+
+    assert!(!change.lost);
+    assert_eq!(
+        change.files.in_order(),
+        ["src/main.rs", "src/new.rs", "src/old.rs", "docs/moved.rs"]
+            .map(|path| WorktreeRelativePath::new(path).expect("the fixture path is valid")),
+        "an ignored path, the root, and a watched directory name no file"
+    );
+    assert_eq!(
+        change.changed,
+        [relative("docs"), relative("src")].into(),
+        "an ignored path marks no directory either"
+    );
+}
+
+#[test]
+fn a_lost_event_marks_a_burst_that_names_files_as_incomplete() {
+    let tree = TempTree::new("files-lost");
+    let marks = WatchMarks::default();
+    let modify = EventKind::Modify(ModifyKind::Any);
+    mark_notify_result(
+        platform_event(modify, tree.path.join("main.rs")),
+        &marks,
+        &tree.root(),
+        &IGNORED,
+    );
+    mark_notify_result(
+        Ok(notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)),
+        &marks,
+        &tree.root(),
+        &IGNORED,
+    );
+    let change = marks.take();
+    assert!(change.lost);
+
+    let _platform_watcher = PLATFORM_WATCHER.blocking_lock();
+    let batch = registered(&tree).absorb(&change);
+    assert_eq!(batch.fidelity(), WatchFidelity::Dropped);
+    assert_eq!(batch.files(), [tree.path.join("main.rs")]);
+}
+
+#[test]
+fn a_created_directory_names_no_changed_file_after_its_watch() {
+    let tree = TempTree::new("files-directory");
+    let _platform_watcher = PLATFORM_WATCHER.blocking_lock();
+    let mut registration = registered(&tree);
+    let directory = tree.dir("src");
+    let file = tree.file("main.rs", "\n");
+    let marks = WatchMarks::default();
+    let create = EventKind::Create(notify::event::CreateKind::Any);
+    for path in [&directory, &file] {
+        mark_notify_result(
+            platform_event(create, path.clone()),
+            &marks,
+            &tree.root(),
+            &IGNORED,
+        );
+    }
+
+    let batch = registration.absorb(&marks.take());
+
+    assert_eq!(batch.directories(), [tree.path.as_path()]);
+    assert_eq!(
+        batch.files(),
+        [file],
+        "the new directory carries a watch now"
+    );
+}
+
+/// Waits for bursts until their files hold every path of `expected`.
+async fn files_named(watcher: &mut FileWatcher, expected: &[&Path]) {
+    let mut named: BTreeSet<PathBuf> = BTreeSet::new();
+    while !expected.iter().all(|path| named.contains(*path)) {
+        let batch = watcher
+            .recv()
+            .await
+            .expect("the coalescing task publishes the burst");
+        named.extend(batch.files());
+    }
+}
+
+#[tokio::test]
+async fn the_watcher_names_a_changed_a_created_and_a_renamed_file() {
+    let _platform_watcher = PLATFORM_WATCHER.lock().await;
+    let tree = TempTree::new("files-watch");
+    let changed = tree.file("src/main.rs", "one\n");
+    let old = tree.file("src/old.rs", "\n");
+    let mut watcher = started(&tree.path).await;
+
+    fs::write(&changed, "two\n").expect("the file is writable");
+    files_named(&mut watcher, &[&changed]).await;
+
+    let created = tree.file("src/new.rs", "\n");
+    files_named(&mut watcher, &[&created]).await;
+
+    let renamed = tree.path.join("src/renamed.rs");
+    fs::rename(&old, &renamed).expect("the file is renamable");
+    files_named(&mut watcher, &[&old, &renamed]).await;
+
+    tree.file("target/out.rs", "\n");
+    fs::write(&changed, "three\n").expect("the file is writable");
+    loop {
+        let batch = watcher.recv().await.expect("the task publishes the burst");
+        let files = batch.files();
+        assert!(
+            files
+                .iter()
+                .all(|file| !file.starts_with(tree.path.join("target"))),
+            "an ignored path names no file"
+        );
+        if files.contains(&changed) {
+            break;
+        }
+    }
+    watcher.shutdown().await;
+}
