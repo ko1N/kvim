@@ -914,7 +914,7 @@ pub(super) fn file_sidebar_hold_refusal(refusal: TreeRefusal) -> FileSidebarClip
         | TreeRefusal::NameHasPath
         | TreeRefusal::EmptyComponent
         | TreeRefusal::NameTooLong
-        | TreeRefusal::PathTooDeep
+        | TreeRefusal::PathTooLong
         | TreeRefusal::ClipboardEmpty
         | TreeRefusal::OutsideWorkspace
         | TreeRefusal::Busy => unreachable!("holding a selected entry cannot produce {refusal:?}"),
@@ -931,7 +931,7 @@ pub(super) fn file_sidebar_paste_refusal(refusal: TreeRefusal) -> FileSidebarCli
         | TreeRefusal::NameHasPath
         | TreeRefusal::EmptyComponent
         | TreeRefusal::NameTooLong
-        | TreeRefusal::PathTooDeep
+        | TreeRefusal::PathTooLong
         | TreeRefusal::Busy => unreachable!("staging a paste cannot produce {refusal:?}"),
     }
 }

@@ -2646,8 +2646,11 @@ impl WorktreeEditorBuilder {
             .profile()
             .manifest()
             .expect("built-in binding profiles are validated by focused tests");
-        // Each worker permit can hold one blocking thread. The recovery lane of
-        // the editor and the file watcher add theirs.
+        // `plans/001-limit-decisions.md` rows 72 and 78: the Tokio blocking
+        // threads are at least the worker permits, stated here from them. Each
+        // running worker job holds one blocking thread for one permit. The
+        // recovery lane of the editor (`parallelism()` permits) and the file
+        // watcher add their own.
         let blocking_threads = self.capacity.workers
             + kvim_runtime::parallelism()
             + kvim_runtime::WATCH_BLOCKING_THREADS;

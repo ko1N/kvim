@@ -1422,10 +1422,11 @@ bound instead of meeting a silent block while still typing.
 
 The submission of one add prompt applies the two bounds that one path carries.
 Every name of the path meets `TREE_NAME_BYTES_MAX`. The number of names of the
-whole contained path meets `WORKTREE_PATH_COMPONENTS_MAX` of `kvim-path`. The
-destination directory holds names of its own, so that count covers the
-destination and the typed path together. A path that meets both bounds stays
-under the typing cap, so the cap blocks no acceptable path.
+whole contained path meets `WORKTREE_PATH_BYTES_MAX` of `kvim-path`; the
+component count follows from that byte bound. The destination directory holds
+names of its own, so that bound covers the destination and the typed path
+together. A path that meets both bounds stays under the typing cap, so the cap
+blocks no acceptable path.
 
 ## Workspace Mutations
 

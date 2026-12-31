@@ -64,7 +64,12 @@ zero count. The result queue has no capacity argument.
 Migration: `WorktreeCapacity::new` lost its `completions` argument, and the
 constants `COMPLETION_CAPACITY_MAX`, `WORKER_CAPACITY_MAX`, and
 `PROCESS_CAPACITY_MAX` and the `CapacityError::Completions` variant of the
-old maxima are gone. Pass `(workers, processes)` only. Hosts call `dispatch`, await `ready`, pass the opaque
+old maxima are gone. Pass `(workers, processes)` only.
+`kvim-path` also lost the `PathComponentsLimit` and
+`CanonicalPathComponentsLimit` variants, because the byte bound always refuses
+first (D-022).
+
+Hosts call `dispatch`, await `ready`, pass the opaque
 `WorktreeCompletion` to `apply`, and consume `shutdown`. A timed-out shutdown
 returns `WorktreeDrain`, which owns the executor until mandatory events arrive.
 No public signature names Tokio, channels, runtime work payloads,

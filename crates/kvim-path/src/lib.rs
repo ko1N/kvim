@@ -156,14 +156,6 @@ impl WorktreeRoot {
             });
         }
 
-        let components = non_root_component_count(path);
-        if components > WORKTREE_PATH_COMPONENTS_MAX {
-            return Err(WorktreeRootError::PathComponentsLimit {
-                actual: components,
-                max: WORKTREE_PATH_COMPONENTS_MAX,
-            });
-        }
-
         let path = fs::canonicalize(path).map_err(|source| WorktreeRootError::Canonicalize {
             path: path.to_path_buf(),
             source,
@@ -174,14 +166,6 @@ impl WorktreeRoot {
             return Err(WorktreeRootError::CanonicalPathBytesLimit {
                 actual: bytes,
                 max: WORKTREE_PATH_BYTES_MAX,
-            });
-        }
-
-        let components = non_root_component_count(&path);
-        if components > WORKTREE_PATH_COMPONENTS_MAX {
-            return Err(WorktreeRootError::CanonicalPathComponentsLimit {
-                actual: components,
-                max: WORKTREE_PATH_COMPONENTS_MAX,
             });
         }
 
@@ -713,14 +697,6 @@ pub enum WorktreeRootError {
         /// The accepted encoded byte count.
         max: usize,
     },
-    /// The supplied root exceeds [`WORKTREE_PATH_COMPONENTS_MAX`].
-    #[error("the worktree root has {actual} components, above the limit of {max}")]
-    PathComponentsLimit {
-        /// The supplied component count.
-        actual: usize,
-        /// The accepted component count.
-        max: usize,
-    },
     /// The root could not be resolved to an existing canonical path.
     #[error("failed to canonicalize worktree root {path:?}")]
     Canonicalize {
@@ -736,14 +712,6 @@ pub enum WorktreeRootError {
         /// The canonical encoded byte count.
         actual: usize,
         /// The accepted encoded byte count.
-        max: usize,
-    },
-    /// The canonical root exceeds [`WORKTREE_PATH_COMPONENTS_MAX`].
-    #[error("the canonical worktree root has {actual} components, above the limit of {max}")]
-    CanonicalPathComponentsLimit {
-        /// The canonical component count.
-        actual: usize,
-        /// The accepted component count.
         max: usize,
     },
     /// The canonical directory could not be opened as a capability.
@@ -811,19 +779,9 @@ impl WorktreeRelativePath {
         }
 
         let mut normalized = PathBuf::new();
-        let mut count = 0_usize;
         for component in path.components() {
             match component {
                 Component::Normal(component) => {
-                    count = count
-                        .checked_add(1)
-                        .expect("a path cannot hold more components than addressable memory");
-                    if count > WORKTREE_PATH_COMPONENTS_MAX {
-                        return Err(WorktreeRelativePathError::PathComponentsLimit {
-                            actual: count,
-                            max: WORKTREE_PATH_COMPONENTS_MAX,
-                        });
-                    }
                     normalized.push(component);
                 }
                 Component::ParentDir => {
@@ -978,14 +936,6 @@ pub enum WorktreeRelativePathError {
         /// The accepted encoded byte count.
         max: usize,
     },
-    /// The supplied child path exceeds [`WORKTREE_PATH_COMPONENTS_MAX`].
-    #[error("the worktree-relative path has {actual} components, above the limit of {max}")]
-    PathComponentsLimit {
-        /// The supplied component count at rejection.
-        actual: usize,
-        /// The accepted component count.
-        max: usize,
-    },
 }
 
 #[derive(Debug)]
@@ -1077,12 +1027,6 @@ fn is_symlink_loop(source: &io::Error) -> bool {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn is_symlink_loop(_source: &io::Error) -> bool {
     false
-}
-
-fn non_root_component_count(path: &Path) -> usize {
-    path.components()
-        .filter(|component| !matches!(component, Component::RootDir | Component::Prefix(_)))
-        .count()
 }
 
 #[cfg(test)]

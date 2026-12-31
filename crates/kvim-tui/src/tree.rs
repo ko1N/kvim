@@ -277,8 +277,8 @@ pub(super) enum TreeRefusal {
     EmptyComponent,
     /// The name holds more bytes than [`TREE_NAME_BYTES_MAX`] allows.
     NameTooLong,
-    /// The path holds more names than [`WORKTREE_PATH_COMPONENTS_MAX`] allows.
-    PathTooDeep,
+    /// The path holds more bytes than [`WORKTREE_PATH_BYTES_MAX`] allows.
+    PathTooLong,
     /// The file-operation clipboard holds no entry.
     ClipboardEmpty,
     /// The tree lost the entry between the question and the answer.
@@ -301,8 +301,8 @@ impl TreeRefusal {
             Self::NameTooLong => {
                 format!("the name holds more than {TREE_NAME_BYTES_MAX} bytes")
             }
-            Self::PathTooDeep => {
-                format!("the path holds more than {WORKTREE_PATH_COMPONENTS_MAX} names")
+            Self::PathTooLong => {
+                format!("the path holds more than {WORKTREE_PATH_BYTES_MAX} bytes")
             }
             Self::ClipboardEmpty => "the file clipboard holds no entry".to_owned(),
             Self::EntryGone => "the file tree no longer shows the entry".to_owned(),
@@ -1365,11 +1365,10 @@ fn contained_child(
         .relative_path()
         .map_or_else(PathBuf::new, |path| path.as_path().to_path_buf());
     WorktreeRelativePath::new(base.join(child)).map_err(|error| match error {
-        WorktreeRelativePathError::PathComponentsLimit { .. } => TreeRefusal::PathTooDeep,
+        WorktreeRelativePathError::PathBytesLimit { .. } => TreeRefusal::PathTooLong,
         WorktreeRelativePathError::Absolute
         | WorktreeRelativePathError::Empty
         | WorktreeRelativePathError::ParentTraversal
-        | WorktreeRelativePathError::PathBytesLimit { .. }
         | WorktreeRelativePathError::UnsupportedComponent { .. } => TreeRefusal::OutsideWorkspace,
     })
 }

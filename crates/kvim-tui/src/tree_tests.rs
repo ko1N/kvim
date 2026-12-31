@@ -17,7 +17,7 @@ use ratatui::style::{Modifier, Style};
 
 use kvim_input::{BindingScope, Mode};
 use kvim_language::LspError;
-use kvim_path::{WORKTREE_PATH_COMPONENTS_MAX, WorktreeRelativePath, WorktreeRoot};
+use kvim_path::{WORKTREE_PATH_BYTES_MAX, WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{
     FileWatcher, ProcessOutput, WATCH_COALESCE_WINDOW, WatchBatch, WatchCoverage, WatchEvent,
     WatchFidelity, WatchKind,
@@ -1336,17 +1336,17 @@ fn parse_new_entry_refuses_a_name_above_the_byte_bound() {
 }
 
 #[test]
-fn an_added_path_above_the_component_bound_is_refused_and_names_the_bound() {
+fn an_added_path_above_the_byte_bound_is_refused_and_names_the_bound() {
     let (_dir, mut session) = workspace();
     reveal(&mut session);
 
-    let deep = vec!["x"; WORKTREE_PATH_COMPONENTS_MAX + 1].join("/");
+    let deep = vec!["x"; WORKTREE_PATH_BYTES_MAX / 2 + 1].join("/");
     press(&mut session, 'a');
     answer(&mut session, &deep);
 
     assert_eq!(
         message_line(&session),
-        format!("the path holds more than {WORKTREE_PATH_COMPONENTS_MAX} names")
+        format!("the path holds more than {WORKTREE_PATH_BYTES_MAX} bytes")
     );
     assert!(
         session.take_workspace_request().is_none(),
