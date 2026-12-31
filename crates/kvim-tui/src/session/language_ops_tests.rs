@@ -193,3 +193,31 @@ fn the_format_on_save_toggle_changes_the_active_buffer_alone() {
     type_keys(&mut session, " cf");
     assert_eq!(message(&session), "format-on-save is on for this buffer");
 }
+
+#[test]
+fn a_transaction_of_many_changes_sends_the_complete_text_in_one_replacement() {
+    let directory = TempDir::new("session-replace");
+    let path = directory.write("main.rs", "a\nb\nc\nd\n");
+    let mut session = file_session(&directory.path);
+
+    session.open_path(path);
+    run_file_request(&mut session);
+    refuse_language_requests(&mut session);
+
+    // A block delete over four lines is one transaction of four changes, and
+    // the changes cost more than the eight bytes of the text.
+    press_ctrl(&mut session, 'v');
+    type_keys(&mut session, "jjjd");
+    let request = session
+        .take_language_request()
+        .expect("the edit queued one synchronization");
+    let crate::language::LanguageRequest::Replace { text, .. } = request else {
+        panic!("many changes become one replacement, not {request:?}");
+    };
+    assert_eq!(&*text, session.buffer().to_string().as_str());
+    assert_eq!(&*text, "\n\n\n\n", "the replacement carries the new text");
+    assert!(
+        session.take_language_request().is_none(),
+        "the document stays open and no fresh open follows"
+    );
+}

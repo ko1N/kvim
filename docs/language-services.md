@@ -1297,8 +1297,11 @@ runs: a cancelled session gives the result up, also the facts of the standard
 error, so neither side can wait for the other when the editor ends.
 
 A transaction of many changes costs more as incremental changes than as the
-document. The session then opens the document again with its exact text, which
-is the smaller message. One change always stays incremental.
+document. The session then sends one `didChange` with a single content change
+that names no range and carries the exact text, which is the smaller message
+(`LanguageServerHandle::replace`). Both synchronization modes accept that shape,
+and the document stays open, so the server keeps its state and its diagnostics.
+One change always stays incremental.
 
 A refused close names no buffer, so kvim opens no document again. That server
 keeps one document that the editor no longer holds at that path, and the next

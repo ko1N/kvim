@@ -62,9 +62,18 @@ impl Session {
             self.language.mark_resync(buffer);
             return;
         };
-        // The complete text goes instead of changes that cost more than it.
+        // The complete text goes instead of changes that cost more than it. The
+        // document stays open, so the server keeps its state and diagnostics.
         if changes_exceed_text(&changes, before.len_bytes()) {
-            self.language.mark_resync(buffer);
+            let Some(file) = self.buffers.get(buffer) else {
+                return;
+            };
+            self.queue_language(LanguageRequest::Replace {
+                buffer,
+                path,
+                revision: after,
+                text: Arc::from(file.text().to_string()),
+            });
             return;
         }
         self.queue_language(LanguageRequest::Change {

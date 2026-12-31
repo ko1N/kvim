@@ -259,6 +259,12 @@ enum SessionRequest {
     Close { path: PathBuf },
     /// Report that the file of one document now holds its saved text.
     Save { path: PathBuf, text: Arc<str> },
+    /// Replace the text of one document with the complete text.
+    Replace {
+        path: PathBuf,
+        revision: BufferRevision,
+        text: Arc<str>,
+    },
     /// Ask one question about one document version.
     Query {
         id: LanguageRequestId,
@@ -342,6 +348,31 @@ impl LanguageServerHandle {
             path: path.to_path_buf(),
             revision,
             changes,
+        })
+    }
+
+    /// Replaces the text of one open document with the exact text of one buffer
+    /// version.
+    ///
+    /// The session sends one change that names no range, which a server reads
+    /// under either synchronization mode. The document stays open, so the server
+    /// keeps its state and its diagnostics. The editor sends this instead of
+    /// the changes of a transaction that costs more than the text.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failures of [`LanguageServerHandle::open`].
+    pub fn replace(
+        &self,
+        path: &Path,
+        revision: impl Into<BufferRevision>,
+        text: Arc<str>,
+    ) -> Result<(), LspError> {
+        let revision = revision.into();
+        self.send(SessionRequest::Replace {
+            path: path.to_path_buf(),
+            revision,
+            text,
         })
     }
 
@@ -1101,6 +1132,17 @@ impl Session<'_> {
                 let result = self.change(&path, revision, &changes).await;
                 self.synchronized(path, result).await
             }
+            SessionRequest::Replace {
+                path,
+                revision,
+                text,
+            } => {
+                if self.refused.contains(&path) {
+                    return Ok(());
+                }
+                let result = self.replace(&path, revision, &text).await;
+                self.synchronized(path, result).await
+            }
             SessionRequest::Close { path } => {
                 if self.refused.remove(&path) {
                     return Ok(());
@@ -1284,6 +1326,44 @@ impl Session<'_> {
             self.documents.remove(path);
             return Err(error);
         }
+        Ok(())
+    }
+
+    /// Sends the complete text of one open document as one change without a
+    /// range, which both synchronization modes accept.
+    async fn replace(
+        &mut self,
+        path: &Path,
+        buffer_revision: BufferRevision,
+        text: &str,
+    ) -> Result<(), LspError> {
+        let pulls = self.pulls();
+        let document = self.documents.get(path).ok_or(LspError::DocumentNotOpen)?;
+        // A server that accepts no change notification keeps the text of the
+        // open, exactly as for an incremental change.
+        if self.synchronization == SynchronizationMode::None {
+            return Ok(());
+        }
+        let revision = document.revision.saturating_add(1);
+        let uri = document.uri.clone();
+        self.writer
+            .notify(
+                "textDocument/didChange",
+                json!({
+                    "textDocument": { "uri": uri, "version": revision },
+                    "contentChanges": [{ "text": text }],
+                }),
+            )
+            .await?;
+        let mapping = DocumentMapping::new(self.encoding, self.synchronization.mirroring(), text);
+        let document = self
+            .documents
+            .get_mut(path)
+            .ok_or(LspError::DocumentNotOpen)?;
+        document.revision = revision;
+        document.buffer_revision = buffer_revision;
+        document.pull_due = pulls.then(|| Instant::now() + LSP_DIAGNOSTIC_PULL_DELAY);
+        document.mapping = mapping;
         Ok(())
     }
 

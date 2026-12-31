@@ -541,6 +541,66 @@ async fn the_object_form_of_the_capability_selects_the_incremental_change() {
 }
 
 #[tokio::test]
+async fn a_replacement_sends_the_complete_text_in_one_change_without_a_range() {
+    for (sync, name) in [
+        (json!(FULL_SYNC), "full"),
+        (
+            json!({ "openClose": true, "change": INCREMENTAL_SYNC }),
+            "incremental",
+        ),
+    ] {
+        let (harness, mut server) = connected();
+        server
+            .handshake_capabilities(json!({
+                "positionEncoding": "utf-8",
+                "textDocumentSync": sync,
+            }))
+            .await;
+        let _ = opened(&harness, &mut server, "fn main() {}\n").await;
+
+        // The replacement keeps the document open, so the server gets no close.
+        let mut replaced = buffer("one\ntwo\nthree\n");
+        harness
+            .handle()
+            .replace(
+                Path::new(DOCUMENT),
+                replaced.version(),
+                Arc::from(replaced.to_string()),
+            )
+            .expect("the queue is empty");
+        let notification = server.expect("textDocument/didChange").await;
+        assert_eq!(
+            notification["params"]["textDocument"]["version"], 2,
+            "{name}"
+        );
+        assert_eq!(
+            notification["params"]["contentChanges"],
+            json!([{ "text": "one\ntwo\nthree\n" }]),
+            "the {name} server reads one change without a range"
+        );
+
+        // Later changes convert against the new text.
+        let transaction = renaming(&replaced, "two", "2");
+        let next = synchronized(&harness, &mut server, &mut replaced, transaction).await;
+        assert_eq!(next["params"]["textDocument"]["version"], 3, "{name}");
+        if name == "incremental" {
+            assert_eq!(
+                next["params"]["contentChanges"][0]["range"],
+                json!({
+                    "start": { "line": 1, "character": 0 },
+                    "end": { "line": 1, "character": 3 },
+                })
+            );
+        } else {
+            assert_eq!(
+                next["params"]["contentChanges"][0]["text"],
+                "one\n2\nthree\n"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_server_that_asks_for_no_synchronization_receives_no_change() {
     let (harness, mut server) = connected();
     // The result names no `textDocumentSync` capability. The protocol defines

@@ -43,10 +43,10 @@ const CHANGE_OVERHEAD_BYTES: usize = 96;
 ///
 /// A transaction of many small edits, such as a replace over every line, costs
 /// more as incremental changes than as the document itself. The session then
-/// opens the document again with its exact text instead of sending the changes
-/// (D-022: no count bound, and the smaller message wins). One change always
-/// stays incremental, because a fresh open makes the server analyze the
-/// document again from nothing.
+/// sends one change without a range that carries the exact text (D-022: no
+/// count bound, and the smaller message wins). The document stays open, so the
+/// server keeps its state and its diagnostics. One change always stays
+/// incremental.
 #[must_use]
 pub(super) fn changes_exceed_text(changes: &[ContentChange], text_bytes: usize) -> bool {
     if changes.len() < 2 {
@@ -127,6 +127,22 @@ pub enum LanguageRequest {
         /// The changes of that transaction, in descending order.
         changes: Vec<ContentChange>,
     },
+    /// Replace the text of one open document with the complete text of one
+    /// buffer version, in one change that names no range.
+    ///
+    /// The session sends it instead of the changes of a transaction that costs
+    /// more than the text. The document stays open, so the server keeps its
+    /// state and its diagnostics.
+    Replace {
+        /// The buffer that the document belongs to.
+        buffer: BufferId,
+        /// The path of the document.
+        path: PathBuf,
+        /// The buffer revision of the text.
+        revision: BufferRevision,
+        /// The exact text of that buffer version.
+        text: Arc<str>,
+    },
     /// Stop the work of a question that the editor no longer waits for.
     Withdraw {
         /// The path of the document that the question named.
@@ -167,6 +183,7 @@ impl LanguageRequest {
             Self::Start { path }
             | Self::Open { path, .. }
             | Self::Change { path, .. }
+            | Self::Replace { path, .. }
             | Self::Withdraw { path, .. }
             | Self::Close { path }
             | Self::Saved { path, .. }
@@ -181,6 +198,7 @@ impl LanguageRequest {
             Self::Start { .. }
             | Self::Open { .. }
             | Self::Change { .. }
+            | Self::Replace { .. }
             | Self::Withdraw { .. }
             | Self::Close { .. }
             | Self::Saved { .. } => LanguageRequestKind::Synchronization,
@@ -194,7 +212,11 @@ impl LanguageRequest {
     /// request of the same buffer. The mode of the server decides what one
     /// change notification carries, and the editor reads no mode.
     fn changes_buffer(&self, buffer: BufferId) -> bool {
-        matches!(self, Self::Change { buffer: owner, .. } if *owner == buffer)
+        matches!(
+            self,
+            Self::Change { buffer: owner, .. } | Self::Replace { buffer: owner, .. }
+                if *owner == buffer
+        )
     }
 }
 
@@ -323,6 +345,7 @@ fn serves(handle: &LanguageServerHandle, request: &LanguageRequest) -> bool {
         LanguageRequest::Start { .. }
         | LanguageRequest::Open { .. }
         | LanguageRequest::Change { .. }
+        | LanguageRequest::Replace { .. }
         | LanguageRequest::Withdraw { .. }
         | LanguageRequest::Close { .. }
         | LanguageRequest::Saved { .. }
@@ -355,6 +378,14 @@ fn send_one(
             ..
         } => handle
             .change(path, *revision, changes.clone())
+            .map(|()| None),
+        LanguageRequest::Replace {
+            path,
+            revision,
+            text,
+            ..
+        } => handle
+            .replace(path, *revision, Arc::clone(text))
             .map(|()| None),
         LanguageRequest::Close { path } => handle.close(path).map(|()| None),
         LanguageRequest::Saved { path, text } => handle.save(path, Arc::clone(text)).map(|()| None),
