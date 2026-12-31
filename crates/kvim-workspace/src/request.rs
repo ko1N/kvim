@@ -18,7 +18,7 @@ use crate::durable::DurableOutcome;
 use super::buffer::BufferId;
 use super::file::{self, FileChange, FileIdentity, FileTarget, OpenError, SaveError};
 use super::recovery::{RecoveryHandle, RecoveryScan};
-use super::undo_file::{self, UndoRecord};
+use super::undo_file::{self, UndoFileError, UndoRecord};
 use crate::file::{LoadedFile, SaveIntent, WriteNotice};
 use crate::named::real_path;
 use crate::open::close_state_directory;
@@ -304,6 +304,10 @@ pub struct SavedBuffer {
     pub lines: usize,
     /// The buffer revision that produced the saved content.
     pub revision: BufferRevision,
+    /// The reason that the undo file was not written, when the save asked for
+    /// one. The save itself succeeded, so the host reports this as a warning
+    /// and keeps the in-memory undo history.
+    pub undo_warning: Option<UndoFileError>,
 }
 
 impl FileRequest {
@@ -627,20 +631,21 @@ fn write_recorded(request: SaveRequest, undo: UndoFile) -> DurableOutcome<SavedB
         DurableOutcome::Indeterminate(report) => return DurableOutcome::Indeterminate(report),
         DurableOutcome::Committed(saved) => saved,
     };
-    if let Some(state_directory) = request
+    let undo_warning = request
         .state_directory
         .as_deref()
         .filter(|_| request.files.undo_file && undo == UndoFile::Write)
-    {
-        close_state_directory(state_directory);
-        // The undo file is an accelerator, not part of the save. A failure here
-        // leaves the saved file correct.
-        undo_file::write_record(
-            &undo_file::undo_file_path(state_directory, &saved.target),
-            &UndoRecord::capture(&request.snapshot),
-            &request.content,
-        );
-    }
+        .and_then(|state_directory| {
+            close_state_directory(state_directory);
+            // The undo file is an accelerator, not part of the save. A failure
+            // here leaves the saved file correct, and the caller reports it.
+            undo_file::write_record(
+                &undo_file::undo_file_path(state_directory, &saved.target),
+                &UndoRecord::capture(&request.snapshot),
+                &request.content,
+            )
+            .err()
+        });
     let bytes = request.content.len() as u64;
     DurableOutcome::Committed(SavedBuffer {
         target: saved.target,
@@ -649,6 +654,7 @@ fn write_recorded(request: SaveRequest, undo: UndoFile) -> DurableOutcome<SavedB
         bytes,
         lines: request.snapshot.line_count(),
         revision: request.revision,
+        undo_warning,
     })
 }
 

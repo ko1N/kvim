@@ -23,7 +23,7 @@ use super::request::{
     ReloadTarget, ReloadTrigger, SaveRequest,
 };
 use super::temp::TempDir;
-use super::undo_file::{self, UNDO_FILE_STEPS_MAX, UndoRecord};
+use super::undo_file::{self, UNDO_FILE_STEPS_MAX, UndoFileError, UndoRecord};
 
 /// Returns one buffer with the given text.
 fn buffer(text: &str) -> TextBuffer {
@@ -902,6 +902,27 @@ fn a_record_that_replays_into_other_text_is_ignored() {
 }
 
 #[test]
+fn a_failed_undo_write_keeps_its_cause_and_names_the_path() {
+    let directory = TempDir::new("undo-failure");
+    let blocker = directory.join("state");
+    fs::write(&blocker, b"a file, not a directory").expect("the directory is writable");
+    let undo_path = blocker.join("buffer.kvu");
+    let mut text = buffer("one\n");
+    edit(&mut text, 0, 0, "zero\n");
+    let record = UndoRecord::capture(&text);
+
+    let error = undo_file::write_record(&undo_path, &record, &text.to_string())
+        .expect_err("the state path is a file");
+
+    assert!(matches!(error, UndoFileError::Directory { .. }));
+    assert!(
+        std::error::Error::source(&error).is_some(),
+        "the cause stays"
+    );
+    assert!(error.to_string().contains("buffer.kvu"));
+}
+
+#[test]
 fn the_undo_file_round_trip_uses_the_filesystem() {
     let directory = TempDir::new("undo");
     let undo_path = directory.join("state").join("buffer.kvu");
@@ -916,7 +937,7 @@ fn the_undo_file_round_trip_uses_the_filesystem() {
         "a missing undo file is not a failure"
     );
 
-    undo_file::write_record(&undo_path, &record, &content);
+    undo_file::write_record(&undo_path, &record, &content).expect("the record is written");
     let read = undo_file::read_record(&undo_path, &content).expect("the record matches");
     assert_eq!(read, record);
 
@@ -927,7 +948,8 @@ fn the_undo_file_round_trip_uses_the_filesystem() {
     );
 
     // A buffer without history removes the stale file instead of keeping it.
-    undo_file::write_record(&undo_path, &UndoRecord::capture(&buffer("one\n")), &content);
+    undo_file::write_record(&undo_path, &UndoRecord::capture(&buffer("one\n")), &content)
+        .expect("the stale file is removed");
     assert!(!undo_path.exists());
 }
 

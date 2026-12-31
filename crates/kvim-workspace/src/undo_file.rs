@@ -252,26 +252,93 @@ pub fn read_record(undo_path: &Path, content: &str) -> Option<UndoRecord> {
     UndoRecord::decode(&bytes, content)
 }
 
+/// The reason that one undo file was not written.
+///
+/// The save that carried the write stays correct. The editor keeps the
+/// in-memory undo history, and the next restart cannot restore it.
+#[derive(Debug, thiserror::Error)]
+pub enum UndoFileError {
+    /// The encoded record is above [`UNDO_FILE_BYTES_MAX`].
+    #[error("cannot write the undo file: the record has {bytes} bytes, above {limit} ({path})")]
+    TooLarge {
+        /// The undo file that the write targeted.
+        path: PathBuf,
+        /// The size of the encoded record.
+        bytes: u64,
+        /// The limit that the record passed.
+        limit: u64,
+    },
+    /// The undo file path has no parent directory.
+    #[error("cannot write the undo file: the path has no directory ({path})")]
+    NoDirectory {
+        /// The undo file that the write targeted.
+        path: PathBuf,
+    },
+    /// The state directory of the undo file could not be created.
+    #[error("cannot write the undo file: {source} ({path})")]
+    Directory {
+        /// The undo file that the write targeted.
+        path: PathBuf,
+        /// The operating-system cause.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The undo file could not be written, replaced, or removed.
+    #[error("cannot write the undo file: {source} ({path})")]
+    Write {
+        /// The undo file that the write targeted.
+        path: PathBuf,
+        /// The operating-system cause.
+        #[source]
+        source: std::io::Error,
+    },
+}
+
 /// Writes the undo record of one file.
 ///
-/// The write is best effort. A record without a step removes a stale file
-/// instead of writing an empty history.
-pub fn write_record(undo_path: &Path, record: &UndoRecord, content: &str) {
+/// The write is best effort for the save, and the failure keeps its cause for
+/// the caller to report. A record without a step removes a stale file instead
+/// of writing an empty history.
+///
+/// # Errors
+///
+/// Returns [`UndoFileError`] when the record is too large, or when the state
+/// directory or the file cannot be written.
+pub fn write_record(
+    undo_path: &Path,
+    record: &UndoRecord,
+    content: &str,
+) -> Result<(), UndoFileError> {
+    let write_failed = |source| UndoFileError::Write {
+        path: undo_path.to_path_buf(),
+        source,
+    };
     if record.is_empty() {
-        let _ = fs::remove_file(undo_path);
-        return;
+        return match fs::remove_file(undo_path) {
+            Err(source) if source.kind() != std::io::ErrorKind::NotFound => {
+                Err(write_failed(source))
+            }
+            _ => Ok(()),
+        };
     }
     let bytes = record.encode(content);
     if bytes.len() as u64 > UNDO_FILE_BYTES_MAX {
-        return;
+        return Err(UndoFileError::TooLarge {
+            path: undo_path.to_path_buf(),
+            bytes: bytes.len() as u64,
+            limit: UNDO_FILE_BYTES_MAX,
+        });
     }
     let Some(directory) = undo_path.parent() else {
-        return;
+        return Err(UndoFileError::NoDirectory {
+            path: undo_path.to_path_buf(),
+        });
     };
-    if create_private_directories(directory).is_err() {
-        return;
-    }
-    let _ = replace_private_file(undo_path, &bytes);
+    create_private_directories(directory).map_err(|source| UndoFileError::Directory {
+        path: undo_path.to_path_buf(),
+        source,
+    })?;
+    replace_private_file(undo_path, &bytes).map_err(write_failed)
 }
 
 /// Returns the change that leads from the older text to the newer text.
