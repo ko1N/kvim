@@ -63,7 +63,6 @@ use super::embed::{
 use super::jumps::JumpDirection;
 use super::language::{AfterSave, DiagnosticJump, Float, LanguageRequest, LanguageState};
 use super::overlay::WhichKeyView;
-use super::picker::PickerState;
 use super::recent_buffers::RecentBuffers;
 use super::theme::Theme;
 use super::tree::{TreeChange, TreeRefusal, TreeSidebar};
@@ -188,16 +187,8 @@ pub struct Session {
     /// The value stays separate from `tree_region`, which remains the owner of
     /// standalone geometry. A host resize replaces this complete value.
     host_file_sidebar_viewport: Option<Viewport>,
-    /// The picker that covers the terminal, while one is open.
-    ///
-    /// The picker owns its own prompt, so it lives exactly as long as that
-    /// prompt. See `docs/files.md`.
-    picker: Option<PickerState>,
-    /// Reports whether the editor already named the missing `rg` command.
-    ///
-    /// A missing command is a normal state, so the editor reports it once and
-    /// stays usable.
-    ripgrep_reported: bool,
+    /// The open picker and the once-only report of a missing `rg`.
+    picker: PickerSlot,
     /// Reports whether the editor already named the missing `git` command.
     ///
     /// A missing command is a normal state, so the editor reports it once and
@@ -373,8 +364,7 @@ impl Session {
             tree: TreeSidebar::new(Arc::clone(&root)),
             tree_region: None,
             host_file_sidebar_viewport: None,
-            picker: None,
-            ripgrep_reported: false,
+            picker: PickerSlot::default(),
             git_reported: false,
             watch_reported: false,
             editing: EditingState::new(),
@@ -1164,7 +1154,7 @@ impl Session {
             settings: &self.settings,
             windows: &self.windows,
             tree: &self.tree,
-            picker: self.picker.as_ref(),
+            picker: self.picker.open.as_ref(),
             buffers: &self.buffers,
             active: self.active(),
             analysis: &self.analysis,
@@ -1230,7 +1220,7 @@ impl Session {
             return Redraw::Skipped;
         }
         self.area = area;
-        if let Some(picker) = &mut self.picker {
+        if let Some(picker) = &mut self.picker.open {
             picker.set_preview_rows(usize::from(area.height));
         }
         // No key answers a question before a frame of the new size shows it.
@@ -1330,7 +1320,7 @@ impl Session {
         let cleared = self.clear_message();
         // An open picker owns every key, so a picker key never reaches the
         // buffer of an editor window.
-        if self.picker.is_some() {
+        if self.picker.open.is_some() {
             return self.apply_picker_command(command).or(cleared);
         }
         // The sidebar owns its own keys while it holds the focus. A command
@@ -1484,7 +1474,7 @@ impl Session {
 
     /// Returns the scope that owns the keys while no prompt is open.
     fn input_scope(&self) -> BindingScope {
-        if self.picker.is_some() {
+        if self.picker.open.is_some() {
             BindingScope::Picker
         } else if self.sidebar_has_focus() {
             BindingScope::Sidebar
@@ -1612,6 +1602,7 @@ use language_wait::{OlderFindings, PositionQuestion};
 use messages::Messages;
 pub use messages::{Message, MessageLevel};
 use pickers::CompletionWalk;
+use pickers::PickerSlot;
 use pointer::{PointerScrollTarget, PointerState, SidebarClickState};
 pub(crate) use prompt::PromptLine;
 use question::QuestionInput;

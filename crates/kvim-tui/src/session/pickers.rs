@@ -12,7 +12,9 @@ use std::sync::Arc;
 use kvim_input::{Command, CommandLineCommand, PromptKind};
 use kvim_language::DocumentPosition;
 use kvim_ui::ListItem;
-use kvim_workspace::{Acceptance, Candidate, PickerKind, PickerRequest, PickerResult, PickerSlot};
+use kvim_workspace::{
+    Acceptance, Candidate, PickerKind, PickerRequest, PickerResult, PickerSlot as RequestSlot,
+};
 
 use super::types::Redraw;
 use super::{MessageLevel, Session};
@@ -94,6 +96,21 @@ impl CompletionWalk {
     }
 }
 
+/// The picker that covers the terminal, while one is open.
+///
+/// The picker owns its own prompt, so it lives exactly as long as that
+/// prompt. See `docs/files.md`.
+#[derive(Default)]
+pub(super) struct PickerSlot {
+    /// The open picker.
+    pub(super) open: Option<PickerState>,
+    /// Reports whether the editor already named the missing `rg` command.
+    ///
+    /// A missing command is a normal state, so the editor reports it once and
+    /// stays usable.
+    pub(super) ripgrep_reported: bool,
+}
+
 impl Session {
     /// Opens one picker over the complete terminal.
     ///
@@ -109,7 +126,7 @@ impl Session {
         };
         let mut picker = PickerState::open(kind, root, buffers);
         picker.set_preview_rows(usize::from(self.area.height));
-        self.picker = Some(picker);
+        self.picker.open = Some(picker);
         self.open_prompt(PromptKind::Picker)
     }
 
@@ -136,7 +153,7 @@ impl Session {
         // The picker holds no terminal size, so the half-page step reads the
         // visible result rows from the layout, as the scroll path does.
         let rows_visible = usize::from(picker_areas(self.area).results.height);
-        let Some(picker) = self.picker.as_mut() else {
+        let Some(picker) = self.picker.open.as_mut() else {
             debug_assert!(false, "the caller checked that one picker is open");
             return Redraw::Skipped;
         };
@@ -194,7 +211,7 @@ impl Session {
             .as_ref()
             .filter(|prompt| prompt.kind == PromptKind::Picker)
             .map(|prompt| prompt.line.text().to_owned());
-        let (Some(query), Some(picker)) = (query, self.picker.as_mut()) else {
+        let (Some(query), Some(picker)) = (query, self.picker.open.as_mut()) else {
             return;
         };
         picker.set_query(&query);
@@ -231,7 +248,7 @@ impl Session {
     /// a preview, so the event loop hands the request to the bounded worker or
     /// process service. See `docs/responsiveness.md`.
     pub fn take_picker_request(&mut self) -> Option<PickerRequest> {
-        self.picker.as_mut()?.take_request()
+        self.picker.open.as_mut()?.take_request()
     }
 
     /// Applies one completed picker operation as one state transition.
@@ -240,7 +257,7 @@ impl Session {
     /// already closed the overlay that asked for it.
     #[must_use]
     pub fn apply_picker_result(&mut self, result: PickerResult) -> Redraw {
-        let Some(picker) = self.picker.as_mut() else {
+        let Some(picker) = self.picker.open.as_mut() else {
             return Redraw::Skipped;
         };
         let redraw = picker.apply_result(result);
@@ -301,13 +318,13 @@ impl Session {
     /// A missing external command is a normal state. The editor names it once
     /// and stays fully usable without the search picker.
     #[must_use]
-    pub fn abandon_picker_request(&mut self, slot: PickerSlot, failure: PickerFailure) -> Redraw {
-        let Some(picker) = self.picker.as_mut() else {
+    pub fn abandon_picker_request(&mut self, slot: RequestSlot, failure: PickerFailure) -> Redraw {
+        let Some(picker) = self.picker.open.as_mut() else {
             return Redraw::Skipped;
         };
         let redraw = picker.abandon(slot, failure);
-        if failure == PickerFailure::CommandMissing && !self.ripgrep_reported {
-            self.ripgrep_reported = true;
+        if failure == PickerFailure::CommandMissing && !self.picker.ripgrep_reported {
+            self.picker.ripgrep_reported = true;
             self.set_message(RIPGREP_MISSING_NOTE, MessageLevel::Warning);
             return Redraw::Needed;
         }
@@ -317,7 +334,7 @@ impl Session {
     /// Moves the visible result rows so the selected row stays visible.
     pub(super) fn reconcile_picker(&mut self) {
         let rows = usize::from(picker_areas(self.area).results.height);
-        if let Some(picker) = self.picker.as_mut() {
+        if let Some(picker) = self.picker.open.as_mut() {
             picker.reconcile(rows);
         }
     }

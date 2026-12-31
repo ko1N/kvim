@@ -206,18 +206,18 @@ impl Session {
     /// that no adapter serves answers no span at all, which paints plain text
     /// and asks for no further job.
     fn take_preview_analysis_request(&mut self) -> Option<AnalysisRequest> {
-        let key = self.picker.as_ref()?.highlight_wanted()?.clone();
+        let key = self.picker.open.as_ref()?.highlight_wanted()?.clone();
         let Ok(adapter) = self.languages.adapter(key.path()) else {
             // The empty answer paints exactly what the preview already paints,
             // so the frame needs no redraw.
-            let _ = self.picker.as_mut()?.apply_highlight(&key, Vec::new());
+            let _ = self.picker.open.as_mut()?.apply_highlight(&key, Vec::new());
             return None;
         };
         let target = AnalysisTarget::Preview(key);
         if self.analysis_pending.as_ref() == Some(&target) {
             return None;
         }
-        let source = self.picker.as_ref()?.preview_source()?;
+        let source = self.picker.open.as_ref()?.preview_source()?;
         self.analysis_pending = Some(target.clone());
         Some(AnalysisRequest {
             target,
@@ -369,7 +369,7 @@ impl Session {
                 Vec::new()
             }
         };
-        let Some(picker) = self.picker.as_mut() else {
+        let Some(picker) = self.picker.open.as_mut() else {
             // The reader closed the overlay that asked for the highlight.
             return Redraw::Skipped;
         };
@@ -421,7 +421,7 @@ impl Session {
             }
             Some(AnalysisTarget::Preview(key)) => {
                 // The empty answer paints plain text and ends the request.
-                self.picker.as_mut().map_or(Redraw::Skipped, |picker| {
+                self.picker.open.as_mut().map_or(Redraw::Skipped, |picker| {
                     picker.apply_highlight(&key, Vec::new())
                 })
             }

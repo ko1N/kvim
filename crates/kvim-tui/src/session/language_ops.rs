@@ -449,7 +449,7 @@ impl Session {
     /// Reports whether the window and the buffer that asked still hold the
     /// focus, over the same text.
     pub(super) fn still_asks(&self, origin: Origin) -> bool {
-        self.picker.is_none()
+        self.picker.open.is_none()
             && !self.sidebar_has_focus()
             && self.windows.focused_window() == origin.window
             && self.windows.buffer(origin.window) == Some(origin.buffer)

@@ -367,7 +367,7 @@ impl Session {
         };
         // The picker lives exactly as long as its prompt, so the accepted row
         // leaves the session with it.
-        let picker = self.picker.take();
+        let picker = self.picker.open.take();
         self.close_prompt();
         match prompt.kind {
             PromptKind::CommandLine => self.run_command_line(prompt.line.text()),
@@ -384,7 +384,7 @@ impl Session {
     /// previous view returns exactly as it was.
     fn close_prompt(&mut self) {
         self.prompt = None;
-        self.picker = None;
+        self.picker.open = None;
         // The completion belongs to the command line, so its walk and its files
         // leave the session with it and fill no list of a later line.
         self.completion_walk = CompletionWalk::Unasked;

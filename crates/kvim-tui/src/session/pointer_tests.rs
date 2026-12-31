@@ -238,7 +238,7 @@ fn drag_capture_cancels_on_non_pointer_input_resize_and_overlay_change() {
     let x = area.x.saturating_add(gutter);
     let y = area.y.saturating_add(WINBAR_ROWS);
     let _ = session.handle_event(click(x, y), NOW);
-    session.picker = Some(PickerState::open(
+    session.picker.open = Some(PickerState::open(
         PickerKind::Buffers,
         test_root(workspace_root()),
         Vec::new(),
@@ -978,18 +978,30 @@ fn picker_click_on_an_empty_result_row_is_ignored() {
             )
         })
         .collect();
-    session.picker = Some(PickerState::open(PickerKind::Buffers, root, candidates));
+    session.picker.open = Some(PickerState::open(PickerKind::Buffers, root, candidates));
     let _ = session.open_prompt(PromptKind::Picker);
     session.reconcile_picker();
     let area = picker_areas(session.area).results;
-    let selected = session.picker.as_ref().unwrap().picker().selected_row();
+    let selected = session
+        .picker
+        .open
+        .as_ref()
+        .unwrap()
+        .picker()
+        .selected_row();
 
     assert_eq!(
         session.handle_event(click(area.x, area.y.saturating_add(3)), NOW),
         Redraw::Skipped
     );
     assert_eq!(
-        session.picker.as_ref().unwrap().picker().selected_row(),
+        session
+            .picker
+            .open
+            .as_ref()
+            .unwrap()
+            .picker()
+            .selected_row(),
         selected
     );
 }
@@ -1007,7 +1019,7 @@ fn picker_click_selects_the_clicked_result_without_reaching_the_buffer() {
             )
         })
         .collect();
-    session.picker = Some(PickerState::open(PickerKind::Buffers, root, candidates));
+    session.picker.open = Some(PickerState::open(PickerKind::Buffers, root, candidates));
     let _ = session.open_prompt(PromptKind::Picker);
     session.reconcile_picker();
     let before = session.cursor();
@@ -1020,6 +1032,7 @@ fn picker_click_selects_the_clicked_result_without_reaching_the_buffer() {
     assert_eq!(
         session
             .picker
+            .open
             .as_ref()
             .and_then(|picker| picker.picker().selected_row()),
         Some(2)
@@ -1201,11 +1214,12 @@ fn wheel_inside_picker_results_scrolls_without_changing_selection() {
             )
         })
         .collect();
-    session.picker = Some(PickerState::open(PickerKind::Buffers, root, candidates));
+    session.picker.open = Some(PickerState::open(PickerKind::Buffers, root, candidates));
     let _ = session.open_prompt(PromptKind::Picker);
     session.reconcile_picker();
     let selected = session
         .picker
+        .open
         .as_ref()
         .and_then(|picker| picker.picker().selected_row());
     let prompt = prompt_text(&session);
@@ -1215,7 +1229,7 @@ fn wheel_inside_picker_results_scrolls_without_changing_selection() {
         session.handle_event(wheel(area.x, area.y, PointerWheelDirection::Down), NOW),
         Redraw::Needed
     );
-    let picker = session.picker.as_ref().expect("the picker stays open");
+    let picker = session.picker.open.as_ref().expect("the picker stays open");
     assert_eq!(picker.picker().selected_row(), selected);
     assert_eq!(prompt_text(&session), prompt);
     assert!(picker.first_row() > 0);

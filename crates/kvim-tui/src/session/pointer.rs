@@ -71,7 +71,7 @@ impl Session {
             PointerWheelDirection::Left | PointerWheelDirection::Right => return Redraw::Skipped,
         };
         let cell = Cell::new(pointer.position().column(), pointer.position().row());
-        if let Some(picker) = self.picker.as_mut() {
+        if let Some(picker) = self.picker.open.as_mut() {
             let areas = picker_areas(self.area);
             if contains_cell(areas.results, cell) {
                 picker.scroll(rows, down, usize::from(areas.results.height));
@@ -170,7 +170,7 @@ impl Session {
         let previous_sidebar_click =
             std::mem::replace(&mut self.pointer.sidebar_click, SidebarClickState::Idle);
         let cell = Cell::new(pointer.position().column(), pointer.position().row());
-        if let Some(picker) = self.picker.as_mut() {
+        if let Some(picker) = self.picker.open.as_mut() {
             let area = picker_areas(self.area).results;
             if contains_cell(area, cell) {
                 let row = picker
@@ -365,7 +365,7 @@ impl Session {
         // A border capture owns every drag until the button goes up, so the
         // buffer under the pointer keeps its selection.
         if self.pointer.border != BorderDragState::Idle {
-            if self.picker.is_some() || self.completion_layout().is_some() {
+            if self.picker.open.is_some() || self.completion_layout().is_some() {
                 self.pointer.border = BorderDragState::Idle;
                 return Redraw::Skipped;
             }
@@ -382,7 +382,7 @@ impl Session {
         else {
             return Redraw::Skipped;
         };
-        if self.picker.is_some() || self.completion_layout().is_some() {
+        if self.picker.open.is_some() || self.completion_layout().is_some() {
             self.pointer.drag = PointerDragState::Idle;
             return Redraw::Skipped;
         }
