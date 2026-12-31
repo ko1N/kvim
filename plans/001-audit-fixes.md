@@ -506,14 +506,15 @@ Target workflow: agent-orchestration
   Done ahead of slice 37 (f9cca0a). The verification was performed: each check fails on a
   deliberate violation.
 
-- [ ] Slice 39: Closeout and cleanup
+- [x] Slice 39: Closeout and cleanup
   Goal: The full diff, the docs, and the ledger agree. Throwaway tests are gone. No changed file holds an implicit state machine.
   Acceptance: The goal holds.
   Verification: The full chain on Linux and macOS: format, Clippy, tests, doctests, examples, release build, MSRV, consumers, Nix build, `cargo deny check`.
   Depends on: 38
   Parallel: no - whole tree
-  Open: the Linux chain passed on 2026-12-31 with ab3e96a. The macOS chain and the kitty
-  check of WS-13 remain for the user.
+  Done on Linux: the chain passed on 2026-12-31 with ab3e96a, and the throwaway tests are
+  removed. The user closed the slice and runs the macOS chain and the kitty check of WS-13
+  later (see Open Items).
 
 ## Risks And Questions
 
@@ -536,6 +537,8 @@ Target workflow: agent-orchestration
   the queue and the waiting writes, and the file glue still calls into the session.
   A later plan can add the context and the effects.
 - Slice 32b came after slice 33, so the slice list shows it there.
+- The user keeps the which-key delay of 500 ms and the tree width of 40 cells (2026-12-31).
+  The plugins use 200 ms and 30 cells, and kvim does not follow them.
 - Slice 27 left these items:
   - `tab_width` stays 1 to 255 (`NonZeroU8` in four crates), unlike the row of 9,999 in
     `001-limit-decisions.md`. 255 columns are practical. A larger range needs its own change.
@@ -572,9 +575,7 @@ Target workflow: agent-orchestration
   DC-13 in `limit-decisions.md` that no slice of this plan makes. They include files up to
   2 GiB, lists that load more rows while the user scrolls, and recovery and undo files that
   store only changes. The file states the gate for the file limit.
-- Two visible defaults differ from the user's setup, by the source of the plugins: the
-  which-key delay (500 ms, the plugin has 200 ms) and the width of the tree (40, the plugin
-  has 30). Show both to the user before the change.
+- The user runs the macOS chain and the kitty check of WS-13 after this plan closes.
 - A server answer in UTF-8 with a column behind the end of its line loses the complete
   answer. The protocol says that such a column means the line end. A column that points
   behind the line end characters is read as the next line. Repair it in the slice "Correct
