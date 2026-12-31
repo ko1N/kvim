@@ -107,7 +107,9 @@ impl Session {
             PickerKind::Buffers => self.buffer_candidates(),
             PickerKind::Files | PickerKind::Search => Vec::new(),
         };
-        self.picker = Some(PickerState::open(kind, root, buffers));
+        let mut picker = PickerState::open(kind, root, buffers);
+        picker.set_preview_rows(usize::from(self.area.height));
+        self.picker = Some(picker);
         self.open_prompt(PromptKind::Picker)
     }
 

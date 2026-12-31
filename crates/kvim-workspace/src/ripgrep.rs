@@ -6,7 +6,6 @@
 //! is dropped, never a panic. See `docs/files.md`.
 
 use std::str;
-use std::time::Duration;
 
 use kvim_path::{ResolvedTargetState, WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{OutputBound, OutputOverflow, ProcessRequest};
@@ -19,18 +18,13 @@ pub const RIPGREP_PROGRAM: &str = "rg";
 /// The largest number of matches that one search keeps.
 pub const RIPGREP_MATCHES_MAX: usize = 1024;
 
-/// The largest number of matches that one search keeps for one file.
-pub const RIPGREP_FILE_MATCHES_MAX: usize = 32;
-
 /// The largest output that one search captures, in bytes.
 pub const RIPGREP_OUTPUT_BYTES_MAX: usize = 1024 * 1024;
 
-/// The deadline of one search.
-pub const RIPGREP_DEADLINE: Duration = Duration::from_secs(5);
-
 /// The largest number of characters that one matched line keeps.
 ///
-/// The value also reaches `rg`, so a minified file sends no long line at all.
+/// The value also reaches `rg`, which sends the start of a longer line and a
+/// mark instead of omitting the line.
 pub const RIPGREP_COLUMNS_MAX: usize = PICKER_MATCH_CHARS_MAX;
 
 /// The number of fields that follow the path of one result line.
@@ -81,7 +75,7 @@ pub fn ripgrep_command(root: &WorktreeRoot, query: &str) -> ProcessRequest {
         "--no-ignore-parent".into(),
         "--no-ignore-global".into(),
         format!("--max-columns={RIPGREP_COLUMNS_MAX}").into(),
-        format!("--max-count={RIPGREP_FILE_MATCHES_MAX}").into(),
+        "--max-columns-preview".into(),
         // The pattern follows an explicit flag, so a query that starts with a
         // hyphen stays a pattern.
         "--regexp".into(),
@@ -93,7 +87,7 @@ pub fn ripgrep_command(root: &WorktreeRoot, query: &str) -> ProcessRequest {
     request.current_dir = Some(root.as_path().to_path_buf());
     // The first matches are useful alone, so a large result is no failure.
     request.output_overflow = OutputOverflow::KeepPrefix;
-    request.deadline = Some(RIPGREP_DEADLINE);
+    // The user ends a search with a new query or `Esc` (D-023).
     request
 }
 

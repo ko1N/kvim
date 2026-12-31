@@ -137,12 +137,6 @@ fn collect_children() {
 #[cfg(not(unix))]
 fn collect_children() {}
 
-/// The largest number of ancestor directories that the project walk reads.
-///
-/// The bound stops the walk at a deep path and at a filesystem that answers a
-/// parent forever.
-const ROOT_WALK_ANCESTORS_MAX: usize = 64;
-
 /// Returns the worktree root of one run and the relative path of its argument.
 ///
 /// A run without an argument, and a run whose argument resolves below the
@@ -247,10 +241,12 @@ fn follow_links(mut path: PathBuf) -> Result<PathBuf, String> {
 }
 
 /// Returns the deepest existing directory above one absolute path.
+///
+/// `Path::ancestors` is lexical, so the walk ends after the finitely many
+/// components of the path.
 fn existing_ancestor(path: &Path) -> Option<&Path> {
     path.ancestors()
         .skip(1)
-        .take(ROOT_WALK_ANCESTORS_MAX)
         .find(|candidate| candidate.is_dir())
 }
 
@@ -263,7 +259,6 @@ fn existing_ancestor(path: &Path) -> Option<&Path> {
 fn project_root(anchor: &Path) -> PathBuf {
     anchor
         .ancestors()
-        .take(ROOT_WALK_ANCESTORS_MAX)
         .find(|candidate| candidate.join(".git").exists())
         .unwrap_or(anchor)
         .to_path_buf()

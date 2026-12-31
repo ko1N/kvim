@@ -514,10 +514,9 @@ The lower-level candidate-menu model and painter remain component APIs of
 The embedded facade also publishes the candidate menu of one prompt line.
 `LineCompletion` is the model, `CompletionCycle` names the direction of the key
 that opened it, `CompletionOutcome` reports whether one candidate answered the
-line alone, and `draw_completion_menu` paints the model. `COMPLETION_ROWS_MAX`,
-`COMPLETION_COLUMNS_MAX`, and `COMPLETION_CANDIDATES_MAX` bound the rows, the
-width, and the candidate list, and the last one refuses a longer list rather
-than cutting it. The model holds the line without its prompt prefix, so no row
+line alone, and `draw_completion_menu` paints the model. `COMPLETION_ROWS_MAX` and
+`COMPLETION_COLUMNS_MAX` bound the rows and the width, and the menu scrolls over
+a candidate list of any length. The model holds the line without its prompt prefix, so no row
 repeats a prefix that the prompt itself paints. kvim's own command line draws
 through the same call, so no second appearance exists. The menu is no
 `Selector`: a selector ranks against a query and stops at both ends, while a
@@ -742,6 +741,22 @@ patch release must not intentionally break a documented public facade.
 - `kvim_embed::FILE_SIDEBAR_SEARCH_CHARS_MAX`, `WORKSPACE_OPERATION_PATHS_MAX`,
   and `FileSidebarOperationError::QueryTooLong` are gone. A sidebar search query
   and a workspace operation have no size bound (D-022).
+- `kvim_embed::EDITOR_COMMAND_COMPLETION_CANDIDATES_MAX` and
+  `kvim_tui::COMPLETION_CANDIDATES_MAX` are gone: a completion menu holds every
+  candidate and scrolls (D-022). `LineCompletion::open` no longer returns `None`
+  for a long list; it returns `None` only when no candidate survives.
+- `kvim_ui::SELECTOR_QUERY_CHARS_MAX` and `kvim_workspace::PICKER_QUERY_CHARS_MAX`
+  are gone: a query has no size bound. `kvim_fuzzy::FUZZY_TEXT_CHARS_MAX` is
+  gone: a match behind the first 512 characters is found.
+- `kvim_workspace::PICKER_WALK_DEADLINE`, `PICKER_PREVIEW_DEADLINE`,
+  `RIPGREP_DEADLINE`, `RIPGREP_FILE_MATCHES_MAX`, `PREVIEW_BYTES_MAX`, and
+  `PREVIEW_LINES_MAX` are gone, and `PickerRequest::deadline` with them. The
+  user, a newer request, or `Esc` stops the work (D-023). `PICKER_MATCH_CHARS_MAX`
+  and `PREVIEW_LINE_CHARS_MAX` are 65,535, and `RIPGREP_COLUMNS_MAX` follows the
+  first (D-022).
+- `PreviewKey::new` takes the rows of the preview pane as its fourth argument,
+  and `read_preview` takes `(line, rows)` and a `CancellationToken`.
+  `kvim_workspace::PickerRequest::run` is unchanged.
 
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays

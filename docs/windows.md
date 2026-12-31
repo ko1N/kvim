@@ -794,10 +794,8 @@ and its directory. A tied score breaks by the combined character width of the
 name and the container, then by the earlier candidate of the source list.
 
 The candidate list stops at `SELECTOR_CANDIDATES_MAX`, which is 4096, and a
-longer list reports the truncation. The query stops at
-`SELECTOR_QUERY_CHARS_MAX`, which is 128 characters. Both bounds match the
-bounds that `PICKER_CANDIDATES_MAX` and `PICKER_QUERY_CHARS_MAX` state in
-`kvim-workspace`.
+longer list reports the truncation. The query has no size bound. The candidate
+bound matches the bound that `PICKER_CANDIDATES_MAX` states in `kvim-workspace`.
 
 The selection follows its candidate across one refiltering while the query
 still matches it, so a further character never moves the reader to another
@@ -1074,9 +1072,8 @@ cursor position, and no line mapping.
 kvim publishes the list, so a host that offers candidates of its own draws the
 same list and writes no second one. `kvim_tui::LineCompletion` is the model, and
 `kvim_tui::draw_completion_menu` is the painter. `COMPLETION_ROWS_MAX` names the
-eight rows, `COMPLETION_COLUMNS_MAX` names the 48 cells, and
-`COMPLETION_CANDIDATES_MAX` bounds the candidate list. That last bound refuses
-rather than cuts: a longer list opens no menu. kvim's own command line draws
+eight rows and `COMPLETION_COLUMNS_MAX` names the 48 cells. The candidate list
+has no bound, and a long list scrolls. kvim's own command line draws
 through the published painter, so the standalone list and a host list cannot
 drift apart. [`embedding.md`](embedding.md) owns the host contract.
 

@@ -269,10 +269,10 @@ fn a_candidate_list_above_the_bound_reports_the_truncation() {
 }
 
 #[test]
-fn the_query_stops_at_the_character_bound() {
+fn the_query_keeps_every_typed_character() {
     let mut selector = selector(&[(Entry::First, "a", "")]);
-    selector.set_query(&"x".repeat(SELECTOR_QUERY_CHARS_MAX + 32));
-    assert_eq!(selector.query().chars().count(), SELECTOR_QUERY_CHARS_MAX);
+    selector.set_query(&"x".repeat(4096));
+    assert_eq!(selector.query().chars().count(), 4096);
 }
 
 /// The number of rows of the long uniform list that the sweeps walk.

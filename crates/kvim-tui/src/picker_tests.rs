@@ -1096,6 +1096,7 @@ fn a_stale_preview_never_reaches_the_screen() {
             test_root(dir.path.clone()),
             kvim_path::WorktreeRelativePath::new("src/mode.rs").expect("the preview path is valid"),
             PreviewTarget::Match { line: 400 },
+            12,
         ),
         outcome: Ok(Preview {
             first_line: 400,

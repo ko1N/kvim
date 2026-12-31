@@ -45,20 +45,11 @@ use ratatui::layout::Rect;
 use kvim_fuzzy::rank;
 use kvim_input::{CommandLineCommand, escape_path, expand_path};
 use kvim_ui::ListViewport;
-use kvim_workspace::{Candidate, PICKER_QUERY_CHARS_MAX};
+use kvim_workspace::Candidate;
 
 use super::cells::{text_cells, truncate_cells_left};
 use super::overlay::{OVERFLOW_NOTE, fill};
 use super::theme::{Theme, ThemeRole};
-
-/// The largest number of candidates that one menu holds.
-///
-/// The bound keeps one keystroke of a large workspace proportional to this
-/// number instead of the number of files. The menu refuses a longer list
-/// instead of cutting it, because a cut menu hides candidates that no cycle
-/// ever reaches and reports nothing. A producer that offers more candidates
-/// ranks and shortens its own list first.
-pub const COMPLETION_CANDIDATES_MAX: usize = 64;
 
 /// The largest number of rows that the menu shows.
 ///
@@ -167,14 +158,9 @@ impl LineCompletion {
     /// The function drops every candidate above `chars_max`, because the prompt
     /// line rejects a longer text.
     ///
-    /// The function returns `None` in two cases, so an empty menu and an
-    /// unbounded menu are both unrepresentable:
-    ///
-    /// - no candidate survives `chars_max`;
-    /// - more than [`COMPLETION_CANDIDATES_MAX`] candidates survive it. The
-    ///   menu refuses the whole list instead of cutting it, so no candidate
-    ///   disappears without the caller learning of it. A caller that holds more
-    ///   candidates ranks and shortens its own list first.
+    /// The function returns `None` when no candidate survives `chars_max`, so
+    /// an empty menu is unrepresentable. The menu holds every other candidate
+    /// and scrolls over the ones that its rows hide.
     #[must_use]
     pub fn open(
         typed: &str,
@@ -184,9 +170,6 @@ impl LineCompletion {
     ) -> Option<Self> {
         let mut candidates = candidates;
         candidates.retain(|candidate| candidate.chars().count() <= chars_max);
-        if candidates.len() > COMPLETION_CANDIDATES_MAX {
-            return None;
-        }
         let last = candidates.len().checked_sub(1)?;
         let selected = match cycle {
             CompletionCycle::Next => 0,
@@ -536,17 +519,13 @@ pub(super) fn command_line_candidates(
         },
         None => argument.typed.to_owned(),
     };
-    let query: String = typed.chars().take(PICKER_QUERY_CHARS_MAX).collect();
     rank(
-        &query,
+        &typed,
         files
             .iter()
             .map(|candidate| (candidate.name(), candidate.directory())),
     )
     .into_iter()
-    // The menu refuses a longer list, so the producer ranks its files and
-    // offers the best candidates instead of an unbounded set.
-    .take(COMPLETION_CANDIDATES_MAX)
     .filter_map(|index| files.get(index))
     .map(|candidate| {
         let path = candidate.relative_path().display().to_string();

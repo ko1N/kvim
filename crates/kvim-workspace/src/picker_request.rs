@@ -6,11 +6,10 @@
 //! worker or process service runs it, and the event loop applies the result as
 //! one state transition. See `docs/files.md` and `docs/responsiveness.md`.
 
-use std::io::{self, Read};
+use std::io::{self, BufRead, BufReader};
 use std::path::PathBuf;
 use std::str;
 use std::sync::Arc;
-use std::time::Duration;
 
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -19,27 +18,18 @@ use kvim_path::{WorktreeConfinementError, WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{ProcessOutput, ProcessRequest};
 
 use super::picker::{Candidate, PreviewTarget};
-use super::ripgrep::{RIPGREP_DEADLINE, parse_matches, ripgrep_command};
+use super::ripgrep::{parse_matches, ripgrep_command};
 use super::walk::walk_files;
 use crate::open::{OpenRefusal, open_regular};
 
-/// The largest number of bytes that one preview reads.
-pub const PREVIEW_BYTES_MAX: usize = 128 * 1024;
-
-/// The largest number of lines that one preview shows.
-pub const PREVIEW_LINES_MAX: usize = 200;
-
 /// The largest number of characters that one preview line keeps.
-pub const PREVIEW_LINE_CHARS_MAX: usize = 400;
+///
+/// The value is the widest row that a terminal reports (`u16`), and it equals
+/// `PICKER_MATCH_CHARS_MAX`, so a longer line is clipped with a mark.
+pub const PREVIEW_LINE_CHARS_MAX: usize = 65_535;
 
 /// The number of lines that the preview shows above the matched line.
 pub const PREVIEW_CONTEXT_LINES: usize = 8;
-
-/// The deadline of one workspace walk.
-pub const PICKER_WALK_DEADLINE: Duration = Duration::from_secs(5);
-
-/// The deadline of one preview read.
-pub const PICKER_PREVIEW_DEADLINE: Duration = Duration::from_secs(2);
 
 /// The publication slot of one picker operation.
 ///
@@ -64,6 +54,8 @@ pub struct PreviewKey {
     path: PathBuf,
     /// The region of the file, and the line that the preview marks.
     target: PreviewTarget,
+    /// The rows of the preview pane, which is the number of lines to read.
+    rows: usize,
 }
 
 impl PreviewKey {
@@ -73,6 +65,7 @@ impl PreviewKey {
         root: Arc<WorktreeRoot>,
         relative: WorktreeRelativePath,
         target: PreviewTarget,
+        rows: usize,
     ) -> Self {
         let path = root.as_path().join(relative.as_path());
         Self {
@@ -80,6 +73,7 @@ impl PreviewKey {
             relative,
             path,
             target,
+            rows,
         }
     }
 
@@ -87,6 +81,12 @@ impl PreviewKey {
     #[must_use]
     pub fn path(&self) -> &std::path::Path {
         &self.path
+    }
+
+    /// Returns the number of rows of the preview pane.
+    #[must_use]
+    pub const fn rows(&self) -> usize {
+        self.rows
     }
 
     /// Returns the region that the preview shows.
@@ -101,9 +101,9 @@ impl PreviewKey {
 pub struct Preview {
     /// The zero-based line of the first shown row.
     pub first_line: usize,
-    /// The shown rows, bounded by [`PREVIEW_LINES_MAX`].
+    /// The shown rows, at most the rows of the preview pane.
     pub lines: Vec<String>,
-    /// Reports whether a byte, line, or character bound clipped the preview.
+    /// Reports whether the character bound clipped a line of the preview.
     pub truncated: bool,
 }
 
@@ -174,16 +174,6 @@ impl PickerRequest {
         }
     }
 
-    /// Returns the deadline of the request.
-    #[must_use]
-    pub const fn deadline(&self) -> Duration {
-        match self {
-            Self::Files { .. } => PICKER_WALK_DEADLINE,
-            Self::Search { .. } => RIPGREP_DEADLINE,
-            Self::Preview(_) => PICKER_PREVIEW_DEADLINE,
-        }
-    }
-
     /// Returns the external command of a search, or `None` for a worker job.
     #[must_use]
     pub fn command(&self) -> Option<ProcessRequest> {
@@ -219,7 +209,12 @@ impl PickerRequest {
                 }
             }
             Self::Preview(key) => {
-                let outcome = read_preview(&key.root, &key.relative, key.target.line());
+                let outcome = read_preview(
+                    &key.root,
+                    &key.relative,
+                    (key.target.line(), key.rows),
+                    cancellation,
+                );
                 PickerResult::Preview { key, outcome }
             }
             Self::Search { query, .. } => {
@@ -264,22 +259,25 @@ impl PickerRequest {
     }
 }
 
-/// Reads the bounded region around one line of one file.
+/// Reads the region around one line of one file.
 ///
-/// The read stops at [`PREVIEW_BYTES_MAX`] bytes, keeps at most
-/// [`PREVIEW_LINES_MAX`] lines, and clips every line at
-/// [`PREVIEW_LINE_CHARS_MAX`] characters.
+/// The read goes line by line to the end of the region, which holds at most
+/// `region.1` lines and ends `PREVIEW_CONTEXT_LINES` lines above `region.0`.
+/// It clips every line at [`PREVIEW_LINE_CHARS_MAX`] characters, so a file of
+/// any size costs the lines up to the region. A newer selection cancels the
+/// read through `cancellation` (D-023).
 ///
 /// The call blocks. Run it on the bounded worker service only.
 ///
 /// # Errors
 ///
-/// Returns [`PreviewError::Read`] for an unreadable file and
-/// [`PreviewError::Unsupported`] for a file that holds no UTF-8 text.
+/// Returns [`PreviewError::Read`] for an unreadable file or a cancelled read,
+/// and [`PreviewError::Unsupported`] for a file that holds no UTF-8 text.
 pub fn read_preview(
     root: &WorktreeRoot,
     path: &WorktreeRelativePath,
-    line: usize,
+    (line, rows): (usize, usize),
+    cancellation: &CancellationToken,
 ) -> Result<Preview, PreviewError> {
     let resolved = root.resolve(path)?;
     let (file, opened) = open_regular(
@@ -292,26 +290,26 @@ pub fn read_preview(
         OpenRefusal::Io(error) => PreviewError::Read(error),
     })?;
     let opened = metadata_identity(&opened);
-    let mut bytes = Vec::new();
-    file.take(bytes_limit())
-        .read_to_end(&mut bytes)
-        .map_err(PreviewError::Read)?;
-    let mut truncated = bytes.len() > PREVIEW_BYTES_MAX;
-    bytes.truncate(PREVIEW_BYTES_MAX);
-    // A zero byte marks a file that no text editor can show, so the preview
-    // reports the kind instead of writing control bytes to the terminal.
-    if bytes.contains(&0) {
-        return Err(PreviewError::Unsupported);
-    }
-    let text = match str::from_utf8(&bytes) {
-        Ok(text) => text,
-        // The bounded read can stop inside one character, which leaves a valid
-        // prefix. Every other failure names a file that holds no text.
-        Err(error) if truncated && error.error_len().is_none() => {
-            str::from_utf8(&bytes[..error.valid_up_to()]).map_err(|_| PreviewError::Unsupported)?
+    let first_line = line.saturating_sub(PREVIEW_CONTEXT_LINES);
+    let mut reader = BufReader::new(file);
+    let mut lines = Vec::new();
+    let mut truncated = false;
+    let mut index = 0_usize;
+    while index < first_line.saturating_add(rows) {
+        if cancellation.is_cancelled() {
+            return Err(PreviewError::Read(io::ErrorKind::Interrupted.into()));
         }
-        Err(_) => return Err(PreviewError::Unsupported),
-    };
+        let Some(text) = read_clipped_line(&mut reader).map_err(PreviewError::Read)? else {
+            break;
+        };
+        if index >= first_line {
+            truncated |= text.clipped;
+            lines.push(text.text?);
+        } else if text.text.is_err() {
+            return Err(PreviewError::Unsupported);
+        }
+        index += 1;
+    }
     let current = root
         .directory()
         .metadata(resolved.path().as_path())
@@ -322,21 +320,83 @@ pub fn read_preview(
         ));
     }
     root.revalidate(path, &resolved)?;
-    let first_line = line.saturating_sub(PREVIEW_CONTEXT_LINES);
-    let mut source_lines = text.lines().skip(first_line);
-    let mut lines = Vec::with_capacity(PREVIEW_LINES_MAX);
-    for line in source_lines.by_ref().take(PREVIEW_LINES_MAX) {
-        let mut chars = line.chars();
-        let clipped: String = chars.by_ref().take(PREVIEW_LINE_CHARS_MAX).collect();
-        truncated |= chars.next().is_some();
-        lines.push(clipped);
-    }
-    truncated |= source_lines.next().is_some();
     Ok(Preview {
         first_line,
         lines,
         truncated,
     })
+}
+
+/// One line of a file, clipped at [`PREVIEW_LINE_CHARS_MAX`] characters.
+struct ClippedLine {
+    /// The kept text, or the refusal of a line that holds no text.
+    text: Result<String, PreviewError>,
+    /// Whether the clip dropped characters.
+    clipped: bool,
+}
+
+/// Reads the next line, or `None` at the end of the file.
+///
+/// The line keeps at most four bytes for each kept character, so one line of
+/// any length costs a bounded buffer. A line that holds a zero byte or invalid
+/// UTF-8 is no text.
+fn read_clipped_line(reader: &mut impl BufRead) -> io::Result<Option<ClippedLine>> {
+    let keep = PREVIEW_LINE_CHARS_MAX.saturating_mul(4);
+    let mut bytes = Vec::new();
+    let mut seen = false;
+    let mut cut = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            break;
+        }
+        seen = true;
+        let end = available.iter().position(|byte| *byte == b'\n');
+        let line = &available[..end.unwrap_or(available.len())];
+        let room = keep.saturating_sub(bytes.len());
+        bytes.extend_from_slice(&line[..line.len().min(room)]);
+        cut |= line.len() > room;
+        let used = end.map_or(line.len(), |end| end + 1);
+        reader.consume(used);
+        if end.is_some() {
+            break;
+        }
+    }
+    if !seen {
+        return Ok(None);
+    }
+    if bytes.last() == Some(&b'\r') && !cut {
+        bytes.pop();
+    }
+    let unsupported = |bytes: &[u8]| bytes.contains(&0);
+    if unsupported(&bytes) {
+        return Ok(Some(ClippedLine {
+            text: Err(PreviewError::Unsupported),
+            clipped: false,
+        }));
+    }
+    let text = match str::from_utf8(&bytes) {
+        Ok(text) => Some(text),
+        // The byte bound can stop inside one character, which leaves a valid
+        // prefix. Every other failure names a file that holds no text.
+        Err(error) if cut && error.error_len().is_none() => {
+            str::from_utf8(&bytes[..error.valid_up_to()]).ok()
+        }
+        Err(_) => None,
+    };
+    let Some(text) = text else {
+        return Ok(Some(ClippedLine {
+            text: Err(PreviewError::Unsupported),
+            clipped: false,
+        }));
+    };
+    let mut chars = text.chars();
+    let kept: String = chars.by_ref().take(PREVIEW_LINE_CHARS_MAX).collect();
+    let clipped = cut || chars.next().is_some();
+    Ok(Some(ClippedLine {
+        text: Ok(kept),
+        clipped,
+    }))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -352,11 +412,6 @@ fn metadata_identity(metadata: &cap_std::fs::Metadata) -> MetadataIdentity {
         device: metadata.dev(),
         inode: metadata.ino(),
     }
-}
-
-/// Returns the read limit of one preview as a file offset.
-fn bytes_limit() -> u64 {
-    u64::try_from(PREVIEW_BYTES_MAX.saturating_add(1)).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

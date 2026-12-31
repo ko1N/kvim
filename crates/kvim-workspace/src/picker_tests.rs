@@ -166,13 +166,10 @@ fn a_candidate_list_above_the_bound_reports_the_truncation() {
 }
 
 #[test]
-fn the_query_stops_at_the_character_bound() {
+fn the_query_keeps_every_typed_character() {
     let mut picker = picker(&["a.rs"]);
-    picker.set_query(&"x".repeat(super::PICKER_QUERY_CHARS_MAX + 32));
-    assert_eq!(
-        picker.query().chars().count(),
-        super::PICKER_QUERY_CHARS_MAX
-    );
+    picker.set_query(&"x".repeat(4096));
+    assert_eq!(picker.query().chars().count(), 4096);
 }
 
 #[test]

@@ -15,9 +15,7 @@
 //! The example needs no editor, no filesystem, and no terminal. It prints what
 //! the selector answers and asserts every fact that it prints.
 
-use kvim_ui::{
-    ListMotion, SELECTOR_CANDIDATES_MAX, SELECTOR_QUERY_CHARS_MAX, Selector, SelectorCandidate,
-};
+use kvim_ui::{ListMotion, SELECTOR_CANDIDATES_MAX, Selector, SelectorCandidate};
 
 /// The identity of one task of this host. The selector copies it and reads
 /// nothing inside it.
@@ -232,15 +230,15 @@ fn show_the_bounds() {
     );
     println!("the selector reports the truncation of {offered} candidates");
 
-    let typed = "t".repeat(SELECTOR_QUERY_CHARS_MAX + 64);
+    let typed = "t".repeat(4096);
     selector.set_query(&typed);
     assert_eq!(
         selector.query().chars().count(),
-        SELECTOR_QUERY_CHARS_MAX,
-        "the query keeps its first characters and nothing after them"
+        typed.chars().count(),
+        "the query is prompt text, so the selector keeps all of it"
     );
     println!(
-        "the selector clipped a {} character query to {SELECTOR_QUERY_CHARS_MAX}",
+        "the selector kept a {} character query",
         typed.chars().count()
     );
 }

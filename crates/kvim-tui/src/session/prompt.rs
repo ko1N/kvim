@@ -8,7 +8,6 @@ use std::path::Path;
 use kvim_input::{EditedLine, LineChange, PromptEdit, PromptKind, TreePrompt};
 use kvim_path::WORKTREE_PATH_BYTES_MAX;
 use kvim_ui::ListViewport;
-use kvim_workspace::PICKER_QUERY_CHARS_MAX;
 
 use super::Session;
 use super::pickers::CompletionWalk;
@@ -95,7 +94,7 @@ pub(super) const fn prompt_chars_max(kind: PromptKind) -> usize {
         PromptKind::Tree(TreePrompt::Search) => usize::MAX,
         PromptKind::Tree(TreePrompt::AddFile | TreePrompt::AddDirectory) => WORKTREE_PATH_BYTES_MAX,
         PromptKind::Tree(TreePrompt::Rename) => TREE_NAME_BYTES_MAX,
-        PromptKind::Picker => PICKER_QUERY_CHARS_MAX,
+        PromptKind::Picker => usize::MAX,
     }
 }
 

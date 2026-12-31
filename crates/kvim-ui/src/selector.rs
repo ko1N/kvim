@@ -50,12 +50,6 @@ use crate::list::{ListItem, ListMotion, ListPlacement, ListViewport, ListWindow}
 /// source instead of a larger selector.
 pub const SELECTOR_CANDIDATES_MAX: usize = 4096;
 
-/// The largest number of characters that one selector query holds.
-///
-/// The bound keeps the ranking cost of one keystroke independent of how many
-/// characters a host lets a reader type into the query.
-pub const SELECTOR_QUERY_CHARS_MAX: usize = 128;
-
 /// One candidate that one host offers to a selector.
 ///
 /// The selector ranks the name and the container string through
@@ -345,9 +339,9 @@ impl<R> Selector<R> {
 
     /// Replaces the query and ranks the candidates again.
     ///
-    /// The query stops at [`SELECTOR_QUERY_CHARS_MAX`] characters.
+    /// The query is prompt text, so the selector keeps all of it.
     pub fn set_query(&mut self, query: &str) {
-        self.query = clip(query, SELECTOR_QUERY_CHARS_MAX);
+        self.query = query.to_owned();
         self.refilter();
     }
 
@@ -666,10 +660,6 @@ impl<R> Selector<R> {
 }
 
 /// Returns the first characters of one text.
-fn clip(text: &str, chars_max: usize) -> String {
-    text.chars().take(chars_max).collect()
-}
-
 #[cfg(test)]
 #[path = "selector_tests.rs"]
 mod tests;

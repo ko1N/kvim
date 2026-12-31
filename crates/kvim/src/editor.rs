@@ -38,8 +38,6 @@ use kvim_terminal::{
     TerminationSource, request_stop, stop_can_end, stop_process,
 };
 
-/// Consecutive terminal read failures that end the editor.
-pub const EVENT_ERRORS_MAX: usize = 8;
 /// The message of an exit that still writes after [`WAIT_NOTICE_DELAY`].
 ///
 /// The terminal is restored then, so `Ctrl-C` reaches the editor as a signal.
@@ -54,8 +52,9 @@ pub enum EditorError {
     /// Writing one frame to the terminal failed.
     #[error("the terminal draw failed")]
     Draw(#[source] io::Error),
-    /// The terminal event stream failed repeatedly.
-    #[error("the terminal event stream failed {EVENT_ERRORS_MAX} times in a row")]
+    /// The terminal event stream failed with an error that a repeated read
+    /// cannot cure.
+    #[error("the terminal event stream failed")]
     EventStream(#[source] TerminalError),
     /// The editor facade could not open.
     #[error("the worktree editor could not open")]
@@ -253,7 +252,6 @@ async fn drive<C: TerminalControl>(
     let mut jobs = JobControlSource::from_process();
     let damage = session.damage();
     let start = Instant::now();
-    let mut errors = 0;
     let _ = dispatch(&mut editor);
     let mut shape = draw(&mut terminal, session, &editor)?;
     assert!(
@@ -349,7 +347,6 @@ async fn drive<C: TerminalControl>(
         }
         match step {
             Step::Handled(update) => {
-                errors = 0;
                 if update == WorktreeUpdate::Redraw || dispatched == WorktreeUpdate::Redraw {
                     shape = draw(&mut terminal, session, &editor)?;
                 }
@@ -357,8 +354,10 @@ async fn drive<C: TerminalControl>(
             }
             Step::Stop => break,
             Step::Failed(error) => {
-                errors += 1;
-                if errors >= EVENT_ERRORS_MAX {
+                // The error kind decides (D-022): an interrupted read repeats,
+                // and every other error ends the editor with its text. The
+                // recovery records stay.
+                if !read_interrupted(&error) {
                     return Ok(DriveEnd {
                         editor,
                         outcome: Err(EditorError::EventStream(error)),
@@ -374,6 +373,11 @@ async fn drive<C: TerminalControl>(
         editor,
         outcome: Ok(()),
     })
+}
+
+/// Reports whether a failed read was interrupted and can repeat.
+pub(super) fn read_interrupted(error: &TerminalError) -> bool {
+    matches!(error, TerminalError::Read(source) if source.kind() == io::ErrorKind::Interrupted)
 }
 
 /// The state directory of this user, and why it is not the one that the

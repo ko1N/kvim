@@ -138,8 +138,8 @@ pub use buffer_view::RegionFocus;
 pub use clipboard::ClipboardAccess;
 #[cfg(feature = "editor")]
 pub use completion::{
-    COMPLETION_CANDIDATES_MAX, COMPLETION_COLUMNS_MAX, COMPLETION_ROWS_MAX, CompletionCycle,
-    CompletionOutcome, LineCompletion, draw_completion_menu,
+    COMPLETION_COLUMNS_MAX, COMPLETION_ROWS_MAX, CompletionCycle, CompletionOutcome,
+    LineCompletion, draw_completion_menu,
 };
 #[cfg(feature = "editor")]
 pub use diagnostics::{HOST_PROGRAMS_MAX, HostReportRequest, HostWorkspace};

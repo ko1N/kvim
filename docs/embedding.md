@@ -864,10 +864,8 @@ candidate needs no choice.
 `COMPLETION_ROWS_MAX` bounds the rows and `COMPLETION_COLUMNS_MAX` bounds the
 width. A menu with more candidates than rows spends its last row on `...`, and a
 candidate wider than the menu loses its start behind a `<`.
-`COMPLETION_CANDIDATES_MAX` bounds the candidate list itself, and that bound
-refuses rather than cuts: `LineCompletion::open` returns `None` for a longer
-list, so a host ranks and shortens its own source instead of reading a menu that
-dropped candidates in silence.
+The candidate list has no bound of its own: `LineCompletion::open` returns
+`None` only when no candidate survives, and the menu scrolls over the rest.
 
 kvim's own command line draws through this one call.
 `crates/kvim-tui/src/render.rs` holds no second menu-drawing path, so the look

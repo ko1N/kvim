@@ -12,11 +12,11 @@ use kvim_embed::{
 use kvim_terminal::{TerminationSignal, TerminationSource};
 use ratatui::layout::Rect;
 
-use crate::editor::{given_up, standalone_binary_preset, state_directory};
+use crate::editor::{given_up, read_interrupted, standalone_binary_preset, state_directory};
 
 use clap::Parser as _;
 
-use super::{Arguments, collect_children, editor_start, host_report};
+use super::{Arguments, collect_children, editor_start, host_report, project_root};
 
 /// One temporary directory that the tests own and remove.
 ///
@@ -371,4 +371,26 @@ fn ctrl_z_asks_for_a_stop_where_neovim_suspends() {
     }
     let plain_z = TerminalEvent::Key(Key::plain(KeyCode::Char('z')));
     assert!(!asks_for_stop(&plain_z, BindingScope::Mode(Mode::Normal)));
+}
+
+#[test]
+fn the_project_walk_reads_every_ancestor_of_a_deep_path() {
+    let project = TestDirectory::new("deep-project");
+    std::fs::create_dir(project.0.join(".git")).expect("the temporary directory is writable");
+    let mut deep = project.0.clone();
+    for _ in 0..100 {
+        deep.push("d");
+    }
+    // The walk is lexical, so the directory below need not exist.
+    assert_eq!(project_root(&deep), project.0);
+}
+
+#[test]
+fn only_an_interrupted_read_repeats() {
+    use kvim_terminal::TerminalError;
+
+    let interrupted = TerminalError::Read(std::io::ErrorKind::Interrupted.into());
+    let broken = TerminalError::Read(std::io::ErrorKind::BrokenPipe.into());
+    assert!(read_interrupted(&interrupted));
+    assert!(!read_interrupted(&broken));
 }

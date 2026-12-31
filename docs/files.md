@@ -98,7 +98,7 @@ An argument that names a file outside the working directory brings its own root
 instead. The binary takes the deepest existing ancestor directory of the
 argument. It then walks up from that ancestor for a directory that holds a
 `.git` entry and takes the first one. It takes the ancestor itself when the walk
-finds none. The walk reads at most `ROOT_WALK_ANCESTORS_MAX` ancestors.
+finds none. The walk is lexical, so it reads each ancestor of the path once.
 
 The binary resolves the argument to an absolute path, and removes every `.` and
 `..` component, before it reads any directory. It then names the argument as one
@@ -1818,27 +1818,21 @@ the analysis job and the slot that it shares with the buffer highlight.
 ### Picker Bounds
 
 kvim stops at the first limit, shows the first part of the result, and reports
-the truncated state above the result list.
+the truncated state above the result list. A walk, a search, and a preview have
+no deadline: a newer key, a newer selection, or `Esc` stops them (D-023). A
+query and a completion list have no size bound.
 
 | Bound | Constant | Value | Rationale |
 |---|---|---|---|
 | Candidates of one picker | `PICKER_CANDIDATES_MAX` | 4096 | One reader never inspects more rows, and the bound keeps one keystroke inside the latency budget. The value equals `SELECTOR_CANDIDATES_MAX` of `kvim-ui`, because the picker holds its candidates inside one `Selector`. |
-| Characters of one query | `PICKER_QUERY_CHARS_MAX` | 128 | A query is a short name fragment or one search pattern. The path argument of the command line uses the same bound, because it reaches the same ranking. The value equals `SELECTOR_QUERY_CHARS_MAX` of `kvim-ui`, because the picker forwards its effective query to one `Selector`. |
-| Characters of one matched line | `PICKER_MATCH_CHARS_MAX` | 160 | One result row shows the start of the matched line, not the complete line. |
+| Characters of one matched line | `PICKER_MATCH_CHARS_MAX` | 65,535 | The widest row that a terminal reports (`u16`). A longer line shows its start and a mark. |
 | Files of one walk | `WALK_FILES_MAX` | 4096 | The value is `PICKER_CANDIDATES_MAX`, so the walk collects no file that the picker drops. |
 | Bytes of one ignore file | `IGNORE_FILE_BYTES_MAX` | 64 KiB | An ignore file is a short list of names. A larger file applies no rule, and the picker message names it. |
 | Matches of one search | `RIPGREP_MATCHES_MAX` | 1024 | A reader refines the query instead of reading more rows. |
-| Matches of one file | `RIPGREP_FILE_MATCHES_MAX` | 32 | One file must not fill the complete result list. |
-| Columns of one matched line | `RIPGREP_COLUMNS_MAX` | 160 | The value is `PICKER_MATCH_CHARS_MAX`, so `rg` sends no line that the row drops. |
+| Columns of one matched line | `RIPGREP_COLUMNS_MAX` | 65,535 | The value is `PICKER_MATCH_CHARS_MAX`. `rg --max-columns-preview` sends the start of a longer line instead of omitting it. |
 | Output of one search | `RIPGREP_OUTPUT_BYTES_MAX` | 1 MiB | The process service stops a flood early. A larger output keeps its first part and reports the truncation. |
-| Bytes of one preview | `PREVIEW_BYTES_MAX` | 128 KiB | The preview shows one screen of text, so it reads the start of the file only. |
-| Lines of one preview | `PREVIEW_LINES_MAX` | 200 | The value holds more rows than any terminal shows. |
-| Characters of one preview line | `PREVIEW_LINE_CHARS_MAX` | 400 | The value holds more cells than any terminal row shows. |
+| Characters of one preview line | `PREVIEW_LINE_CHARS_MAX` | 65,535 | The widest row that a terminal reports. The preview reads line by line to the end of the region, which holds the rows of the preview pane that the request carries, and clips each line. |
 | Lines above the matched line | `PREVIEW_CONTEXT_LINES` | 8 | The reader sees the lines that lead to the match. |
-| Candidates of one completion | `COMPLETION_CANDIDATES_MAX` | 64 | One cycle reaches every candidate with a key, so a longer list holds rows that no reader reaches. The completion keeps the best ranked ones. |
-| Deadline of one walk | `PICKER_WALK_DEADLINE` | 5 s | A bounded walk of one repository finishes far below this value. The walk of the command line uses the same value, because it is the same walk. |
-| Deadline of one search | `RIPGREP_DEADLINE` | 5 s | A cold search of a large repository needs seconds, and the value reports a stuck command. |
-| Deadline of one preview | `PICKER_PREVIEW_DEADLINE` | 2 s | One bounded file read finishes far below this value. |
 
 The search runs through the process service of
 [`responsiveness.md`](responsiveness.md), so `RuntimeLimits::processes` bounds

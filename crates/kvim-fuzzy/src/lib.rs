@@ -42,12 +42,6 @@
 
 use std::cmp::Reverse;
 
-/// The largest number of characters that one scored text holds.
-///
-/// A longer text keeps its first characters. The bound keeps the cost of one
-/// keystroke proportional to the number of candidates alone.
-pub const FUZZY_TEXT_CHARS_MAX: usize = 512;
-
 /// The score of one matched character that follows the previous match.
 ///
 /// A run of characters is the strongest signal that one candidate answers the
@@ -184,14 +178,19 @@ where
     let mut previous: Option<char> = None;
     let mut last_match: Option<usize> = None;
     let mut complete = false;
-    for (index, value) in text.take(FUZZY_TEXT_CHARS_MAX).enumerate() {
-        if !complete && equal_ignoring_case(value, next) {
+    for (index, value) in text.enumerate() {
+        // A candidate is a path or one line, so the scan needs no bound of its
+        // own. The last match ends the scan, because it decides the score.
+        if equal_ignoring_case(value, next) {
             score = score.saturating_add(bonus(previous, value, last_match, index));
             matched = matched.saturating_add(1);
             last_match = Some(index);
             match wanted.next() {
                 Some(value) => next = value,
-                None => complete = true,
+                None => {
+                    complete = true;
+                    break;
+                }
             }
         }
         previous = Some(value);

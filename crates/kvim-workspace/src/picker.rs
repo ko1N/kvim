@@ -25,14 +25,10 @@ use super::buffer::BufferId;
 /// its candidates inside one `Selector`.
 pub const PICKER_CANDIDATES_MAX: usize = kvim_ui::SELECTOR_CANDIDATES_MAX;
 
-/// The largest number of characters that one picker query holds.
-///
-/// The value equals `kvim_ui::SELECTOR_QUERY_CHARS_MAX`, because the picker
-/// forwards its effective query to one `Selector`.
-pub const PICKER_QUERY_CHARS_MAX: usize = kvim_ui::SELECTOR_QUERY_CHARS_MAX;
-
 /// The largest number of characters that one matched line shows.
-pub const PICKER_MATCH_CHARS_MAX: usize = 160;
+///
+/// The value is the widest row that a terminal reports (`u16`).
+pub const PICKER_MATCH_CHARS_MAX: usize = 65_535;
 
 /// The number of cells between two columns of one result row.
 const COLUMN_GAP: &str = "  ";
@@ -485,9 +481,9 @@ impl Picker {
 
     /// Replaces the query and ranks the candidates again.
     ///
-    /// The query stops at [`PICKER_QUERY_CHARS_MAX`] characters.
+    /// The query is prompt text, so the picker keeps all of it.
     pub fn set_query(&mut self, query: &str) {
-        self.query = clip(query, PICKER_QUERY_CHARS_MAX);
+        self.query = query.to_owned();
         self.selector
             .set_query(Self::effective_query(self.kind, &self.query));
     }

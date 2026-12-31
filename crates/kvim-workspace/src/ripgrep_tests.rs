@@ -221,12 +221,10 @@ async fn search(root: WorktreeRoot, query: &str) -> (Vec<super::Candidate>, bool
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_search_above_the_output_limit_shows_its_first_matches() {
     let directory = TempDir::new("ripgrep-large");
-    // Each file gives the largest number of matches for one file, and each
-    // matched line is near the column limit, so the output passes the limit.
-    let line = format!("needle {}\n", "x".repeat(super::RIPGREP_COLUMNS_MAX - 16));
-    let content = line.repeat(super::RIPGREP_FILE_MATCHES_MAX);
-    let files = 2 * super::RIPGREP_OUTPUT_BYTES_MAX / content.len();
-    for index in 0..files {
+    // One file holds every match that it has, so a file bounds no result and
+    // the output of the complete search passes the limit.
+    let content = "needle\n".repeat(1000);
+    for index in 0..100 {
         directory.file(&format!("src/file{index}.txt"), &content);
     }
     let root = WorktreeRoot::open(&directory.path).expect("the fixture root exists");
@@ -235,6 +233,18 @@ async fn a_search_above_the_output_limit_shows_its_first_matches() {
 
     assert_eq!(candidates.len(), RIPGREP_MATCHES_MAX);
     assert!(truncated, "the list says that it is a first part");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_line_above_the_column_bound_still_gives_its_start() {
+    let directory = TempDir::new("ripgrep-long-line");
+    let line = format!("needle {}\n", "x".repeat(super::RIPGREP_COLUMNS_MAX * 2));
+    directory.file("src/minified.js", &line);
+    let root = WorktreeRoot::open(&directory.path).expect("the fixture root exists");
+
+    let (candidates, _) = search(root, "needle").await;
+
+    assert_eq!(candidates.len(), 1, "a long line is clipped, not omitted");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

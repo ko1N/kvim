@@ -347,6 +347,8 @@ pub(super) struct PickerState {
     preview: Option<ShownPreview>,
     /// The selection that the running preview describes.
     preview_pending: Option<PreviewKey>,
+    /// The rows of the preview pane, which the preview request carries.
+    preview_rows: usize,
     /// The first visible result row.
     first_row: usize,
     /// The state that the picker reports between the prompt and the results.
@@ -370,6 +372,7 @@ impl PickerState {
             preview_outbox: None,
             preview: None,
             preview_pending: None,
+            preview_rows: 0,
             first_row: 0,
             notice: None,
             ignore_note: None,
@@ -382,6 +385,15 @@ impl PickerState {
         }
         state.refresh_preview();
         state
+    }
+
+    /// Sets the rows of the preview pane and asks again for a preview that was
+    /// read for another number of rows.
+    pub(super) fn set_preview_rows(&mut self, rows: usize) {
+        if self.preview_rows != rows {
+            self.preview_rows = rows;
+            self.refresh_preview();
+        }
     }
 
     /// Returns the picker model.
@@ -536,7 +548,10 @@ impl PickerState {
                 }
                 self.picker.set_candidates(candidates, truncated);
                 self.ignore_note = (!oversized_ignore_files.is_empty()).then(|| {
-                    format!("ignore file too large: {}", oversized_ignore_files.join(", "))
+                    format!(
+                        "ignore file too large: {}",
+                        oversized_ignore_files.join(", ")
+                    )
                 });
                 self.publish_notice();
                 self.refresh_preview();
@@ -623,7 +638,9 @@ impl PickerState {
     pub(super) fn notice(&self) -> Option<&str> {
         match self.notice {
             // The ignore files explain a short list better than "no result".
-            None | Some(NO_RESULT_NOTE | NO_PREVIEW_NOTE) => self.ignore_note.as_deref().or(self.notice),
+            None | Some(NO_RESULT_NOTE | NO_PREVIEW_NOTE) => {
+                self.ignore_note.as_deref().or(self.notice)
+            }
             notice => notice,
         }
     }
@@ -655,7 +672,12 @@ impl PickerState {
                 .selected()
                 .and_then(Candidate::preview)
                 .map(|(relative, _, target)| {
-                    PreviewKey::new(Arc::clone(&self.root), relative.clone(), target)
+                    PreviewKey::new(
+                        Arc::clone(&self.root),
+                        relative.clone(),
+                        target,
+                        self.preview_rows,
+                    )
                 });
         let Some(key) = key else {
             self.preview = None;

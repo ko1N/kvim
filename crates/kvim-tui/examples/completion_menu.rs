@@ -28,10 +28,7 @@
 use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::Rect;
 
-use kvim_tui::{
-    COMPLETION_CANDIDATES_MAX, CompletionCycle, CompletionOutcome, LineCompletion, Theme,
-    draw_completion_menu,
-};
+use kvim_tui::{CompletionCycle, CompletionOutcome, LineCompletion, Theme, draw_completion_menu};
 
 /// The band that the host gives the menu, in terminal cells.
 ///
@@ -90,16 +87,14 @@ fn main() {
     println!("\nthe menu of kvim, drawn into cells that the host owns:");
     print!("{}", printable(&cells));
 
-    // The bound refuses a longer list, so the host ranks and shortens its own
-    // source instead of reading a menu that cut candidates in silence.
-    let long: Vec<String> = (0..=COMPLETION_CANDIDATES_MAX)
-        .map(|index| format!("candidate{index}"))
-        .collect();
-    assert!(
-        LineCompletion::open(typed, long, PROMPT_CHARS_MAX, CompletionCycle::Next).is_none(),
-        "the menu refuses more than {COMPLETION_CANDIDATES_MAX} candidates"
+    // The menu holds every candidate and scrolls over the rows that it hides.
+    let long: Vec<String> = (0..1000).map(|index| format!("candidate{index}")).collect();
+    let scrolling = LineCompletion::open(typed, long, PROMPT_CHARS_MAX, CompletionCycle::Next)
+        .expect("a long list opens");
+    println!(
+        "a list of {} candidates opens one menu",
+        scrolling.candidates().len()
     );
-    println!("a list above {COMPLETION_CANDIDATES_MAX} candidates opens no menu");
 
     // A cancel restores the text that the reader typed, so the prompt line
     // reads exactly as it did before the first completion key.

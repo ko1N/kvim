@@ -164,10 +164,7 @@ pub use list::{
     LIST_VIEWPORT_LINES_MAX, ListItem, ListMotion, ListPlacement, ListViewport, ListWindow,
 };
 pub use pointer::{Cell, HitTarget, OverlayInput, PointerOverlay, contains_cell, hit_test};
-pub use selector::{
-    SELECTOR_CANDIDATES_MAX, SELECTOR_QUERY_CHARS_MAX, Selector, SelectorCandidate,
-    SelectorPlacement,
-};
+pub use selector::{SELECTOR_CANDIDATES_MAX, Selector, SelectorCandidate, SelectorPlacement};
 pub use sidebar::{
     ParentScanRow, RowKind, SIDEBAR_ACTION_CHARS_MAX, SIDEBAR_LABEL_CHARS_MAX,
     SIDEBAR_ROW_DEPTH_MAX, SIDEBAR_ROW_DRAWS_MAX, SIDEBAR_ROW_LINES_MAX, SIDEBAR_ROWS_MAX,

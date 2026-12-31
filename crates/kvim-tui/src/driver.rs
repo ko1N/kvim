@@ -1152,13 +1152,12 @@ fn submit_picker_work(
             return redraw;
         };
         let slot = request.slot();
-        let deadline = request.deadline();
         let handle = gate.begin(publication_slot(slot), &spawner.cancellation_root());
         let submitted = match request.command() {
             Some(command) => spawner.submit_process(handle, command, move |output| {
                 EditorWork(WorkResult::Picker(request.publish(&output)))
             }),
-            None => spawner.submit_worker(handle, deadline, move |cancellation| {
+            None => spawner.submit_worker(handle, None, move |cancellation| {
                 EditorWork(WorkResult::Picker(request.run(&cancellation)))
             }),
         };
@@ -1195,11 +1194,10 @@ fn submit_completion_work(
     let Some(request) = editor.take_completion_request() else {
         return Redraw::Skipped;
     };
-    let deadline = request.deadline();
     let handle = gate.begin(COMPLETION_SLOT, &spawner.cancellation_root());
     // A refusal leaves the completion in the state that it already holds, so
     // the editor has nothing to clear and nothing to report.
-    let _refused = spawner.submit_worker(handle, deadline, move |cancellation| {
+    let _refused = spawner.submit_worker(handle, None, move |cancellation| {
         EditorWork(WorkResult::Completion(request.run(&cancellation)))
     });
     Redraw::Skipped

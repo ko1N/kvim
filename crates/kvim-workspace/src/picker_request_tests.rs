@@ -1,12 +1,17 @@
 use kvim_path::{WorktreeConfinementError, WorktreeRelativePath, WorktreeRoot};
 
-use super::{PREVIEW_CONTEXT_LINES, PREVIEW_LINES_MAX, PreviewError, read_preview};
+use tokio_util::sync::CancellationToken;
+
+use super::{PREVIEW_CONTEXT_LINES, PreviewError, read_preview};
 use crate::temp::{TempDir, bounded, make_fifo};
+
+/// The rows of the preview pane in these tests.
+const ROWS: usize = 40;
 
 fn preview(dir: &TempDir, path: &str, line: usize) -> Result<super::Preview, PreviewError> {
     let root = WorktreeRoot::open(&dir.path).expect("the fixture root exists");
     let path = WorktreeRelativePath::new(path).expect("the fixture path is valid");
-    read_preview(&root, &path, line)
+    read_preview(&root, &path, (line, ROWS), &CancellationToken::new())
 }
 
 #[test]
@@ -17,7 +22,7 @@ fn the_preview_shows_the_region_around_the_line() {
     let preview = preview(&dir, "src/main.rs", 40).expect("the file holds text");
     assert_eq!(preview.first_line, 40 - PREVIEW_CONTEXT_LINES);
     assert_eq!(preview.lines.first().map(String::as_str), Some("line 32"));
-    assert!(preview.lines.len() <= PREVIEW_LINES_MAX);
+    assert!(preview.lines.len() <= ROWS);
     assert!(!preview.truncated);
 }
 
@@ -50,44 +55,46 @@ fn a_missing_file_reports_a_read_failure() {
 }
 
 #[test]
-fn the_preview_stops_at_the_line_and_character_bounds() {
-    let dir = TempDir::new("preview-bounds");
-    let long: String = "x".repeat(super::PREVIEW_LINE_CHARS_MAX + 64);
-    let text: String = (0..PREVIEW_LINES_MAX + 32)
-        .map(|_| format!("{long}\n"))
-        .collect();
-    dir.file("long.rs", &text);
-    let preview = preview(&dir, "long.rs", 0).expect("the file holds text");
-    assert_eq!(preview.lines.len(), PREVIEW_LINES_MAX);
-    assert!(
-        preview
-            .lines
-            .iter()
-            .all(|line| line.chars().count() <= super::PREVIEW_LINE_CHARS_MAX)
-    );
-    assert!(preview.truncated);
-}
-
-#[test]
-fn the_preview_reports_byte_clipping() {
-    let dir = TempDir::new("preview-byte-bound");
-    dir.file("large.rs", &"x".repeat(super::PREVIEW_BYTES_MAX + 8));
-
-    let preview = preview(&dir, "large.rs", 0).expect("the file holds text");
-
-    assert!(preview.truncated);
-}
-
-#[test]
-fn the_preview_reports_line_clipping() {
-    let dir = TempDir::new("preview-line-bound");
-    let text = "line\n".repeat(PREVIEW_LINES_MAX + 1);
-    dir.file("lines.rs", &text);
+fn the_preview_holds_at_most_the_rows_of_the_pane() {
+    let dir = TempDir::new("preview-rows");
+    dir.file("lines.rs", &"line\n".repeat(ROWS * 3));
 
     let preview = preview(&dir, "lines.rs", 0).expect("the file holds text");
 
-    assert_eq!(preview.lines.len(), PREVIEW_LINES_MAX);
-    assert!(preview.truncated);
+    assert_eq!(preview.lines.len(), ROWS);
+    assert!(!preview.truncated, "the rows end the read, not a bound");
+}
+
+#[test]
+fn a_region_far_into_a_large_file_is_read_line_by_line() {
+    let dir = TempDir::new("preview-large");
+    // The file is far above the former read bound of 128 KiB.
+    let text: String = (0..100_000)
+        .map(|index| format!("line {index}\n"))
+        .collect();
+    dir.file("large.rs", &text);
+
+    let preview = preview(&dir, "large.rs", 90_000).expect("the file holds text");
+
+    assert_eq!(preview.first_line, 90_000 - PREVIEW_CONTEXT_LINES);
+    assert_eq!(
+        preview.lines.first().map(String::as_str),
+        Some("line 89992")
+    );
+}
+
+#[test]
+fn a_cancelled_preview_stops_with_a_read_failure() {
+    let dir = TempDir::new("preview-cancel");
+    dir.file("a.rs", "one\n");
+    let root = WorktreeRoot::open(&dir.path).expect("the fixture root exists");
+    let path = WorktreeRelativePath::new("a.rs").expect("the fixture path is valid");
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+
+    let result = read_preview(&root, &path, (0, ROWS), &cancellation);
+
+    assert!(matches!(result, Err(PreviewError::Read(_))));
 }
 
 #[test]

@@ -909,9 +909,6 @@ pub enum FileSidebarSearchOutcome {
     SearchMissed,
 }
 
-/// Maximum candidates in one facade command completion.
-pub const EDITOR_COMMAND_COMPLETION_CANDIDATES_MAX: usize = 64;
-
 /// Facade identity of one visible host-owned command line.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct EditorCommandSessionId(u64);
@@ -1215,10 +1212,6 @@ impl EditorCommandCatalog {
                 }
             }
         }
-        debug_assert!(
-            candidates.len() <= EDITOR_COMMAND_COMPLETION_CANDIDATES_MAX,
-            "bounded catalog aliases keep name completion bounded"
-        );
         EditorCommandNameCompletion { candidates }
     }
 
@@ -3934,10 +3927,6 @@ impl WorktreeEditor {
     #[must_use]
     pub fn take_command_completion(&mut self) -> Option<EditorCommandPathCompletion> {
         let (session, request, candidates) = self.inner_mut().take_host_command_completion()?;
-        debug_assert!(
-            candidates.len() <= EDITOR_COMMAND_COMPLETION_CANDIDATES_MAX,
-            "the internal completion producer applies the facade candidate bound"
-        );
         Some(EditorCommandPathCompletion {
             instance: self.instance,
             session: EditorCommandSessionId(session),
@@ -4790,11 +4779,9 @@ fn convert_workspace_operation(operation: FileOperation) -> WorkspaceOperation {
                 },
             },
         },
-        FileOperation::Delete { paths } => {
-            WorkspaceOperation {
-                data: WorkspaceOperationData::Delete { paths },
-            }
-        }
+        FileOperation::Delete { paths } => WorkspaceOperation {
+            data: WorkspaceOperationData::Delete { paths },
+        },
         FileOperation::Rename { from, to } => WorkspaceOperation {
             data: WorkspaceOperationData::Rename { from, to },
         },
@@ -4802,18 +4789,16 @@ fn convert_workspace_operation(operation: FileOperation) -> WorkspaceOperation {
             mode,
             sources,
             destination,
-        } => {
-            WorkspaceOperation {
-                data: WorkspaceOperationData::Transfer {
-                    mode: match mode {
-                        TransferMode::Copy => WorkspaceTransfer::Copy,
-                        TransferMode::Move => WorkspaceTransfer::Move,
-                    },
-                    sources,
-                    destination: destination.relative_path().cloned(),
+        } => WorkspaceOperation {
+            data: WorkspaceOperationData::Transfer {
+                mode: match mode {
+                    TransferMode::Copy => WorkspaceTransfer::Copy,
+                    TransferMode::Move => WorkspaceTransfer::Move,
                 },
-            }
-        }
+                sources,
+                destination: destination.relative_path().cloned(),
+            },
+        },
     }
 }
 

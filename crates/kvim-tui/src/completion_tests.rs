@@ -249,22 +249,11 @@ fn the_completion_rejects_an_empty_list_and_refuses_a_list_above_the_bound() {
     assert_eq!(dropped.selected(), "ab");
     assert_eq!(dropped.outcome(), CompletionOutcome::Completed);
 
-    // The bound refuses rather than cuts, so no candidate ever disappears
-    // without the caller learning of it.
-    let full: Vec<String> = (0..COMPLETION_CANDIDATES_MAX)
-        .map(|index| format!("c{index}"))
-        .collect();
-    let bounded = LineCompletion::open("c", full, CHARS_MAX, CompletionCycle::Next)
-        .expect("a list of exactly the bound opens");
-    assert_eq!(bounded.candidates().len(), COMPLETION_CANDIDATES_MAX);
-
-    let over: Vec<String> = (0..COMPLETION_CANDIDATES_MAX + 1)
-        .map(|index| format!("c{index}"))
-        .collect();
-    assert!(
-        LineCompletion::open("c", over, CHARS_MAX, CompletionCycle::Next).is_none(),
-        "a longer list is refused instead of cut"
-    );
+    // The menu holds every candidate and scrolls, so a long list opens.
+    let long: Vec<String> = (0..10_000).map(|index| format!("c{index}")).collect();
+    let menu = LineCompletion::open("c", long, CHARS_MAX, CompletionCycle::Next)
+        .expect("a long list opens");
+    assert_eq!(menu.candidates().len(), 10_000);
 }
 
 #[test]

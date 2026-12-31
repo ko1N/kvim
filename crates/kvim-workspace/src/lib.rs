@@ -87,19 +87,18 @@ pub use git::{
 };
 #[cfg(feature = "services")]
 pub use mutation::{
-    BufferPathUpdate, FileOperation, MutationError, MutationOutcome, MutationPlan, NamedEntry, OpenBuffer, Overwrite,
-    ReplacedBuffer, TakenDestination, TransferMode,
+    BufferPathUpdate, FileOperation, MutationError, MutationOutcome, MutationPlan, NamedEntry,
+    OpenBuffer, Overwrite, ReplacedBuffer, TakenDestination, TransferMode,
 };
 #[cfg(feature = "services")]
 pub use picker::{
-    Acceptance, Candidate, CandidateTarget, PICKER_CANDIDATES_MAX, PICKER_MATCH_CHARS_MAX,
-    PICKER_QUERY_CHARS_MAX, Picker, PickerKind, PreviewTarget,
+    Acceptance, Candidate, CandidateTarget, PICKER_CANDIDATES_MAX, PICKER_MATCH_CHARS_MAX, Picker,
+    PickerKind, PreviewTarget,
 };
 #[cfg(feature = "services")]
 pub use picker_request::{
-    PICKER_PREVIEW_DEADLINE, PICKER_WALK_DEADLINE, PREVIEW_BYTES_MAX, PREVIEW_CONTEXT_LINES,
-    PREVIEW_LINE_CHARS_MAX, PREVIEW_LINES_MAX, PickerRequest, PickerResult, PickerSlot, Preview,
-    PreviewError, PreviewKey, read_preview,
+    PREVIEW_CONTEXT_LINES, PREVIEW_LINE_CHARS_MAX, PickerRequest, PickerResult, PickerSlot,
+    Preview, PreviewError, PreviewKey, read_preview,
 };
 #[cfg(feature = "services")]
 pub use recovery::{
@@ -116,8 +115,8 @@ pub use request::{
 };
 #[cfg(feature = "services")]
 pub use ripgrep::{
-    RIPGREP_COLUMNS_MAX, RIPGREP_DEADLINE, RIPGREP_FILE_MATCHES_MAX, RIPGREP_MATCHES_MAX,
-    RIPGREP_OUTPUT_BYTES_MAX, RIPGREP_PROGRAM, parse_matches, ripgrep_command,
+    RIPGREP_COLUMNS_MAX, RIPGREP_MATCHES_MAX, RIPGREP_OUTPUT_BYTES_MAX, RIPGREP_PROGRAM,
+    parse_matches, ripgrep_command,
 };
 #[cfg(feature = "services")]
 pub use tree::{
@@ -133,7 +132,4 @@ pub use undo_file::{
     UndoRecord, read_record, undo_file_path, write_record,
 };
 #[cfg(feature = "services")]
-pub use walk::{
-    IGNORE_FILE_BYTES_MAX,
-    WALK_FILES_MAX, WalkOutcome, walk_files,
-};
+pub use walk::{IGNORE_FILE_BYTES_MAX, WALK_FILES_MAX, WalkOutcome, walk_files};

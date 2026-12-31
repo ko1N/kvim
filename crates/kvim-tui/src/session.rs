@@ -1292,6 +1292,9 @@ impl Session {
             return Redraw::Skipped;
         }
         self.area = area;
+        if let Some(picker) = &mut self.picker {
+            picker.set_preview_rows(usize::from(area.height));
+        }
         // No key answers a question before a frame of the new size shows it.
         if let Some(question) = &self.confirmation {
             question.invalidate();

@@ -75,3 +75,9 @@ fn two_equal_scores_keep_one_deterministic_order() {
     let entries = [("ab_long_name.rs", ""), ("ab.rs", ""), ("ab2.rs", "")];
     assert_eq!(rank("ab", entries.iter().copied()), [1, 2, 0]);
 }
+
+#[test]
+fn a_match_far_behind_the_start_of_a_long_text_is_found() {
+    let name = format!("{}needle.rs", "a".repeat(4096));
+    assert!(score_candidate("needle", &name, "").is_some());
+}
