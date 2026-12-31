@@ -12,7 +12,11 @@ interface. See [`architecture.md`](architecture.md) and
 
 `WorkspaceComposer<SurfaceId>` is the one composition model. It holds the split
 tree, the sidebar regions, the overlay ownership, the focus, one shared
-resolver, and the which-key state of that resolver. It computes no rectangle of its own. One layout pass reads the window layout. It publishes the clipped placement of every visible surface and of the open overlay. [`embedding.md`](embedding.md) owns the transition protocol that moves focus and overlay ownership.
+resolver, and the which-key state of that resolver. It computes no rectangle of
+its own. One layout pass reads the window layout. It publishes the clipped
+placement of every visible surface and of the open overlay.
+[`embedding.md`](embedding.md) owns the transition protocol that moves focus and
+overlay ownership.
 
 ### Host-Owned Presentation
 
@@ -71,14 +75,21 @@ moving the cursor. Returning to the exact path restores it if its ranges still f
 target clears it. A reload clears it when the new text makes a range invalid. Kvim never clamps a
 range to fit changed text.
 
-The focused window owns placement. Selection puts its cursor on the first line and scrolls the
-source viewport until the range starts three rows below the top of that viewport. A range on the first visible row reads as if the file started there. So the three context rows show the code that the range belongs to. Three bounds move that offset. The end of the file clamps it. So a range near the end of the file starts higher in the viewport than the context rule asks. A range that fits the viewport keeps its last row visible. It gives up context rows for that. The complete range says more than the code above it. A range that is taller than the viewport keeps
-its context rows, because no offset makes its last row visible. Every offset keeps the first line
-of the range visible. A compact panel uses one reserved
-row when the window has at least two body rows. The panel shows the selected bounded message and a right-aligned `current/total`
-counter. The counter wins when width is limited. The message uses the remaining cells and is
-clipped at a character boundary. A zero-height or one-row text body paints no panel and keeps its
-source row.
+The focused window owns placement. Selection puts its cursor on the first line
+and scrolls the source viewport until the range starts three rows below the top
+of that viewport. A range on the first visible row reads as if the file started
+there. So the three context rows show the code that the range belongs to. Three
+bounds move that offset. The end of the file clamps it. So a range near the end
+of the file starts higher in the viewport than the context rule asks. A range
+that fits the viewport keeps its last row visible. It gives up context rows for
+that. The complete range says more than the code above it. A range that is
+taller than the viewport keeps its context rows, because no offset makes its
+last row visible. Every offset keeps the first line of the range visible. A
+compact panel uses one reserved row when the window has at least two body rows.
+The panel shows the selected bounded message and a right-aligned `current/total`
+counter. The counter wins when width is limited. The message uses the remaining
+cells and is clipped at a character boundary. A zero-height or one-row text body
+paints no panel and keeps its source row.
 
 
 Pointer hit testing reads the rectangles published by `WindowLayout` or
@@ -111,7 +122,9 @@ The file sidebar follows the same rule over its own body. Its title row keeps
 the complete sidebar width, exactly as a winbar does, and the body rows below
 reserve their rightmost cell for the track. Every surface of the frame therefore
 draws its scrollbar at its own right edge, whichever edge of the host area the
-sidebar takes. The sidebar reads its content lines and its first line from the published list viewport. So the thumb reports the measure that a wheel scrolls over. A press on the reserved column carries no entry and selects nothing. A
+sidebar takes. The sidebar reads its content lines and its first line from the
+published list viewport. So the thumb reports the measure that a wheel scrolls
+over. A press on the reserved column carries no entry and selects nothing. A
 wheel over it scrolls the sidebar under it.
 
 The track height is the text-area height. It always renders as `│` when the
@@ -149,7 +162,11 @@ nothing, so the caller above the tree decides what happens next.
 
 `WorkspaceComposer::close_focused` adds the composition rules to that tree
 operation. It commits at once, because the surface that would have to reset its
-semantic phases is the surface that goes away. A surface that no region shows any longer leaves the composer with its context. The shared resolver drops its pending key prefix. Every waiting focus or overlay proposal ends. [`embedding.md`](embedding.md) owns the transition protocol that this close bypasses.
+semantic phases is the surface that goes away. A surface that no region shows
+any longer leaves the composer with its context. The shared resolver drops its
+pending key prefix. Every waiting focus or overlay proposal ends.
+[`embedding.md`](embedding.md) owns the transition protocol that this close
+bypasses.
 
 ## Border Geometry
 
@@ -172,29 +189,48 @@ survives. A removed split no longer publishes its border.
 `WindowTree::resize_border` moves one published border by an absolute cell
 delta. A positive delta moves a vertical border right and a horizontal border
 down. The border addresses the move, so the move changes no focus, and a pointer
-drag and a keyboard command reach one primitive. The move follows the absolute rule of every resize. The panes across the border give up the cells. A pane that reaches its minimum passes the rest to the next pane along. Every other pane keeps its exact size. A delta larger than the minima allow moves the border as far as it legally can. So a fast drag never stalls at a refusal that a smaller delta would accept. The search for that distance halves the range and stages every attempt. So one event costs a bounded number of attempts. It mutates nothing until one of them fits.
+drag and a keyboard command reach one primitive. The move follows the absolute
+rule of every resize. The panes across the border give up the cells. A pane that
+reaches its minimum passes the rest to the next pane along. Every other pane
+keeps its exact size. A delta larger than the minima allow moves the border as
+far as it legally can. So a fast drag never stalls at a refusal that a smaller
+delta would accept. The search for that distance halves the range and stages
+every attempt. So one event costs a bounded number of attempts. It mutates
+nothing until one of them fits.
 
 ## Border Dragging
 
-A left press on a published border starts a border capture. A border lies inside a published region, so it takes the press before that region. The press moves no cursor, selects no entry, and changes no focus. An interactive overlay still
+A left press on a published border starts a border capture. A border lies inside
+a published region, so it takes the press before that region. The press moves no
+cursor, selects no entry, and changes no focus. An interactive overlay still
 outranks a border.
 
-One cell can hold both a vertical and a horizontal border. The capture then holds both. The first movement selects the border whose axis dominates that movement. A movement over more columns than rows selects the vertical border. A
+One cell can hold both a vertical and a horizontal border. The capture then
+holds both. The first movement selects the border whose axis dominates that
+movement. A movement over more columns than rows selects the vertical border. A
 movement of zero cells selects nothing and waits for the next event.
 
-Each drag event moves the border by the movement along its own axis since the last reported cell. So the border follows the pointer without drift. A capture ends at the release. It also ends at every event that cancels a buffer drag: a key, a paste, a terminal resize, a wheel, and unsupported input. A border that the
-layout no longer publishes, and an open picker or completion list, both end the
-capture as well.
+Each drag event moves the border by the movement along its own axis since the
+last reported cell. So the border follows the pointer without drift. A capture
+ends at the release. It also ends at every event that cancels a buffer drag: a
+key, a paste, a terminal resize, a wheel, and unsupported input. A border that
+the layout no longer publishes, and an open picker or completion list, both end
+the capture as well.
 
 ## Window View
 
-A window owns the cursor, the selection anchor, the viewport, and the jump
-list. The generic tree holds none of them. The standalone adapter in `kvim-tui` owns one view for each window identity. It discards that view when the window closes. Only the buffer text is shared. Two windows that show one buffer therefore move and scroll independently. A scroll in one window moves no other window. A move in one window moves no other cursor.
+A window owns the cursor, the selection anchor, the viewport, and the jump list.
+The generic tree holds none of them. The standalone adapter in `kvim-tui` owns
+one view for each window identity. It discards that view when the window closes.
+Only the buffer text is shared. Two windows that show one buffer therefore move
+and scroll independently. A scroll in one window moves no other window. A move
+in one window moves no other cursor.
 
 Each window owns one jump list, so two windows walk independent histories. A
-closed window discards its list with its view. A split copies the jump list of the source window. So the new window returns to the same recorded positions. Both lists grow apart from that moment. This matches the rule that a new
-window opens at the same place as its source. See
-[Split Creation](#split-creation).
+closed window discards its list with its view. A split copies the jump list of
+the source window. So the new window returns to the same recorded positions.
+Both lists grow apart from that moment. This matches the rule that a new window
+opens at the same place as its source. See [Split Creation](#split-creation).
 
 The list holds at most `JUMPS_MAX` positions, which is 100, and a push past
 that bound drops the oldest entry. A recorded position clamps when the buffer
@@ -212,10 +248,15 @@ editor keeps the mode and the repeat description
 outside the window.
 
 Moving the focus changes no cursor. Each window resumes exactly where it was.
-Showing another buffer in a window restarts the cursor, the anchor, and both scroll offsets of that window. All of them describe the previous text.
+Showing another buffer in a window restarts the cursor, the anchor, and both
+scroll offsets of that window. All of them describe the previous text.
 
 Every change of a buffer text brings each position that refers to the buffer
-back into the text in the same step. This rule covers the cursor, the anchor, and the viewport of every window, also of a window that the layout hides. It also covers the search matches and a pointer drag. A change by an edit, a paste, a format, an undo, or a redo moves the positions of every other window with their lines. Neovim does the same (D-007):
+back into the text in the same step. This rule covers the cursor, the anchor,
+and the viewport of every window, also of a window that the layout hides. It
+also covers the search matches and a pointer drag. A change by an edit, a paste,
+a format, an undo, or a redo moves the positions of every other window with
+their lines. Neovim does the same (D-007):
 
 - Lines that arrive or leave in front of a position move it by their number.
 - A removed line leaves the cursor at column zero of the line in front of it.
@@ -265,16 +306,21 @@ An explicit split succeeds only when both new subtrees fit the supplied area.
 Recursive child minima decide that fit. A refused split leaves topology and
 focus unchanged.
 
-The new window shows the same buffer as the source window. It copies the cursor, the selection anchor, the viewport, and the jump list of that window. So it opens at the same place and returns to the same recorded positions. Both
-windows then move independently, and both jump lists grow apart from that
-moment. The new window receives focus.
+The new window shows the same buffer as the source window. It copies the cursor,
+the selection anchor, the viewport, and the jump list of that window. So it
+opens at the same place and returns to the same recorded positions. Both windows
+then move independently, and both jump lists grow apart from that moment. The
+new window receives focus.
 
 ## Adaptive Split
 
 `WindowTree::adaptive_orientation` owns the adaptive split rule. It selects the
 orientation from the current window rectangle and a caller-supplied ratio. It
 selects a vertical split when the width exceeds the height multiplied by the
-ratio. Otherwise it selects a horizontal split. One rule serves kvim and every host that composes a `WindowTree`. The host supplies the ratio. It reaches the rule through `kvim-ui` alone, with no dependency on `kvim-tui` or `EditorSettings`.
+ratio. Otherwise it selects a horizontal split. One rule serves kvim and every
+host that composes a `WindowTree`. The host supplies the ratio. It reaches the
+rule through `kvim-ui` alone, with no dependency on `kvim-tui` or
+`EditorSettings`.
 
 `AdaptiveSplit` names the sense of the command: `Normal` or `Inverse`. It lives
 beside `WindowTree` in `kvim-ui`. `kvim-tui` re-exports it, so no present
@@ -351,8 +397,12 @@ A resize that reaches no arrangement that keeps every minimum leaves the layout
 unchanged.
 
 A sidebar keeps a fixed width, but a directional resize whose neighbor is a
-sidebar changes the sidebar width instead of refusing the command. The inner edge of a sidebar is one border of the layout, so it follows the same absolute rule. The pane that touches the sidebar absorbs the cells. A pane that reaches its minimum passes the rest to the next pane along. Every other pane keeps its exact width. A sidebar that holds the focus answers the resize keys itself,
-so the file tree resizes without leaving it first.
+sidebar changes the sidebar width instead of refusing the command. The inner
+edge of a sidebar is one border of the layout, so it follows the same absolute
+rule. The pane that touches the sidebar absorbs the cells. A pane that reaches
+its minimum passes the rest to the next pane along. Every other pane keeps its
+exact width. A sidebar that holds the focus answers the resize keys itself, so
+the file tree resizes without leaving it first.
 
 [`input-actions.md`](input-actions.md) owns the keys for focus and resize.
 
@@ -365,9 +415,13 @@ behavior. Keep them apart.
   change the extent that a subtree divides, and every pane inside that subtree
   gives or takes its share. The weight expresses that directly, so the layout
   fills the new terminal without a stale absolute size.
-- An explicit resize command is absolute. It resolves the affected subtree to cells and moves exactly one border by the resize step. It holds every pane that does not share that border at its exact cell count.
+- An explicit resize command is absolute. It resolves the affected subtree to
+  cells and moves exactly one border by the resize step. It holds every pane
+  that does not share that border at its exact cell count.
 
-The explicit resize derives the weights again from the resulting cell sizes. The weight denominator is above every terminal extent. So one weight reproduces one cell count exactly. A repeated command therefore never drifts by one cell.
+The explicit resize derives the weights again from the resulting cell sizes. The
+weight denominator is above every terminal extent. So one weight reproduces one
+cell count exactly. A repeated command therefore never drifts by one cell.
 
 A proportional explicit resize would move every border of the layout at once,
 which is the behavior that the absolute rule replaces. Do not collapse the two
@@ -387,13 +441,18 @@ sign column, and readable text visible. The default minimum window height is 3
 rows. It keeps a winbar row and readable text visible. Both values belong to
 `EditorSettings`. See [`settings.md`](settings.md).
 
-The implemented layout confirms both values. A split node divides its rectangle only while that rectangle holds two children at the minimum. So the layout publishes 20 cells and 3 rows as the smallest window. A rectangle that is too
+The implemented layout confirms both values. A split node divides its rectangle
+only while that rectangle holds two children at the minimum. So the layout
+publishes 20 cells and 3 rows as the smallest window. A rectangle that is too
 small keeps the subtree that holds the focused window instead.
 
 ## List Viewport
 
 `ListWindow::reconciled` owns the one scroll rule of every bounded list of
-`kvim-ui`, and it is the only copy of that rule. It is a pure function. It takes the measure of every item and the position of the selected item. It also takes a viewport height, a scroll margin, and the first visible line of the previous answer. It returns one `ListWindow`. It stores nothing.
+`kvim-ui`, and it is the only copy of that rule. It is a pure function. It takes
+the measure of every item and the position of the selected item. It also takes a
+viewport height, a scroll margin, and the first visible line of the previous
+answer. It returns one `ListWindow`. It stores nothing.
 
 `ListViewport` is the stateful shell over that rule. It holds a viewport height
 in terminal rows, a scroll margin, and the last answer. It holds no item: the
@@ -404,7 +463,9 @@ answer left behind, then keeps the result. The stored rule and the pure rule can
 therefore never disagree, because one calls the other.
 
 One `ListItem` is the measure of one item: the terminal lines it occupies, and
-whether it is visible. A list of one line for each item builds every item with `ListItem::single`. So a uniform list is the simple case of the same rule, not a second rule. The viewport publishes one entry point for both cases, because two
+whether it is visible. A list of one line for each item builds every item with
+`ListItem::single`. So a uniform list is the simple case of the same rule, not a
+second rule. The viewport publishes one entry point for both cases, because two
 entry points would let the two rules drift apart.
 
 The viewport takes the visibility of each item instead of a list of visible
@@ -415,12 +476,15 @@ no mapping table stands between them. A hidden item contributes no line to the
 total, to the scroll margin, or to the placements.
 
 `reconcile` moves the window until it shows the selection, then publishes one
-`ListPlacement` for each item that the window shows. A placement names the position of the item and its first visible line. It also names how many lines the window shows and its offset from the top of the window. It carries no host identity, so one
-placement shape serves every list. A caller that names its rows wraps the
-placement with its own identity, the way `SidebarPlacement<R>` does.
+`ListPlacement` for each item that the window shows. A placement names the
+position of the item and its first visible line. It also names how many lines
+the window shows and its offset from the top of the window. It carries no host
+identity, so one placement shape serves every list. A caller that names its rows
+wraps the placement with its own identity, the way `SidebarPlacement<R>` does.
 
 The margin stops at half the window, so a short window still shows the selected
-item. The window stops at the last line of the list. So it never scrolls past the items to satisfy a margin that no item can fill. An item that is taller than
+item. The window stops at the last line of the list. So it never scrolls past
+the items to satisfy a margin that no item can fill. An item that is taller than
 the window shows its first line. The reconciled offset always shows the selected
 item, and a debug assertion holds that invariant.
 
@@ -455,10 +519,13 @@ the stored margin repeats the stored window exactly, because the offset rule is
 idempotent. And the answer stays sticky, so the window keeps its offset while
 the selection stays inside the margin.
 
-The cost is explicit. A host that never calls `set_height_rows` leaves the stored
-offset at zero, and then every answer is the smallest offset that satisfies the
-margin. That window always shows the selection, but it steps between the top and
-the bottom of the area instead of scrolling with the selection. A host that wants the scrolling answer calls `set_height_rows` once, when it learns the height. It then reads `window_for_height` at that same height for every frame.
+The cost is explicit. A host that never calls `set_height_rows` leaves the
+stored offset at zero, and then every answer is the smallest offset that
+satisfies the margin. That window always shows the selection, but it steps
+between the top and the bottom of the area instead of scrolling with the
+selection. A host that wants the scrolling answer calls `set_height_rows` once,
+when it learns the height. It then reads `window_for_height` at that same height
+for every frame.
 
 `ListWindow::reconciled` allocates one vector of placements for each call. The
 vector holds at most one placement for each terminal row of the window, so the
@@ -491,14 +558,30 @@ The same index value can therefore name two different rows, or no row at
 all, across the two lists. A host that reuses one `ToRow` value across both
 lists reads the row space of each list first.
 
-`Parent` moves to the nearest earlier row of a strictly smaller depth, over
-the row's own section. `SidebarState` climbs past a hidden row or a `RowKind::Inert` row to its own parent. So the motion always lands on a row a reader can act on, or on none. A row at depth 0, or a row whose section holds no shallower row, has no parent. The motion leaves the selection where it is. `parent_row` publishes the climb as a pure function over one sequence of `ParentScanRow` values. Each value holds the depth, the section, and the acceptability of one row. So a caller outside `SidebarState` reaches the same answer without a second scan. `parent_row` takes that sequence as a `DoubleEndedIterator` and an `ExactSizeIterator`, mirroring `ListViewport::reconcile`. So neither caller collects its rows into a vector first. `slice::Iter` mapped through a closure already satisfies both bounds.
-`kvim_workspace::FileTree::select_parent` is that other caller. The file tree owns `TreeRow` values with a depth and no section. So it maps its rows into `ParentScanRow::new(row.depth, 0, row.is_selectable())`. That names section 0 for every row directly, not through an empty collection. `Selector` holds
-no depth, because every row of `matches` sits at the top level, so `Parent`
-never moves its selection.
+`Parent` moves to the nearest earlier row of a strictly smaller depth, over the
+row's own section. `SidebarState` climbs past a hidden row or a `RowKind::Inert`
+row to its own parent. So the motion always lands on a row a reader can act on,
+or on none. A row at depth 0, or a row whose section holds no shallower row, has
+no parent. The motion leaves the selection where it is. `parent_row` publishes
+the climb as a pure function over one sequence of `ParentScanRow` values. Each
+value holds the depth, the section, and the acceptability of one row. So a
+caller outside `SidebarState` reaches the same answer without a second scan.
+`parent_row` takes that sequence as a `DoubleEndedIterator` and an
+`ExactSizeIterator`, mirroring `ListViewport::reconcile`. So neither caller
+collects its rows into a vector first. `slice::Iter` mapped through a closure
+already satisfies both bounds. `kvim_workspace::FileTree::select_parent` is that
+other caller. The file tree owns `TreeRow` values with a depth and no section.
+So it maps its rows into
+`ParentScanRow::new(row.depth, 0, row.is_selectable())`. That names section 0
+for every row directly, not through an empty collection. `Selector` holds no
+depth, because every row of `matches` sits at the top level, so `Parent` never
+moves its selection.
 
 `Selector::apply_motion` answers `ListMotion` the same way
-`SidebarState::reduce` answers a `SidebarInput::Move`. `select_next` and `select_previous` stay as public methods. They are thin wrappers over a single-row `ListMotion::Down` and `ListMotion::Up`. So a present host keeps its call sites unchanged.
+`SidebarState::reduce` answers a `SidebarInput::Move`. `select_next` and
+`select_previous` stay as public methods. They are thin wrappers over a
+single-row `ListMotion::Down` and `ListMotion::Up`. So a present host keeps its
+call sites unchanged.
 
 ## Sidebars
 
@@ -506,13 +589,19 @@ never moves its selection.
 styles, labels, and semantic meaning are borrowed host inputs. Each row supplies
 a bounded, variable height in terminal rows.
 
-The sidebar holds one `ListViewport` and writes no offset rule of its own. It hands the viewport one `ListItem` for each row. The item holds the height of the row and whether a collapsed ancestor or a collapsed section hides it. It names each returned `ListPlacement` with the host identity of its row. `set_height_rows`,
-`set_scroll_margin`, `first_line`, `total_lines`, and `height_rows` all read or
-write that one viewport, and `window_for_height` answers a window of any height
-through a shared reference. See [List Viewport](#list-viewport).
+The sidebar holds one `ListViewport` and writes no offset rule of its own. It
+hands the viewport one `ListItem` for each row. The item holds the height of the
+row and whether a collapsed ancestor or a collapsed section hides it. It names
+each returned `ListPlacement` with the host identity of its row.
+`set_height_rows`, `set_scroll_margin`, `first_line`, `total_lines`, and
+`height_rows` all read or write that one viewport, and `window_for_height`
+answers a window of any height through a shared reference. See
+[List Viewport](#list-viewport).
 
 Selection and scrolling count terminal rows, not only item indexes. Layout
-publishes clipped visible row placements. A host callback renders each placement inside its clipped rectangle. So one row can use several lines, arbitrary cells, styled spans, markers, and host semantic state.
+publishes clipped visible row placements. A host callback renders each placement
+inside its clipped rectangle. So one row can use several lines, arbitrary cells,
+styled spans, markers, and host semantic state.
 
 A sidebar has no bound on its rows, heights, lines, labels, actions, or draws:
 it clips at its own width and height. The component event queue has no fixed
@@ -578,9 +667,13 @@ hidden.
 A hidden row composes with the inert-row rule instead of replacing it. A row
 takes the selection only when it is visible and its kind is `Selectable`.
 
-`Down` and `Up` count visible rows only. So a move over a collapsed parent lands on the next visible row, at or above the depth of the collapsed parent.
-`ToRow` and `LastRow` address visible rows only. A hidden target resolves like an inert row does. It goes to the nearest selectable row in the direction of travel, then to the nearest one behind it. `Parent` climbs the ancestor chain of the row, over the row's own section. It skips a hidden or an inert ancestor to reach its own parent. No motion wraps. See [List
-Motion](#list-motion) for the full rule.
+`Down` and `Up` count visible rows only. So a move over a collapsed parent lands
+on the next visible row, at or above the depth of the collapsed parent. `ToRow`
+and `LastRow` address visible rows only. A hidden target resolves like an inert
+row does. It goes to the nearest selectable row in the direction of travel, then
+to the nearest one behind it. `Parent` climbs the ancestor chain of the row,
+over the row's own section. It skips a hidden or an inert ancestor to reach its
+own parent. No motion wraps. See [List Motion](#list-motion) for the full rule.
 
 `rows()` still returns the complete flat list, hidden rows included, because
 the host indexes into that list and needs those indexes to stay stable. Use
@@ -591,22 +684,33 @@ margin, or to `placements()`.
 
 ### Tree Guides
 
-`sidebar_guides` draws the indent guides of one tree row. A trunk marks a level that holds a further row below. An elbow marks the last row of a level. A blank guide marks the rest. The rule starts at depth 1, so a top-level row of a
-tree carries no guide of its own.
+`sidebar_guides` draws the indent guides of one tree row. A trunk marks a level
+that holds a further row below. An elbow marks the last row of a level. A blank
+guide marks the rest. The rule starts at depth 1, so a top-level row of a tree
+carries no guide of its own.
 
-A host calls `sidebar_guides` for a visible row only, the same row it draws.
-A collapsed subtree then changes no guide, and the scan needs no visibility
-test. Every row that the scan reads holds the depth of the closing level or a deeper one. Every row that a collapse hides sits deeper than the ancestor that hides it. A hidden row therefore never holds the depth that closes the
-level. The scan allocates nothing beyond the returned string. So a host that calls `sidebar_guides` once for every drawn row, every frame, pays for that string alone.
+A host calls `sidebar_guides` for a visible row only, the same row it draws. A
+collapsed subtree then changes no guide, and the scan needs no visibility test.
+Every row that the scan reads holds the depth of the closing level or a deeper
+one. Every row that a collapse hides sits deeper than the ancestor that hides
+it. A hidden row therefore never holds the depth that closes the level. The scan
+allocates nothing beyond the returned string. So a host that calls
+`sidebar_guides` once for every drawn row, every frame, pays for that string
+alone.
 
-The file tree draws one header row above the workspace root. Its top-level rows sit below that header. They carry no sibling that could ever close a guide. So the file tree prepends one blank guide of its own before the shared result.
-A host tree without such a header takes the shared result unchanged.
-`sidebar_guides` never adds the leading blank itself. That blank is a fact of the file tree's own header, not a fact of the shared rule.
+The file tree draws one header row above the workspace root. Its top-level rows
+sit below that header. They carry no sibling that could ever close a guide. So
+the file tree prepends one blank guide of its own before the shared result. A
+host tree without such a header takes the shared result unchanged.
+`sidebar_guides` never adds the leading blank itself. That blank is a fact of
+the file tree's own header, not a fact of the shared rule.
 
 `kvim_tui::FileRow::guides` publishes that complete indent, the leading blank
 included. `crates/kvim-tui/src/tree.rs` builds every file tree row through one
 builder, and `kvim_tui::draw_file_row` paints the string exactly as the builder
-wrote it. The standalone file tree and an embedded host therefore read one answer. So the leading blank cannot appear on one side and not on the other. [`embedding.md`](embedding.md) owns the painter.
+wrote it. The standalone file tree and an embedded host therefore read one
+answer. So the leading blank cannot appear on one side and not on the other.
+[`embedding.md`](embedding.md) owns the painter.
 
 ### File Tree Collapse Ownership
 
@@ -616,30 +720,60 @@ hides a subtree whose row carries the collapsed flag. Two owners of one
 truth can disagree, so the file tree names one owner: `FileTree` alone.
 
 `FileTree` withholds the rows of a collapsed directory from `tree.rows()`
-itself, because it also drives the directory reads. It cannot emit a row for
-a directory that it has never read. `crates/kvim-tui/src/tree.rs` therefore
-builds every `SidebarRow<usize>` from a row list that already excludes the
-hidden rows, and it never calls `SidebarRow::with_collapsed`. The collapsed flag of every file tree row stays `false`, the default that `SidebarRow::single` sets. So `SidebarState`'s own hiding rule finds nothing to hide. It stays inert for this host. The file tree therefore keeps one owner of the truth. The sidebar's collapsed flag is not a forgotten wire. A later reader who adds `with_collapsed` to the file tree would hide a row twice, not once.
+itself, because it also drives the directory reads. It cannot emit a row for a
+directory that it has never read. `crates/kvim-tui/src/tree.rs` therefore builds
+every `SidebarRow<usize>` from a row list that already excludes the hidden rows,
+and it never calls `SidebarRow::with_collapsed`. The collapsed flag of every
+file tree row stays `false`, the default that `SidebarRow::single` sets. So
+`SidebarState`'s own hiding rule finds nothing to hide. It stays inert for this
+host. The file tree therefore keeps one owner of the truth. The sidebar's
+collapsed flag is not a forgotten wire. A later reader who adds `with_collapsed`
+to the file tree would hide a row twice, not once.
 
 ### Sidebar Sections
 
-A section is a second axis over the same flat row list, not a nested
-container. `SidebarRow<R>` carries a section index alongside its depth, set
-through `with_section`. The row list stays ordered by section: every row of
-section 0 precedes every row of section 1. A depth still counts from the root of a row's own tree, inside its own section. So a further section simply restarts the tree at depth 0. No row of one section is the ancestor of a row of the next one. So a section boundary closes every open subtree of the section above it. A host that starts a section below depth 0 therefore still
-hides no row of it behind a collapsed row of the previous section.
+A section is a second axis over the same flat row list, not a nested container.
+`SidebarRow<R>` carries a section index alongside its depth, set through
+`with_section`. The row list stays ordered by section: every row of section 0
+precedes every row of section 1. A depth still counts from the root of a row's
+own tree, inside its own section. So a further section simply restarts the tree
+at depth 0. No row of one section is the ancestor of a row of the next one. So a
+section boundary closes every open subtree of the section above it. A host that
+starts a section below depth 0 therefore still hides no row of it behind a
+collapsed row of the previous section.
 
 `SidebarState<R>` holds the collapsed flag of every section as one bounded,
-ordered list, set through `set_sections`. The list has no bound of its own,
-and neither has the row list of `set_rows`. A section index that no declared section covers counts as not collapsed. So a sidebar that never calls `set_sections` hides no row through this axis. Every present consumer keeps its current behavior without a change.
+ordered list, set through `set_sections`. The list has no bound of its own, and
+neither has the row list of `set_rows`. A section index that no declared section
+covers counts as not collapsed. So a sidebar that never calls `set_sections`
+hides no row through this axis. Every present consumer keeps its current
+behavior without a change.
 
-`sidebar_visibility` is the one function that decides row visibility. It
-folds the section rule into the same pass as the depth-collapse rule. A collapsed section hides every row it holds except its own first row. A collapsed tree row works the same way: it stays visible itself and hides only the rows below it. The two axes therefore answer the same question the same way. A closed fold shows its own fold line. A closed section shows its own name row. A row after the section's first row is hidden regardless of its own depth or its own collapsed flag. So a section's own row-collapse state adds no further hidden row once the section is collapsed.
+`sidebar_visibility` is the one function that decides row visibility. It folds
+the section rule into the same pass as the depth-collapse rule. A collapsed
+section hides every row it holds except its own first row. A collapsed tree row
+works the same way: it stays visible itself and hides only the rows below it.
+The two axes therefore answer the same question the same way. A closed fold
+shows its own fold line. A closed section shows its own name row. A row after
+the section's first row is hidden regardless of its own depth or its own
+collapsed flag. So a section's own row-collapse state adds no further hidden row
+once the section is collapsed.
 
-`set_rows` and `set_sections` both change one input of that one function. They share the same recovery afterward. The visibility list, the total line count, and the selection all recompute. A selection that a new collapse hides moves to the nearest visible, selectable row. A collapsed tree row already follows that rule.
+`set_rows` and `set_sections` both change one input of that one function. They
+share the same recovery afterward. The visibility list, the total line count,
+and the selection all recompute. A selection that a new collapse hides moves to
+the nearest visible, selectable row. A collapsed tree row already follows that
+rule.
 
-A section carries no header row of its own. `kvim-ui` publishes no drawn text for a section, the same way it publishes none for a tree row. So a host that wants a visible heading draws an ordinary row for it. The row sits at depth 0 in that section. The host gives that row its own meaning. That row takes the
-selection only when its `RowKind` is `Selectable`. A host that draws an inert heading and collapses the section leaves that heading on screen. No motion can reach it, because `kvim-ui` never changes the kind that the host chose. A host that wants a section toggle must give the name row a `Selectable` kind. Then a motion or a direct `select` call can still reach it and reopen the section.
+A section carries no header row of its own. `kvim-ui` publishes no drawn text
+for a section, the same way it publishes none for a tree row. So a host that
+wants a visible heading draws an ordinary row for it. The row sits at depth 0 in
+that section. The host gives that row its own meaning. That row takes the
+selection only when its `RowKind` is `Selectable`. A host that draws an inert
+heading and collapses the section leaves that heading on screen. No motion can
+reach it, because `kvim-ui` never changes the kind that the host chose. A host
+that wants a section toggle must give the name row a `Selectable` kind. Then a
+motion or a direct `select` call can still reach it and reopen the section.
 
 No kvim surface uses sections yet. The `kvim-ui` sidebar example shows two
 sections. `kvim-ui` publishes the mechanism alone.
@@ -648,17 +782,24 @@ sections. `kvim-ui` publishes the mechanism alone.
 
 `Selector<R>` owns a bounded query, a bounded candidate list, a ranked match
 list, and a selection, generic over one opaque host identity `R`. It names no
-path, no buffer, and no file. A host offers each candidate as a name and a container string. The selector ranks the two through `kvim-fuzzy`. `kvim_workspace::Picker` ranks a file candidate against its name and its directory the same way. A tied score breaks by the combined character width of the
-name and the container, then by the earlier candidate of the source list.
+path, no buffer, and no file. A host offers each candidate as a name and a
+container string. The selector ranks the two through `kvim-fuzzy`.
+`kvim_workspace::Picker` ranks a file candidate against its name and its
+directory the same way. A tied score breaks by the combined character width of
+the name and the container, then by the earlier candidate of the source list.
 
 The candidate list stops at `SELECTOR_CANDIDATES_MAX`, which is 4096, and a
 longer list reports the truncation. The query has no size bound. The candidate
 bound matches the bound that `PICKER_CANDIDATES_MAX` states in `kvim-workspace`.
 
-The selection follows its candidate across one refiltering while the query
-still matches it, so a further character never moves the reader to another
-row. A query that drops the selected candidate falls back to the best
-remaining match. `set_candidates` keeps the selection on the first new candidate whose host identity equals the selected one. So a host that refreshes a visible list never moves the reader to another entry (D-034). A move past the first or the last matched row stays on that row. A wrap would move the reader past the best match without a key that says so.
+The selection follows its candidate across one refiltering while the query still
+matches it, so a further character never moves the reader to another row. A
+query that drops the selected candidate falls back to the best remaining match.
+`set_candidates` keeps the selection on the first new candidate whose host
+identity equals the selected one. So a host that refreshes a visible list never
+moves the reader to another entry (D-034). A move past the first or the last
+matched row stays on that row. A wrap would move the reader past the best match
+without a key that says so.
 
 `Selector` holds one `ListViewport` over its matched rows, the same window
 that `SidebarState` holds. See [List Viewport](#list-viewport). Every matched
@@ -680,7 +821,9 @@ the number of matched rows. A host reads this count to tell two empty cases
 apart. Zero names a list with no candidate at all. A positive count beside an
 empty `matches` names a query that keeps nothing.
 
-`apply_motion` answers every `ListMotion` over the row space of `matches`. So a host picker reaches the last row, jumps to a row, and moves by a count, exactly as a host sidebar does. See [List Motion](#list-motion).
+`apply_motion` answers every `ListMotion` over the row space of `matches`. So a
+host picker reaches the last row, jumps to a row, and moves by a count, exactly
+as a host sidebar does. See [List Motion](#list-motion).
 
 ## Confirmation Dialog Popup
 
@@ -693,8 +836,10 @@ owner supplies the body rectangle. `DialogBackgroundTreatment::Dim` is the
 default and dims that rectangle; `Preserve` leaves cells outside the painted
 dialog surface unchanged. The selected presentation paints only within that
 rectangle and never covers host-owned chrome outside it. The popup has no full
-border. It draws a solid rail along its full left edge, over the complete
-popup height, including every padding row and the footer band. Two blank columns separate the rail from the content. Two more blank columns close the popup on the right. So content never touches either popup edge.
+border. It draws a solid rail along its full left edge, over the complete popup
+height, including every padding row and the footer band. Two blank columns
+separate the rail from the content. Two more blank columns close the popup on
+the right. So content never touches either popup edge.
 
 The default `DialogPresentation::Popup` preserves this confirmation layout.
 `DialogChoice` can also hold a bounded optional description, but this popup
@@ -729,15 +874,21 @@ calculate placement and rendering from the same geometry function. The
 placement records its presentation, so stale or modified geometry cannot pass
 pointer validation.
 
-The popup is only as wide as its content needs. Layout compares two widths. One is the width of the unwrapped question. The other is the width that the choice row, the widest body line, and the severity glyph require. It sizes the popup content to the wider of the two, up to the body width and `DIALOG_POPUP_COLUMNS_MAX`. A question
-wider than that maximum wraps instead of growing the popup further. A narrow
-question next to a wide choice row still produces a popup wide enough for the
-choices. The popup stays centered in the body on both axes.
+The popup is only as wide as its content needs. Layout compares two widths. One
+is the width of the unwrapped question. The other is the width that the choice
+row, the widest body line, and the severity glyph require. It sizes the popup
+content to the wider of the two, up to the body width and
+`DIALOG_POPUP_COLUMNS_MAX`. A question wider than that maximum wraps instead of
+growing the popup further. A narrow question next to a wide choice row still
+produces a popup wide enough for the choices. The popup stays centered in the
+body on both axes.
 
 One blank row opens the popup. The title row follows: an optional severity
 glyph, one blank cell, then the question. A wrapped question continues on
-further rows that indent under the first question cell, past the glyph. An optional bounded body of lines sits below the question, separated from it by one blank row. The body is display text, not a scrollable document. One blank
-row closes the content region.
+further rows that indent under the first question cell, past the glyph. An
+optional bounded body of lines sits below the question, separated from it by one
+blank row. The body is display text, not a scrollable document. One blank row
+closes the content region.
 
 A three-row footer band follows: one blank row, the choice row, and one blank
 row. The band paints its own background over the popup width minus the rail,
@@ -746,10 +897,15 @@ chip: one leading space, the label, and one trailing space. Two blank cells
 separate two chips.
 
 The dialog refuses a question, body, choice list, label, direct-key set,
-severity glyph, or popup rectangle that exceeds its named bound. A body too small for the minimum rail, padding, wrapped question, and the footer band returns a typed refusal. The smallest popup that this layout can produce is 6 rows. The narrow-screen refusal is deterministic, and the generic dialog never
+severity glyph, or popup rectangle that exceeds its named bound. A body too
+small for the minimum rail, padding, wrapped question, and the footer band
+returns a typed refusal. The smallest popup that this layout can produce is 6
+rows. The narrow-screen refusal is deterministic, and the generic dialog never
 falls back to another form. [`files.md`](files.md#questions-in-a-small-window)
-owns the forms of a question of kvim.
-Layout returns the exact popup `Rect`, the exact footer `Rect`, and the exact `Rect` of each visible choice. They come from the same calculation that paints them. They include the leading and trailing padding cell of each chip, so a pointer press on that padding still answers.
+owns the forms of a question of kvim. Layout returns the exact popup `Rect`, the
+exact footer `Rect`, and the exact `Rect` of each visible choice. They come from
+the same calculation that paints them. They include the leading and trailing
+padding cell of each chip, so a pointer press on that padding still answers.
 
 The dialog uses semantic theme roles for its surface, dimmed body, rail,
 severity glyph, question, body text, footer band, and default and focused
@@ -764,12 +920,17 @@ The terminal holds three bands. The window tree receives the body band only.
 
 - The body band holds the window tree and every overlay.
 - The statusline band holds one statusline for the whole terminal. It shows the
-  active mode at the left. At the right it shows the state of older findings. Then it shows the format-on-save state of the focused buffer and the cursor position. [`language-services.md`](language-services.md#findings-of-an-older-text) owns the state `diag:old`. The statusline shows the format-on-save state only while
+  active mode at the left. At the right it shows the state of older findings.
+  Then it shows the format-on-save state of the focused buffer and the cursor
+  position.
+  [`language-services.md`](language-services.md#findings-of-an-older-text) owns
+  the state `diag:old`. The statusline shows the format-on-save state only while
   a formatter can format the focused buffer, so it never promises a format that
   no save performs. See [`language-services.md`](language-services.md). A band
   that cannot hold every part drops the two states first, then the cursor
   position. The mode always survives, because the mode decides what the next key
-  does. The statusline keeps the state and the position of the focused window while a sidebar holds the keys. It names the place the reader returns to.
+  does. The statusline keeps the state and the position of the focused window
+  while a sidebar holds the keys. It names the place the reader returns to.
 - The message line is the last row. It shows the last message, and the command
   line and the search prompt share it. An ordinary message takes the normal text
   color, so only a warning and a failure stand out. A confirmation dialog is a
@@ -793,7 +954,11 @@ short name. A path that is too long for the row loses its start, and a
 `<` marks the cut, so the file name always stays visible. The cut counts terminal
 cells, so it never splits a wide character or overflows the row.
 
-The scroll position reports where the visible rows sit inside the buffer, in three cells. `ALL` means the complete buffer fits. `TOP` means the first line is visible. `BOT` means the last line is visible. Otherwise it shows the share of the buffer above the first visible line, in percent. kvim follows the Vim convention. The three named outcomes take precedence over a number.
+The scroll position reports where the visible rows sit inside the buffer, in
+three cells. `ALL` means the complete buffer fits. `TOP` means the first line is
+visible. `BOT` means the last line is visible. Otherwise it shows the share of
+the buffer above the first visible line, in percent. kvim follows the Vim
+convention. The three named outcomes take precedence over a number.
 
 A winbar that cannot hold every part drops them in a fixed order: the scroll
 position first, then the changed marker. The path always survives, because it
@@ -820,24 +985,47 @@ at the smallest region that still names a file, and it takes back every cell
 that a shed part frees.
 
 The message line holds no band. It shows one entry, so it never chooses between
-parts. A message that is wider than the row continues on more rows (D-016). The message ends on the message line and grows upward over the statusline and the body. So it changes no layout row. The next key removes it as it removes a short message. The rows break between words while the message fits that way, and
-they fill each row otherwise, as Neovim does. A message that the editor cannot hold keeps its start and ends with the row `-- more: see :logs --`. The editor log holds the complete text. An open prompt or picker hides the message.
+parts. A message that is wider than the row continues on more rows (D-016). The
+message ends on the message line and grows upward over the statusline and the
+body. So it changes no layout row. The next key removes it as it removes a short
+message. The rows break between words while the message fits that way, and they
+fill each row otherwise, as Neovim does. A message that the editor cannot hold
+keeps its start and ends with the row `-- more: see :logs --`. The editor log
+holds the complete text. An open prompt or picker hides the message.
 
 A terminal that cannot hold every band drops the bands in a deterministic
 order: the body first, then the statusline. The message line survives longest,
 because it reports why the terminal is too small.
 
-No region carries a divider glyph. The surface color of the winbar band and of the statusline band separates the regions. The title color separates the focused window from the others. kvim keeps the borderless ReviewGraph presentation. See [`reviewgraph-integration.md`](reviewgraph-integration.md).
+No region carries a divider glyph. The surface color of the winbar band and of
+the statusline band separates the regions. The title color separates the focused
+window from the others. kvim keeps the borderless ReviewGraph presentation. See
+[`reviewgraph-integration.md`](reviewgraph-integration.md).
 
 The which-key overlay covers the bottom of the body band. It lists the next keys
 that may follow the pending key sequence, one key for each row, and it shows a
-bounded number of rows. Its last row is a footer. The footer names the keys the reader already pressed, the hints behind the drawn page, and the keys that navigate the overlay itself. One blank row stands above the hint rows and one below them. So the footer never touches a hint. [`input-actions.md`](input-actions.md) owns the rows, the footer parts, and the delay.
+bounded number of rows. Its last row is a footer. The footer names the keys the
+reader already pressed, the hints behind the drawn page, and the keys that
+navigate the overlay itself. One blank row stands above the hint rows and one
+below them. So the footer never touches a hint.
+[`input-actions.md`](input-actions.md) owns the rows, the footer parts, and the
+delay.
 
-The language float covers a part of one window instead of the body band. It sits beside the cursor cell of the focused window. So it never reaches outside that window rectangle. A split places it inside its own window. It uses the same
+The language float covers a part of one window instead of the body band. It sits
+beside the cursor cell of the focused window. So it never reaches outside that
+window rectangle. A split places it inside its own window. It uses the same
 cursor cell that the frame reports for the terminal cursor, so the float and the
-cursor never disagree. A focused sidebar leaves every window without a cursor cell. So the float takes the bottom of the body band. It does not point at a cursor that no window shows. [`language-services.md`](language-services.md) owns the placement rule and the bounds.
+cursor never disagree. A focused sidebar leaves every window without a cursor
+cell. So the float takes the bottom of the body band. It does not point at a
+cursor that no window shows. [`language-services.md`](language-services.md) owns
+the placement rule and the bounds.
 
-The overlays paint in a fixed order over the window tree. The notification overlay comes first, then the language float, then the command-line candidate list, then the which-key overlay, then the confirmation dialog. The picker comes last, over the complete terminal. A confirmation therefore dims and covers only the body rectangle supplied by its owner. It keeps priority over the background surfaces and lower overlays in that area.
+The overlays paint in a fixed order over the window tree. The notification
+overlay comes first, then the language float, then the command-line candidate
+list, then the which-key overlay, then the confirmation dialog. The picker comes
+last, over the complete terminal. A confirmation therefore dims and covers only
+the body rectangle supplied by its owner. It keeps priority over the background
+surfaces and lower overlays in that area.
 
 ### Command-Line Candidate List
 
@@ -863,24 +1051,31 @@ the selection.
 
 The list is at most 48 cells wide, and never wider than the body band. A
 candidate that is wider than the list loses its start, and a `<` marks the cut.
-The winbar cuts a long path the same way, and for the same reason. The file name at the end of a path names the file that the user looks for. Every row of one
+The winbar cuts a long path the same way, and for the same reason. The file name
+at the end of a path names the file that the user looks for. Every row of one
 path list also starts with the same command name, so the cut hides no text that
 separates two rows. The clip counts terminal cells, so it never splits a wide
 character.
 
-The text of a row starts one cell inside the list. So a candidate stands above the text of the command line, which follows the `:` prefix. The selected row
+The text of a row starts one cell inside the list. So a candidate stands above
+the text of the command line, which follows the `:` prefix. The selected row
 carries the selection color of a popup list, the same muted band that the file
-sidebar uses for its own selected row. The file picker
-paints a different, filled accent band for its own selected row instead. See
-[`files.md`](files.md). The list is decoration: it changes no buffer text, no
-cursor position, and no line mapping.
+sidebar uses for its own selected row. The file picker paints a different,
+filled accent band for its own selected row instead. See [`files.md`](files.md).
+The list is decoration: it changes no buffer text, no cursor position, and no
+line mapping.
 
 kvim publishes the list, so a host that offers candidates of its own draws the
 same list and writes no second one. `kvim_tui::LineCompletion` is the model, and
 `kvim_tui::draw_completion_menu` is the painter. `COMPLETION_ROWS_MAX` names the
-eight rows and `COMPLETION_COLUMNS_MAX` names the 48 cells. The candidate list has no bound, and a long list scrolls. kvim's own command line draws through the published painter. So the standalone list and a host list cannot drift apart. [`embedding.md`](embedding.md) owns the host contract.
+eight rows and `COMPLETION_COLUMNS_MAX` names the 48 cells. The candidate list
+has no bound, and a long list scrolls. kvim's own command line draws through the
+published painter. So the standalone list and a host list cannot drift apart.
+[`embedding.md`](embedding.md) owns the host contract.
 
-The published entry carries the candidate alone. The typed text and every candidate are the text of one line without the `:` prefix. The command line itself paints that prefix. So no row of the list repeats it.
+The published entry carries the candidate alone. The typed text and every
+candidate are the text of one line without the `:` prefix. The command line
+itself paints that prefix. So no row of the list repeats it.
 
 The list is no `kvim_ui::Selector`. A selector ranks candidates against a query
 and stops at the first and the last row. The list receives candidates that a
@@ -925,14 +1120,19 @@ the order of the reports and the distance between two of them, and the elapsed
 time gives both.
 
 The log keeps at most 500 entries. A new entry above that count removes the
-oldest entry, so the newest reports always survive. The number holds every report of a normal session. It still holds several groups of reports from a component that fails and starts again. That is the case that a reader opens the log for. A smaller number loses the first report of such a group, which is the
+oldest entry, so the newest reports always survive. The number holds every
+report of a normal session. It still holds several groups of reports from a
+component that fails and starts again. That is the case that a reader opens the
+log for. A smaller number loses the first report of such a group, which is the
 report that usually names the cause.
 
 The text of one entry has no length bound, and a control character becomes one
 blank. A message-line entry loses no character that the message line showed.
 
-That bound counts the text of the entry alone. It counts no other field. The time, the severity, the source, and the count each add characters to the rendered row. So one row can be longer than the text bound. Every field of a
-row is bounded, so the row stays bounded as well.
+That bound counts the text of the entry alone. It counts no other field. The
+time, the severity, the source, and the count each add characters to the
+rendered row. So one row can be longer than the text bound. Every field of a row
+is bounded, so the row stays bounded as well.
 
 The log replaces every control character of the text with one blank. One entry
 is therefore one row of the log buffer, and a search reaches every entry.
@@ -949,8 +1149,10 @@ the last field:
 
 The first field is the elapsed time as minutes, seconds, and milliseconds. The
 minutes field grows past two digits after 100 minutes. The second field is the
-severity, and the third field is the source. Both are uppercase and padded to a fixed width, so the entries align. A search for `ERROR` or for `MESSAGE` reaches one severity or one source without reaching ordinary report text. The
-fourth field is the text of the report. A count above one follows the text.
+severity, and the third field is the source. Both are uppercase and padded to a
+fixed width, so the entries align. A search for `ERROR` or for `MESSAGE` reaches
+one severity or one source without reaching ordinary report text. The fourth
+field is the text of the report. A count above one follows the text.
 
 ### The Sources Of One Entry
 
@@ -976,10 +1178,14 @@ one server that writes without limit costs bounded memory. See
 [`language-services.md`](language-services.md).
 
 `JOB` names one background job that ended without a report on the message line.
-An analysis that passed a bound is such an outcome. So is a job that the worker service refused. So is a result that a newer buffer version displaced. Without the
-log a user reads no cause for a file that lost its highlighting.
+An analysis that passed a bound is such an outcome. So is a job that the worker
+service refused. So is a result that a newer buffer version displaced. Without
+the log a user reads no cause for a file that lost its highlighting.
 
-Every `JOB` entry names the job first and the outcome second. It names no buffer and no path. So every repeat of one outcome carries the same text. Repeats collapse into one entry. [`responsiveness.md`](responsiveness.md) owns the list of the recorded outcomes and the reason for each one.
+Every `JOB` entry names the job first and the outcome second. It names no buffer
+and no path. So every repeat of one outcome carries the same text. Repeats
+collapse into one entry. [`responsiveness.md`](responsiveness.md) owns the list
+of the recorded outcomes and the reason for each one.
 
 ### One Entry For One Repeated Report
 
@@ -1023,9 +1229,10 @@ content above its explicit character bounds. `kvim-ui` does
 not depend on `kvim-input`; the input model and generic presentation remain
 separate supported packages.
 
-The field draws each control character in caret notation, as Neovim does. A tab is `^I`. A line break is `^J`. `U+007F` is `^?`. `U+0085` is `<85>`. The
-cursor position counts these cells. `LineInput::shown` and `LineInput::cells`
-give a host the same form and width.
+The field draws each control character in caret notation, as Neovim does. A tab
+is `^I`. A line break is `^J`. `U+007F` is `^?`. `U+0085` is `<85>`. The cursor
+position counts these cells. `LineInput::shown` and `LineInput::cells` give a
+host the same form and width.
 
 A field wider than its row scrolls horizontally. It keeps the largest suffix
 before the cursor that leaves one cell for the terminal cursor. Scrolling
@@ -1036,9 +1243,10 @@ caret notation is also completely visible or completely outside.
 
 The painter rejects an empty area, an area whose height is not one row, and an
 area outside the supplied buffer. It validates all content and geometry before
-it changes the buffer. Every error therefore leaves the buffer unchanged.
-The prefix and the text have no length bound, as a Neovim command line has
-none (D-022). The painter writes only the cells of the field. So a longer text clips at the width of the field and stays reachable through the cursor.
+it changes the buffer. Every error therefore leaves the buffer unchanged. The
+prefix and the text have no length bound, as a Neovim command line has none
+(D-022). The painter writes only the cells of the field. So a longer text clips
+at the width of the field and stays reachable through the cursor.
 
 Kvim's message-line prompts and picker query use this primitive. They supply
 their prompt marker, `EditedLine` text, cursor offset, and theme roles. The
@@ -1049,7 +1257,9 @@ painting a fake cursor cell.
 
 Public `kvim-ui` widgets accept explicit ratatui styles and semantic roles. They
 do not depend on the standalone `Theme` or on host-domain state. Which-key
-presentation consumes hints from the active shared resolver. A hint list that outgrows the frame holds one page for each frame of columns. The render reports the page it drew as one `WhichKeyPlacement`. See
+presentation consumes hints from the active shared resolver. A hint list that
+outgrows the frame holds one page for each frame of columns. The render reports
+the page it drew as one `WhichKeyPlacement`. See
 [`input-actions.md`](input-actions.md).
 
 Every render validates that its rectangle fits the supplied
@@ -1058,11 +1268,13 @@ changes. Rendering performs no input or output and writes only inside its area.
 
 `WhichKeyOverlay::render` therefore returns
 `Result<WhichKeyPlacement, WhichKeyError>` and reports `WhichKeyError::Area`,
-and `SidebarState::render` reports
-`SidebarError::Area`, for a rectangle that names one cell outside the buffer.
-An empty rectangle names no cell, so every buffer accepts it. The check runs before the first write. `ratatui::Buffer` panics on a cell outside its own rectangle. A host that keeps a stale rectangle must read a typed error instead of a stopped process. One crate-private `fits` function in
-`crates/kvim-ui/src/layout.rs` owns the check, so both widgets and every later
-widget answer the same question once.
+and `SidebarState::render` reports `SidebarError::Area`, for a rectangle that
+names one cell outside the buffer. An empty rectangle names no cell, so every
+buffer accepts it. The check runs before the first write. `ratatui::Buffer`
+panics on a cell outside its own rectangle. A host that keeps a stale rectangle
+must read a typed error instead of a stopped process. One crate-private `fits`
+function in `crates/kvim-ui/src/layout.rs` owns the check, so both widgets and
+every later widget answer the same question once.
 
 The theme maps semantic roles to terminal styles. Call sites request a role,
 such as normal text, selection, search match, line number, active line number,
@@ -1088,11 +1300,13 @@ that file and rebuild with `nix develop -c cargo build --release`.
 A constant names a color of the palette, for example `BASE`, `TEXT`, or
 `WARNING`. A role names what the editor marks with it, for example
 `ThemeRole::SearchMatch`. Every role names a published type, so a host colors
-its own surfaces with the same palette. `ThemeRole::TreeGit` names
-`GitStatus`, the recorded state of `kvim-workspace`. `kvim_tui` and `kvim_embed`
-re-export it, because [`architecture.md`](architecture.md) keeps that package out
-of the supported set. Every mark, row color, and published row names that one type. Change a constant to recolor every role that uses it. Change a role arm in `Theme::style` to move one part of the interface onto another color. Neither change reaches a call site, because a call site names a
-role and never a color.
+its own surfaces with the same palette. `ThemeRole::TreeGit` names `GitStatus`,
+the recorded state of `kvim-workspace`. `kvim_tui` and `kvim_embed` re-export
+it, because [`architecture.md`](architecture.md) keeps that package out of the
+supported set. Every mark, row color, and published row names that one type.
+Change a constant to recolor every role that uses it. Change a role arm in
+`Theme::style` to move one part of the interface onto another color. Neither
+change reaches a call site, because a call site names a role and never a color.
 
 The test `only_the_theme_module_names_a_color` reads the sources of the crate
 and fails when a color reaches any other module. It exempts `theme.rs`, and it
@@ -1160,7 +1374,9 @@ modifier, so the selection band and the search band stay visible under it.
 
 An icon role names what a file-tree entry is, never its color. The role set is:
 Directory, Code, Configuration, Document, Script, VersionControl, Generated,
-Media, and Unknown. Every role maps to a color of the palette above. So the icons add no new color. [`files.md`](files.md) owns the icon table and the setting that hides the icons.
+Media, and Unknown. Every role maps to a color of the palette above. So the
+icons add no new color. [`files.md`](files.md) owns the icon table and the
+setting that hides the icons.
 
 A window title uses the title color, which the reference palette shares with
 the function syntax role. The surface band and the bold modifier keep a title
@@ -1189,7 +1405,9 @@ owns that role set as well. The role set is: Text, Heading, Emphasis, Strong,
 InlineCode, Link, and Quote. [`language-services.md`](language-services.md) owns
 the roles and the document that carries them.
 
-The heading role carries the bold modifier. The strong role carries it as well. The emphasis role carries the italic modifier. The link role carries the underline. The quote role carries the italic modifier and the quiet text color.
+The heading role carries the bold modifier. The strong role carries it as well.
+The emphasis role carries the italic modifier. The link role carries the
+underline. The quote role carries the italic modifier and the quiet text color.
 The code span role takes the color of a string literal, because both hold source
 text. Every markup style holds a foreground color alone, so the surface band of
 the float stays behind the text.
@@ -1225,9 +1443,10 @@ selection, the bracket pair, and the cursor cell of a window. The focused window
 still keeps its identity while a sidebar holds the focus, because the keys
 return to it.
 
-A window paints the Visual selection only while it holds the focus. The mode is global and belongs to the region that holds the focus. Every other
-window paints none. The bracket pair follows the same rule, because a
-Normal-mode `%` reaches no window while a sidebar owns the keys.
+A window paints the Visual selection only while it holds the focus. The mode is
+global and belongs to the region that holds the focus. Every other window paints
+none. The bracket pair follows the same rule, because a Normal-mode `%` reaches
+no window while a sidebar owns the keys.
 
 The terminal draws the cursor itself, because a cell grid cannot draw half a
 cell. One frame reports one cursor cell: the cell of the region that holds the
@@ -1240,8 +1459,10 @@ The drawn cursor column is therefore the cell width of the prefix of the prompt
 plus the cell width of the text before the position. One rule serves both rows
 that draw a prompt: the message line and the query row of the picker. A wide
 character before the position moves the drawn cursor by two cells, and a
-combining mark moves it by none. A line that is wider than its row keeps the cursor on the last cell of that row. No cell outside the row can carry it. The message line still shows one cursor for the whole terminal, because it
-paints one cell.
+combining mark moves it by none. A line that is wider than its row keeps the
+cursor on the last cell of that row. No cell outside the row can carry it. The
+message line still shows one cursor for the whole terminal, because it paints
+one cell.
 
 The cursor shape follows the mode. Insert mode requests a steady vertical bar,
 and every other mode requests a steady block. The editor writes the shape only
@@ -1252,7 +1473,9 @@ sequence still shows its own cursor.
 The search highlight belongs to the active buffer, so a window that shows
 another buffer paints no match.
 
-One buffer cell collects its style in a fixed order. The text style sits at the bottom. The syntax role sits over it, then the diagnostic underline, then the bracket pair, then the Visual selection. The search match sits on top. A
+One buffer cell collects its style in a fixed order. The text style sits at the
+bottom. The syntax role sits over it, then the diagnostic underline, then the
+bracket pair, then the Visual selection. The search match sits on top. A
 selected bracket therefore still reads as selected, and a searched bracket still
 reads as a match.
 
@@ -1306,10 +1529,14 @@ One row shows one sign at most:
   glyph that stands for absent text, so the reader sees which rows hold no text.
   A window without a reserved sign column still marks that cell, because no
   number and no character claims it.
-- A row with a buffer line shows the sign of the strictest diagnostic severity that marks the line. The signs are `E` for an error, `H` for a warning, `I` for information, and `H` for a hint. Each sign takes the color of its severity.
+- A row with a buffer line shows the sign of the strictest diagnostic severity
+  that marks the line. The signs are `E` for an error, `H` for a warning, `I`
+  for information, and `H` for a hint. Each sign takes the color of its
+  severity.
 - Every other row leaves the cell empty.
 
-A diagnostic names a buffer line. A row after the last buffer line holds no buffer line. So the two can never compete for the cell. The row decides which
+A diagnostic names a buffer line. A row after the last buffer line holds no
+buffer line. So the two can never compete for the cell. The row decides which
 value applies, and a diagnostic that reaches past the last line marks no row
 after it.
 
