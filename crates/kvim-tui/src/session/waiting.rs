@@ -439,7 +439,7 @@ impl Session {
                 .buffers
                 .get(buffer)
                 .and_then(|file| file.target())
-                .is_none_or(|own| own.as_path() == path.absolute(&self.root)),
+                .is_none_or(|own| own.as_path() == path.absolute(&self.env.root)),
         }
     }
 
@@ -666,7 +666,7 @@ impl Session {
             let named = self
                 .language
                 .format_name()
-                .map(|name| name.path.absolute(&self.root));
+                .map(|name| name.path.absolute(&self.env.root));
             saves.push((buffer, named));
         }
         if let Some(OpenQuestion::Confirm(confirmation)) = &self.confirmation.open
@@ -706,7 +706,7 @@ impl Session {
             return None;
         };
         let own = self.buffers.get(buffer).and_then(|file| file.target());
-        let path = path.absolute(&self.root);
+        let path = path.absolute(&self.env.root);
         (own.map(FileTarget::as_path) != Some(path.as_path())).then_some(path)
     }
 
@@ -886,18 +886,19 @@ impl Session {
         let Some(text) = self.waiting_notice() else {
             self.wait = None;
             if self
+                .out
                 .messages
                 .message
                 .as_ref()
                 .is_some_and(Message::is_wait_notice)
             {
-                self.messages.message = None;
+                self.out.messages.message = None;
                 self.note_redraw(Redraw::Needed);
                 return Redraw::Needed;
             }
             return Redraw::Skipped;
         };
-        let now = self.clock;
+        let now = self.out.clock;
         let wait = self.wait.get_or_insert(Wait {
             since: now,
             noticed: None,
@@ -910,6 +911,7 @@ impl Session {
         wait.noticed = Some(text.clone());
         // An error that the user has not answered with a key stays.
         if self
+            .out
             .messages
             .message
             .as_ref()
@@ -918,7 +920,7 @@ impl Session {
             return Redraw::Skipped;
         }
         self.set_message(text, MessageLevel::Info);
-        if let Some(message) = &mut self.messages.message {
+        if let Some(message) = &mut self.out.messages.message {
             message.wait_notice = true;
         }
         self.note_redraw(Redraw::Needed);
@@ -935,7 +937,7 @@ impl Session {
 
     /// Records that the user pressed a key over the shown message.
     pub(super) fn read_message(&mut self) {
-        if let Some(message) = &mut self.messages.message {
+        if let Some(message) = &mut self.out.messages.message {
             message.unread = false;
         }
     }

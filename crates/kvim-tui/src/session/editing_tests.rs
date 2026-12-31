@@ -360,7 +360,7 @@ fn a_buffer_switch_or_a_click_removes_the_unused_indent() {
         .layout()
         .area(window)
         .expect("the window is visible");
-    let gutter = gutter_cells(session.buffer(), &session.settings.display, area.width);
+    let gutter = gutter_cells(session.buffer(), &session.env.settings.display, area.width);
     let _ = session.handle_event(
         click(
             area.x.saturating_add(gutter),

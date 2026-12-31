@@ -486,7 +486,7 @@ impl Session {
         };
         let name = file.name().to_owned();
         // An editor that asks itself announces no candidate to its host.
-        let announce = !self.presentation.recovery_question_embedded();
+        let announce = !self.env.presentation.recovery_question_embedded();
         let mut before = self
             .recovery
             .candidates
@@ -559,7 +559,7 @@ impl Session {
             return Redraw::Skipped;
         };
         let (true, Some(state_directory), Some(target)) = (
-            self.settings.files.recovery_enabled && self.access != EditorAccess::ViewOnly,
+            self.env.settings.files.recovery_enabled && self.env.access != EditorAccess::ViewOnly,
             self.recovery.state_directory.as_ref(),
             file.target(),
         ) else {
@@ -575,7 +575,7 @@ impl Session {
                 Lane::new(RecoveryHandle::new(state_directory.clone(), target.clone()))
             })
             .request(Step {
-                scan: Some(self.settings.files.recovery_max_bytes),
+                scan: Some(self.env.settings.files.recovery_max_bytes),
                 ..Step::keep(target)
             });
         Redraw::Needed
@@ -620,7 +620,7 @@ impl Session {
             }
             None => {}
         }
-        let free = self.presentation.recovery_question_embedded()
+        let free = self.env.presentation.recovery_question_embedded()
             && self.run == RunState::Running
             && self.prompt.line.is_none()
             && self.picker.open.is_none()
@@ -648,7 +648,7 @@ impl Session {
         let first = listing.records.first()?;
         let file = self.buffers.get(self.active())?;
         let identity = RecoveryIdentity {
-            instance: self.instance,
+            instance: self.env.instance,
             buffer: self.active(),
             serial: first.serial,
             path: file.target()?.location(),
@@ -707,7 +707,7 @@ impl Session {
     /// Queues the record change that the current buffer text needs: its
     /// checkpoint while it is modified, and the deletion once it is clean.
     pub(super) fn queue_recovery_checkpoint(&mut self, buffer: BufferId) {
-        if !self.settings.files.recovery_enabled {
+        if !self.env.settings.files.recovery_enabled {
             return;
         }
         let Some(file) = self.buffers.get(buffer) else {
@@ -724,8 +724,8 @@ impl Session {
                 file.recovery_baseline().clone(),
                 file.text().revision(),
                 render_content(file.text()),
-                self.settings.files.recovery_max_bytes,
-                self.settings.files.max_file_bytes,
+                self.env.settings.files.recovery_max_bytes,
+                self.env.settings.files.max_file_bytes,
             ) {
                 Ok(record) => Change::Write(record),
                 Err(error) => {
@@ -767,7 +767,7 @@ impl Session {
 
     /// Moves the undecided records of a renamed file that no buffer holds.
     pub(super) fn queue_recovery_move(&mut self, from: PathBuf, to: PathBuf) {
-        if !self.settings.files.recovery_enabled {
+        if !self.env.settings.files.recovery_enabled {
             return;
         }
         let Some(state_directory) = self.recovery.state_directory.as_ref() else {
@@ -844,7 +844,7 @@ impl Session {
     /// buffer, once the queued checkpoint work ends.
     pub(super) fn keeps_recovery_record(&self, buffer: BufferId) -> bool {
         let fits = self.buffers.get(buffer).is_some_and(|file| {
-            render_content(file.text()).len() as u64 <= self.settings.files.recovery_max_bytes
+            render_content(file.text()).len() as u64 <= self.env.settings.files.recovery_max_bytes
         });
         fits && self
             .recovery
@@ -891,7 +891,7 @@ impl Session {
         }
         lane.activity = Activity::Running(step.clone());
         Some(RecoveryCheckpoint {
-            instance: self.instance,
+            instance: self.env.instance,
             lane: key,
             handle: lane.handle.clone(),
             step,
@@ -901,7 +901,7 @@ impl Session {
     /// Applies one completed recovery job.
     #[must_use]
     pub fn apply_recovery_checkpoint(&mut self, result: RecoveryCheckpointResult) -> Redraw {
-        if result.instance != self.instance {
+        if result.instance != self.env.instance {
             return Redraw::Skipped;
         }
         let key = result.lane;
@@ -962,7 +962,7 @@ impl Session {
         }
         redraw = redraw.or(self.reconcile_recovery_question());
         if redraw == Redraw::Needed {
-            self.reduction.events.request_redraw();
+            self.out.reduction.events.request_redraw();
         }
         redraw
     }
@@ -1040,7 +1040,7 @@ impl Session {
             return Redraw::Skipped;
         };
         self.settle_decision(&deciding.identity, Err(RecoveryRefused::Failed));
-        self.reduction.events.request_redraw();
+        self.out.reduction.events.request_redraw();
         Redraw::Needed
     }
 
@@ -1065,7 +1065,7 @@ impl Session {
                 listing.records.iter().filter_map(move |candidate| {
                     Some((
                         RecoveryIdentity {
-                            instance: self.instance,
+                            instance: self.env.instance,
                             buffer,
                             serial: candidate.serial,
                             path: file.target()?.location(),
@@ -1102,7 +1102,7 @@ impl Session {
             else {
                 continue;
             };
-            self.reduction.events.note_recovery(identity, status);
+            self.out.reduction.events.note_recovery(identity, status);
             candidate.event_pending = false;
         }
     }
@@ -1114,7 +1114,7 @@ impl Session {
         identity: &RecoveryIdentity,
         decision: RecoveryDecision,
     ) -> Result<(), RecoveryDecisionError> {
-        if identity.instance != self.instance {
+        if identity.instance != self.env.instance {
             return Err(RecoveryDecisionError::WrongInstance);
         }
         let listing = self
@@ -1140,7 +1140,7 @@ impl Session {
             .lanes
             .get_mut(&RecoveryLane::Buffer(identity.buffer))
             .ok_or(RecoveryDecisionError::Stale)?;
-        let slot = self.reduction.events.reserve();
+        let slot = self.out.reduction.events.reserve();
         // A decision ends the question of this buffer. A successful discard
         // asks again about the next record.
         listing.ask = match listing.ask {
@@ -1150,7 +1150,7 @@ impl Session {
             Ask::Due { .. } | Ask::Discarding { .. } | Ask::Done => Ask::Done,
         };
         if decision == RecoveryDecision::Defer {
-            self.reduction.events.commit(
+            self.out.reduction.events.commit(
                 slot,
                 EditorEvent::RecoveryDecided {
                     identity: identity.clone(),
@@ -1162,7 +1162,7 @@ impl Session {
                 format!("the recovery record of {name} is kept; use :recover to decide"),
                 MessageLevel::Info,
             );
-            self.reduction.events.request_redraw();
+            self.out.reduction.events.request_redraw();
             return Ok(());
         }
         candidate.deciding = Some(slot);
@@ -1290,7 +1290,7 @@ impl Session {
         if list.is_empty() {
             self.recovery.candidates.remove(&identity.buffer);
         }
-        self.reduction.events.commit(
+        self.out.reduction.events.commit(
             slot,
             EditorEvent::RecoveryDecided {
                 identity: identity.clone(),
@@ -1315,7 +1315,7 @@ impl Session {
         let range = CharRange::new(start, end).expect("the complete buffer range ascends");
         let recovered = TextBuffer::from_text(
             record.text(),
-            BufferBytesMax::new(self.settings.files.max_file_bytes)
+            BufferBytesMax::new(self.env.settings.files.max_file_bytes)
                 .expect("settings are realized before recovery"),
         )
         .expect("the worker listed only text inside this buffer's bound");

@@ -148,7 +148,7 @@ impl Session {
             request,
             line: line.to_owned(),
             work: PickerRequest::Files {
-                root: Arc::clone(&self.root),
+                root: Arc::clone(&self.env.root),
             },
         };
         true
@@ -204,7 +204,7 @@ impl Session {
     ) -> Redraw {
         let text = match TextBuffer::from_text(
             snapshot,
-            kvim_core::BufferBytesMax::new(self.settings.files.max_file_bytes)
+            kvim_core::BufferBytesMax::new(self.env.settings.files.max_file_bytes)
                 .expect("settings are realized"),
         ) {
             Ok(text) => text,

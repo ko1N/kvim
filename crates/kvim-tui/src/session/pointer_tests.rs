@@ -28,7 +28,7 @@ fn buffer_drag_selects_forward_and_reverse_and_release_keeps_visual_mode() {
         .layout()
         .area(session.windows.focused_window())
         .expect("the window is visible");
-    let gutter = gutter_cells(session.buffer(), &session.settings.display, area.width);
+    let gutter = gutter_cells(session.buffer(), &session.env.settings.display, area.width);
     let x = area.x.saturating_add(gutter);
     let y = area.y.saturating_add(WINBAR_ROWS);
 
@@ -60,7 +60,7 @@ fn plain_buffer_click_cancels_visual_and_a_later_drag_starts_a_fresh_selection()
         .layout()
         .area(session.windows.focused_window())
         .expect("the window is visible");
-    let gutter = gutter_cells(session.buffer(), &session.settings.display, area.width);
+    let gutter = gutter_cells(session.buffer(), &session.env.settings.display, area.width);
     let x = area.x.saturating_add(gutter);
     let y = area.y.saturating_add(WINBAR_ROWS);
 
@@ -86,7 +86,7 @@ fn escape_and_control_c_exit_visual_immediately_after_pointer_drag() {
             .layout()
             .area(session.windows.focused_window())
             .expect("the window is visible");
-        let gutter = gutter_cells(session.buffer(), &session.settings.display, area.width);
+        let gutter = gutter_cells(session.buffer(), &session.env.settings.display, area.width);
         let x = area.x.saturating_add(gutter);
         let y = area.y.saturating_add(WINBAR_ROWS);
 
@@ -113,7 +113,7 @@ fn buffer_drag_maps_both_wide_glyph_cells_and_clamps_outside_text() {
         .layout()
         .area(session.windows.focused_window())
         .expect("the window is visible");
-    let gutter = gutter_cells(session.buffer(), &session.settings.display, area.width);
+    let gutter = gutter_cells(session.buffer(), &session.env.settings.display, area.width);
     let x = area.x.saturating_add(gutter);
     let y = area.y.saturating_add(WINBAR_ROWS);
 
@@ -135,7 +135,7 @@ fn edge_drag_scrolls_once_by_the_configured_bound() {
         .layout()
         .area(window)
         .expect("the window is visible");
-    let gutter = gutter_cells(session.buffer(), &session.settings.display, area.width);
+    let gutter = gutter_cells(session.buffer(), &session.env.settings.display, area.width);
     let x = area.x.saturating_add(gutter);
     let y = area.y.saturating_add(WINBAR_ROWS);
     let _ = session.handle_event(click(x, y), NOW);
@@ -147,7 +147,7 @@ fn edge_drag_scrolls_once_by_the_configured_bound() {
     );
     assert_eq!(
         first_line(&session, window).saturating_sub(before),
-        usize::from(session.settings.mouse.scroll_rows)
+        usize::from(session.env.settings.mouse.scroll_rows)
     );
 }
 
@@ -160,7 +160,7 @@ fn a_wheel_scrolls_during_a_buffer_drag_and_keeps_the_selection_updating() {
         .layout()
         .area(window)
         .expect("the window is visible");
-    let gutter = gutter_cells(session.buffer(), &session.settings.display, area.width);
+    let gutter = gutter_cells(session.buffer(), &session.env.settings.display, area.width);
     let x = area.x.saturating_add(gutter);
     let y = area.y.saturating_add(WINBAR_ROWS);
     let _ = session.handle_event(click(x, y), NOW);
@@ -190,7 +190,7 @@ fn buffer_drag_updates_only_its_captured_split() {
         .layout()
         .area(left)
         .expect("the left split is visible");
-    let gutter = gutter_cells(session.buffer(), &session.settings.display, area.width);
+    let gutter = gutter_cells(session.buffer(), &session.env.settings.display, area.width);
     let x = area.x.saturating_add(gutter);
     let y = area.y.saturating_add(WINBAR_ROWS);
     let _ = session.handle_event(click(x, y), NOW);
@@ -218,7 +218,7 @@ fn drag_capture_cancels_on_non_pointer_input_resize_and_overlay_change() {
             .layout()
             .area(session.windows.focused_window())
             .expect("the window is visible");
-        let gutter = gutter_cells(session.buffer(), &session.settings.display, area.width);
+        let gutter = gutter_cells(session.buffer(), &session.env.settings.display, area.width);
         let x = area.x.saturating_add(gutter);
         let y = area.y.saturating_add(WINBAR_ROWS);
         let _ = session.handle_event(click(x, y), NOW);
@@ -234,7 +234,7 @@ fn drag_capture_cancels_on_non_pointer_input_resize_and_overlay_change() {
         .layout()
         .area(session.windows.focused_window())
         .expect("the window is visible");
-    let gutter = gutter_cells(session.buffer(), &session.settings.display, area.width);
+    let gutter = gutter_cells(session.buffer(), &session.env.settings.display, area.width);
     let x = area.x.saturating_add(gutter);
     let y = area.y.saturating_add(WINBAR_ROWS);
     let _ = session.handle_event(click(x, y), NOW);
@@ -253,7 +253,7 @@ fn drag_capture_cancels_on_non_pointer_input_resize_and_overlay_change() {
         .layout()
         .area(session.windows.focused_window())
         .expect("the window is visible");
-    let gutter = gutter_cells(session.buffer(), &session.settings.display, area.width);
+    let gutter = gutter_cells(session.buffer(), &session.env.settings.display, area.width);
     let x = area.x.saturating_add(gutter);
     let y = area.y.saturating_add(WINBAR_ROWS);
     let _ = session.handle_event(click(x, y), NOW);
@@ -283,7 +283,7 @@ fn drag_capture_cancels_when_its_window_is_lost() {
         .layout()
         .area(left)
         .expect("the left split is visible");
-    let gutter = gutter_cells(session.buffer(), &session.settings.display, area.width);
+    let gutter = gutter_cells(session.buffer(), &session.env.settings.display, area.width);
     let x = area.x.saturating_add(gutter);
     let y = area.y.saturating_add(WINBAR_ROWS);
     let _ = session.handle_event(click(x, y), NOW);
@@ -570,7 +570,7 @@ fn buffer_click_maps_gutter_tabs_wide_glyphs_horizontal_offset_and_line_end() {
         session.windows.state(window).unwrap().left_column() > 0,
         "the long first line establishes a horizontal viewport offset"
     );
-    let gutter = gutter_cells(session.buffer(), &session.settings.display, area.width);
+    let gutter = gutter_cells(session.buffer(), &session.env.settings.display, area.width);
     let text_x = area.x.saturating_add(gutter);
     let first_row = area.y.saturating_add(WINBAR_ROWS);
     let _ = session.handle_event(click(text_x, first_row), NOW);
@@ -850,7 +850,8 @@ fn sidebar_click_after_the_interval_selects_without_activation() {
     let event = sidebar_first_entry_click(&session);
     assert_eq!(session.handle_event(event.clone(), NOW), Redraw::Needed);
     let _ = session.handle_event(release_for(&event), Duration::from_millis(1));
-    let after_interval = session.settings.mouse.double_click_interval + Duration::from_millis(1);
+    let after_interval =
+        session.env.settings.mouse.double_click_interval + Duration::from_millis(1);
 
     assert_eq!(session.handle_event(event, after_interval), Redraw::Needed);
     assert!(session.take_file_request().is_none());
@@ -984,7 +985,7 @@ fn picker_click_on_an_empty_result_row_is_ignored() {
     session.picker.open = Some(PickerState::open(PickerKind::Buffers, root, candidates));
     let _ = session.open_prompt(PromptKind::Picker);
     session.reconcile_picker();
-    let area = picker_areas(session.area).results;
+    let area = picker_areas(session.env.area).results;
     let selected = session
         .picker
         .open
@@ -1026,7 +1027,7 @@ fn picker_click_selects_the_clicked_result_without_reaching_the_buffer() {
     let _ = session.open_prompt(PromptKind::Picker);
     session.reconcile_picker();
     let before = session.cursor();
-    let area = picker_areas(session.area).results;
+    let area = picker_areas(session.env.area).results;
 
     assert_eq!(
         session.handle_event(click(area.x, area.y.saturating_add(2)), NOW),
@@ -1063,7 +1064,7 @@ fn chrome_and_unsupported_pointer_buttons_do_nothing() {
     let mut session = with_text(&["alpha"]);
     let before = session.cursor();
     assert_eq!(
-        session.handle_event(click(1, session.area.bottom().saturating_sub(1)), NOW),
+        session.handle_event(click(1, session.env.area.bottom().saturating_sub(1)), NOW),
         Redraw::Skipped
     );
     assert_eq!(
@@ -1235,7 +1236,7 @@ fn wheel_inside_picker_results_scrolls_without_changing_selection() {
         .as_ref()
         .and_then(|picker| picker.picker().selected_row());
     let prompt = prompt_text(&session);
-    let area = picker_areas(session.area).results;
+    let area = picker_areas(session.env.area).results;
 
     assert_eq!(
         session.handle_event(wheel(area.x, area.y, PointerWheelDirection::Down), NOW),

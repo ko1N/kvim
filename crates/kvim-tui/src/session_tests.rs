@@ -743,7 +743,7 @@ fn a_wheel_in_insert_mode_keeps_the_cursor_behind_the_last_character() {
         .layout()
         .area(window)
         .expect("the window is visible");
-    let gutter = gutter_cells(session.buffer(), &session.settings.display, area.width);
+    let gutter = gutter_cells(session.buffer(), &session.env.settings.display, area.width);
     let x = area.x.saturating_add(gutter);
     let y = area.y.saturating_add(WINBAR_ROWS);
 

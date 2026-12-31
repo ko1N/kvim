@@ -119,13 +119,13 @@ impl Session {
     /// The buffer picker receives its candidates at once, and the other two ask
     /// the bounded services for theirs. See `docs/files.md`.
     pub(super) fn open_picker(&mut self, kind: PickerKind) -> Redraw {
-        let root = Arc::clone(&self.root);
+        let root = Arc::clone(&self.env.root);
         let buffers = match kind {
             PickerKind::Buffers => self.buffer_candidates(),
             PickerKind::Files | PickerKind::Search => Vec::new(),
         };
         let mut picker = PickerState::open(kind, root, buffers);
-        picker.set_preview_rows(usize::from(self.area.height));
+        picker.set_preview_rows(usize::from(self.env.area.height));
         self.picker.open = Some(picker);
         self.open_prompt(PromptKind::Picker)
     }
@@ -152,7 +152,7 @@ impl Session {
     pub(super) fn apply_picker_command(&mut self, command: Command) -> Redraw {
         // The picker holds no terminal size, so the half-page step reads the
         // visible result rows from the layout, as the scroll path does.
-        let rows_visible = usize::from(picker_areas(self.area).results.height);
+        let rows_visible = usize::from(picker_areas(self.env.area).results.height);
         let Some(picker) = self.picker.open.as_mut() else {
             debug_assert!(false, "the caller checked that one picker is open");
             return Redraw::Skipped;
@@ -239,7 +239,7 @@ impl Session {
             return;
         }
         self.prompt.walk = CompletionWalk::Queued(PickerRequest::Files {
-            root: Arc::clone(&self.root),
+            root: Arc::clone(&self.env.root),
         });
     }
 
@@ -334,7 +334,7 @@ impl Session {
 
     /// Moves the visible result rows so the selected row stays visible.
     pub(super) fn reconcile_picker(&mut self) {
-        let rows = usize::from(picker_areas(self.area).results.height);
+        let rows = usize::from(picker_areas(self.env.area).results.height);
         if let Some(picker) = self.picker.open.as_mut() {
             picker.reconcile(rows);
         }

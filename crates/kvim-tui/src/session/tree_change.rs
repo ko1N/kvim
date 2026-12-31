@@ -130,7 +130,7 @@ impl Session {
         change: TreeChange,
         overwrite: Overwrite,
     ) -> Result<(), TreeMutationQueueRefusal> {
-        if self.access == EditorAccess::ViewOnly {
+        if self.env.access == EditorAccess::ViewOnly {
             return Err(TreeMutationQueueRefusal::ViewOnly);
         }
         let busy = Err(TreeMutationQueueRefusal::Tree(TreeRefusal::Busy));
@@ -163,29 +163,29 @@ impl Session {
     ) -> Result<(), TreeMutationQueueRefusal> {
         // The mutation owns the slot of its `WorkspaceChanged` fact before the
         // filesystem sees it. See `docs/embedding.md`.
-        let slot = self.reduction.events.reserve();
+        let slot = self.out.reduction.events.reserve();
         // The worker validates the operation against the loaded buffers, so it
         // receives the complete list with the request.
-        let buffers = self.buffers.open_buffers(&self.root);
+        let buffers = self.buffers.open_buffers(&self.env.root);
         let (kind, entry) = ChangeKind::of(&change.operation);
         let name = entry
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-        let path = self.root.as_path().join(entry);
+        let path = self.env.root.as_path().join(entry);
         let notice = WriteNotice::default();
         if let Err(refusal) =
             self.sidebar
                 .tree
                 .start_mutation(change, overwrite, buffers, notice.clone())
         {
-            self.reduction.events.release(slot);
+            self.out.reduction.events.release(slot);
             return Err(TreeMutationQueueRefusal::Tree(refusal));
         }
         assert!(
-            self.reduction.mutation_slot.is_none(),
+            self.out.reduction.mutation_slot.is_none(),
             "the busy check prevents replacing a live mutation reservation"
         );
-        self.reduction.mutation_slot = Some(slot);
+        self.out.reduction.mutation_slot = Some(slot);
         self.files.activity.begin(PendingFile::TreeChange {
             kind,
             name,
@@ -250,17 +250,17 @@ impl Session {
     /// Publishes that a change has no known result, because the editor ends
     /// while it runs.
     pub(super) fn abandon_tree_change(&mut self) {
-        let Some(slot) = self.reduction.mutation_slot.take() else {
+        let Some(slot) = self.out.reduction.mutation_slot.take() else {
             return;
         };
         match self.sidebar.tree.pending_mutation() {
             Some(operation) => {
-                self.reduction.events.commit(
+                self.out.reduction.events.commit(
                     slot,
                     EditorEvent::WorkspaceReconciliationRequired { operation },
                 );
             }
-            None => self.reduction.events.release(slot),
+            None => self.out.reduction.events.release(slot),
         }
     }
 
@@ -297,7 +297,7 @@ impl Session {
         };
         let waiting = waiting.map(|change| {
             let (kind, entry) = ChangeKind::of(&change.operation);
-            let path = self.root.as_path().join(entry);
+            let path = self.env.root.as_path().join(entry);
             UnconfirmedWrite::change(path, kind.participle(), None)
         });
         (running, waiting)

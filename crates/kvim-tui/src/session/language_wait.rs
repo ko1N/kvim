@@ -120,12 +120,13 @@ impl Session {
         // The next wait counts its own time.
         self.wait = None;
         let notice = self
+            .out
             .messages
             .message
             .as_ref()
             .is_some_and(|message| message.wait_notice);
         if notice {
-            self.messages.message = None;
+            self.out.messages.message = None;
         }
         self.abandon_query().or(if notice {
             Redraw::Needed
@@ -226,7 +227,7 @@ impl Session {
                 Redraw::Skipped
             };
         };
-        let now = self.clock;
+        let now = self.out.clock;
         let older = match self.older_findings {
             Some(older)
                 if older.buffer == buffer && (older.shown || older.revision == revision) =>

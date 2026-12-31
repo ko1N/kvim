@@ -17,7 +17,9 @@ impl Session {
         // The access of the instance decides before any owner sees the command,
         // so no view-only editor reaches a text change or a workspace write.
         // See `docs/embedding.md`.
-        if self.access == EditorAccess::ViewOnly && command.authority() != CommandAuthority::Read {
+        if self.env.access == EditorAccess::ViewOnly
+            && command.authority() != CommandAuthority::Read
+        {
             // A refused operator key arms nothing. This is the one gate of an
             // operator that changes text, because its target only reads.
             self.resolver.abort_operator();
@@ -58,7 +60,7 @@ impl Session {
             Command::OpenRipgrepPicker => return self.open_picker(PickerKind::Search).or(cleared),
             Command::OpenBufferPicker => return self.open_picker(PickerKind::Buffers).or(cleared),
             Command::OpenCommandLine => {
-                if self.presentation.command_line_embedded() {
+                if self.env.presentation.command_line_embedded() {
                     return self.open_prompt(PromptKind::CommandLine);
                 }
                 let session = self.host.session.open();

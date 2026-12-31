@@ -451,7 +451,7 @@ impl Session {
     /// Refuses a save that cannot start, or holds a closing save until it can.
     /// Returns `None` when the save starts now.
     fn defer_save(&mut self, then: AfterSave, step: SaveStep) -> Option<Redraw> {
-        if self.access == EditorAccess::ViewOnly {
+        if self.env.access == EditorAccess::ViewOnly {
             return Some(self.refuse(Refusal::ViewOnly));
         }
         // The write itself reserves the slot that publishes its fact. The queue
@@ -566,7 +566,7 @@ impl Session {
     /// adapter of the path decides which path runs. See
     /// `docs/language-services.md`.
     fn request_format(&mut self, buffer: BufferId, save: OwnSave) -> Redraw {
-        if self.access == EditorAccess::ViewOnly {
+        if self.env.access == EditorAccess::ViewOnly {
             return self.refuse(Refusal::ViewOnly);
         }
         // A waiting save can find its buffer closed, and then writes nothing.
@@ -588,7 +588,7 @@ impl Session {
             // answer replaces that text.
             let content = file.text().to_string();
             let directory = file.target().map_or_else(
-                || self.root.as_path().to_path_buf(),
+                || self.env.root.as_path().to_path_buf(),
                 |target| self.formatter_directory(target),
             );
             let request = FormatterRequest::new(declaration, path, file.text().revision(), content)
@@ -643,7 +643,7 @@ impl Session {
         run: Option<SaveAllRun>,
         goal: SaveGoal,
     ) -> Redraw {
-        if self.access == EditorAccess::ViewOnly {
+        if self.env.access == EditorAccess::ViewOnly {
             let redraw = self.refuse(Refusal::ViewOnly);
             return self.fail_start(buffer, Refusal::ViewOnly.note(), run, redraw);
         }
@@ -696,7 +696,7 @@ impl Session {
             !self.files.activity.holds_slot(),
             "the editor runs one file operation at a time"
         );
-        let slot = self.reduction.events.reserve();
+        let slot = self.out.reduction.events.reserve();
         let redraw = self.start_file_request(
             request,
             PendingFile::Save {
@@ -745,7 +745,7 @@ impl Session {
         let content = render_content(file.text());
         let revision = file.text().revision();
         let snapshot = file.text().clone();
-        let files = self.settings.files;
+        let files = self.env.settings.files;
         let state_directory = self.recovery.state_directory.clone();
         let (expected, intent) = match goal {
             SaveGoal::Own(intent) => (file.identity(), *intent),
@@ -774,7 +774,7 @@ impl Session {
                     .collect();
                 return Some(FileRequest::SaveAs(SaveAsRequest {
                     buffer,
-                    root: Arc::clone(&self.root),
+                    root: Arc::clone(&self.env.root),
                     path: path.clone(),
                     own: file.target().map(|own| (own.clone(), file.identity())),
                     others,
@@ -819,7 +819,7 @@ impl Session {
         intent: SaveIntent,
         end: RunEnd,
     ) -> Redraw {
-        if self.access == EditorAccess::ViewOnly {
+        if self.env.access == EditorAccess::ViewOnly {
             return self.refuse(Refusal::ViewOnly);
         }
         if self.files.activity.is_busy() {

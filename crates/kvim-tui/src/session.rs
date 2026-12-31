@@ -128,17 +128,11 @@ pub struct Session {
     older_findings: Option<OlderFindings>,
     /// The jobs that `Ctrl-C` gave up and the driver has not cancelled yet.
     stopped_work: Vec<StoppedWork>,
-    /// The identity that every published event of this editor carries.
-    instance: EditorInstanceId,
-    /// What the host granted this editor.
-    access: EditorAccess,
-    /// The outbox, the outcome, and the slots of the running reduction.
-    reduction: ReductionState,
-    area: Rect,
-    presentation: EditorPresentation,
-    settings: EditorSettings,
-    theme: Theme,
-    root: Arc<WorktreeRoot>,
+    /// The message line, the log, the notifications, the outbox and outcome of
+    /// the running reduction, and the clock.
+    out: Sinks,
+    /// What the host gave this editor: identity, access, area, settings, root.
+    env: Env,
     buffers: Buffers,
     /// The file operation that runs, the ones that wait, and their bookkeeping.
     files: FileOps,
@@ -181,24 +175,12 @@ pub struct Session {
     /// At most one question waits, so a second request opens none. See
     /// `docs/input-actions.md`.
     confirmation: Confirmations,
-    /// The value of one environment variable, for a typed path.
-    variables: fn(&str) -> Option<OsString>,
-    /// The home directory, for a `~` in a typed path.
-    home_directory: Option<PathBuf>,
     /// The host-owned command line session and the host probe of `:diagnostics`.
     host: HostCommandLine,
-    /// The message line, the log, the which-key rows, and the notifications.
-    messages: Messages,
     /// The open floating overlay of the language services.
     float: Option<Float>,
     /// The pointer gestures that span several events.
     pointer: PointerState,
-    /// The elapsed time that the event loop reported last.
-    ///
-    /// The session reads no clock. The loop passes the elapsed time into every
-    /// entry point, and a report that carries no time of its own, such as a
-    /// message, uses this value. See `docs/responsiveness.md`.
-    clock: Duration,
     run: RunState,
 }
 
@@ -210,6 +192,8 @@ mod command_line;
 mod confirm;
 mod dispatch;
 mod editing;
+mod effect;
+mod env;
 mod event_loop;
 mod file_ops;
 mod focus_follow;
@@ -222,6 +206,7 @@ mod language_ops;
 mod language_state;
 mod language_wait;
 mod messages;
+mod out;
 mod pickers;
 mod pointer;
 mod prompt;
@@ -230,13 +215,16 @@ mod recovery;
 mod recovery_question;
 mod reduction;
 mod which_key;
-use self::reduction::ReductionState;
+use self::env::Env;
+use self::out::Sinks;
 use self::source_view::SourceView;
 mod search;
 mod sidebar;
 mod source_view;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod test_unit;
 mod tree_change;
 mod types;
 mod waiting;
@@ -256,7 +244,6 @@ pub(crate) use held_input::HELD_INPUTS_MAX;
 use held_input::{HeldInput, InputHold};
 use host_command::HostCommandLine;
 use language_wait::{OlderFindings, PositionQuestion};
-use messages::Messages;
 pub use messages::{Message, MessageLevel};
 use pickers::CompletionWalk;
 use pickers::PickerSlot;

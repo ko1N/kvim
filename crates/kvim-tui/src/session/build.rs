@@ -55,14 +55,18 @@ impl Session {
         let (buffers, active) = Buffers::new(FileBuffer::scratch(&settings.files));
         let instance = EditorInstanceId::allocate();
         let mut session = Self {
-            instance,
-            access: EditorAccess::ReadWrite,
-            reduction: ReductionState::new(instance),
-            area,
-            presentation,
-            settings,
-            theme: Theme::new(),
-            root: Arc::clone(&root),
+            out: Sinks::new(instance, presentation.which_key_embedded()),
+            env: Env {
+                instance,
+                access: EditorAccess::ReadWrite,
+                area,
+                presentation,
+                settings,
+                theme: Theme::new(),
+                root: Arc::clone(&root),
+                variables: no_variable,
+                home_directory: None,
+            },
             buffers,
             follow: FocusFollow::new(active),
             recent: {
@@ -93,13 +97,9 @@ impl Session {
             search: SearchState::default(),
             prompt: PromptState::default(),
             confirmation: Confirmations::default(),
-            variables: no_variable,
-            home_directory: None,
             host: HostCommandLine::new(),
-            messages: Messages::new(presentation.which_key_embedded()),
             float: None,
             pointer: PointerState::default(),
-            clock: Duration::ZERO,
             run: RunState::Running,
         };
         session.reconcile_viewports(None);
@@ -115,7 +115,7 @@ impl Session {
     /// Sets the lookup that a `$NAME` in a typed path reads.
     #[must_use]
     pub(crate) fn with_variables(mut self, variables: fn(&str) -> Option<OsString>) -> Self {
-        self.variables = variables;
+        self.env.variables = variables;
         self
     }
 
@@ -123,7 +123,7 @@ impl Session {
     /// that a `~` in a typed path names.
     #[must_use]
     pub(crate) fn with_home_directory(mut self, directory: PathBuf) -> Self {
-        self.home_directory = Some(directory.clone());
+        self.env.home_directory = Some(directory.clone());
         self.sidebar.tree.set_home(directory);
         self
     }
@@ -216,7 +216,7 @@ impl Session {
     /// ```
     #[must_use]
     pub fn with_access(mut self, access: EditorAccess) -> Self {
-        self.access = access;
+        self.env.access = access;
         self
     }
 
@@ -224,7 +224,7 @@ impl Session {
     #[doc(hidden)]
     #[must_use]
     pub fn with_embedded_which_key(mut self, embedded: bool) -> Self {
-        self.messages.which_key.set_embedded(embedded);
+        self.out.messages.which_key.set_embedded(embedded);
         self
     }
 }

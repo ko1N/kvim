@@ -358,7 +358,7 @@ fn source_presentation_panel_drag_ends_without_selecting_a_hidden_row() {
         .layout()
         .area(window)
         .expect("the focused window is visible");
-    let gutter = gutter_cells(session.buffer(), &session.settings.display, area.width);
+    let gutter = gutter_cells(session.buffer(), &session.env.settings.display, area.width);
     let x = area.x.saturating_add(gutter);
     let source_row = area.y.saturating_add(WINBAR_ROWS);
     let _ = session.handle_event(click(x, source_row), NOW);

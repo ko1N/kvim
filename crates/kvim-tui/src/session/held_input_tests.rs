@@ -191,7 +191,7 @@ fn a_full_hold_behind_a_file_operation_names_that_operation() {
 #[test]
 fn held_pastes_never_pass_the_byte_limit_of_one_file() {
     let (_directory, mut session) = hold_session("hold-paste-sum");
-    session.settings.files.max_file_bytes = 10;
+    session.env.settings.files.max_file_bytes = 10;
 
     run_command(&mut session, "e b.txt");
     for text in ["123456", "abcdef"] {

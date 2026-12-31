@@ -150,7 +150,7 @@ impl Session {
                     bytes_max: file.text().bytes_max(),
                     trigger: ReloadTrigger::Read,
                 }],
-                files: self.settings.files,
+                files: self.env.settings.files,
                 state_directory: self.recovery.state_directory.clone(),
             }),
             PendingFile::Reload {
@@ -216,7 +216,7 @@ impl Session {
         self.queue_file_request(
             FileRequest::Reload(ReloadRequest {
                 targets,
-                files: self.settings.files,
+                files: self.env.settings.files,
                 state_directory: self.recovery.state_directory.clone(),
             }),
             PendingFile::Reload {
@@ -410,7 +410,7 @@ impl Session {
             *state = if owner == Some(window) {
                 state.with_anchor_inside(text)
             } else {
-                state.following(text, text.line_splices(), limit, &self.settings.display)
+                state.following(text, text.line_splices(), limit, &self.env.settings.display)
             };
         }
         // A waiting operator belongs to the text that its key named.

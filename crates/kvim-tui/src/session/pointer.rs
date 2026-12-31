@@ -66,7 +66,7 @@ impl Session {
 
     fn handle_pointer_wheel(&mut self, pointer: PointerEvent, wheel: PointerWheel) -> Redraw {
         let rows =
-            u32::from(self.settings.mouse.scroll_rows).saturating_mul(u32::from(wheel.ticks()));
+            u32::from(self.env.settings.mouse.scroll_rows).saturating_mul(u32::from(wheel.ticks()));
         let direction = match wheel.direction() {
             PointerWheelDirection::Down => ScrollDirection::Down,
             PointerWheelDirection::Up => ScrollDirection::Up,
@@ -74,7 +74,7 @@ impl Session {
         };
         let cell = Cell::new(pointer.position().column(), pointer.position().row());
         if let Some(picker) = self.picker.open.as_mut() {
-            let areas = picker_areas(self.area);
+            let areas = picker_areas(self.env.area);
             if contains_cell(areas.results, cell) {
                 picker.scroll(rows, direction, usize::from(areas.results.height));
                 self.pointer.scrolled = Some(PointerScrollTarget::Picker);
@@ -142,9 +142,19 @@ impl Session {
                     return Redraw::Skipped;
                 };
                 *state = if direction == ScrollDirection::Down {
-                    state.scrolled_down(file.text(), rows as usize, limit, &self.settings.display)
+                    state.scrolled_down(
+                        file.text(),
+                        rows as usize,
+                        limit,
+                        &self.env.settings.display,
+                    )
                 } else {
-                    state.scrolled_up(file.text(), rows as usize, limit, &self.settings.display)
+                    state.scrolled_up(
+                        file.text(),
+                        rows as usize,
+                        limit,
+                        &self.env.settings.display,
+                    )
                 };
                 self.pointer.scrolled = Some(PointerScrollTarget::Window(window));
                 if window == self.windows.focused_window() {
@@ -172,7 +182,7 @@ impl Session {
         let previous_sidebar_click = self.pointer.take_sidebar_click();
         let cell = Cell::new(pointer.position().column(), pointer.position().row());
         if let Some(picker) = self.picker.open.as_mut() {
-            let area = picker_areas(self.area).results;
+            let area = picker_areas(self.env.area).results;
             if contains_cell(area, cell) {
                 let row = picker
                     .first_row()
@@ -240,7 +250,7 @@ impl Session {
                 let Some(area) = self.windows.layout().area(sidebar) else {
                     return Redraw::Skipped;
                 };
-                let Some(geometry) = tree_body_geometry(area, &self.settings.display) else {
+                let Some(geometry) = tree_body_geometry(area, &self.env.settings.display) else {
                     return Redraw::Skipped;
                 };
                 // The title row and the reserved scrollbar column carry no
@@ -269,7 +279,7 @@ impl Session {
                     SidebarClickState::AwaitingSecondPress(click) => {
                         click.path == path
                             && now >= click.at
-                            && now - click.at <= self.settings.mouse.double_click_interval
+                            && now - click.at <= self.env.settings.mouse.double_click_interval
                     }
                     SidebarClickState::Idle | SidebarClickState::AwaitingRelease(_) => false,
                 };
@@ -302,7 +312,7 @@ impl Session {
                         return Redraw::Skipped;
                     };
                     let geometry =
-                        text_surface_geometry(source_area, file.text(), &self.settings.display);
+                        text_surface_geometry(source_area, file.text(), &self.env.settings.display);
                     geometry.is_text_column(pointer.position().column())
                 };
                 let (line, column) = {
@@ -315,8 +325,8 @@ impl Session {
                     let Some(position) = source_at_cell(
                         file.text(),
                         source_area,
-                        &self.settings.display,
-                        usize::from(self.settings.indent.tab_width.get()),
+                        &self.env.settings.display,
+                        usize::from(self.env.settings.indent.tab_width.get()),
                         state.first_line(),
                         state.left_column(),
                         pointer.position(),
@@ -417,7 +427,7 @@ impl Session {
             self.pointer.set_drag(PointerDragState::Idle);
             return Redraw::Skipped;
         };
-        let geometry = text_surface_geometry(source_area, file.text(), &self.settings.display);
+        let geometry = text_surface_geometry(source_area, file.text(), &self.env.settings.display);
         let text_top = geometry.content.y;
         let text_bottom = geometry.content.bottom();
         if geometry.content.is_empty() {
@@ -436,11 +446,16 @@ impl Session {
                 self.pointer.set_drag(PointerDragState::Idle);
                 return Redraw::Skipped;
             };
-            let rows = usize::from(self.settings.mouse.scroll_rows);
+            let rows = usize::from(self.env.settings.mouse.scroll_rows);
             *state = if scroll_down {
-                state.scrolled_down_to_last_page(file.text(), rows, limit, &self.settings.display)
+                state.scrolled_down_to_last_page(
+                    file.text(),
+                    rows,
+                    limit,
+                    &self.env.settings.display,
+                )
             } else {
-                state.scrolled_up(file.text(), rows, limit, &self.settings.display)
+                state.scrolled_up(file.text(), rows, limit, &self.env.settings.display)
             };
             self.pointer.scrolled = Some(PointerScrollTarget::Window(window));
             if window == self.windows.focused_window() {
@@ -473,8 +488,8 @@ impl Session {
         let Some(head) = source_at_cell(
             file.text(),
             source_area,
-            &self.settings.display,
-            usize::from(self.settings.indent.tab_width.get()),
+            &self.env.settings.display,
+            usize::from(self.env.settings.indent.tab_width.get()),
             state.first_line(),
             state.left_column(),
             cell,
@@ -504,7 +519,7 @@ impl Session {
         let prompt = self.prompt.line.as_ref()?;
         let completion = prompt.completion.as_ref()?;
         completion_menu_layout(
-            shell_areas(self.area, self.presentation).above_command_line(),
+            shell_areas(self.env.area, self.env.presentation).above_command_line(),
             completion,
             Some(&prompt.completion_viewport),
         )

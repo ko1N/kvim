@@ -156,11 +156,11 @@ impl Session {
         let server = event.server;
         match event.outcome {
             LanguageOutcome::Diagnostics(set) => self.publish_diagnostics(server, set),
-            LanguageOutcome::Progress(report) => self.messages.notifications.report(
+            LanguageOutcome::Progress(report) => self.out.messages.notifications.report(
                 server,
                 &report,
-                self.clock,
-                self.settings.notifications,
+                self.out.clock,
+                self.env.settings.notifications,
             ),
             LanguageOutcome::Definition {
                 request,
@@ -288,11 +288,11 @@ impl Session {
             notice,
             LanguageNotice::NoServer | LanguageNotice::NotInstalled
         );
-        if self.messages.message.as_ref().is_some_and(|shown| {
+        if self.out.messages.message.as_ref().is_some_and(|shown| {
             shown.level != MessageLevel::Info || (missing && shown.save_report)
         }) {
-            self.messages.log.record(
-                self.clock,
+            self.out.messages.log.record(
+                self.out.clock,
                 LogSource::MessageLine,
                 MessageLevel::Info,
                 notice.message(),
@@ -527,7 +527,7 @@ impl Session {
     /// An obsolete answer, a malformed range, and a buffer that already matches
     /// the formatter all leave the buffer as it is. The save follows either way.
     fn apply_format_edits(&mut self, buffer: BufferId, edits: &FormatEdits) -> Redraw {
-        if self.access == EditorAccess::ViewOnly {
+        if self.env.access == EditorAccess::ViewOnly {
             return self.refuse(Refusal::ViewOnly);
         }
         let Some(file) = self.buffers.get(buffer) else {
@@ -558,7 +558,7 @@ impl Session {
         buffer: BufferId,
         document: &FormattedDocument,
     ) -> Redraw {
-        if self.access == EditorAccess::ViewOnly {
+        if self.env.access == EditorAccess::ViewOnly {
             return self.refuse(Refusal::ViewOnly);
         }
         let Some(file) = self.buffers.get(buffer) else {
@@ -665,7 +665,7 @@ impl Session {
 
     /// Returns the format-on-save state of one buffer.
     pub(super) fn format_on_save(&self, buffer: BufferId) -> FormatOnSave {
-        let default = FormatOnSave::from_setting(self.settings.files.format_on_save);
+        let default = FormatOnSave::from_setting(self.env.settings.files.format_on_save);
         self.language.format_on_save(buffer, default)
     }
 

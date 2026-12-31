@@ -437,7 +437,7 @@ impl Session {
         self.queue_file_request(
             FileRequest::Reload(ReloadRequest {
                 targets,
-                files: self.settings.files,
+                files: self.env.settings.files,
                 state_directory: self.recovery.state_directory.clone(),
             }),
             PendingFile::Reload {
@@ -532,7 +532,7 @@ impl Session {
         let next = match other {
             Some(next) => next,
             None => {
-                let scratch = FileBuffer::scratch(&self.settings.files);
+                let scratch = FileBuffer::scratch(&self.env.settings.files);
                 let Some(next) = self.buffers.insert(scratch) else {
                     debug_assert!(false, "one loaded buffer leaves room for a scratch buffer");
                     return Redraw::Skipped;

@@ -5,18 +5,16 @@
 //! `Reduction`. A write and a released slot leave as events. See
 //! `docs/embedding.md`.
 
-use std::mem;
 use std::time::Duration;
 
 use kvim_path::FileLocation;
 
 use super::Session;
 use super::held_input::HeldInput;
-use super::messages::MessageLevel;
 use super::types::Redraw;
 use crate::embed::{
-    EditorEvent, EditorInstanceId, EditorOutbox, EventReservation, InputRequest, PublishedEvent,
-    Reduction, ReductionOutcome, Refusal,
+    EditorInstanceId, EditorOutbox, EventReservation, InputRequest, PublishedEvent, Reduction,
+    ReductionOutcome, Refusal,
 };
 
 /// The state that one input reduction reads and writes.
@@ -78,15 +76,14 @@ impl Session {
     #[must_use]
     pub fn take_event(&mut self) -> Option<PublishedEvent> {
         self.publish_pending_recovery_events();
-        let event = self.reduction.events.take();
+        let event = self.out.reduction.events.take();
         self.publish_pending_recovery_events();
         event
     }
 
     /// Starts one input reduction.
     pub(super) fn begin_input(&mut self, now: Duration) {
-        self.advance_clock(now);
-        self.reduction.outcome = ReductionOutcome::Applied;
+        self.out.begin(now);
     }
 
     /// Settles the editor and reports what the input produced.
@@ -99,8 +96,8 @@ impl Session {
     /// Reports what the input produced.
     pub(super) fn finish_reduction(&mut self) -> Reduction {
         Reduction {
-            instance: self.instance,
-            outcome: mem::replace(&mut self.reduction.outcome, ReductionOutcome::Applied),
+            instance: self.env.instance,
+            outcome: self.out.take_outcome(),
         }
     }
 
@@ -112,9 +109,7 @@ impl Session {
 
     /// Latches the redraw request of one transition.
     pub(super) fn note_redraw(&mut self, redraw: Redraw) {
-        if redraw == Redraw::Needed {
-            self.reduction.events.request_redraw();
-        }
+        self.out.redraw(redraw);
     }
 
     /// Refuses one durable change and reports the reason.
@@ -123,28 +118,17 @@ impl Session {
     /// line, so no durable change ever fails without a report. See
     /// `docs/embedding.md`.
     pub(super) fn refuse(&mut self, refusal: Refusal) -> Redraw {
-        self.reduction.outcome = ReductionOutcome::Refused(refusal);
-        self.set_message(refusal.note(), MessageLevel::Warning);
-        Redraw::Needed
+        self.out.refuse(refusal)
     }
 
     /// Records the one request that this input hands to the host.
     pub(super) fn note_request(&mut self, request: InputRequest) {
-        self.reduction.outcome = ReductionOutcome::Request(request);
+        self.out.request(request);
     }
 
     /// Publishes the mandatory fact of one completed write.
     pub(super) fn publish_write(&mut self, slot: Option<EventReservation>, path: FileLocation) {
-        match slot {
-            Some(slot) => self
-                .reduction
-                .events
-                .commit(slot, EditorEvent::FileWritten { path }),
-            None => debug_assert!(
-                false,
-                "every save reserves its slot before the write starts"
-            ),
-        }
+        self.out.publish_write(slot, path);
     }
 
     /// Publishes the mandatory reconciliation request of one uncertain save.
@@ -153,22 +137,11 @@ impl Session {
         slot: Option<EventReservation>,
         path: FileLocation,
     ) {
-        match slot {
-            Some(slot) => self
-                .reduction
-                .events
-                .commit(slot, EditorEvent::SaveReconciliationRequired { path }),
-            None => debug_assert!(
-                false,
-                "every save reserves its slot before the write starts"
-            ),
-        }
+        self.out.publish_save_reconciliation(slot, path);
     }
 
     /// Returns the slot of one operation that produced no durable change.
     pub(super) fn release_slot(&mut self, slot: Option<EventReservation>) {
-        if let Some(slot) = slot {
-            self.reduction.events.release(slot);
-        }
+        self.out.release(slot);
     }
 }

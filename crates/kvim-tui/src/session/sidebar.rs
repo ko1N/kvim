@@ -230,7 +230,7 @@ impl Session {
     /// showing it never builds a second region. Returns `None` when the window
     /// tree cannot issue a region identity.
     fn show_sidebar(&mut self) -> Option<WindowId> {
-        if !self.presentation.file_sidebar_embedded() {
+        if !self.env.presentation.file_sidebar_embedded() {
             return None;
         }
         match self.sidebar.region {
@@ -241,7 +241,7 @@ impl Session {
             None => {
                 let id = self.windows.open_sidebar(
                     SidebarSide::Right,
-                    self.settings.windows.file_tree_width_cells,
+                    self.env.settings.windows.file_tree_width_cells,
                 )?;
                 self.sidebar.region = Some(id);
                 Some(id)
@@ -597,7 +597,10 @@ impl Session {
     /// this call also reports a registration that covers the workspace in part.
     #[must_use]
     pub fn apply_watch_batch(&mut self, batch: &WatchBatch) -> Redraw {
-        if batch.root().is_some_and(|root| root != self.root.as_ref()) {
+        if batch
+            .root()
+            .is_some_and(|root| root != self.env.root.as_ref())
+        {
             return Redraw::Skipped;
         }
         self.sidebar.tree.apply_watch(batch);
@@ -676,7 +679,7 @@ impl Session {
             self.set_message(failure.message(), MessageLevel::Error);
             return Redraw::Needed;
         }
-        let slot = self.reduction.mutation_slot.take();
+        let slot = self.out.reduction.mutation_slot.take();
         self.release_slot(slot);
         self.sidebar.tree.abandon_request();
         self.end_tree_change();
@@ -692,7 +695,7 @@ impl Session {
         &mut self,
         outcome: DurableOutcome<MutationOutcome, MutationError>,
     ) -> Redraw {
-        let slot = self.reduction.mutation_slot.take();
+        let slot = self.out.reduction.mutation_slot.take();
         // The pending operation names what the workspace performed, so the
         // fact reads it before the tree releases its request.
         let operation = self.sidebar.tree.pending_mutation();
@@ -711,7 +714,7 @@ impl Session {
             DurableOutcome::Indeterminate(report) => {
                 match (slot, operation) {
                     (Some(slot), Some(operation)) => {
-                        self.reduction.events.commit(
+                        self.out.reduction.events.commit(
                             slot,
                             EditorEvent::WorkspaceReconciliationRequired { operation },
                         );
@@ -732,7 +735,8 @@ impl Session {
             // The workspace changed, so its mandatory fact publishes through
             // the slot that the mutation reserved. See `docs/embedding.md`.
             (Some(slot), Some(operation)) => {
-                self.reduction
+                self.out
+                    .reduction
                     .events
                     .commit(slot, EditorEvent::WorkspaceChanged { operation });
             }
@@ -838,7 +842,7 @@ impl Session {
     /// A hidden sidebar, and a sidebar that holds the title alone, report no
     /// region.
     fn tree_viewport(&self) -> Option<Viewport> {
-        if !self.presentation.file_sidebar_embedded() {
+        if !self.env.presentation.file_sidebar_embedded() {
             return self.sidebar.host_viewport;
         }
         let area = self
@@ -856,9 +860,10 @@ impl Session {
     /// keep the same number of rows around the reader.
     pub(super) fn reconcile_tree(&mut self) {
         let viewport = self.tree_viewport();
-        self.sidebar
-            .tree
-            .reconcile(viewport, usize::from(self.settings.display.scrolloff_rows));
+        self.sidebar.tree.reconcile(
+            viewport,
+            usize::from(self.env.settings.display.scrolloff_rows),
+        );
     }
 }
 

@@ -52,7 +52,7 @@ impl Session {
         };
         let context = CommandContext {
             buffer: active.text(),
-            settings: &self.settings,
+            settings: &self.env.settings,
             search: Some(&query),
         };
         let outcome = self.editing.search(&context, &mut state, &query);

@@ -79,7 +79,7 @@ impl Session {
         if self.files.activity.is_busy() {
             return Err(SourceChangeEmphasisRefusal::Busy);
         }
-        let requested = self.root.as_path().join(emphasis.path().as_path());
+        let requested = self.env.root.as_path().join(emphasis.path().as_path());
         let active = self.active_buffer();
         if active.path() == Some(requested.as_path()) {
             if active.is_modified() {
@@ -100,7 +100,7 @@ impl Session {
                         bytes_max,
                         trigger: ReloadTrigger::Refresh(identity),
                     }],
-                    files: self.settings.files,
+                    files: self.env.settings.files,
                     state_directory: self.recovery.state_directory.clone(),
                 }),
                 PendingFile::SourceChangeReload {
@@ -119,10 +119,10 @@ impl Session {
             return Err(SourceChangeEmphasisRefusal::DifferentDirtyBuffer);
         }
         let path = emphasis.path().clone();
-        let files = self.settings.files;
+        let files = self.env.settings.files;
         Ok(self.start_file_request(
             FileRequest::Open(OpenRequest {
-                root: Arc::clone(&self.root),
+                root: Arc::clone(&self.env.root),
                 path: FilePath::Contained(path),
                 files,
                 state_directory: self.recovery.state_directory.clone(),
@@ -176,7 +176,7 @@ impl Session {
         if self.run != RunState::Running {
             return Err(SourcePresentationRefusal::NoEditor);
         }
-        let requested = self.root.as_path().join(presentation.path().as_path());
+        let requested = self.env.root.as_path().join(presentation.path().as_path());
         let active = self.active_buffer();
         if active.path() == Some(requested.as_path()) {
             if !presentation.fits(active.text().line_count()) {
@@ -204,10 +204,10 @@ impl Session {
             return Err(SourcePresentationRefusal::Busy);
         }
         let path = presentation.path().clone();
-        let files = self.settings.files;
+        let files = self.env.settings.files;
         let redraw = self.start_file_request(
             FileRequest::Open(OpenRequest {
-                root: Arc::clone(&self.root),
+                root: Arc::clone(&self.env.root),
                 path: FilePath::Contained(path),
                 files,
                 state_directory: self.recovery.state_directory.clone(),
@@ -327,14 +327,14 @@ impl Session {
                 file.text(),
                 target - current,
                 ColumnLimit::LastCharacter,
-                &self.settings.display,
+                &self.env.settings.display,
             )
         } else {
             state.scrolled_up(
                 file.text(),
                 current - target,
                 ColumnLimit::LastCharacter,
-                &self.settings.display,
+                &self.env.settings.display,
             )
         };
         self.place_cursor(first, 0);

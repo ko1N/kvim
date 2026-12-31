@@ -110,7 +110,7 @@ impl Session {
                 ) {
                     self.resolver.abort_operator();
                 }
-                self.handle_pointer(pointer, self.clock)
+                self.handle_pointer(pointer, self.out.clock)
             }
             // Input that no binding accepts resets every pending grammar phase,
             // so a rejected chord never runs the binding of its unmodified key.
@@ -161,17 +161,19 @@ impl Session {
         }
         let mirrored = self.reconcile_clipboard().or(self.refresh_wait());
         let advanced = self
+            .out
             .messages
             .notifications
-            .advance(now, self.settings.notifications);
+            .advance(now, self.env.settings.notifications);
         let mirrored = mirrored.or(self.reconcile_recovery_question());
         let rows = self
+            .out
             .messages
             .which_key
             .is_embedded()
             .then(|| self.resolver.which_key(now))
             .flatten();
-        if !self.messages.which_key.show(rows) {
+        if !self.out.messages.which_key.show(rows) {
             return mirrored.or(advanced);
         }
         Redraw::Needed
@@ -179,10 +181,10 @@ impl Session {
 
     /// Recomputes the layout for a new terminal size.
     pub(super) fn resize(&mut self, area: Rect) -> Redraw {
-        if area == self.area {
+        if area == self.env.area {
             return Redraw::Skipped;
         }
-        self.area = area;
+        self.env.area = area;
         if let Some(picker) = &mut self.picker.open {
             picker.set_preview_rows(usize::from(area.height));
         }
@@ -191,7 +193,7 @@ impl Session {
             question.invalidate();
         }
         self.windows
-            .set_terminal(shell_areas(area, self.presentation).body);
+            .set_terminal(shell_areas(area, self.env.presentation).body);
         Redraw::Needed
     }
 
@@ -205,7 +207,7 @@ impl Session {
     /// Every window reconciles against its own buffer and its own cursor, so a
     /// move in one window scrolls that window alone. See `docs/windows.md`.
     pub(super) fn reconcile_viewports(&mut self, scrolled: Option<WindowId>) {
-        let display = self.settings.display;
+        let display = self.env.settings.display;
         let regions: Vec<(WindowId, Rect)> = self
             .windows
             .layout()

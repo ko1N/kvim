@@ -88,7 +88,7 @@ impl Session {
             .get(buffer)
             .and_then(FileBuffer::target)
             .map(FileTarget::location);
-        self.reduction.events.note_active_file(path);
+        self.out.reduction.events.note_active_file(path);
 
         // The search belongs to the previous buffer.
         self.search.active = None;
@@ -297,7 +297,7 @@ impl Session {
         let before = file.text().snapshot();
         let mut context = EditContext {
             buffer: file.text_mut(),
-            settings: &self.settings,
+            settings: &self.env.settings,
             search: self.search.active.as_ref().map(|search| &search.query),
             language_indent_width,
             registers: &mut self.registers,
@@ -309,7 +309,7 @@ impl Session {
         // point, so a view-only editor produces no transaction at all. See
         // `docs/embedding.md`.
         debug_assert!(
-            self.access == EditorAccess::ReadWrite || applied.is_none(),
+            self.env.access == EditorAccess::ReadWrite || applied.is_none(),
             "view-only access refuses every text change before the buffer sees it"
         );
         let after = context.buffer.revision();
@@ -386,7 +386,7 @@ impl Session {
             let change = prompt.paste(text);
             return self.line_changed(change);
         }
-        if self.access == EditorAccess::ViewOnly {
+        if self.env.access == EditorAccess::ViewOnly {
             return self.refuse(Refusal::ViewOnly);
         }
         if self.editing.mode() != Mode::Insert {
@@ -437,7 +437,7 @@ impl Session {
     /// language of the buffer, so the tab key steps by the same width as the
     /// automatic indent and the `<` and `>` commands. See `docs/settings.md`.
     pub(super) fn insert_indent(&mut self) -> Redraw {
-        let indent = self.settings.indent;
+        let indent = self.env.settings.indent;
         let text = if indent.expand_tab {
             let columns = indent.indent_columns(self.language_indent_width(self.active()));
             " ".repeat(usize::from(columns.get()))

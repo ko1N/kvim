@@ -45,7 +45,7 @@ impl Session {
             return Ok(FilePath::Named(typed.to_path_buf()));
         }
         let relative = if typed.is_absolute() {
-            typed.strip_prefix(self.root.as_path())
+            typed.strip_prefix(self.env.root.as_path())
         } else {
             Ok(typed)
         };
@@ -130,7 +130,7 @@ impl Session {
         let outside = target.contained().is_none();
         match target.as_path().parent() {
             Some(parent) if outside => parent.to_path_buf(),
-            _ => self.root.as_path().to_path_buf(),
+            _ => self.env.root.as_path().to_path_buf(),
         }
     }
 
@@ -235,7 +235,7 @@ impl Session {
     }
 
     pub(in crate::session) fn start_open(&mut self, path: FilePath, target: OpenTarget) -> Redraw {
-        let display_path = path.absolute(&self.root);
+        let display_path = path.absolute(&self.env.root);
         if let Some(id) = self.buffers.find_path(&display_path) {
             let redraw = match target {
                 OpenTarget::Window {
@@ -274,10 +274,10 @@ impl Session {
                 PendingFile::InitialOpen { scratch, revision }
             }
         };
-        let files = self.settings.files;
+        let files = self.env.settings.files;
         let redraw = self.start_file_request(
             FileRequest::Open(OpenRequest {
-                root: Arc::clone(&self.root),
+                root: Arc::clone(&self.env.root),
                 path,
                 files,
                 state_directory: self.recovery.state_directory.clone(),

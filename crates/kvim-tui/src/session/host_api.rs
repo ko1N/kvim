@@ -14,13 +14,13 @@ impl Session {
     /// Returns the identity that every published event of this editor carries.
     #[must_use]
     pub const fn instance(&self) -> EditorInstanceId {
-        self.instance
+        self.env.instance
     }
 
     /// Returns what the host granted this editor.
     #[must_use]
     pub const fn access(&self) -> EditorAccess {
-        self.access
+        self.env.access
     }
 
     /// Returns the cursor shape that the current mode asks for.
@@ -34,7 +34,7 @@ impl Session {
     /// Returns the terminal rectangle that the session renders into.
     #[must_use]
     pub const fn area(&self) -> Rect {
-        self.area
+        self.env.area
     }
 
     /// Accepts one new rectangle for this editor.
@@ -128,10 +128,10 @@ impl Session {
         if area.width == 0 || area.height == 0 {
             return Err(GeometryError::Empty { area });
         }
-        if area != self.area {
+        if area != self.env.area {
             return Err(GeometryError::Unreconciled {
                 area,
-                accepted: self.area,
+                accepted: self.env.area,
             });
         }
         if !fits(area, buffer.area) {
@@ -359,7 +359,7 @@ impl Session {
     /// Returns whether an open of this session takes a recovery record name.
     /// A view-only session takes no lock and writes nothing.
     pub(super) const fn recovery_lookup(&self) -> RecoveryLookup {
-        match self.access {
+        match self.env.access {
             EditorAccess::ReadWrite => RecoveryLookup::Claim,
             EditorAccess::ViewOnly => RecoveryLookup::Skip,
         }
@@ -409,12 +409,12 @@ impl Session {
             buffers: &self.buffers,
             windows: &self.windows,
             mode: self.editing.mode(),
-            settings: &self.settings,
+            settings: &self.env.settings,
             languages: self.analysis.languages,
             language: &self.language,
             older_findings: self.older_findings,
-            instance: self.instance,
-            access: self.access,
+            instance: self.env.instance,
+            access: self.env.access,
         })
     }
 
@@ -447,16 +447,18 @@ impl Session {
     #[must_use]
     pub fn next_deadline(&self) -> Option<Duration> {
         let overlay = self
+            .out
             .messages
             .which_key
             .is_embedded()
             .then(|| self.resolver.overlay_deadline())
             .flatten()
-            .filter(|_| !self.messages.which_key.is_showing());
+            .filter(|_| !self.out.messages.which_key.is_showing());
         let notifications = self
+            .out
             .messages
             .notifications
-            .next_deadline(self.settings.notifications);
+            .next_deadline(self.env.settings.notifications);
         [
             overlay,
             notifications,
@@ -474,12 +476,12 @@ impl Session {
     /// a result carries no time of its own and may report a message that the
     /// notification overlay must expire later. See `docs/responsiveness.md`.
     pub fn advance_clock(&mut self, now: Duration) {
-        self.clock = self.clock.max(now);
+        self.out.clock = self.out.clock.max(now);
     }
 
     #[cfg(test)]
     pub(crate) const fn clock(&self) -> Duration {
-        self.clock
+        self.out.clock
     }
 
     /// Renders one frame of the visible state.
@@ -493,12 +495,12 @@ impl Session {
     /// Returns the borrowed state that one frame reads.
     pub(crate) fn visible(&self) -> Visible<'_> {
         Visible {
-            instance: self.instance,
-            access: self.access,
-            area: self.area,
-            presentation: self.presentation,
-            theme: self.theme,
-            settings: &self.settings,
+            instance: self.env.instance,
+            access: self.env.access,
+            area: self.env.area,
+            presentation: self.env.presentation,
+            theme: self.env.theme,
+            settings: &self.env.settings,
             windows: &self.windows,
             tree: &self.sidebar.tree,
             picker: self.picker.open.as_ref(),
@@ -514,13 +516,13 @@ impl Session {
             search: self.search.active.as_ref(),
             prompt: self.prompt.line.as_ref(),
             confirmation: self.confirmation.open.as_ref(),
-            message: self.messages.message.as_ref(),
+            message: self.out.messages.message.as_ref(),
             float: self.float.as_ref(),
-            which_key: self.messages.which_key.rows().map(|rows| WhichKeyView {
+            which_key: self.out.messages.which_key.rows().map(|rows| WhichKeyView {
                 rows,
                 pending: self.resolver.pending_keys(),
             }),
-            notifications: &self.messages.notifications,
+            notifications: &self.out.messages.notifications,
         }
     }
 }

@@ -207,7 +207,8 @@ impl Session {
     pub(super) fn hold_input(&mut self, input: HeldInput) -> Redraw {
         let bytes = input.paste_bytes();
         let sum = self.hold.paste_bytes.saturating_add(bytes);
-        if self.hold.inputs.len() < HELD_INPUTS_MAX && sum <= self.settings.files.max_file_bytes {
+        if self.hold.inputs.len() < HELD_INPUTS_MAX && sum <= self.env.settings.files.max_file_bytes
+        {
             self.hold.paste_bytes = sum;
             self.hold.inputs.push_back(input);
             return Redraw::Skipped;
@@ -236,9 +237,9 @@ impl Session {
     /// `docs/embedding.md`.
     pub(crate) fn publish_unreturned_request(&mut self) {
         if let ReductionOutcome::Request(request) =
-            mem::replace(&mut self.reduction.outcome, ReductionOutcome::Applied)
+            mem::replace(&mut self.out.reduction.outcome, ReductionOutcome::Applied)
         {
-            self.reduction.events.note_request(request);
+            self.out.reduction.events.note_request(request);
         }
     }
 
@@ -263,7 +264,7 @@ impl Session {
             return false;
         }
         self.hold.replaying = true;
-        let now = self.clock;
+        let now = self.out.clock;
         match input {
             HeldInput::Event(event) => {
                 let _ = self.handle_event(event, now);
@@ -274,19 +275,19 @@ impl Session {
                 register,
             } => {
                 let reduction = self.apply_command(command, count, register, now);
-                self.reduction.outcome = reduction.outcome;
+                self.out.reduction.outcome = reduction.outcome;
             }
             HeldInput::Dispatch(dispatch) => {
                 let reduction = self.apply_semantic_dispatch(dispatch, now);
-                self.reduction.outcome = reduction.outcome;
+                self.out.reduction.outcome = reduction.outcome;
             }
             HeldInput::Literal(text) => {
                 let reduction = self.insert_literal(text.as_str(), now);
-                self.reduction.outcome = reduction.outcome;
+                self.out.reduction.outcome = reduction.outcome;
             }
             HeldInput::Paste(text) => {
                 let reduction = self.paste(&text, now);
-                self.reduction.outcome = reduction.outcome;
+                self.out.reduction.outcome = reduction.outcome;
             }
             HeldInput::CommandLine(command) => {
                 let _ = self.run_command_line_command(command);

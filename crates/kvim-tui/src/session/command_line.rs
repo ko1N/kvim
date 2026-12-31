@@ -76,7 +76,7 @@ impl Session {
 
     /// Returns the values that a typed path expands with.
     pub(super) fn path_context(&self) -> PathContext {
-        let root = self.root.as_path().to_path_buf();
+        let root = self.env.root.as_path().to_path_buf();
         let current = self
             .active_buffer()
             .path()
@@ -84,8 +84,8 @@ impl Session {
         PathContext {
             root,
             current,
-            home: self.home_directory.clone(),
-            variable: self.variables,
+            home: self.env.home_directory.clone(),
+            variable: self.env.variables,
         }
     }
 

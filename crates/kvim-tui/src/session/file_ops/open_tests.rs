@@ -441,7 +441,7 @@ fn an_outside_file_stays_out_of_the_workspace_lists() {
 
     let listed: Vec<PathBuf> = session
         .buffers
-        .open_buffers(&session.root)
+        .open_buffers(&session.env.root)
         .into_iter()
         .map(|buffer| buffer.path.as_path().to_path_buf())
         .collect();
@@ -496,7 +496,7 @@ fn a_formatter_of_an_outside_file_runs_in_the_directory_of_that_file() {
     };
 
     edit(&mut session, "sub/../in.txt");
-    assert_eq!(directory_of(&session), session.root.as_path());
+    assert_eq!(directory_of(&session), session.env.root.as_path());
 
     // The workspace does not describe a file outside it.
     edit(&mut session, "../out/deep/../far.txt");

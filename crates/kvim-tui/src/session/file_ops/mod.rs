@@ -288,7 +288,7 @@ impl Session {
                             Some(Err(SourceChangeEmphasisRefusal::RangeOutsideBuffer));
                         return Redraw::Skipped;
                     }
-                    let requested_path = self.root.as_path().join(emphasis.path().as_path());
+                    let requested_path = self.env.root.as_path().join(emphasis.path().as_path());
                     let window = self.windows.focused_window();
                     let redraw = self.publish_open(file, window, None);
                     if self.active_buffer().path() != Some(requested_path.as_path()) {
@@ -310,7 +310,8 @@ impl Session {
                             Some(Err(SourcePresentationRefusal::RangeOutsideBuffer));
                         return Redraw::Skipped;
                     }
-                    let requested_path = self.root.as_path().join(presentation.path().as_path());
+                    let requested_path =
+                        self.env.root.as_path().join(presentation.path().as_path());
                     let window = self.windows.focused_window();
                     let redraw = self.publish_open(file, window, None);
                     if self.active_buffer().path() != Some(requested_path.as_path()) {
@@ -351,7 +352,7 @@ impl Session {
                         Some(PendingFile::Open {
                             typed: Some(typed), ..
                         }) => typed,
-                        _ => requested.absolute(&self.root),
+                        _ => requested.absolute(&self.env.root),
                     };
                     self.set_message(
                         failure_text("open", error, &self.shown_path(&requested)),
@@ -432,7 +433,7 @@ impl Session {
                             Some(Err(SourceChangeEmphasisRefusal::OpenFailed));
                         return redraw;
                     }
-                    let requested = self.root.as_path().join(emphasis.path().as_path());
+                    let requested = self.env.root.as_path().join(emphasis.path().as_path());
                     if self.active_buffer().path() != Some(requested.as_path()) {
                         self.source.change_result =
                             Some(Err(SourceChangeEmphasisRefusal::OpenFailed));

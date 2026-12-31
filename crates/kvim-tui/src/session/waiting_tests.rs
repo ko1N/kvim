@@ -883,7 +883,7 @@ fn a_write_of_all_reports_every_buffer_that_it_did_not_write() {
 fn a_write_of_all_counts_a_save_that_cannot_start() {
     type Case<'a> = (fn(&mut Session), &'a str);
     let cases: [Case<'_>; 1] = [(
-        |session| session.access = EditorAccess::ViewOnly,
+        |session| session.env.access = EditorAccess::ViewOnly,
         "1 buffer written; cannot save: ",
     )];
     for (refuse, report) in cases {
@@ -1280,7 +1280,7 @@ fn a_close_that_no_save_affects_runs_at_once() {
     let _ = file
         .session
         .apply_command(Command::SplitAdaptive, None, None, NOW);
-    let scratch = kvim_workspace::FileBuffer::scratch(&file.session.settings.files);
+    let scratch = kvim_workspace::FileBuffer::scratch(&file.session.env.settings.files);
     let scratch = file.session.buffers.insert(scratch).expect("one free slot");
     let _ = file.session.switch_to(scratch);
 

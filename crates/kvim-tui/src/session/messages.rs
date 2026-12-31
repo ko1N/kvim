@@ -98,7 +98,7 @@ pub struct Message {
 
 impl Message {
     /// Creates a message.
-    fn new(text: impl Into<String>, level: MessageLevel) -> Self {
+    pub(super) fn new(text: impl Into<String>, level: MessageLevel) -> Self {
         Self {
             text: text.into(),
             level,
@@ -133,21 +133,13 @@ impl Session {
     /// Returns a path as a message shows it, with the home directory as `~`
     /// (D-007).
     pub(super) fn shown_path(&self, path: &Path) -> String {
-        if let Some(home) = self.home_directory.as_deref()
-            && let Ok(rest) = path.strip_prefix(home)
-        {
-            if rest.as_os_str().is_empty() {
-                return "~".to_owned();
-            }
-            return format!("~/{}", rest.display());
-        }
-        path.display().to_string()
+        self.env.shown_path(path)
     }
 
     /// Returns the last message, or `None` while the line is empty.
     #[must_use]
     pub fn message(&self) -> Option<&Message> {
-        self.messages.message.as_ref()
+        self.out.messages.message.as_ref()
     }
 
     /// Opens one snapshot of the editor log in a new buffer.
@@ -158,7 +150,7 @@ impl Session {
     /// editor state only, so it performs no filesystem work. See
     /// `docs/windows.md`.
     pub(super) fn open_log(&mut self) -> Redraw {
-        let snapshot = self.messages.log.snapshot();
+        let snapshot = self.out.messages.log.snapshot();
         self.open_generated(LOG_BUFFER_NAME, &snapshot, self.windows.focused_window())
     }
 
@@ -195,8 +187,8 @@ impl Session {
         level: MessageLevel,
         text: &str,
     ) {
-        self.messages.log.record(
-            self.clock,
+        self.out.messages.log.record(
+            self.out.clock,
             LogSource::LanguageServer,
             level,
             &format!("{}/{} {text}", server.adapter(), server.server()),
@@ -205,8 +197,8 @@ impl Session {
 
     /// Writes one warning of the host into the editor log.
     pub(crate) fn record_warning(&mut self, message: &str) {
-        self.messages.log.record(
-            self.clock,
+        self.out.messages.log.record(
+            self.out.clock,
             LogSource::MessageLine,
             MessageLevel::Warning,
             message,
@@ -219,81 +211,27 @@ impl Session {
     /// the outcome. The entry names the job first and the outcome second, and
     /// it stays one line. See `docs/responsiveness.md`.
     pub(crate) fn record_job(&mut self, job: &str, level: MessageLevel, outcome: &str) {
-        self.messages.log.record(
-            self.clock,
-            LogSource::BackgroundJob,
-            level,
-            &format!("{job} {outcome}"),
-        );
+        self.out.job(job, level, outcome);
     }
 
     /// Reports one command outcome on the message line.
     pub(super) fn report(&mut self, outcome: CommandOutcome) -> Redraw {
-        match outcome {
-            CommandOutcome::RegisterEmpty => {
-                self.set_message("the register is empty", MessageLevel::Warning);
-                Redraw::Needed
-            }
-            CommandOutcome::HistoryExhausted => {
-                self.set_message("no further change", MessageLevel::Warning);
-                Redraw::Needed
-            }
-            CommandOutcome::SearchMissed => {
-                self.set_message("no match", MessageLevel::Warning);
-                Redraw::Needed
-            }
-            CommandOutcome::Rejected => {
-                self.set_message(
-                    "the result would pass the buffer size limit; nothing changed",
-                    MessageLevel::Error,
-                );
-                Redraw::Needed
-            }
-            CommandOutcome::RegisterRejected => {
-                self.set_message(
-                    "the register would pass its size limit; nothing changed",
-                    MessageLevel::Error,
-                );
-                Redraw::Needed
-            }
-            CommandOutcome::Changed | CommandOutcome::Applied => Redraw::Needed,
-            // An aborted operator and an unhandled command leave the visible
-            // state as it was.
-            CommandOutcome::OperatorAborted | CommandOutcome::Unhandled => Redraw::Skipped,
-        }
+        self.out.report(outcome)
+    }
+
+    /// Sets the report of a finished save.
+    pub(super) fn set_save_report(&mut self, text: impl Into<String>, level: MessageLevel) {
+        self.out.save_report(text, level);
     }
 
     /// Replaces the message line.
-    /// Sets the report of a finished save.
-    pub(super) fn set_save_report(&mut self, text: impl Into<String>, level: MessageLevel) {
-        self.set_message(text, level);
-        if let Some(message) = &mut self.messages.message {
-            message.save_report = true;
-        }
-    }
-
     pub(super) fn set_message(&mut self, text: impl Into<String>, level: MessageLevel) {
-        // The message line and the statusline own every editor report. The
-        // notification overlay carries language server progress alone, so an
-        // ordinary report never reaches a second surface. See
-        // `docs/language-services.md`.
-        let message = Message::new(text, level);
-        // Every message reaches the message line through this one call, so the
-        // log holds every message, including one that another message replaces.
-        // See `docs/windows.md`.
-        self.messages
-            .log
-            .record(self.clock, LogSource::MessageLine, level, message.text());
-        self.messages.message = Some(message);
+        self.out.message(text, level);
     }
 
     /// Empties the message line and reports whether it held a message.
     pub(super) fn clear_message(&mut self) -> Redraw {
-        if self.messages.message.take().is_some() {
-            Redraw::Needed
-        } else {
-            Redraw::Skipped
-        }
+        self.out.clear_message()
     }
 }
 
