@@ -29,12 +29,15 @@ pub(super) const RESULT_MARKER_CELLS: u16 = 2;
 /// and the column then reserves no cell at all.
 pub(super) const RESULT_ICON_CELLS: u16 = ICON_CELLS as u16;
 
+/// The width of the Git mark column of a change list row: the glyph and one
+/// blank cell.
+pub(super) const RESULT_GIT_CELLS: u16 = 2;
+
 /// The number of cells between two text columns of one result row.
 ///
 /// A gap cell carries no glyph, so it keeps the background of the row and the
 /// filled selection band stays unbroken across it.
 pub(super) const RESULT_COLUMN_GAP_CELLS: u16 = 2;
-
 
 /// Renders the columns of one result row inside the one-row `area`.
 ///
@@ -78,6 +81,25 @@ pub(super) fn render_result_row(
         );
     }
     x = x.saturating_add(RESULT_MARKER_CELLS);
+    if let CandidateTarget::Change { git, .. } = candidate.target() {
+        // A row of the change list shows the mark of the file tree. A file
+        // without a Git state keeps the column, so the rows stay aligned.
+        if let Some(git) = git {
+            let git_style = if selected {
+                style
+            } else {
+                style.patch(theme.style(ThemeRole::TreeGit(*git)))
+            };
+            target.set_stringn(
+                x,
+                area.y,
+                git.glyph(),
+                usize::from(right.saturating_sub(x)),
+                git_style,
+            );
+        }
+        x = x.saturating_add(RESULT_GIT_CELLS);
+    }
     if icons == FileTreeIcons::Shown {
         let icon = file_icon(candidate.name());
         // The icon carries its own color over the row style, so a selected row
@@ -157,5 +179,17 @@ pub(super) fn render_result_row(
     {
         x = x.saturating_add(RESULT_COLUMN_GAP_CELLS);
         target.set_stringn(x, area.y, text, usize::from(right.saturating_sub(x)), style);
+    }
+    if let CandidateTarget::Change { source, .. } = candidate.target()
+        && !source.is_empty()
+    {
+        x = x.saturating_add(RESULT_COLUMN_GAP_CELLS);
+        target.set_stringn(
+            x,
+            area.y,
+            source,
+            usize::from(right.saturating_sub(x)),
+            style,
+        );
     }
 }

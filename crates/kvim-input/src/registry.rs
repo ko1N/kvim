@@ -815,6 +815,12 @@ fn first_release_bindings() -> Vec<Binding> {
         &[leader(), ch('g'), ch('x')],
         Command::MarkChangesSeen,
     );
+    add_scoped(
+        table,
+        LEADER_SCOPES,
+        &[leader(), ch('g'), ch('c')],
+        Command::OpenChangeList,
+    );
 
     // Insert-mode text entry. Every printable key reaches the text fallback of
     // the Insert scope, so only these four keys carry a command there.

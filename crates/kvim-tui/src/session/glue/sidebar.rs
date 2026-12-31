@@ -300,6 +300,7 @@ impl Session {
             return Redraw::Skipped;
         };
         let _ = self.apply_tree_step(step);
+        self.note_watched_files(batch.files());
         self.sidebar
             .report_watch_coverage(batch.coverage(), &mut self.out)
     }

@@ -1815,6 +1815,7 @@ mode (D-045). They join the tables of this document with their actions.
 | `[c` | Move to the previous change: `previous-change` | Normal |
 | `Space gp` | Show the previous text of the change under the cursor: `show-change` | Normal |
 | `Space gx` | Mark every incoming change of the buffer as seen: `mark-changes-seen` | Normal |
+| `Space gc` | Open the change list: `open-change-list` | Normal |
 
 `]c` and `[c` visit the incoming changes while the buffer holds one, and the commit
 changes otherwise. The cursor lands on the first non-blank character of the first line
@@ -1822,6 +1823,12 @@ of the change, and the visit marks the change as seen. A count steps over severa
 changes. Neither key wraps, and a step past the last or the first change reports that
 fact. Like `]d` and `[d`, the steps record no jump. The which-key overlay lists
 `Space g` as one group. See [`changes.md`](changes.md#navigation).
+
+`Space gc` opens a picker of the files with incoming changes, newest first. The files
+that the Git status names as changed follow in path order. A row shows the mark of
+the file tree and the source label. The preview and the accepted row place the file at
+its first change. A file that no buffer holds enters the list by its path alone, so it
+opens at its first line.
 
 ### Source Presentation
 

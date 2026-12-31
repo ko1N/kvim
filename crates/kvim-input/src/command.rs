@@ -268,6 +268,7 @@ semantic_commands! {
     PreviousChange => ("previous-change", "Previous change"),
     ShowChange => ("show-change", "Show previous text of change"),
     MarkChangesSeen => ("mark-changes-seen", "Mark changes seen"),
+    OpenChangeList => ("open-change-list", "Open change list"),
 }
 
 /// What one command can durably change.
@@ -476,7 +477,8 @@ impl Command {
             | Self::NextChange
             | Self::PreviousChange
             | Self::ShowChange
-            | Self::MarkChangesSeen => CommandAuthority::Read,
+            | Self::MarkChangesSeen
+            | Self::OpenChangeList => CommandAuthority::Read,
         }
     }
 }
@@ -596,7 +598,8 @@ impl Command {
             | Self::NextChange
             | Self::PreviousChange
             | Self::ShowChange
-            | Self::MarkChangesSeen => CommandGroup::Buffer,
+            | Self::MarkChangesSeen
+            | Self::OpenChangeList => CommandGroup::Buffer,
 
             Self::TreeOpenEntry
             | Self::TreeToggleEntry

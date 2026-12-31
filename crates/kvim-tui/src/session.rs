@@ -168,6 +168,8 @@ pub struct Session {
     commit: CommitMarks,
     /// The incoming changes of each buffer that the user did not see yet.
     incoming: IncomingChanges,
+    /// The files with incoming changes, newest first, for `Space gc` and `]c`.
+    change_list: ChangeList,
     /// The accepted search query.
     search: SearchState,
     /// The prompt line and the workspace walk that completes its path.
@@ -233,6 +235,7 @@ mod tree_change;
 mod types;
 mod waiting;
 
+use crate::change_list::ChangeList;
 use crate::changes::IncomingChanges;
 use analysis::AnalysisState;
 pub use analysis::{AnalysisRequest, AnalysisResult};

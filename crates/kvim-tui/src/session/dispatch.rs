@@ -123,8 +123,9 @@ impl Session {
             Command::OpenFilePicker => PickerKind::Files,
             Command::OpenRipgrepPicker => PickerKind::Search,
             Command::OpenBufferPicker => PickerKind::Buffers,
+            Command::OpenChangeList => PickerKind::Changes,
             _ => {
-                debug_assert!(false, "the picker family names three commands");
+                debug_assert!(false, "the picker family names four commands");
                 return cleared;
             }
         };
@@ -354,9 +355,10 @@ enum CommandFamily {
 /// Returns the family that routes one command.
 const fn family(command: Command) -> CommandFamily {
     match command {
-        Command::OpenFilePicker | Command::OpenRipgrepPicker | Command::OpenBufferPicker => {
-            CommandFamily::Picker
-        }
+        Command::OpenFilePicker
+        | Command::OpenRipgrepPicker
+        | Command::OpenBufferPicker
+        | Command::OpenChangeList => CommandFamily::Picker,
         Command::OpenCommandLine | Command::OpenSearchPrompt => CommandFamily::Line,
         Command::SaveBuffer
         | Command::SaveBufferAndClose

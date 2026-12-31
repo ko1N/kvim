@@ -37,6 +37,8 @@ mod buffer_view;
 #[cfg(feature = "editor")]
 mod cells;
 #[cfg(feature = "editor")]
+mod change_list;
+#[cfg(feature = "editor")]
 mod changes;
 #[cfg(feature = "editor")]
 mod chrome;

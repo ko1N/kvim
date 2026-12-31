@@ -36,8 +36,8 @@ use kvim_path::WorktreeRoot;
 use kvim_settings::FileTreeIcons;
 use kvim_ui::{CandidateCoverage as Coverage, LineInput, LineInputStyles, ScrollDirection};
 use kvim_workspace::{
-    Acceptance, Candidate, Picker, PickerKind, PickerRequest, PickerResult,
-    PickerSlot, Preview, PreviewKey,
+    Acceptance, Candidate, Picker, PickerKind, PickerRequest, PickerResult, PickerSlot, Preview,
+    PreviewKey,
 };
 
 use super::cells::text_cells;
@@ -97,7 +97,6 @@ const COUNTER_GAP_CELLS: u16 = 1;
 
 /// The header that names the result list.
 const RESULTS_HEADER: &str = "Results";
-
 
 /// One key and the motion or the action that it performs, for the hint row
 /// below the results.

@@ -18,8 +18,8 @@ use kvim_path::WorktreeRoot;
 use kvim_runtime::{WatchBatch, WatchCoverage, watch_limit_setting};
 use kvim_ui::{SidebarSide, WindowId};
 use kvim_workspace::{
-    EntryKind, FileOperation, GitStatusFailure, GitStatusRead, GitStatusRequest, TransferMode,
-    WorkspaceRequest,
+    EntryKind, FileOperation, GitStatus, GitStatusFailure, GitStatusRead, GitStatusRequest,
+    TransferMode, WorkspaceRequest,
 };
 
 use super::confirm::ConfirmedAction;
@@ -112,6 +112,9 @@ pub(super) struct SidebarState {
     /// session shows one watch report and a later burst adds no noise. See
     /// `docs/files.md`.
     pub(super) watch_reported: bool,
+    /// The files that the newest applied Git status names as changed, in path
+    /// order, with their state. The change list reads them.
+    pub(super) committed: Vec<(PathBuf, GitStatus)>,
 }
 
 impl SidebarState {
@@ -123,6 +126,7 @@ impl SidebarState {
             host_viewport: None,
             git_reported: false,
             watch_reported: false,
+            committed: Vec::new(),
         }
     }
 }
@@ -522,10 +526,21 @@ impl SidebarState {
                 self.tree.resume_git_status(request);
                 return Redraw::Skipped;
             }
-            Ok(GitStatusRead::Published(snapshot)) => match self.tree.apply_git_status(snapshot) {
-                GitPublication::Applied => return Redraw::Needed,
-                GitPublication::Obsolete => return Redraw::Skipped,
-            },
+            Ok(GitStatusRead::Published(snapshot)) => {
+                let root = snapshot.root().as_path().to_path_buf();
+                let committed = snapshot
+                    .changed_files()
+                    .into_iter()
+                    .map(|(relative, state)| (root.join(relative.as_path()), state))
+                    .collect();
+                return match self.tree.apply_git_status(snapshot) {
+                    GitPublication::Applied => {
+                        self.committed = committed;
+                        Redraw::Needed
+                    }
+                    GitPublication::Obsolete => Redraw::Skipped,
+                };
+            }
             Err(failure) => failure,
         };
         if failure == GitStatusFailure::CommandMissing && !self.git_reported {

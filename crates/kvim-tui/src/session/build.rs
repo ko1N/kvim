@@ -95,6 +95,7 @@ impl Session {
             source: SourceView::new(),
             commit: CommitMarks::default(),
             incoming: IncomingChanges::default(),
+            change_list: ChangeList::default(),
             search: SearchState::default(),
             prompt: PromptState::default(),
             confirmation: Confirmations::default(),

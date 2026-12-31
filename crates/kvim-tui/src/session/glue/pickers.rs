@@ -24,7 +24,8 @@ impl Session {
     pub(in crate::session) fn open_picker(&mut self, kind: PickerKind) -> Redraw {
         let buffers = match kind {
             PickerKind::Buffers => self.buffer_candidates(),
-            PickerKind::Files | PickerKind::Search | PickerKind::Changes => Vec::new(),
+            PickerKind::Changes => self.change_candidates(),
+            PickerKind::Files | PickerKind::Search => Vec::new(),
         };
         self.picker.open(kind, buffers, &self.env);
         self.open_prompt(PromptKind::Picker)

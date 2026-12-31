@@ -84,6 +84,7 @@ impl Session {
             file_counts(text).0,
             &PreviousText::new(Arc::new(before), None),
         );
+        self.note_incoming_buffer(buffer);
     }
 
     /// Records the lines where a merge kept the lines of the user.
