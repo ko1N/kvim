@@ -290,19 +290,13 @@ fn the_border_refuses_every_file_outside() {
 
     for (line, expected) in [
         (format!("e {far}"), "the path is outside the worktree"),
-        (
-            "e ../out/far.txt".to_owned(),
-            "cannot open: ",
-        ),
+        ("e ../out/far.txt".to_owned(), "cannot open: "),
         (
             "e link".to_owned(),
             "the file target is not confined to the worktree",
         ),
         (format!("w {new}"), "the path is outside the worktree"),
-        (
-            "w ../out/new.txt".to_owned(),
-            "cannot save: ",
-        ),
+        ("w ../out/new.txt".to_owned(), "cannot save: "),
         (
             "w! link".to_owned(),
             "the file target is not confined to the worktree",

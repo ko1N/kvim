@@ -2501,3 +2501,26 @@ fn an_unknown_command_names_the_rejected_text() {
     press_code(&mut session, KeyCode::Enter);
     assert_eq!(row(&session, 5), "unknown command: frobnicate");
 }
+
+#[test]
+fn an_open_of_the_active_file_leaves_no_prompt_text() {
+    let directory = TempDir::new("open-active");
+    let path = directory.join("a.txt");
+    std::fs::write(&path, "alpha\n").expect("the file is written");
+    let mut session = save_session(60, 10, &directory.path);
+    open_file(&mut session, path);
+    press(&mut session, 'i');
+    press(&mut session, 'x');
+    press_code(&mut session, KeyCode::Esc);
+    for key in ":e a.txt".chars() {
+        press(&mut session, key);
+    }
+    let redraw = session.handle_event(TerminalEvent::Key(Key::plain(KeyCode::Enter)), NOW);
+    assert_eq!(redraw, Redraw::Needed, "the closed prompt needs a redraw");
+    if let Some(request) = session.take_file_request() {
+        let _ = session.apply_file_result(request.run());
+    }
+    let last = row(&session, 9);
+
+    assert!(!last.contains("e a.txt"), "{last}");
+}

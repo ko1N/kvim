@@ -239,8 +239,19 @@ impl Session {
         if let Some(id) = self.buffers.find_path(&display_path) {
             let redraw = match target {
                 OpenTarget::Window {
-                    window, position, ..
-                } => self.show_loaded(window, id, position),
+                    window,
+                    position,
+                    typed,
+                } => {
+                    let shown = self.show_loaded(window, id, position);
+                    // The closed prompt of `:e` leaves its text on the message
+                    // line until a frame paints over it.
+                    if typed.is_some() {
+                        shown.or(Redraw::Needed)
+                    } else {
+                        shown
+                    }
+                }
                 OpenTarget::Startup { .. } => self.switch_to(id),
             };
             self.note_redraw(redraw);

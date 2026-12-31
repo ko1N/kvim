@@ -437,7 +437,7 @@ fn save_all_buffers_goes_on_past_a_failed_save() {
     assert_eq!(
         message(&session),
         format!(
-            "1 buffer written; cannot save: the file is read-only; use :w! to write it ({})",
+            "1 buffer written; cannot save: the file is read-only ({}); use :w! to write it",
             first_path.display()
         )
     );

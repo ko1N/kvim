@@ -310,7 +310,10 @@ fn a_typed_path_expands_before_the_open() {
 #[test]
 fn a_path_that_cannot_expand_names_the_reason() {
     for (command, note) in [
-        ("w %", "cannot save: the buffer holds no file name for % (%)"),
+        (
+            "w %",
+            "cannot save: the buffer holds no file name for % (%)",
+        ),
         (
             "e %:t",
             "cannot open: the buffer holds no file name for % (%:t)",

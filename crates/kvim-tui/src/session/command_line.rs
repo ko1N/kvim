@@ -69,10 +69,7 @@ impl Session {
             paths.variable,
         )
         .map_err(|error| {
-            self.set_message(
-                failure_text(verb, error, typed),
-                MessageLevel::Error,
-            );
+            self.set_message(failure_text(verb, error, typed), MessageLevel::Error);
             Redraw::Needed
         })
     }

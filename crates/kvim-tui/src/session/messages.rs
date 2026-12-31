@@ -44,7 +44,12 @@ pub(super) fn clip_message_line(text: impl Into<String>) -> String {
 /// The reason comes before the path, so a narrow message line shows the reason
 /// even when a long path continues on more rows.
 pub(super) fn failure_text(verb: &str, reason: impl std::fmt::Display, path: &str) -> String {
-    format!("cannot {verb}: {reason} ({path})")
+    let reason = reason.to_string();
+    // A hint after the reason stays last, so the path follows the reason itself.
+    match reason.split_once("; ") {
+        Some((head, hint)) => format!("cannot {verb}: {head} ({path}); {hint}"),
+        None => format!("cannot {verb}: {reason} ({path})"),
+    }
 }
 
 /// Returns the line count and the byte count that a load reports.
