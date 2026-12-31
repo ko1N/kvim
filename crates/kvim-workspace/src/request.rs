@@ -9,7 +9,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use kvim_core::{BufferBytesMax, BufferRevision, LoadError, TextBuffer};
+use kvim_core::{
+    BufferBytesMax, BufferRevision, LineDifference, LoadError, TextBuffer, line_difference,
+};
 use kvim_path::{WorktreeConfinementError, WorktreeRelativePath, WorktreeRoot};
 use kvim_settings::FileSettings;
 
@@ -150,12 +152,25 @@ pub struct SaveAsRequest {
 /// The event loop owns the unsaved state of a buffer, so it selects the trigger
 /// before the request leaves. A buffer with unsaved changes can therefore never
 /// reach the reading variants at all. See `docs/files.md`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the loop builds one trigger for each loaded buffer and moves it once, so the size \
+              gap of the snapshot costs one copy"
+)]
 pub enum ReloadTrigger {
     /// Read the file only when it differs from this recorded identity.
     ///
-    /// The buffer holds no unsaved change, so the new text may replace it.
-    Refresh(Option<FileIdentity>),
+    /// The buffer holds no unsaved change, so the outside change may apply to
+    /// it. The worker computes the line difference against `text`, a snapshot
+    /// of the buffer, so the event loop applies it as one undo step. See
+    /// `docs/changes.md`.
+    Refresh {
+        /// The file state that the buffer recorded.
+        recorded: Option<FileIdentity>,
+        /// The snapshot of the buffer text that the difference starts from.
+        text: TextBuffer,
+    },
     /// Compare the file with this recorded identity and read no content.
     ///
     /// The buffer holds unsaved changes, which no reload may replace, so the
@@ -227,22 +242,34 @@ pub struct OpenedRecovery {
 
 /// What one reload target found on disk.
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one worker builds one outcome for each reload target and moves it once, so the \
-              size gap of the loaded file costs one copy"
-)]
 pub enum ReloadOutcome {
     /// The file still holds the recorded state, so the buffer is current.
     Unchanged,
     /// The file changed, and the worker read its new text.
     Loaded(OpenedFile),
+    /// The file of a clean buffer changed, and the worker computed the change.
+    Followed(OutsideChange),
+    /// The file changed during the read, so the read gives no result.
+    ///
+    /// The write that changed it sends another watch burst.
+    Unsettled,
     /// The file changed while the buffer held unsaved changes.
     ///
     /// The worker read no content, because no reload may replace those changes.
     Conflict,
     /// The file no longer lies at the path of the buffer.
     Missing,
+}
+
+/// The outside change of one clean buffer, computed against its snapshot.
+#[derive(Debug)]
+pub struct OutsideChange {
+    /// The hunks and the transaction from the snapshot to the file text.
+    pub difference: LineDifference,
+    /// The text of the file, whose load state the buffer takes.
+    pub file: TextBuffer,
+    /// The file state that the read observed.
+    pub identity: Option<FileIdentity>,
 }
 
 /// The completed check of one reload target.
@@ -419,15 +446,18 @@ impl ReloadTarget {
             ReloadTrigger::Read => FileChange::Changed,
             // The comparison also answers for a path without a file. A buffer of a
             // new file that is not saved yet recorded no file, so it is unchanged.
-            ReloadTrigger::Refresh(recorded) | ReloadTrigger::Compare(recorded) => {
+            ReloadTrigger::Refresh { recorded, .. } | ReloadTrigger::Compare(recorded) => {
                 FileIdentity::compare(recorded, current)
             }
         };
-        match (change, self.trigger) {
+        match (change, &self.trigger) {
             (FileChange::Unchanged, _) => Ok(ReloadOutcome::Unchanged),
             (FileChange::Missing, _) => Ok(ReloadOutcome::Missing),
             (FileChange::Changed, ReloadTrigger::Compare(_)) => Ok(ReloadOutcome::Conflict),
-            (FileChange::Changed, ReloadTrigger::Refresh(_) | ReloadTrigger::Read) => {
+            (FileChange::Changed, ReloadTrigger::Refresh { text, .. }) => {
+                self.follow(text, current, files)
+            }
+            (FileChange::Changed, ReloadTrigger::Read) => {
                 let loaded = self.target.load_target(files)?;
                 let opened = opened(
                     loaded,
@@ -442,6 +472,38 @@ impl ReloadTarget {
                 Ok(ReloadOutcome::Loaded(opened))
             }
         }
+    }
+
+    /// Reads the changed file of a clean buffer and computes the outside change.
+    ///
+    /// The file identity before the read, during it, and after it must agree.
+    /// A difference means that a writer still works on the file, so the read
+    /// gives no result, and the next burst checks the file again.
+    fn follow(
+        &self,
+        text: &TextBuffer,
+        before: Option<FileIdentity>,
+        files: &FileSettings,
+    ) -> Result<ReloadOutcome, OpenError> {
+        let loaded = self.target.load_target(files)?;
+        if loaded.target != self.target {
+            return Err(OpenError::Confinement(WorktreeConfinementError::Replaced));
+        }
+        let after = self.target.identity()?;
+        if before != loaded.identity || after != loaded.identity {
+            return Ok(ReloadOutcome::Unsettled);
+        }
+        let file =
+            TextBuffer::from_text(&loaded.text, self.bytes_max).map_err(|error| match error {
+                LoadError::TooLarge { bytes, max_bytes } => {
+                    OpenError::TooLarge { bytes, max_bytes }
+                }
+            })?;
+        Ok(ReloadOutcome::Followed(OutsideChange {
+            difference: line_difference(text, &file),
+            file,
+            identity: loaded.identity,
+        }))
     }
 }
 

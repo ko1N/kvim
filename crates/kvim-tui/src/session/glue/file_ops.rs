@@ -196,7 +196,9 @@ impl Session {
                         result.buffer == target.buffer
                             && matches!(
                                 result.outcome,
-                                Ok(ReloadOutcome::Unchanged | ReloadOutcome::Loaded(_))
+                                Ok(ReloadOutcome::Unchanged
+                                    | ReloadOutcome::Loaded(_)
+                                    | ReloadOutcome::Followed(_))
                             )
                     });
                     let redraw = self.publish_reload(

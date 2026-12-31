@@ -70,7 +70,10 @@ impl Session {
                         buffer,
                         target: target.clone(),
                         bytes_max,
-                        trigger: ReloadTrigger::Refresh(identity),
+                        trigger: ReloadTrigger::Refresh {
+                            recorded: identity,
+                            text: active.text().snapshot(),
+                        },
                     }],
                     files: self.env.settings.files,
                     state_directory: self.recovery.state_directory.clone(),

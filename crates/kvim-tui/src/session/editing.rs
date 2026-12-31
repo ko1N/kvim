@@ -338,7 +338,7 @@ impl Session {
     /// A transaction, an undo, and a redo all name the ranges that they
     /// replaced, so the findings follow each one. The cost follows the number
     /// of findings and of replaced ranges, and not the size of the text.
-    fn move_findings(&mut self, buffer: BufferId, before: &TextBuffer) {
+    pub(in crate::session) fn move_findings(&mut self, buffer: BufferId, before: &TextBuffer) {
         if self.language.findings(buffer).is_empty() {
             return;
         }

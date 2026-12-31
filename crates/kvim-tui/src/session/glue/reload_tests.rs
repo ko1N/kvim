@@ -3,6 +3,7 @@
 use ratatui::layout::Rect;
 use tokio_util::sync::CancellationToken;
 
+use kvim_core::{EditTransaction, TextChange};
 use kvim_input::Mode;
 use kvim_path::WorktreeRelativePath;
 use kvim_settings::EditorSettings;
@@ -209,7 +210,7 @@ fn a_renamed_file_reaches_the_same_missing_state() {
 }
 
 #[test]
-fn a_reload_reaches_the_language_server_with_the_reloaded_text() {
+fn an_outside_change_reaches_the_language_server_as_an_ordinary_edit() {
     let (directory, path, mut session) =
         opened_file("session-reload-language", "main.rs", "fn main() {}\n");
 
@@ -223,23 +224,25 @@ fn a_reload_reaches_the_language_server_with_the_reloaded_text() {
 
     let synchronization = session
         .take_language_request()
-        .expect("the reload synchronizes the document");
+        .expect("the outside change synchronizes the document");
     match synchronization {
-        LanguageRequest::Open { revision, text, .. } => {
-            assert_eq!(&*text, "fn main() { println!(); }\n");
+        LanguageRequest::Change {
+            revision, changes, ..
+        } => {
+            assert!(!changes.is_empty(), "the change names its ranges");
             assert_eq!(
                 revision,
                 session.buffer().revision(),
-                "the server copy carries the revision of the reloaded text"
+                "the server copy carries the revision of the changed text"
             );
         }
-        other => panic!("a reload opens the document again, not {other:?}"),
+        other => panic!("an outside change is an ordinary edit, not {other:?}"),
     }
 }
 
 #[test]
 fn a_generation_zero_analysis_is_rejected_after_reload_to_generation_one() {
-    let (directory, path, mut session) = opened_file(
+    let (_directory, path, mut session) = opened_file(
         "session-reload-analysis-generation",
         "main.rs",
         "fn old() {}\n",
@@ -250,8 +253,12 @@ fn a_generation_zero_analysis_is_rejected_after_reload_to_generation_one() {
         .take_analysis_request()
         .expect("the generation-zero text needs analysis");
 
+    // Only a reload that the user asks for replaces the whole text.
     std::fs::write(&path, "fn new() {}\n").expect("the file is writable");
-    run_watch_reload(&mut session, &directory.path);
+    press(&mut session, ':');
+    type_keys(&mut session, "e");
+    press_code(&mut session, KeyCode::Enter);
+    run_file_request(&mut session);
 
     assert_eq!(
         session.active(),
@@ -290,6 +297,103 @@ fn an_obsolete_reload_result_never_replaces_the_buffer() {
 
     assert_eq!(session.buffer().to_string(), "typed one\n");
     assert!(session.buffer().is_modified());
+}
+
+#[test]
+fn an_obsolete_outside_change_starts_one_new_check() {
+    let (directory, path, mut session) = opened_file("session-follow-obsolete", "main.rs", "one\n");
+
+    std::fs::write(&path, "one\ntwo\n").expect("the file is writable");
+    let _ = report_watch_change(&mut session, &directory.path);
+    let request = session
+        .take_file_request()
+        .expect("the burst queued one reload check");
+    let result = request.run();
+
+    // An edit and its undo leave the buffer clean at another revision. Keys
+    // wait for the check, so the test edits the buffer directly.
+    let buffer = session.active();
+    let text = session
+        .buffers
+        .get_mut(buffer)
+        .expect("the buffer is loaded")
+        .text_mut();
+    let start = text.char_position(0).expect("the position exists");
+    text.apply(EditTransaction::single(
+        start,
+        TextChange::insert(start, "x"),
+    ))
+    .expect("the edit fits");
+    text.undo();
+    assert!(!session.buffer().is_modified());
+    let _ = session.apply_file_result(result);
+    assert_eq!(
+        session.buffer().to_string(),
+        "one\n",
+        "the obsolete change waits"
+    );
+
+    let again = session
+        .take_file_request()
+        .expect("an obsolete result starts one new check");
+    let _ = session.apply_file_result(again.run());
+    assert_eq!(session.buffer().to_string(), "one\ntwo\n");
+    assert!(
+        session.take_file_request().is_none(),
+        "the current result ends the checks"
+    );
+}
+
+#[test]
+fn an_outside_change_is_one_undo_step_and_keeps_the_generation() {
+    let (directory, path, mut session) =
+        opened_file("session-follow-undo", "main.rs", "one\ntwo\nthree\n");
+    let generation = session.buffer().revision().generation();
+
+    std::fs::write(&path, "one\n2\nthree\nfour\n").expect("the file is writable");
+    run_watch_reload(&mut session, &directory.path);
+    assert_eq!(session.buffer().to_string(), "one\n2\nthree\nfour\n");
+    assert!(!session.buffer().is_modified());
+    assert_eq!(session.buffer().revision().generation(), generation);
+
+    press(&mut session, 'u');
+    assert_eq!(session.buffer().to_string(), "one\ntwo\nthree\n");
+    assert!(
+        session.buffer().is_modified(),
+        "the text before the change is unsaved"
+    );
+    press_ctrl(&mut session, 'r');
+    assert_eq!(session.buffer().to_string(), "one\n2\nthree\nfour\n");
+    assert!(!session.buffer().is_modified());
+}
+
+#[test]
+fn an_outside_change_keeps_the_cursor_and_the_first_row_of_each_window() {
+    let text: String = (0..100).map(|line| format!("line {line}\n")).collect();
+    let (directory, path, mut session) = opened_file("session-follow-views", "main.rs", &text);
+    resize(&mut session, 80, 20);
+    let first = session.windows().focused_window();
+    type_keys(&mut session, "60G");
+    let second = split(&mut session);
+    type_keys(&mut session, "gg");
+    let views = |session: &Session| {
+        [first, second].map(|window| {
+            let state = session
+                .windows()
+                .state(window)
+                .expect("the window is a leaf");
+            (state.cursor(), state.first_line())
+        })
+    };
+    let before = views(&session);
+    assert!(before[0].1 > 0, "the first window shows a later row");
+
+    std::fs::write(&path, text.replace("line 99\n", "line 99, changed\n"))
+        .expect("the file is writable");
+    run_watch_reload(&mut session, &directory.path);
+
+    assert!(session.buffer().to_string().ends_with("line 99, changed\n"));
+    assert_eq!(views(&session), before);
 }
 
 #[test]

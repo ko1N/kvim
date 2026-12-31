@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use kvim_core::{BufferRevision, TextBuffer};
+use kvim_core::{BufferRevision, EditError, EditTransaction, TextBuffer};
 use kvim_path::WorktreeRoot;
 use kvim_settings::FileSettings;
 
@@ -305,6 +305,37 @@ impl FileBuffer {
             RecoveryBaseline::saved(&loaded_content(&self.text))
         });
         self.external = None;
+    }
+
+    /// Applies one outside change of the file to this clean buffer.
+    ///
+    /// The change is one undo step, so the generation and the history stay,
+    /// and `u` brings back the text before it. `file` is the text of the file,
+    /// and it becomes the saved state. See `docs/changes.md`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditError`] when the transaction does not fit the text. The
+    /// buffer then stays unchanged.
+    pub fn follow_file(
+        &mut self,
+        transaction: Option<EditTransaction>,
+        file: &TextBuffer,
+        identity: Option<FileIdentity>,
+    ) -> Result<(), EditError> {
+        debug_assert!(!self.is_modified(), "only a clean buffer follows its file");
+        if let Some(transaction) = transaction {
+            self.text.apply(transaction)?;
+        }
+        self.text.adopt_load_state(file);
+        self.text.mark_saved();
+        self.identity = identity;
+        self.history_baseline = HistoryBaseline::Current;
+        self.recovery_baseline = self.identity.map_or(RecoveryBaseline::Missing, |_| {
+            RecoveryBaseline::saved(&loaded_content(&self.text))
+        });
+        self.external = None;
+        Ok(())
     }
 }
 

@@ -115,9 +115,9 @@ pub use recovery::{
 };
 #[cfg(feature = "services")]
 pub use request::{
-    FilePath, FileRequest, FileResult, OpenRequest, OpenedFile, OpenedRecovery, RecoveryLookup,
-    ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger, ReloadedBuffer, SaveAsRequest,
-    SaveRequest, SavedBuffer,
+    FilePath, FileRequest, FileResult, OpenRequest, OpenedFile, OpenedRecovery, OutsideChange,
+    RecoveryLookup, ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger, ReloadedBuffer,
+    SaveAsRequest, SaveRequest, SavedBuffer,
 };
 #[cfg(feature = "services")]
 pub use ripgrep::{

@@ -11,7 +11,7 @@ use kvim_editor::ColumnLimit;
 use kvim_ui::WindowId;
 use kvim_workspace::{
     BufferId, ExternalChange, FileBuffer, FileIdentity, FileRequest, OpenError, OpenedFile,
-    ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger, ReloadedBuffer,
+    OutsideChange, ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger, ReloadedBuffer,
 };
 
 use crate::session::Session;
@@ -157,7 +157,10 @@ impl Session {
                 trigger: if file.is_modified() {
                     ReloadTrigger::Compare(identity)
                 } else {
-                    ReloadTrigger::Refresh(identity)
+                    ReloadTrigger::Refresh {
+                        recorded: identity,
+                        text: file.text().snapshot(),
+                    }
                 },
             });
             pending.push(PendingReload {
@@ -195,18 +198,24 @@ impl Session {
         origin: ReloadOrigin,
     ) -> Redraw {
         let mut redraw = Redraw::Skipped;
+        let mut obsolete = false;
         for result in buffers {
             let Some(target) = targets.iter().find(|target| target.buffer == result.buffer) else {
                 debug_assert!(false, "the worker answers for the targets that it received");
                 continue;
             };
             if !self.accepts_reload(target, &result) {
+                obsolete = true;
                 continue;
             }
             redraw = redraw.or(match result.outcome {
-                // The buffer already holds what the file holds.
-                Ok(ReloadOutcome::Unchanged) => Redraw::Skipped,
+                // The buffer already holds what the file holds. A file that
+                // changed during the read sends another burst.
+                Ok(ReloadOutcome::Unchanged | ReloadOutcome::Unsettled) => Redraw::Skipped,
                 Ok(ReloadOutcome::Loaded(file)) => self.publish_reloaded_text(target, file, origin),
+                Ok(ReloadOutcome::Followed(change)) => {
+                    self.publish_outside_change(result.buffer, change, origin)
+                }
                 Ok(ReloadOutcome::Conflict) => {
                     self.report_external(result.buffer, ExternalChange::Changed, origin)
                 }
@@ -222,7 +231,50 @@ impl Session {
                 }
             });
         }
+        // The file may still differ from the buffer that left the check, so
+        // one new check covers every obsolete outcome of this one. It starts
+        // after the operations that the user waits for.
+        if obsolete && origin == ReloadOrigin::Watch {
+            self.files.reload_due = true;
+        }
         redraw
+    }
+
+    /// Applies one outside change to a clean buffer as one undo step.
+    ///
+    /// The publication gate passed, so the difference starts from the text
+    /// that the buffer holds. The language server and the syntax tree take it
+    /// as an ordinary edit. See `docs/changes.md`.
+    fn publish_outside_change(
+        &mut self,
+        buffer: BufferId,
+        change: OutsideChange,
+        origin: ReloadOrigin,
+    ) -> Redraw {
+        let Some(loaded) = self.buffers.get_mut(buffer) else {
+            debug_assert!(false, "the publication gate found the buffer");
+            return Redraw::Skipped;
+        };
+        let before = loaded.text().snapshot();
+        let (_hunks, transaction) = change.difference.into_parts();
+        if loaded
+            .follow_file(transaction.clone(), &change.file, change.identity)
+            .is_err()
+        {
+            debug_assert!(false, "the difference starts from the gated revision");
+            return Redraw::Skipped;
+        }
+        let after = loaded.text().revision();
+        if after == before.revision() {
+            // Only the recorded file state changed.
+            return Redraw::Needed;
+        }
+        self.advance_syntax(buffer, &before, after, transaction.as_ref());
+        self.synchronize_language(buffer, &before, after, transaction.as_ref());
+        self.move_findings(buffer, &before);
+        self.forget_source_emphasis(buffer, origin);
+        self.text_changed(buffer, None);
+        Redraw::Needed
     }
 
     /// Reports whether one reload outcome still describes its buffer.
@@ -309,10 +361,27 @@ impl Session {
         {
             self.analysis.pending = None;
         }
+        self.forget_source_emphasis(buffer, origin);
+        self.text_changed(buffer, None);
+        if origin == ReloadOrigin::Command {
+            self.set_message(
+                format!("\"{name}\" {lines}L, {bytes}B reloaded"),
+                MessageLevel::Info,
+            );
+        }
+        Redraw::Needed
+    }
+
+    /// Ends the source emphasis and the presentation that a new text outdates.
+    fn forget_source_emphasis(&mut self, buffer: BufferId, origin: ReloadOrigin) {
         if origin != ReloadOrigin::SourceChange {
             self.source.change_emphasis = None;
             self.source.change_generation.invalidate();
         }
+        let lines = self
+            .buffers
+            .get(buffer)
+            .map_or(0, |file| file_counts(file.text()).0);
         let presentation_invalid = self
             .source
             .presentation
@@ -327,14 +396,6 @@ impl Session {
         if presentation_invalid {
             self.source.presentation = None;
         }
-        self.text_changed(buffer, None);
-        if origin == ReloadOrigin::Command {
-            self.set_message(
-                format!("\"{name}\" {lines}L, {bytes}B reloaded"),
-                MessageLevel::Info,
-            );
-        }
-        Redraw::Needed
     }
 
     /// Brings every position that refers to one buffer back into its text.

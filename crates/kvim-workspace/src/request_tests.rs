@@ -18,6 +18,15 @@ fn load_name(directory: &TempDir, name: &str) -> LoadedFile {
     .expect("the path loads")
 }
 
+/// Returns the trigger of a clean buffer that holds the loaded text.
+fn refresh(loaded: &LoadedFile, recorded: Option<FileIdentity>) -> ReloadTrigger {
+    ReloadTrigger::Refresh {
+        recorded,
+        text: TextBuffer::from_text(&loaded.text, BufferBytesMax::default())
+            .expect("the test text is small"),
+    }
+}
+
 /// Checks one loaded file against its path, as one reload request does.
 fn checked(loaded: &LoadedFile, trigger: ReloadTrigger) -> ReloadOutcome {
     let target = ReloadTarget {
@@ -38,9 +47,9 @@ fn a_new_file_that_is_not_saved_yet_is_unchanged() {
     let loaded = load_name(&directory, "new.rs");
     assert!(loaded.identity.is_none(), "the path holds no file");
 
-    for trigger in [ReloadTrigger::Refresh(None), ReloadTrigger::Compare(None)] {
+    for trigger in [refresh(&loaded, None), ReloadTrigger::Compare(None)] {
         assert!(
-            matches!(checked(&loaded, trigger), ReloadOutcome::Unchanged),
+            matches!(checked(&loaded, trigger.clone()), ReloadOutcome::Unchanged),
             "no file was recorded, and no file is there: {trigger:?}"
         );
     }
@@ -60,7 +69,7 @@ fn a_removed_file_is_missing_and_a_file_at_a_new_path_is_changed() {
     let loaded = load_name(&directory, "gone.rs");
     std::fs::remove_file(&path).expect("the file is removable");
     assert!(matches!(
-        checked(&loaded, ReloadTrigger::Refresh(loaded.identity)),
+        checked(&loaded, refresh(&loaded, loaded.identity)),
         ReloadOutcome::Missing
     ));
 
@@ -71,8 +80,8 @@ fn a_removed_file_is_missing_and_a_file_at_a_new_path_is_changed() {
         ReloadOutcome::Conflict
     ));
     assert!(matches!(
-        checked(&new, ReloadTrigger::Refresh(None)),
-        ReloadOutcome::Loaded(_)
+        checked(&new, refresh(&new, None)),
+        ReloadOutcome::Followed(_)
     ));
 }
 
@@ -93,7 +102,7 @@ fn a_replaced_file_with_an_equal_size_and_time_is_changed() {
     }
     let loaded = load_name(&directory, "a.txt");
     assert!(matches!(
-        checked(&loaded, ReloadTrigger::Refresh(loaded.identity)),
+        checked(&loaded, refresh(&loaded, loaded.identity)),
         ReloadOutcome::Unchanged
     ));
 
@@ -103,9 +112,67 @@ fn a_replaced_file_with_an_equal_size_and_time_is_changed() {
         checked(&loaded, ReloadTrigger::Compare(loaded.identity)),
         ReloadOutcome::Conflict
     ));
-    let ReloadOutcome::Loaded(reloaded) = checked(&loaded, ReloadTrigger::Refresh(loaded.identity))
+    let ReloadOutcome::Followed(change) = checked(&loaded, refresh(&loaded, loaded.identity))
     else {
         panic!("the check reads the file that took the path");
     };
-    assert_eq!(reloaded.text.file_content(), "two\n");
+    assert_eq!(change.file.file_content(), "two\n");
+}
+
+#[test]
+fn a_changed_file_of_a_clean_buffer_gives_the_hunks_and_one_transaction() {
+    let directory = TempDir::new("reload-follow");
+    directory.file("a.rs", "one\ntwo\nthree\n");
+    let loaded = load_name(&directory, "a.rs");
+    let mut buffer = TextBuffer::from_text(&loaded.text, BufferBytesMax::default()).expect("small");
+    directory.file("a.rs", "one\n2\nthree\nfour");
+
+    let ReloadOutcome::Followed(change) = checked(&loaded, refresh(&loaded, loaded.identity))
+    else {
+        panic!("the clean buffer follows the file");
+    };
+    assert_eq!(
+        change.difference.hunks().len(),
+        2,
+        "one changed and one added line"
+    );
+    assert_eq!(change.identity, loaded.target.identity().expect("readable"));
+    let transaction = change
+        .difference
+        .transaction()
+        .expect("the texts differ")
+        .clone();
+    buffer
+        .apply(transaction)
+        .expect("the transaction fits its snapshot");
+    assert_eq!(buffer.to_string(), change.file.to_string());
+    assert!(
+        change.file.added_line_ending().is_some(),
+        "the file lacks its last line ending"
+    );
+}
+
+#[test]
+fn a_file_whose_identity_differs_from_the_check_gives_no_result() {
+    let directory = TempDir::new("reload-unsettled");
+    directory.file("a.rs", "one\n");
+    let loaded = load_name(&directory, "a.rs");
+    directory.file("a.rs", "one\ntwo\n");
+    let target = ReloadTarget {
+        buffer: BufferId::new(1),
+        target: loaded.target.clone(),
+        bytes_max: BufferBytesMax::default(),
+        trigger: refresh(&loaded, loaded.identity),
+    };
+    let ReloadTrigger::Refresh { text, .. } = &target.trigger else {
+        panic!("the trigger refreshes");
+    };
+
+    // The identity before the read names the old file, as when a writer
+    // changed the file between the comparison and the read.
+    let outcome = target
+        .follow(text, loaded.identity, &FileSettings::default())
+        .expect("the file reads");
+
+    assert!(matches!(outcome, ReloadOutcome::Unsettled));
 }
