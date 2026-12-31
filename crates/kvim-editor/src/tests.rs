@@ -1536,3 +1536,66 @@ fn a_window_that_shows_another_buffer_restarts_its_scroll_offsets() {
 
     assert_eq!((shown.first_line(), shown.left_column()), (0, 0));
 }
+
+/// The largest count that the editor runs.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the count maximum fits u32"
+)]
+const HUGE: u32 = super::MOTION_COUNT_MAX as u32;
+
+#[test]
+fn a_huge_count_of_the_bracket_motion_reduces_by_the_cycle() {
+    let mut text = buffer("(a(b)c)\n");
+    for (repeat, reached) in [(HUGE, (0, 6)), (HUGE - 1, (0, 0))] {
+        let mut state = EditingState::new();
+        let mut view = window(10, 80);
+        let outcome = apply(
+            &mut text,
+            &mut state,
+            &mut view,
+            Command::MoveMatchingBracket,
+            count(repeat),
+        );
+        assert_ne!(outcome, CommandOutcome::Rejected);
+        assert_eq!(position(&view), reached, "a count of {repeat}");
+    }
+}
+
+#[test]
+fn a_huge_count_of_a_motion_stops_at_the_first_step_that_moves_nothing() {
+    for (command, reached) in [
+        (Command::MoveNextWordStart, (4, 3)),
+        (Command::MoveNextWordEnd, (4, 3)),
+        (Command::MoveRight, (0, 9)),
+        (Command::MoveDown, (4, 0)),
+    ] {
+        let mut text = buffer(SAMPLE);
+        let mut state = EditingState::new();
+        let mut view = window(10, 80);
+        apply(&mut text, &mut state, &mut view, command, count(HUGE));
+        assert_eq!(position(&view), reached, "{command:?}");
+    }
+}
+
+#[test]
+fn a_huge_count_of_a_search_move_reduces_by_the_round() {
+    let mut text = buffer("foo\nfoo\nfoo\n");
+    let settings = EditorSettings::default();
+    let query = SearchQuery::new("foo", SearchDirection::Forward)
+        .expect("the test query holds one short line");
+    let mut state = EditingState::new();
+    let mut view = window(10, 80);
+    let mut registers = Registers::default();
+    let mut context = EditContext {
+        buffer: &mut text,
+        settings: &settings,
+        search: Some(&query),
+        language_indent_width: None,
+        registers: &mut registers,
+    };
+    state.apply(&mut context, &mut view, Command::SearchNext, count(HUGE));
+    // The matches form a round of three, and 999,999,999 is a multiple of
+    // three, so the cursor ends on the first match after the start.
+    assert_eq!(position(&view), (0, 0));
+}

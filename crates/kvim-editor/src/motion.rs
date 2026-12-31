@@ -174,12 +174,21 @@ pub(super) fn move_matching_bracket(
     debug_assert!(count > 0, "the resolver rejects a zero count");
     let mut position = cursor.position(buffer);
     let mut matched = None;
-    for _ in 0..count {
+    let mut left = count;
+    let mut step = 0;
+    while left > 0 {
         let Some(next) = matching_bracket(buffer, position) else {
             break;
         };
         position = next;
         matched = Some(next);
+        step += 1;
+        left -= 1;
+        // A jump that comes back to the first position has run one complete
+        // cycle of `step` jumps. The rest is shorter than one cycle.
+        if next == cursor.position(buffer) {
+            left %= step;
+        }
     }
     matched.map(|position| Cursor::at_position(buffer, position, limit))
 }

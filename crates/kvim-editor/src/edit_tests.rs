@@ -2816,3 +2816,32 @@ fn a_result_above_the_register_bound_is_refused_as_a_whole() {
     );
     assert_eq!(append.text(), "alpha\nbeta\n");
 }
+
+#[test]
+fn a_huge_count_of_an_insert_refuses_at_once() {
+    let mut session = Session::new("abc\n");
+    let huge = NonZeroU32::new(999_999_999);
+    session.apply(Command::InsertBeforeCursor, huge);
+    session.insert_text("x");
+    let outcome = session.apply(Command::ReturnToNormal, None);
+
+    assert_eq!(outcome, CommandOutcome::Rejected);
+    assert_eq!(
+        session.text(),
+        "xabc\n",
+        "the first run stays and no repeat ran"
+    );
+}
+
+#[test]
+fn a_huge_count_of_a_put_refuses_at_once() {
+    let mut session = Session::new("abc\n");
+    set_register(
+        &mut session,
+        RegisterValue::characterwise(&"X".repeat(1 << 20)).expect("the value is bounded"),
+    );
+    let outcome = session.apply(Command::PasteAfter, NonZeroU32::new(999_999_999));
+
+    assert_eq!(outcome, CommandOutcome::Rejected);
+    assert_eq!(session.text(), "abc\n");
+}

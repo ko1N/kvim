@@ -373,6 +373,28 @@ pub(super) struct InsertSession {
 }
 
 impl InsertSession {
+    /// Reports whether the repeats of the typed input must pass the byte limit
+    /// of the buffer.
+    ///
+    /// The growth of one repeat is a lower bound: its typed text, one byte for
+    /// each line break, and the line that `o` and `O` open. The product with the
+    /// count is checked, so a count of 999,999,999 refuses at once.
+    fn repetition_passes_bound(&self, buffer: &TextBuffer, repetitions: u32) -> bool {
+        let Typed::Actions { actions, .. } = &self.typed else {
+            return true;
+        };
+        let mut growth = u64::from(self.change.opens_lines());
+        for action in actions {
+            growth += match action {
+                InsertAction::Text(text) => text.len() as u64,
+                InsertAction::LineBreak => 1,
+                InsertAction::DeleteBackward | InsertAction::DeleteWordBackward => 0,
+            };
+        }
+        let added = growth.saturating_mul(u64::from(repetitions - 1));
+        (buffer.len_bytes() as u64).saturating_add(added) > buffer.bytes_max().get()
+    }
+
     pub(super) fn new(change: Change, register: Option<char>) -> Self {
         Self {
             change,
@@ -689,12 +711,22 @@ impl EditingState {
             if self.finish_indent(context, window) {
                 outcome = CommandOutcome::Changed;
             }
+        } else if session.repetition_passes_bound(context.buffer, repetitions) {
+            // The text of the repeats passes the buffer limit, so the count
+            // refuses before any repeat runs.
+            outcome = CommandOutcome::Rejected;
         } else {
             outcome = self.staged(context, window, session.step, |state, draft, view| {
                 for _ in 1..repetitions {
+                    let (revision, cursor) = (draft.buffer.revision(), view.cursor);
                     let repeated = state.run_typed_again(draft, view, &session);
                     if repeated == CommandOutcome::Rejected {
                         return repeated;
+                    }
+                    // A repeat that changes nothing leaves the same state, so
+                    // every further repeat changes nothing as well.
+                    if draft.buffer.revision() == revision && view.cursor == cursor {
+                        break;
                     }
                 }
                 state.finish_indent(draft, view);
