@@ -256,6 +256,16 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   an anchor (D-022). The user said:
   - "for very large files we should not load the complete file but rather stream it (mem
     mapped file maybe) like sublime did."
+- Amendment (2026-12-31, user): The streaming path has no size cap. It handles files of
+  tens and hundreds of GiB, and the disk bounds the size, not the memory. This replaces
+  the words "files up to 2 GiB" of the earlier plans. A remaining hard limit names its
+  technical reason. The user said:
+  - "We should handle much bigger datasets with sublimes streaming approach".
+- Amendment (2026-12-31, user): One threshold separates the two paths. A file below it
+  loads completely, as before, and Tree-sitter colors it. A file above it uses the
+  streaming path, and `syntect` colors it. The user named "128 megs or something" and
+  asked for a better value with an anchor in the real world (D-022). The design round
+  proposes the value, and the user chooses it.
 - Owning architecture section: [Text Model](text-model.md)
 
 **D-027 - kvim opens and saves every file that the user names**
