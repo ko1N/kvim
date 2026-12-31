@@ -1742,7 +1742,9 @@ async fn host_path_completion_routes_and_rejects_obsolete_or_closed_sessions() {
     fs::create_dir_all(root.0.join("src")).unwrap();
     fs::write(root.0.join("src/main.rs"), "fn main() {}\n").unwrap();
     let presentation = WorktreePresentation::standalone().command_line(SurfaceOwnership::HostOwned);
-    let capacity = WorktreeCapacity::new(2, 1).unwrap();
+    // The startup scans of the editor hold workers, and a submission never
+    // waits (D-022), so the capacity must leave one worker for each request.
+    let capacity = WorktreeCapacity::new(8, 1).unwrap();
     let mut editor = WorktreeEditor::builder(&root.0, Rect::new(0, 0, 30, 6))
         .capacity(capacity)
         .presentation(presentation)
@@ -2392,6 +2394,9 @@ async fn source_change_to_another_file_makes_retained_presentation_dormant() {
         .emphasize_source_change(source_change_request("second.rs", &[(1, 1)]))
         .unwrap();
     finish_source_change(&mut editor).await.unwrap();
+    // The open report names the temporary path, so it continues over the rows
+    // of the body (D-016). The next command removes it.
+    let _ = editor.command(Command::MoveDown, None, None, Duration::ZERO);
     let retained = editor.source_presentation().unwrap();
     assert_eq!(retained.path().as_path(), Path::new("first.rs"));
     assert_eq!(retained.message(), "first note");

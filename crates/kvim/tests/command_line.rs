@@ -7,8 +7,8 @@ fn each_option_ends_with_its_status_and_its_output() {
     // The status, the start of the standard output, and a text of the
     // standard error.
     let cases: [(&[&str], i32, &str, &str); 8] = [
-        (&["-h"], 0, "Edit Rust sources", ""),
-        (&["--help"], 0, "Edit Rust sources", ""),
+        (&["-h"], 0, "Edit text files in a modal terminal editor.", ""),
+        (&["--help"], 0, "Edit text files in a modal terminal editor.", ""),
         (&["-V"], 0, "kvim ", ""),
         (&["--version"], 0, "kvim ", ""),
         (&["--diagnostics"], 0, "kvim ", ""),
