@@ -75,5 +75,4 @@ mod editor;
 #[cfg(feature = "editor-services")]
 pub use editor::*;
 #[cfg(all(test, feature = "editor-services", feature = "all-grammars"))]
-#[path = "editor/session_sim_tests.rs"]
-mod session_sim_tests;
+mod tests;

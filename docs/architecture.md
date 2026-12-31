@@ -159,7 +159,7 @@ It prints the failing seed and the last steps. Over all runs of the suite, a
 | Simulator | Crate | World | Invariants |
 |---|---|---|---|
 | `sim_tests` | `kvim-runtime` | the worker service, with jobs that park until a step releases them | one event for each accepted request, saturation exactly when every permit is held, no value for a cancelled optional job, the gate accepts only the newest request of a slot |
-| `session_sim_tests` | `kvim-language` | one language session over the in-memory server, which answers late, twice, with an error, or never | one outcome for each query, an applied answer belongs to the newest buffer revision, a stale query never reaches the server |
+| `tests` | `kvim-language` | one language session over the in-memory server, which answers late, twice, with an error, or never | one outcome for each query, an applied answer belongs to the newest buffer revision, a stale query never reaches the server |
 | `sim_tests` | `kvim-workspace` | one file on a real directory, with injected write failures and external writes | the disk holds the old text, the new text, or the first bytes of a write in place, a conflict changes nothing, a buffer counts as saved only after a committed save |
 
 `KVIM_SIM_SEED=<seed>` replays one seed, and `KVIM_SIM_SEEDS=<count>` explores
