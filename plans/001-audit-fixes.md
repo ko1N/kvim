@@ -481,7 +481,7 @@ Target workflow: agent-orchestration
   Depends on: 34, 35
   Parallel: no - many files
 
-- [ ] Slice 37: Update the dependencies
+- [x] Slice 37: Update the dependencies
   Goal: Patches 1 to 4 are applied, adapted to the current code. D-011 holds.
   Acceptance: The goal holds. In `deny.toml`, the `ignore` list of `[advisories]` is empty,
   the four extra `skip` entries are gone, and `wildcards` is `"deny"` again.
