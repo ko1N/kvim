@@ -517,11 +517,11 @@ impl TextBuffer {
 
     /// Takes the load state of the buffer that holds the file of this text.
     ///
-    /// A restored undo history rebuilds the text from an older state, so it
-    /// cannot know what the file holds. Call this only when both buffers hold
-    /// the same text.
+    /// A restored undo history and an outside change cannot know what the file
+    /// holds. Call this only when both buffers hold the same text.
     pub fn adopt_load_state(&mut self, file: &Self) {
         debug_assert_eq!(self.rope, file.rope, "the caller compared both texts");
+        self.line_ending = file.line_ending;
         self.added_line_ending = file.added_line_ending;
         self.lines = file.lines;
     }
