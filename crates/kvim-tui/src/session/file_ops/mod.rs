@@ -368,6 +368,7 @@ pub(super) enum NextWaiting {
 pub(super) const FILE_OPERATION_RUNNING_NOTE: &str = "one file operation is already running";
 pub(in crate::session) mod activity;
 pub(in crate::session) mod open;
+pub(in crate::session) mod quit;
 pub(in crate::session) mod reload;
 pub(in crate::session) mod save;
 

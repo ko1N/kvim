@@ -11,17 +11,16 @@ use std::path::{Path, PathBuf};
 use kvim_input::{Command, PromptKind};
 use kvim_runtime::WatchBatch;
 use kvim_workspace::{
-    BufferId, BufferPathUpdate, DurableOutcome, FileBuffer, FileTree, GitStatusFailure,
-    GitStatusRead, GitStatusRequest, MutationError, MutationOutcome, Overwrite, SaveIntent,
-    TakenDestination, TransferMode, WorkspaceRequest, WorkspaceResult,
+    BufferPathUpdate, FileTree, GitStatusFailure, GitStatusRead, GitStatusRequest, MutationError,
+    Overwrite, SaveIntent, TakenDestination, TransferMode, WorkspaceRequest, WorkspaceResult,
 };
 
-use crate::embed::{EditorEvent, InputRequest};
+use crate::embed::InputRequest;
 use crate::file_sidebar::{
     FileRow, FileSidebarClipboardOperation, FileSidebarClipboardOutcome, FileSidebarInput,
     FileSidebarOperation, FileSidebarOperationOutcome, FileSidebarOutcome,
 };
-use crate::language::{AfterSave, LanguageRequest};
+use crate::language::AfterSave;
 use crate::session::Session;
 use crate::session::close::UnsavedChanges;
 use crate::session::confirm::{ConfirmationRequest, ConfirmedAction};
@@ -361,108 +360,8 @@ impl Session {
         self.sidebar.reconcile(&self.env, &self.windows);
     }
 
-    /// Publishes one completed mutation as one visible state change.
-    ///
-    /// The buffer paths, the affected directories, and the new selection change
-    /// together, so no window shows a path that the workspace no longer holds.
-    fn publish_mutation(
-        &mut self,
-        outcome: DurableOutcome<MutationOutcome, MutationError>,
-    ) -> Redraw {
-        let slot = self.out.reduction.mutation_slot.take();
-        // The pending operation names what the workspace performed, so the
-        // fact reads it before the tree releases its request.
-        let operation = self.sidebar.tree.pending_mutation();
-        let outcome = match outcome {
-            DurableOutcome::Committed(outcome) => outcome,
-            DurableOutcome::Unchanged(MutationError::Collision { entries }) => {
-                self.release_slot(slot);
-                return self.report_collision(entries);
-            }
-            DurableOutcome::Unchanged(error) => {
-                self.release_slot(slot);
-                self.sidebar.tree.abandon_request();
-                self.set_message(error.to_string(), MessageLevel::Error);
-                return Redraw::Needed;
-            }
-            DurableOutcome::Indeterminate(report) => {
-                match (slot, operation) {
-                    (Some(slot), Some(operation)) => {
-                        self.out.reduction.events.commit(
-                            slot,
-                            EditorEvent::WorkspaceReconciliationRequired { operation },
-                        );
-                    }
-                    (slot, _) => self.release_slot(slot),
-                }
-                self.sidebar.tree.abandon_request();
-                self.sidebar.tree.refresh_all();
-                self.files.reload_due = true;
-                self.set_message(
-                    format!("workspace change is uncertain: {report}"),
-                    MessageLevel::Error,
-                );
-                return Redraw::Needed;
-            }
-        };
-        match (slot, operation.clone()) {
-            // The workspace changed, so its mandatory fact publishes through
-            // the slot that the mutation reserved. See `docs/embedding.md`.
-            (Some(slot), Some(operation)) => {
-                self.out
-                    .reduction
-                    .events
-                    .commit(slot, EditorEvent::WorkspaceChanged { operation });
-            }
-            (slot, _) => {
-                debug_assert!(
-                    slot.is_none(),
-                    "a queued mutation keeps its operation until its result arrives"
-                );
-                self.release_slot(slot);
-            }
-        }
-        // The language server holds each document by its path, so the previous
-        // path closes before the buffer takes the new one.
-        let closed: Vec<PathBuf> = outcome
-            .updates
-            .iter()
-            .filter_map(|update| {
-                self.buffers
-                    .get(update.buffer)
-                    .and_then(FileBuffer::path)
-                    .map(Path::to_path_buf)
-            })
-            .collect();
-        let previous: Vec<(BufferId, PathBuf)> = outcome
-            .updates
-            .iter()
-            .filter_map(|update| {
-                let path = self.buffers.get(update.buffer)?.path()?;
-                Some((update.buffer, path.to_path_buf()))
-            })
-            .collect();
-        // A replaced buffer leaves first, so no two buffers share one path.
-        let replaced = self.drop_replaced_buffers(&outcome.replaced);
-        self.buffers.apply_path_updates(&outcome.updates);
-        self.show_surviving_buffers(&replaced);
-        for (buffer, from) in previous {
-            self.queue_recovery_rename(buffer, from);
-        }
-        self.move_unloaded_recovery(&outcome.moved, &outcome.updates);
-        for path in closed {
-            self.queue_language(LanguageRequest::Close { path });
-        }
-        for update in &outcome.updates {
-            self.language.mark_resync(update.buffer);
-        }
-        self.sidebar.tree.release_hold();
-        self.sidebar.tree.apply_mutation(&outcome);
-        Redraw::Needed
-    }
-
     /// Moves the recovery records of renamed files that no buffer holds.
-    fn move_unloaded_recovery(
+    pub(in crate::session) fn move_unloaded_recovery(
         &mut self,
         moved: &[(PathBuf, PathBuf)],
         loaded: &[BufferPathUpdate],
@@ -483,7 +382,10 @@ impl Session {
     ///
     /// The refusal arrives from the worker, so another question can wait
     /// already. The editor then reports the collision and destroys nothing.
-    fn report_collision(&mut self, entries: Vec<TakenDestination>) -> Redraw {
+    pub(in crate::session) fn report_collision(
+        &mut self,
+        entries: Vec<TakenDestination>,
+    ) -> Redraw {
         let change = self.sidebar.tree.pending_change();
         self.sidebar.tree.abandon_request();
         let report = MutationError::Collision {
