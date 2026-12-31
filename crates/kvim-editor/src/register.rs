@@ -16,7 +16,7 @@ use kvim_core::{COPIED_TEXT_BYTES_MAX, LineEnding};
 ///
 /// The value is [`COPIED_TEXT_BYTES_MAX`], so a yank of a complete buffer fits.
 /// A repeat or an append that would pass it is refused, and the editor reports
-/// the refusal.
+/// the refusal. Anchor: equal to `COPIED_TEXT_BYTES_MAX` (D-026).
 pub const REGISTER_BYTES_MAX: usize = COPIED_TEXT_BYTES_MAX;
 
 /// The largest number of named registers that one session holds.
@@ -24,7 +24,7 @@ pub const REGISTER_BYTES_MAX: usize = COPIED_TEXT_BYTES_MAX;
 /// The accepted names are the 26 ASCII letters and the 10 ASCII digits. The
 /// `input` charter validates every name before it reaches this module, and an
 /// upper-case name appends to its lower-case register, so it opens no further
-/// entry. The map therefore cannot pass this bound.
+/// entry. The map therefore cannot pass this bound. Anchor: structure, 26 letters and 10 digits (D-022).
 pub const NAMED_REGISTERS_MAX: usize = 36;
 
 /// The shape that a paste of one register value follows.

@@ -684,9 +684,7 @@ fn recovery_workers() -> usize {
     parallelism()
 }
 
-/// The process capacity of the recovery lane, which submits no processes.
-///
-/// Anchor: the slot count of the transition model fixes it by structure (D-022).
+/// The process capacity of the recovery lane, which submits no processes. Anchor: slot count (D-022).
 const RECOVERY_PROCESS_CAPACITY: usize = 1;
 
 /// The publication slot of every file operation.
@@ -791,9 +789,7 @@ impl SlotOwner {
 /// The picker requests that one loop iteration submits.
 ///
 /// One transition produces at most one candidate request and one preview
-/// request, so the bound covers every request that it can produce.
-///
-/// Anchor: the slot count of the transition model fixes it by structure (D-022).
+/// request, so the bound covers every request that it can produce. Anchor: slot count (D-022).
 const PICKER_DISPATCH_MAX: usize = 2;
 
 /// The workspace requests that one loop iteration submits.
@@ -802,9 +798,7 @@ const PICKER_DISPATCH_MAX: usize = 2;
 /// produces at most one directory read or one mutation. The bound keeps the
 /// submission loop finite even if a later change let the tree offer the same
 /// read again, so a defect of that shape can never hang the event loop. See
-/// `docs/responsiveness.md`.
-///
-/// Anchor: the slot count of the transition model fixes it by structure (D-022).
+/// `docs/responsiveness.md`. Anchor: slot count (D-022).
 const WORKSPACE_DISPATCH_MAX: usize = 1;
 
 /// The submission passes that one loop iteration runs.

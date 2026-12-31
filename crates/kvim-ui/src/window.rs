@@ -41,9 +41,7 @@ use crate::layout::{
 /// stores its result.
 pub const SPLIT_WEIGHT_TOTAL: u32 = 65_536;
 
-/// The smallest width that a sidebar accepts, in cells.
-///
-/// Anchor: a layout value, not a limit. The content stays reachable by scrolling or clipping (D-022).
+/// The smallest width that a sidebar accepts, in cells. Anchor: layout value (D-022).
 pub const SIDEBAR_WIDTH_MIN_CELLS: u16 = 10;
 
 /// The stable identity of one window or one sidebar.

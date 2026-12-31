@@ -23,9 +23,7 @@ use super::history::{
 };
 use super::transaction::{CharRange, EditTransaction, TextChange, TransactionError};
 
-/// The default and largest supported text-buffer size, in bytes.
-///
-/// Anchor: temporary until the large-file design (D-026, D-022).
+/// The default and largest supported text-buffer size, in bytes. Anchor: temporary (D-026).
 pub const BUFFER_BYTES_MAX: u64 = 4 * 1024 * 1024;
 
 /// The largest text that kvim copies out of a buffer, in bytes.

@@ -50,7 +50,7 @@ use super::window::WindowState;
 /// The largest number of repetitions that one motion performs.
 ///
 /// The value is the count maximum of the input resolver, so a motion cannot
-/// repeat more often than the resolver accepts.
+/// repeat more often than the resolver accepts. Anchor: equal to `COUNT_MAX` (D-022).
 pub const MOTION_COUNT_MAX: usize = COUNT_MAX as usize;
 
 /// Everything that one read-only command reads beside the editing state.

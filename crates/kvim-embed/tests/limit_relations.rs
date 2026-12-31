@@ -39,7 +39,9 @@ fn one_text_bound_holds_for_every_owner_of_one_text() {
     // A formatter writes the text of one buffer to each stream, and an undo
     // file keeps the text of one buffer and its changes.
     assert!(FORMATTER_OUTPUT_BYTES_MAX as u64 >= FILE_BYTES_MAX);
-    assert!(UNDO_FILE_BYTES_MAX >= FILE_BYTES_MAX);
+    const {
+        assert!(UNDO_FILE_BYTES_MAX >= FILE_BYTES_MAX);
+    }
 }
 
 #[test]
@@ -51,12 +53,16 @@ fn a_recovery_record_holds_the_largest_text_and_the_longest_path() {
 #[test]
 fn the_path_depth_follows_from_the_path_bytes() {
     // Each component takes one byte and one separator at least.
-    assert!(WORKTREE_PATH_COMPONENTS_MAX * 2 <= WORKTREE_PATH_BYTES_MAX);
+    const {
+        assert!(WORKTREE_PATH_COMPONENTS_MAX * 2 <= WORKTREE_PATH_BYTES_MAX);
+    }
     assert_eq!(
         usize::from(FILE_SIDEBAR_DEPTH_MAX),
         WORKTREE_PATH_COMPONENTS_MAX
     );
-    assert!(FILE_SIDEBAR_ROOT_LABEL_BYTES_MAX >= WORKTREE_PATH_BYTES_MAX);
+    const {
+        assert!(FILE_SIDEBAR_ROOT_LABEL_BYTES_MAX >= WORKTREE_PATH_BYTES_MAX);
+    }
 }
 
 #[test]
@@ -75,7 +81,9 @@ fn the_blocking_threads_cover_every_worker_permit() {
     // The hosts add the worker permits of each runtime and one thread for each
     // watcher, and state the sum as the blocking threads of the executor.
     assert!(parallelism() >= 1);
-    assert!(WATCH_BLOCKING_THREADS >= 1);
+    const {
+        assert!(WATCH_BLOCKING_THREADS >= 1);
+    }
     for workers in [1, 2, 8, 64] {
         let limits = RuntimeLimits::new(workers, 1).expect("the limits are nonzero");
         assert!(limits.blocking_threads() >= limits.workers());
