@@ -353,6 +353,23 @@ impl EditorDriver {
         ))
     }
 
+    /// Reports whether a dispatched request has not delivered its result yet.
+    ///
+    /// The answer is true while a request of the normal lane or the recovery
+    /// lane runs, while a published result waits for [`EditorDriver::recv`],
+    /// and while a queued request waits for a free worker. The answer is false
+    /// when the host can stop waiting after its last [`EditorDriver::dispatch`].
+    /// Language server answers and watcher bursts are events of their own and
+    /// are not counted.
+    #[must_use]
+    pub fn has_outstanding_work(&self) -> bool {
+        self.awaiting_worker
+            || self.spawner.has_running_requests()
+            || self.recovery_spawner.has_running_requests()
+            || self.results.has_ready()
+            || self.recovery_results.has_ready()
+    }
+
     /// Waits for the next finished unit of background work.
     ///
     /// The future performs no work of its own. It installs no terminal, no

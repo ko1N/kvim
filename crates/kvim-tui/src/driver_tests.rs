@@ -1004,6 +1004,27 @@ fn session_with_a_queued_open(name: &str) -> (TempDir, Session, EditorDriver) {
 }
 
 #[tokio::test]
+async fn the_driver_reports_outstanding_work_from_dispatch_until_the_last_result() {
+    let (_directory, mut editor, mut driver) = session_with_a_queued_open("driver-outstanding");
+    assert!(!driver.has_outstanding_work(), "nothing was dispatched");
+
+    let _ = driver.dispatch(&mut editor).unwrap();
+    assert!(driver.has_outstanding_work(), "the open runs");
+
+    // The open ends in one or two results, and the host stops at the first
+    // dispatch that leaves nothing outstanding.
+    while driver.has_outstanding_work() {
+        let completed = driver.recv().await;
+        let _ = driver.apply(&mut editor, completed, NOW).unwrap();
+        let _ = driver.dispatch(&mut editor).unwrap();
+    }
+    assert!(
+        editor.active_buffer().target().is_some(),
+        "the open finished"
+    );
+}
+
+#[tokio::test]
 async fn a_queued_open_waits_for_a_worker_names_its_wait_and_then_runs() {
     let (_directory, mut editor, mut driver) = session_with_a_queued_open("driver-queued-open");
     let release = park_the_worker(&driver).await;

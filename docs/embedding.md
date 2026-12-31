@@ -65,7 +65,9 @@ See the [migration notes](architecture.md#migration-notes) for the removed
 capacity maxima.
 
 Hosts call `dispatch`, await `ready`, pass the opaque
-`WorktreeCompletion` to `apply`, and consume `shutdown`. A timed-out shutdown
+`WorktreeCompletion` to `apply`, and consume `shutdown`. `has_outstanding_work`
+tells a host after `dispatch` whether `ready` still has a result to wait for, so
+a host or a test waits for events and not for a quiet time. A timed-out shutdown
 returns `WorktreeDrain`, which owns the executor until mandatory events arrive.
 No public signature names Tokio, channels, runtime work payloads,
 `EditorDriver`, `Session`, or runtime, language, and workspace package types.

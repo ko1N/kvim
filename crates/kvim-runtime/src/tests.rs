@@ -246,6 +246,28 @@ async fn an_expired_worker_deadline_reports_timeout() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_runs_until_its_result_is_published() {
+    let (runtime, mut events) = Runtime::new();
+    let gate = PublicationGate::default();
+    let request = gate.begin(RequestSlot::new(1), &runtime.cancellation_root());
+    let (release, parked) = std::sync::mpsc::channel::<()>();
+    assert!(!runtime.has_running_requests());
+
+    runtime
+        .submit_worker(request, None, move |_| {
+            let _released = parked.recv();
+            7_u32
+        })
+        .unwrap();
+    assert!(runtime.has_running_requests(), "the job holds its request");
+
+    release.send(()).unwrap();
+    assert_eq!(events.recv().await.unwrap().result.unwrap(), 7);
+    assert!(!events.has_ready(), "the result was taken");
+    runtime.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_cancels_owned_work() {
     let (runtime, _events) = Runtime::<()>::new();
     let gate = PublicationGate::default();

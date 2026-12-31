@@ -2889,9 +2889,8 @@ fn host_executor() -> tokio::runtime::Id {
 /// Applies results until the editor waits for nothing more.
 async fn settle(editor: &mut WorktreeEditor) {
     let _ = editor.dispatch();
-    while let Ok(completion) =
-        tokio::time::timeout(Duration::from_millis(300), editor.ready()).await
-    {
+    while editor.has_outstanding_work() {
+        let completion = editor.ready().await;
         let _ = editor.apply(completion, Duration::ZERO).unwrap();
         let _ = editor.dispatch();
     }

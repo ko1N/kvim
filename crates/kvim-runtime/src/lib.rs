@@ -443,6 +443,12 @@ impl<T> EventReceiver<T> {
         self.receiver.recv().await
     }
 
+    /// Reports whether a result waits to be taken.
+    #[must_use]
+    pub fn has_ready(&self) -> bool {
+        !self.receiver.is_empty()
+    }
+
     /// Takes one ready result without waiting.
     ///
     /// # Errors
@@ -704,6 +710,15 @@ impl<T> Runtime<T>
 where
     T: Send + 'static,
 {
+    /// Reports whether an accepted request still runs.
+    ///
+    /// A request runs from its acceptance until its task published its result,
+    /// so the answer is false while a published result waits in the queue.
+    #[must_use]
+    pub fn has_running_requests(&self) -> bool {
+        !self.tasks.is_empty()
+    }
+
     /// Creates a runtime that shares the one process pool of this program.
     ///
     /// A second default runtime reuses the same process permits, so it adds no
