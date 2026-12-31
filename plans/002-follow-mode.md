@@ -122,12 +122,16 @@ Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
   Parallel: no - `pickers.rs`
   Done. The change list is a fourth picker kind. A loaded file leaves the incoming part once the user saw its changes. A file without a buffer previews and opens at its first line, because the loop reads no file to find its change. `[c` before the first change names the previous file in the same way. The step into another file records a jump. The list does not show a deleted file as deleted yet: a burst names no kind for each file, and Git reports a deletion as a change.
 
-- [ ] Slice 10: Add the follow window
+- [x] Slice 10: Add the follow window
   Goal: `Space gf` makes the focused window follow the newest incoming change, with the pause rule and the preview buffer of the design.
   Acceptance: No other window moves. The follow window does not move during Insert mode, a pending key, or a question. A cursor move or an edit of the user pauses it, and `Space gf` resumes. A followed file replaces an untouched preview buffer. The winbar shows the state and the count.
   Verification: Session tests for each rule with two windows, and a terminal run with a script that writes files.
   Depends on: 9
   Parallel: no - the session
+  Done. `session/follow.rs` holds the model, and `session/glue/follow.rs` moves the window. The winbar moved to `buffer_view/winbar.rs`.
+  An outside change of the active buffer already ends a waiting operator, so only a pending key, a prompt, or a question holds the move.
+  A file that follow opens lands on its first line, because the loop reads no file to find its change.
+  The count includes the temporary files of a writer such as `sed -i`, because the change list cannot tell a deleted file yet.
 
 ### Host and closeout
 
