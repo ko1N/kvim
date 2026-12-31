@@ -248,13 +248,13 @@ impl Session {
                     }),
                     Ok(file),
                 ) => {
-                    if !self.source_change_generation.is_current(generation) {
-                        self.source_change_result =
+                    if !self.source.change_generation.is_current(generation) {
+                        self.source.change_result =
                             Some(Err(SourceChangeEmphasisRefusal::Obsolete));
                         return Redraw::Skipped;
                     }
                     if !emphasis.fits(file.text.line_count()) {
-                        self.source_change_result =
+                        self.source.change_result =
                             Some(Err(SourceChangeEmphasisRefusal::RangeOutsideBuffer));
                         return Redraw::Skipped;
                     }
@@ -262,21 +262,21 @@ impl Session {
                     let window = self.windows.focused_window();
                     let redraw = self.publish_open(file, window, None);
                     if self.active_buffer().path() != Some(requested_path.as_path()) {
-                        self.source_change_result =
+                        self.source.change_result =
                             Some(Err(SourceChangeEmphasisRefusal::OpenFailed));
                         return redraw;
                     }
                     self.install_source_change_emphasis(emphasis);
-                    self.source_change_result = Some(Ok(()));
+                    self.source.change_result = Some(Ok(()));
                     redraw.or(Redraw::Needed)
                 }
                 (Some(PendingFile::SourceChangeOpen { .. }), Err(_)) => {
-                    self.source_change_result = Some(Err(SourceChangeEmphasisRefusal::OpenFailed));
+                    self.source.change_result = Some(Err(SourceChangeEmphasisRefusal::OpenFailed));
                     Redraw::Skipped
                 }
                 (Some(PendingFile::SourcePresentation(presentation)), Ok(file)) => {
                     if !presentation.fits(file.text.line_count()) {
-                        self.source_presentation_result =
+                        self.source.presentation_result =
                             Some(Err(SourcePresentationRefusal::RangeOutsideBuffer));
                         return Redraw::Skipped;
                     }
@@ -284,16 +284,16 @@ impl Session {
                     let window = self.windows.focused_window();
                     let redraw = self.publish_open(file, window, None);
                     if self.active_buffer().path() != Some(requested_path.as_path()) {
-                        self.source_presentation_result =
+                        self.source.presentation_result =
                             Some(Err(SourcePresentationRefusal::OpenFailed));
                         return redraw;
                     }
                     self.install_source_presentation(presentation);
-                    self.source_presentation_result = Some(Ok(()));
+                    self.source.presentation_result = Some(Ok(()));
                     redraw.or(Redraw::Needed)
                 }
                 (Some(PendingFile::SourcePresentation(_)), Err(_)) => {
-                    self.source_presentation_result =
+                    self.source.presentation_result =
                         Some(Err(SourcePresentationRefusal::OpenFailed));
                     Redraw::Skipped
                 }
@@ -380,8 +380,8 @@ impl Session {
                     generation,
                 }) = pending
                 {
-                    if !self.source_change_generation.is_current(generation) {
-                        self.source_change_result =
+                    if !self.source.change_generation.is_current(generation) {
+                        self.source.change_result =
                             Some(Err(SourceChangeEmphasisRefusal::Obsolete));
                         return Redraw::Skipped;
                     }
@@ -398,23 +398,23 @@ impl Session {
                         ReloadOrigin::SourceChange,
                     );
                     if !reload_succeeded {
-                        self.source_change_result =
+                        self.source.change_result =
                             Some(Err(SourceChangeEmphasisRefusal::OpenFailed));
                         return redraw;
                     }
                     let requested = self.root.as_path().join(emphasis.path().as_path());
                     if self.active_buffer().path() != Some(requested.as_path()) {
-                        self.source_change_result =
+                        self.source.change_result =
                             Some(Err(SourceChangeEmphasisRefusal::OpenFailed));
                         return redraw;
                     }
                     if !emphasis.fits(self.active_buffer().text().line_count()) {
-                        self.source_change_result =
+                        self.source.change_result =
                             Some(Err(SourceChangeEmphasisRefusal::RangeOutsideBuffer));
                         return redraw;
                     }
                     self.install_source_change_emphasis(emphasis);
-                    self.source_change_result = Some(Ok(()));
+                    self.source.change_result = Some(Ok(()));
                     return redraw.or(Redraw::Needed);
                 }
                 let Some(PendingFile::Reload {
@@ -454,7 +454,7 @@ impl Session {
         match pending {
             Some(PendingFile::SourceChangeOpen { .. })
             | Some(PendingFile::SourceChangeReload { .. }) => {
-                self.source_change_result = Some(Err(SourceChangeEmphasisRefusal::OpenFailed));
+                self.source.change_result = Some(Err(SourceChangeEmphasisRefusal::OpenFailed));
             }
             Some(PendingFile::Reload {
                 ref targets,

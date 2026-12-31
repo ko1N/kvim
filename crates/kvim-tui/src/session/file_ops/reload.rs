@@ -352,11 +352,12 @@ impl Session {
             self.analysis_pending = None;
         }
         if origin != ReloadOrigin::SourceChange {
-            self.source_change_emphasis = None;
-            self.source_change_generation.invalidate();
+            self.source.change_emphasis = None;
+            self.source.change_generation.invalidate();
         }
         let presentation_invalid = self
-            .source_presentation
+            .source
+            .presentation
             .as_ref()
             .is_some_and(|presentation| {
                 self.buffers
@@ -366,7 +367,7 @@ impl Session {
                     && !presentation.fits(lines)
             });
         if presentation_invalid {
-            self.source_presentation = None;
+            self.source.presentation = None;
         }
         self.text_changed(buffer, None);
         if origin == ReloadOrigin::Command {

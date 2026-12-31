@@ -81,8 +81,8 @@ impl Session {
         self.follow.followed = buffer;
         self.recent.touch(buffer);
         self.debug_assert_recent_loaded();
-        self.source_change_emphasis = None;
-        self.source_change_generation.invalidate();
+        self.source.change_emphasis = None;
+        self.source.change_generation.invalidate();
         let path = self
             .buffers
             .get(buffer)
@@ -319,10 +319,10 @@ impl Session {
         }
         if after != before.revision() {
             if buffer == self.active() {
-                self.source_change_emphasis = None;
-                self.source_change_generation.invalidate();
+                self.source.change_emphasis = None;
+                self.source.change_generation.invalidate();
                 if self.source_presentation_is_active() {
-                    self.source_presentation = None;
+                    self.source.presentation = None;
                 }
             }
             self.move_findings(buffer, &before);

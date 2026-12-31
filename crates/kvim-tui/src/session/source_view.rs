@@ -17,10 +17,39 @@ use super::Session;
 use super::file_ops::PendingFile;
 use super::file_ops::reload::{PendingReload, UnsavedText};
 use super::types::{Redraw, RunState};
-use crate::source_change_emphasis::{SourceChangeEmphasis, SourceChangeEmphasisRefusal};
+use crate::source_change_emphasis::{
+    SourceChangeEmphasis, SourceChangeEmphasisRefusal, SourceChangeGeneration,
+};
 use crate::source_presentation::{
     SourcePresentation, SourcePresentationRefusal, source_area, source_viewport_first_row,
 };
+
+/// The source presentation and the change emphasis that a host installed.
+pub(super) struct SourceView {
+    /// Optional settled-change emphasis over the active file.
+    pub(super) change_emphasis: Option<SourceChangeEmphasis>,
+    /// Non-reusing identity of the newest emphasis request or invalidation.
+    pub(super) change_generation: SourceChangeGeneration,
+    /// The newest completed asynchronous emphasis outcome.
+    pub(super) change_result: Option<Result<(), SourceChangeEmphasisRefusal>>,
+    /// The optional generic source presentation over the active file.
+    pub(super) presentation: Option<SourcePresentation>,
+    /// The newest completed asynchronous presentation outcome.
+    pub(super) presentation_result: Option<Result<(), SourcePresentationRefusal>>,
+}
+
+impl SourceView {
+    /// Creates the view of an editor that shows no host source state.
+    pub(super) fn new() -> Self {
+        Self {
+            change_emphasis: None,
+            change_generation: SourceChangeGeneration::new(),
+            change_result: None,
+            presentation: None,
+            presentation_result: None,
+        }
+    }
+}
 
 impl Session {
     pub(super) fn source_area(&self, window: WindowId, area: Rect) -> (Rect, Option<Rect>) {
@@ -31,7 +60,7 @@ impl Session {
     }
 
     pub(super) fn source_presentation_is_active(&self) -> bool {
-        let Some(presentation) = self.source_presentation.as_ref() else {
+        let Some(presentation) = self.source.presentation.as_ref() else {
             return false;
         };
         self.active_buffer()
@@ -46,7 +75,7 @@ impl Session {
         if self.run != RunState::Running {
             return Err(SourceChangeEmphasisRefusal::NoEditor);
         }
-        let generation = self.source_change_generation.allocate()?;
+        let generation = self.source.change_generation.allocate()?;
         if self.file_pending.is_some() {
             return Err(SourceChangeEmphasisRefusal::Busy);
         }
@@ -108,22 +137,22 @@ impl Session {
 
     #[cfg(test)]
     pub(super) fn set_source_change_generation_for_test(&mut self, generation: u64) {
-        self.source_change_generation.set_for_test(generation);
+        self.source.change_generation.set_for_test(generation);
     }
 
     pub(crate) fn source_change_emphasis(&self) -> Option<&SourceChangeEmphasis> {
-        self.source_change_emphasis.as_ref()
+        self.source.change_emphasis.as_ref()
     }
 
     pub(crate) fn take_source_change_result(
         &mut self,
     ) -> Option<Result<(), SourceChangeEmphasisRefusal>> {
-        self.source_change_result.take()
+        self.source.change_result.take()
     }
 
     pub(crate) fn clear_source_change_emphasis(&mut self) -> Redraw {
-        self.source_change_generation.invalidate();
-        let redraw = if self.source_change_emphasis.take().is_some() {
+        self.source.change_generation.invalidate();
+        let redraw = if self.source.change_emphasis.take().is_some() {
             Redraw::Needed
         } else {
             Redraw::Skipped
@@ -134,7 +163,7 @@ impl Session {
 
     pub(super) fn install_source_change_emphasis(&mut self, emphasis: SourceChangeEmphasis) {
         let first = emphasis.ranges()[0].first_line();
-        self.source_change_emphasis = Some(emphasis);
+        self.source.change_emphasis = Some(emphasis);
         self.place_cursor(first, 0);
         self.reconcile_viewports(None);
         self.note_redraw(Redraw::Needed);
@@ -191,13 +220,13 @@ impl Session {
 
     pub(crate) fn next_source_annotation(&mut self) -> Result<Redraw, SourcePresentationRefusal> {
         if !self.source_presentation_is_active() {
-            return Err(if self.source_presentation.is_some() {
+            return Err(if self.source.presentation.is_some() {
                 SourcePresentationRefusal::WrongFile
             } else {
                 SourcePresentationRefusal::NoPresentation
             });
         }
-        let Some(presentation) = self.source_presentation.as_mut() else {
+        let Some(presentation) = self.source.presentation.as_mut() else {
             unreachable!("the active presentation check found presentation state");
         };
         presentation.select_next()?;
@@ -210,13 +239,13 @@ impl Session {
         &mut self,
     ) -> Result<Redraw, SourcePresentationRefusal> {
         if !self.source_presentation_is_active() {
-            return Err(if self.source_presentation.is_some() {
+            return Err(if self.source.presentation.is_some() {
                 SourcePresentationRefusal::WrongFile
             } else {
                 SourcePresentationRefusal::NoPresentation
             });
         }
-        let Some(presentation) = self.source_presentation.as_mut() else {
+        let Some(presentation) = self.source.presentation.as_mut() else {
             unreachable!("the active presentation check found presentation state");
         };
         presentation.select_previous()?;
@@ -226,7 +255,7 @@ impl Session {
     }
 
     pub(crate) fn clear_source_presentation(&mut self) -> Redraw {
-        let redraw = if self.source_presentation.take().is_some() {
+        let redraw = if self.source.presentation.take().is_some() {
             Redraw::Needed
         } else {
             Redraw::Skipped
@@ -236,17 +265,17 @@ impl Session {
     }
 
     pub(crate) fn source_presentation(&self) -> Option<&SourcePresentation> {
-        self.source_presentation.as_ref()
+        self.source.presentation.as_ref()
     }
 
     pub(crate) fn take_source_presentation_result(
         &mut self,
     ) -> Option<Result<(), SourcePresentationRefusal>> {
-        self.source_presentation_result.take()
+        self.source.presentation_result.take()
     }
 
     pub(super) fn install_source_presentation(&mut self, presentation: SourcePresentation) {
-        self.source_presentation = Some(presentation);
+        self.source.presentation = Some(presentation);
         self.reconcile_viewports(None);
         self.reveal_source_selection();
         self.note_redraw(Redraw::Needed);
@@ -264,7 +293,7 @@ impl Session {
         if !self.source_presentation_is_active() {
             return;
         }
-        let Some((first, last)) = self.source_presentation.as_ref().map(|presentation| {
+        let Some((first, last)) = self.source.presentation.as_ref().map(|presentation| {
             let selected = presentation.selected();
             (selected.first_line(), selected.last_line())
         }) else {

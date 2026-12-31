@@ -67,10 +67,6 @@ use super::notify::NotificationBoard;
 use super::overlay::WhichKeyView;
 use super::picker::PickerState;
 use super::recent_buffers::RecentBuffers;
-use super::source_change_emphasis::{
-    SourceChangeEmphasis, SourceChangeEmphasisRefusal, SourceChangeGeneration,
-};
-use super::source_presentation::{SourcePresentation, SourcePresentationRefusal};
 use super::theme::Theme;
 use super::tree::{TreeChange, TreeRefusal, TreeSidebar};
 use super::window::{WindowOutcome, Windows};
@@ -252,16 +248,8 @@ pub struct Session {
     /// the event loop hands them to the language services. See
     /// `docs/language-services.md`.
     language: LanguageState,
-    /// Optional settled-change emphasis over the active file.
-    source_change_emphasis: Option<SourceChangeEmphasis>,
-    /// Non-reusing identity of the newest emphasis request or invalidation.
-    source_change_generation: SourceChangeGeneration,
-    /// The newest completed asynchronous emphasis outcome.
-    source_change_result: Option<Result<(), SourceChangeEmphasisRefusal>>,
-    /// The optional generic source presentation over the active file.
-    source_presentation: Option<SourcePresentation>,
-    /// The newest completed asynchronous presentation outcome.
-    source_presentation_result: Option<Result<(), SourcePresentationRefusal>>,
+    /// The host source presentation and change emphasis.
+    source: SourceView,
     search: Option<ActiveSearch>,
     prompt: Option<PromptLine>,
     /// The confirmation that waits for a named choice, while one is open.
@@ -421,11 +409,7 @@ impl Session {
             analysis_pending: None,
             recovery: RecoveryState::default(),
             language: LanguageState::default(),
-            source_change_emphasis: None,
-            source_change_generation: SourceChangeGeneration::new(),
-            source_change_result: None,
-            source_presentation: None,
-            source_presentation_result: None,
+            source: SourceView::new(),
             search: None,
             prompt: None,
             confirmation: None,
@@ -1210,8 +1194,8 @@ impl Session {
             languages: self.languages,
             language: &self.language,
             older_findings: self.older_findings,
-            source_change_emphasis: self.source_change_emphasis.as_ref(),
-            source_presentation: self.source_presentation.as_ref(),
+            source_change_emphasis: self.source.change_emphasis.as_ref(),
+            source_presentation: self.source.presentation.as_ref(),
             editing: &self.editing,
             search: self.search.as_ref(),
             prompt: self.prompt.as_ref(),
@@ -1625,6 +1609,7 @@ mod recovery;
 mod recovery_question;
 mod reduction;
 use self::reduction::ReductionState;
+use self::source_view::SourceView;
 mod search;
 mod sidebar;
 mod source_view;
