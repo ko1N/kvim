@@ -291,6 +291,16 @@ fn open_file(session: &mut Session, path: PathBuf) {
     let _ = session.apply_file_result(request.run());
 }
 
+/// Opens one path and dismisses the report of the open.
+///
+/// The report names the path, so a long temporary path continues over the
+/// statusline (D-016). The next key removes it, as `docs/windows.md` states.
+/// A test that reads the statusline of a file dismisses the report first.
+fn open_file_and_dismiss(session: &mut Session, path: PathBuf) {
+    open_file(session, path);
+    press_code(session, KeyCode::Esc);
+}
+
 /// The largest number of directory reads that one reveal of the tree runs.
 const TREE_READS_MAX: usize = 32;
 
@@ -509,7 +519,7 @@ fn the_statusline_shows_the_format_on_save_state_of_the_focused_buffer() {
         settings,
         test_root(directory.path.clone()),
     );
-    open_file(&mut session, first);
+    open_file_and_dismiss(&mut session, first);
 
     // Every new buffer follows the settings default, which enables the format.
     assert_eq!(row(&session, 6), statusline(60, "Normal", "fmt:on", "1:1"));
@@ -520,7 +530,7 @@ fn the_statusline_shows_the_format_on_save_state_of_the_focused_buffer() {
     // The second window shows the second buffer, and the toggle changes that
     // buffer alone.
     session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Enter)), NOW);
-    open_file(&mut session, second);
+    open_file_and_dismiss(&mut session, second);
     type_keys(&mut session, " cf");
     assert_eq!(row(&session, 6), statusline(60, "Normal", "fmt:off", "1:1"));
 
@@ -550,7 +560,7 @@ fn the_statusline_reports_no_format_on_save_state_without_a_formatter() {
 
     // No adapter owns the plain-text path, so nothing formats the buffer and
     // the statusline promises no format.
-    open_file(&mut session, data);
+    open_file_and_dismiss(&mut session, data);
     assert_eq!(
         row(&session, 6),
         statusline_without_state(60, "Normal", "1:1")
@@ -558,7 +568,7 @@ fn the_statusline_reports_no_format_on_save_state_without_a_formatter() {
 
     // The second window shows a Rust buffer, which one formatter serves.
     session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Enter)), NOW);
-    open_file(&mut session, code);
+    open_file_and_dismiss(&mut session, code);
     assert_eq!(row(&session, 6), statusline(60, "Normal", "fmt:on", "1:1"));
 
     // The state follows the focus, so moving back to the plain-text window
@@ -605,7 +615,7 @@ fn a_narrow_statusline_drops_the_format_on_save_state_before_the_cursor_position
             settings,
             test_root(directory.path.clone()),
         );
-        open_file(&mut session, path.clone());
+        open_file_and_dismiss(&mut session, path.clone());
         row(&session, 4)
     };
 
@@ -2150,10 +2160,12 @@ fn a_failed_save_paints_its_failure_and_keeps_the_changed_marker() {
         "the failed save keeps the marker: {}",
         row(&session, 0)
     );
+    // The failure names the path, so a long temporary path continues on the
+    // rows above the message line (D-016). The message ends on that line.
+    let message = rows_from(&session, 6).join("");
     assert!(
-        row(&session, 9).contains("cannot save"),
-        "the failed save names the failure on the message line: {}",
-        row(&session, 9)
+        message.contains("cannot save") && message.contains("main.rs"),
+        "the failed save names the failure over the message rows: {message}"
     );
 }
 
@@ -2415,7 +2427,7 @@ fn the_statusline_shows_no_part_while_a_list_is_open() {
         settings,
         test_root(directory.path.clone()),
     );
-    open_file(&mut session, code);
+    open_file_and_dismiss(&mut session, code);
     assert_eq!(row(&session, 22), statusline(80, "Normal", "fmt:on", "1:1"));
 
     open_completion(&mut session);
