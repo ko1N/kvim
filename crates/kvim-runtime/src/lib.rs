@@ -926,6 +926,15 @@ where
         Ok(())
     }
 
+    /// Reports whether the worker service has a free slot now.
+    ///
+    /// A caller that finds no free slot leaves its request queued and waits in
+    /// [`Self::worker_available`], so it never submits into a refusal.
+    #[must_use]
+    pub fn has_free_worker(&self) -> bool {
+        self.worker_permits.available_permits() > 0
+    }
+
     /// Waits until the worker service has a free slot.
     ///
     /// A caller whose job got [`SaturatedResource::Workers`] waits here and

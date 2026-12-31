@@ -463,6 +463,16 @@ A host with one thread therefore keeps control during the drain. The drain ends
 when no buffer holds a record that waits or runs. A record that failed stays
 paused, so it does not keep the drain alive.
 
+A file request and the walk of a command-line completion follow the same rule.
+The driver submits them only while a worker is free. When every worker is busy,
+for example with the startup scans of a small worker count, the request stays
+queued in the editor, and `EditorDriver::recv` also waits for a free worker. The
+wait ends when a job ends, so the driver never retries without it. The host
+dispatches after every applied result, and that dispatch submits the request.
+An embedded host therefore never waits for an open or a completion that the
+editor refused, also with one worker. A request of another kind keeps the
+saturated report that this section describes.
+
 The watcher, the language services, and the runtime each end through one
 consuming operation, so no caller can submit after it. The coalescing task of
 the watcher owns the platform watcher, so the shutdown cancels that task and

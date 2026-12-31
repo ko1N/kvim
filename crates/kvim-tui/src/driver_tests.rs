@@ -180,6 +180,7 @@ async fn one_dispatch_hands_a_refused_format_and_the_save_behind_it_to_their_ser
     // The editor runs without language services, so the formatter request of
     // the save reaches no server.
     let mut language = None;
+    let mut awaiting_worker = false;
     let _ = editor.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char('s'))), NOW);
     let redraw = dispatch(
         &mut editor,
@@ -188,6 +189,7 @@ async fn one_dispatch_hands_a_refused_format_and_the_save_behind_it_to_their_ser
         &recovery_runtime,
         &recovery_gate,
         &mut language,
+        &mut awaiting_worker,
     );
 
     assert_eq!(
@@ -233,6 +235,7 @@ async fn one_dispatch_runs_the_external_formatter_and_the_save_behind_it() {
     let gate = PublicationGate::default();
     let recovery_gate = PublicationGate::default();
     let mut language = None;
+    let mut awaiting_worker = false;
     let _ = editor.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char('s'))), NOW);
     let _ = dispatch(
         &mut editor,
@@ -241,6 +244,7 @@ async fn one_dispatch_runs_the_external_formatter_and_the_save_behind_it() {
         &recovery_runtime,
         &recovery_gate,
         &mut language,
+        &mut awaiting_worker,
     );
 
     assert!(

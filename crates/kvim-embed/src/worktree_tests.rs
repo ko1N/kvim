@@ -1742,9 +1742,9 @@ async fn host_path_completion_routes_and_rejects_obsolete_or_closed_sessions() {
     fs::create_dir_all(root.0.join("src")).unwrap();
     fs::write(root.0.join("src/main.rs"), "fn main() {}\n").unwrap();
     let presentation = WorktreePresentation::standalone().command_line(SurfaceOwnership::HostOwned);
-    // The startup scans of the editor hold workers, and a submission never
-    // waits (D-022), so the capacity must leave one worker for each request.
-    let capacity = WorktreeCapacity::new(8, 1).unwrap();
+    // The startup scans of the editor hold the workers, so the request waits
+    // for a free worker and the host never waits with nothing queued.
+    let capacity = WorktreeCapacity::new(2, 1).unwrap();
     let mut editor = WorktreeEditor::builder(&root.0, Rect::new(0, 0, 30, 6))
         .capacity(capacity)
         .presentation(presentation)
@@ -1772,6 +1772,9 @@ async fn host_path_completion_routes_and_rejects_obsolete_or_closed_sessions() {
         eprintln!("step: wait for the path completion worker result");
         let ready = editor.ready().await;
         editor.apply(ready, Duration::ZERO).unwrap();
+        // The host dispatches after every applied result, and that dispatch
+        // submits the request that waited for a free worker.
+        editor.dispatch();
         completion = editor.take_command_completion();
         if completion.is_some() {
             break;
@@ -1788,6 +1791,24 @@ async fn host_path_completion_routes_and_rejects_obsolete_or_closed_sessions() {
         editor.request_command_completion(session, first, "edit src/m"),
         Err(EditorCommandSessionError::StaleSession)
     );
+}
+
+#[tokio::test]
+async fn an_open_with_one_worker_waits_for_the_startup_scans_and_completes() {
+    let root = TestRoot::new("open-with-one-worker");
+    fs::write(root.0.join("main.rs"), "fn main() {}\n").unwrap();
+    let capacity = WorktreeCapacity::new(1, 1).unwrap();
+    let mut editor = WorktreeEditor::builder(&root.0, Rect::new(0, 0, 30, 6))
+        .capacity(capacity)
+        .open()
+        .unwrap();
+    editor.open_file(WorktreeRelativePath::new("main.rs").unwrap());
+    // One worker serves every request in turn. The open stays queued while a
+    // scan holds the worker, so the host never waits with nothing queued.
+    drive_until(&mut editor, |event| {
+        matches!(event, WorktreeEvent::ActiveFileChanged { .. })
+    })
+    .await;
 }
 
 #[test]

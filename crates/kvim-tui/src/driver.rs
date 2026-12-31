@@ -181,6 +181,8 @@ enum Outcome {
     Language(LanguageEvent),
     /// The workspace watcher published one coalesced burst, or the watch ended.
     Watch(Box<Option<WatchBatch>>),
+    /// A worker of the bounded spawner became free while a request waited.
+    Worker,
 }
 
 impl Outcome {
@@ -191,6 +193,7 @@ impl Outcome {
             Self::Recovery(_) => "recovery",
             Self::Language(_) => "language",
             Self::Watch(_) => "watch",
+            Self::Worker => "worker",
         }
     }
 }
@@ -256,6 +259,9 @@ pub struct EditorDriver {
     gate: PublicationGate,
     language: Option<LanguageServices>,
     watcher: Option<FileWatcher>,
+    /// Whether the last dispatch left a request queued for want of a free
+    /// worker, so [`EditorDriver::recv`] also waits for one.
+    awaiting_worker: bool,
 }
 
 impl EditorDriver {
@@ -283,6 +289,7 @@ impl EditorDriver {
             gate: PublicationGate::default(),
             language: None,
             watcher: None,
+            awaiting_worker: false,
         }
     }
 
@@ -333,6 +340,7 @@ impl EditorDriver {
     /// does not belong to this driver.
     pub fn dispatch(&mut self, editor: &mut Session) -> Result<Redraw, DriverError> {
         DriverError::require(self.instance, editor.instance())?;
+        self.awaiting_worker = false;
         Ok(dispatch(
             editor,
             &self.spawner,
@@ -340,6 +348,7 @@ impl EditorDriver {
             &self.recovery_spawner,
             &self.recovery_gate,
             &mut self.language,
+            &mut self.awaiting_worker,
         ))
     }
 
@@ -358,6 +367,7 @@ impl EditorDriver {
             event = self.recovery_results.recv() => Outcome::Recovery(Box::new(event)),
             event = next_language_event(&mut self.language) => Outcome::Language(event),
             batch = next_watch_batch(&mut self.watcher) => Outcome::Watch(Box::new(batch)),
+            () = worker_free(&self.spawner, self.awaiting_worker) => Outcome::Worker,
         };
         Completed {
             instance: self.instance,
@@ -398,6 +408,9 @@ impl EditorDriver {
             Outcome::Recovery(event) => complete_recovery(editor, &self.recovery_gate, *event),
             Outcome::Language(event) => publish(editor, event),
             Outcome::Watch(batch) => publish_watch(editor, batch.as_ref().as_ref()),
+            // The host dispatches after every applied result, and that
+            // dispatch submits the request that waited.
+            Outcome::Worker => Redraw::Skipped,
         })
     }
 
@@ -441,6 +454,7 @@ impl EditorDriver {
             gate,
             language,
             watcher,
+            awaiting_worker: _,
         } = self;
         stop_work(editor, &gate);
         let expiry = deadline.into().map(|deadline| Instant::now() + deadline);
@@ -975,6 +989,7 @@ fn dispatch(
     recovery_spawner: &Runtime<EditorWork>,
     recovery_gate: &PublicationGate,
     language: &mut Option<LanguageServices>,
+    awaiting_worker: &mut bool,
 ) -> Redraw {
     let mut redraw = Redraw::Skipped;
     // Each held input runs over drained outboxes, exactly as a typed one does.
@@ -987,7 +1002,12 @@ fn dispatch(
             recovery_gate,
         ));
         for _ in 0..DISPATCH_PASSES_MAX {
-            redraw = redraw.or(submit_background_work(editor, spawner, gate));
+            redraw = redraw.or(submit_background_work(
+                editor,
+                spawner,
+                gate,
+                awaiting_worker,
+            ));
             redraw = redraw.or(submit_language_work(editor, language.as_mut()));
         }
         if !editor.run_held_input() {
@@ -999,6 +1019,18 @@ fn dispatch(
     redraw
         .or(editor.reconcile_recovery_question())
         .or(editor.refresh_wait())
+}
+
+/// Waits for a free worker of the spawner while a request waits for one.
+///
+/// Without a waiting request the future never completes. The wait ends when a
+/// job ends, so it needs no deadline and the driver never retries without it.
+async fn worker_free(spawner: &Runtime<EditorWork>, waiting: bool) {
+    if waiting {
+        spawner.worker_available().await;
+    } else {
+        std::future::pending::<()>().await;
+    }
 }
 
 /// Gives up the background jobs that `Ctrl-C` stopped.
@@ -1026,12 +1058,18 @@ fn submit_background_work(
     editor: &mut Session,
     spawner: &Runtime<EditorWork>,
     gate: &PublicationGate,
+    awaiting_worker: &mut bool,
 ) -> Redraw {
-    submit_file_work(editor, spawner, gate)
+    submit_file_work(editor, spawner, gate, awaiting_worker)
         .or(submit_analysis_work(editor, spawner, gate))
         .or(submit_workspace_work(editor, spawner, gate))
         .or(submit_picker_work(editor, spawner, gate))
-        .or(submit_completion_work(editor, spawner, gate))
+        .or(submit_completion_work(
+            editor,
+            spawner,
+            gate,
+            awaiting_worker,
+        ))
         .or(submit_clipboard_work(editor, spawner, gate))
         .or(submit_git_work(editor, spawner, gate))
         .or(submit_format_work(editor, spawner, gate))
@@ -1190,7 +1228,13 @@ fn submit_completion_work(
     editor: &mut Session,
     spawner: &Runtime<EditorWork>,
     gate: &PublicationGate,
+    awaiting_worker: &mut bool,
 ) -> Redraw {
+    // The walk of a completion waits for a free worker, as a file request does.
+    if !spawner.has_free_worker() {
+        *awaiting_worker = true;
+        return Redraw::Skipped;
+    }
     let Some(request) = editor.take_completion_request() else {
         return Redraw::Skipped;
     };
@@ -1374,7 +1418,15 @@ fn submit_file_work(
     editor: &mut Session,
     spawner: &Runtime<EditorWork>,
     gate: &PublicationGate,
+    awaiting_worker: &mut bool,
 ) -> Redraw {
+    // A request that finds every worker busy stays queued. The driver then
+    // waits for a free worker and submits it after that wait, so a host that
+    // waits for the open or the save never waits with nothing queued.
+    if !spawner.has_free_worker() {
+        *awaiting_worker = true;
+        return Redraw::Skipped;
+    }
     let Some(request) = editor.take_file_request() else {
         return Redraw::Skipped;
     };

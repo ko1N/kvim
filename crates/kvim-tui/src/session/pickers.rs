@@ -278,8 +278,15 @@ impl Session {
             *files = Some(candidates);
             return Redraw::Skipped;
         }
+        // A host request that waits for a free worker replaces the walk that
+        // still runs, so the result of that older walk meets a queued request
+        // and changes nothing.
         debug_assert!(
-            self.prompt.is_some() || matches!(self.completion_walk, CompletionWalk::Unasked),
+            self.prompt.is_some()
+                || matches!(
+                    self.completion_walk,
+                    CompletionWalk::Unasked | CompletionWalk::HostQueued { .. }
+                ),
             "the closed prompt drops the walk of the line that asked for it"
         );
         let CompletionWalk::Taken(files) = &mut self.completion_walk else {

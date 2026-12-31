@@ -997,7 +997,7 @@ const STEP_DEADLINE: Duration = Duration::from_secs(10);
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(10);
 
 /// The results that the spawner of one embedded test editor holds.
-const WORKERS: usize = 8;
+const WORKERS: usize = 2;
 
 /// The external processes of one embedded test editor that run together.
 const PROCESSES: usize = 4;
