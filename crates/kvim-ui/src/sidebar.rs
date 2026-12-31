@@ -1301,7 +1301,11 @@ impl<R: Clone + Eq> SidebarState<R> {
         // Every row may report information instead of an entry, or hold no
         // parent, so the move finds no row at all and the selection stays
         // where it was.
-        self.commit_selection(Some(found?))
+        let found = found?;
+        // A motion always shows the selection, also when it resolves to the
+        // row that is already selected and a wheel scrolled that row away.
+        self.viewport_owner = ViewportOwner::Selection;
+        self.commit_selection(Some(found))
     }
 
     /// Returns the nearest visible, selectable ancestor of the row at `from`.

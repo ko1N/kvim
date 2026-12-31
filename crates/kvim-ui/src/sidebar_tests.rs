@@ -177,6 +177,26 @@ fn direct_scroll_updates_the_rendered_placements_without_changing_selection() {
 }
 
 #[test]
+fn a_motion_to_the_selected_row_shows_it_after_a_direct_scroll() {
+    let mut sidebar = single_rows(3, 8);
+    sidebar.select(&0);
+    sidebar.scroll(4, true);
+    assert_eq!(sidebar.first_line(), 4);
+
+    // `gg` resolves to the row that is already selected.
+    let event = sidebar.reduce(&SidebarInput::Move(ListMotion::ToRow(0)));
+
+    assert_eq!(event, None);
+    assert_eq!(sidebar.selected(), Some(&0));
+    assert_eq!(sidebar.first_line(), 0);
+
+    // A host selection of the same row keeps the direct scroll.
+    sidebar.scroll(4, true);
+    assert_eq!(sidebar.select(&0), None);
+    assert_eq!(sidebar.first_line(), 4);
+}
+
+#[test]
 fn a_resize_scrolls_the_selected_row_back_into_the_viewport() {
     let mut sidebar = single_rows(4, 10);
     sidebar.select(&9);
