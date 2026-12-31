@@ -1,7 +1,8 @@
 use kvim_path::{WorktreeRelativePath, WorktreeRoot};
 
 use super::{
-    Acceptance, BufferId, Candidate, CandidateCoverage, Picker, PickerKind, PreviewTarget,
+    Acceptance, BufferId, Candidate, CandidateCoverage, GitStatus, Picker, PickerKind,
+    PreviewTarget,
 };
 use crate::temp::TempDir;
 
@@ -146,4 +147,54 @@ fn a_buffer_candidate_needs_no_file_read() {
     );
     assert_eq!(candidate.preview(), None);
     assert_eq!(candidate.row(), "main.rs  src");
+}
+
+#[test]
+fn a_change_row_shows_the_git_mark_and_the_source_and_opens_the_first_change() {
+    let (_directory, root) = root("picker-change");
+    let relative = WorktreeRelativePath::new("src/lib.rs").expect("the fixture path is valid");
+    let path = root.as_path().join(relative.as_path());
+    let marked = Candidate::change(
+        root.as_path(),
+        path.clone(),
+        Some(relative),
+        7,
+        Some(GitStatus::Untracked),
+        "agent",
+    );
+    assert_eq!(marked.row(), "□ lib.rs  src  agent");
+    assert_eq!(
+        marked.acceptance(),
+        Acceptance::OpenFile {
+            path: path.clone(),
+            line: 7,
+            byte_column: 0,
+        }
+    );
+    let (_, previewed, target) = marked.preview().expect("a contained file has a preview");
+    assert_eq!(previewed, path.as_path());
+    assert_eq!(target, PreviewTarget::Match { line: 7 });
+
+    let bare = Candidate::change(root.as_path(), path, None, 0, None, "");
+    assert_eq!(bare.row(), "  lib.rs  src");
+    assert_eq!(bare.preview(), None);
+}
+
+#[test]
+fn the_change_picker_keeps_the_given_order_for_an_empty_query() {
+    let (_directory, root) = root("picker-change-order");
+    let mut picker = Picker::new(PickerKind::Changes, root.as_path().to_path_buf());
+    let candidates = ["z.rs", "a.rs", "m.rs"]
+        .iter()
+        .map(|name| Candidate::change(root.as_path(), root.as_path().join(name), None, 0, None, ""))
+        .collect();
+    picker.set_candidates(candidates, CandidateCoverage::Complete);
+    let names: Vec<&str> = picker
+        .matches()
+        .iter()
+        .filter_map(|index| picker.candidate(*index))
+        .map(Candidate::name)
+        .collect();
+    assert_eq!(names, ["z.rs", "a.rs", "m.rs"]);
+    assert_eq!(PickerKind::Changes.title(), "Changes");
 }

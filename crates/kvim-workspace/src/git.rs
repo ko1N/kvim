@@ -871,6 +871,29 @@ impl GitStatusSnapshot {
             .find_map(|ancestor| self.subtrees.get(ancestor).copied())
     }
 
+    /// Returns every file that Git reports as changed, in path order.
+    ///
+    /// A file is a record that rolls up onto no entry below it. An ignored
+    /// entry and an entry that kvim does not check take no row, and neither
+    /// does a collapsed directory record. See `docs/changes.md`.
+    #[must_use]
+    pub fn changed_files(&self) -> Vec<(WorktreeRelativePath, GitStatus)> {
+        let mut files = Vec::new();
+        let mut entries = self.entries.iter().peekable();
+        while let Some((path, state)) = entries.next() {
+            let parent = entries
+                .peek()
+                .is_some_and(|(next, _)| next.starts_with(path));
+            if parent || matches!(state, GitStatus::Ignored | GitStatus::NotChecked) {
+                continue;
+            }
+            if let Ok(relative) = WorktreeRelativePath::new(path) {
+                files.push((relative, *state));
+            }
+        }
+        files
+    }
+
     /// Records what the guarded read of one submodule found.
     ///
     /// A change adds the worktree half to the record of the outer repository.

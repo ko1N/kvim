@@ -16,6 +16,7 @@ use kvim_path::{WorktreeRelativePath, WorktreeRoot};
 use kvim_ui::{CandidateCoverage, ListMotion, Selector, SelectorCandidate};
 
 use super::buffer::BufferId;
+use super::git::GitStatus;
 
 /// The largest number of candidates that one picker keeps.
 ///
@@ -44,6 +45,10 @@ pub enum PickerKind {
     Search,
     /// Every loaded buffer.
     Buffers,
+    /// Every file with an incoming change or a commit change.
+    ///
+    /// See `docs/changes.md`.
+    Changes,
 }
 
 impl PickerKind {
@@ -54,6 +59,7 @@ impl PickerKind {
             Self::Files => "Files",
             Self::Search => "Search",
             Self::Buffers => "Buffers",
+            Self::Changes => "Changes",
         }
     }
 }
@@ -81,6 +87,17 @@ pub enum CandidateTarget {
     Buffer {
         /// The identity of the buffer.
         buffer: BufferId,
+    },
+    /// One file of the change list, opened at its first change.
+    Change {
+        /// The absolute path of the file.
+        path: PathBuf,
+        /// The zero-based line of the first change, or 0 when none is known.
+        line: usize,
+        /// The Git state of the file, or `None` while Git reports none.
+        git: Option<GitStatus>,
+        /// The source labels of its incoming changes, joined, or an empty text.
+        source: String,
     },
 }
 
@@ -213,6 +230,61 @@ impl Candidate {
         }
     }
 
+    /// Creates one candidate for one file of the change list.
+    ///
+    /// `relative` names the file inside the workspace, which a preview needs.
+    /// A file outside the root takes `None` and shows no preview. The line is
+    /// zero-based and names the first change, or 0 when none is known.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kvim_path::{WorktreeRelativePath, WorktreeRoot};
+    /// use kvim_workspace::{Acceptance, Candidate, GitStatus};
+    ///
+    /// let root = WorktreeRoot::open(std::env::current_dir()?)?;
+    /// let relative = WorktreeRelativePath::new("src/main.rs")?;
+    /// let path = root.as_path().join(relative.as_path());
+    /// let candidate = Candidate::change(
+    ///     root.as_path(),
+    ///     path.clone(),
+    ///     Some(relative),
+    ///     4,
+    ///     Some(GitStatus::Modified),
+    ///     "agent",
+    /// );
+    /// assert_eq!(candidate.row(), "● main.rs  src  agent");
+    /// assert_eq!(
+    ///     candidate.acceptance(),
+    ///     Acceptance::OpenFile { path, line: 4, byte_column: 0 },
+    /// );
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn change(
+        root: &Path,
+        path: PathBuf,
+        relative: Option<WorktreeRelativePath>,
+        line: usize,
+        git: Option<GitStatus>,
+        source: &str,
+    ) -> Self {
+        let outside = !path.starts_with(root);
+        let (name, directory) = split_path(root, &path);
+        Self {
+            name,
+            directory,
+            relative,
+            outside,
+            target: CandidateTarget::Change {
+                path,
+                line,
+                git,
+                source: clip(source, PICKER_MATCH_CHARS_MAX),
+            },
+        }
+    }
+
     /// Returns the filename of the row.
     #[must_use]
     pub fn name(&self) -> &str {
@@ -268,6 +340,12 @@ impl Candidate {
     #[must_use]
     pub fn row(&self) -> String {
         let mut row = match &self.target {
+            CandidateTarget::Change { git, .. } => {
+                // A file without a Git state keeps the column, so the names
+                // of every row line up.
+                let mark = git.map_or(" ", GitStatus::glyph);
+                format!("{mark} {}", self.name)
+            }
             CandidateTarget::Match { line, .. } => {
                 // The reader counts lines from one, so the row shows the human
                 // form of the zero-based position.
@@ -285,6 +363,12 @@ impl Candidate {
             row.push_str(COLUMN_GAP);
             row.push_str(text);
         }
+        if let CandidateTarget::Change { source, .. } = &self.target
+            && !source.is_empty()
+        {
+            row.push_str(COLUMN_GAP);
+            row.push_str(source);
+        }
         row
     }
 
@@ -296,7 +380,8 @@ impl Candidate {
             CandidateTarget::File { path } => {
                 Some((relative, path.as_path(), PreviewTarget::Start))
             }
-            CandidateTarget::Match { path, line, .. } => Some((
+            CandidateTarget::Match { path, line, .. }
+            | CandidateTarget::Change { path, line, .. } => Some((
                 relative,
                 path.as_path(),
                 PreviewTarget::Match { line: *line },
@@ -324,6 +409,11 @@ impl Candidate {
                 path: path.clone(),
                 line: *line,
                 byte_column: *byte_column,
+            },
+            CandidateTarget::Change { path, line, .. } => Acceptance::OpenFile {
+                path: path.clone(),
+                line: *line,
+                byte_column: 0,
             },
             CandidateTarget::Buffer { buffer } => Acceptance::ShowBuffer { buffer: *buffer },
         }
@@ -563,7 +653,7 @@ impl Picker {
     fn effective_query(kind: PickerKind, query: &str) -> &str {
         match kind {
             PickerKind::Search => "",
-            PickerKind::Files | PickerKind::Buffers => query,
+            PickerKind::Files | PickerKind::Buffers | PickerKind::Changes => query,
         }
     }
 }

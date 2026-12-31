@@ -357,7 +357,9 @@ impl PickerState {
         };
         match kind {
             PickerKind::Files => state.source_outbox = Some(PickerRequest::Files { root }),
-            PickerKind::Buffers => state.picker.set_candidates(buffers, Coverage::Complete),
+            PickerKind::Buffers | PickerKind::Changes => {
+                state.picker.set_candidates(buffers, Coverage::Complete);
+            }
             // A search without a query would list the complete workspace.
             PickerKind::Search => {}
         }

@@ -590,3 +590,25 @@ fn every_command_allows_no_transport() {
         );
     }
 }
+
+#[test]
+fn the_changed_files_name_each_file_record_once_without_its_directories() {
+    let output = format!(
+        "{}{}? src/new.rs\0! target/\0? vendor/\0",
+        ordinary(".M", "src/a/deep.rs"),
+        ordinary("M.", "src/a.rs"),
+    );
+    let files: Vec<(String, GitStatus)> = snapshot(&output)
+        .changed_files()
+        .into_iter()
+        .map(|(path, state)| (path.as_path().display().to_string(), state))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ("src/a/deep.rs".to_owned(), GitStatus::Modified),
+            ("src/a.rs".to_owned(), GitStatus::Staged),
+            ("src/new.rs".to_owned(), GitStatus::Untracked),
+        ]
+    );
+}
