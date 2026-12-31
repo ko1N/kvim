@@ -7,7 +7,9 @@
 //! `docs/changes.md`.
 //!
 //! The functions read no file and hold no clock. A worker calls them, never the
-//! event loop.
+//! event loop. The example
+//! [`merge_outside_change.rs`](../examples/merge_outside_change.rs) shows the
+//! workflow.
 
 use std::ops::Range;
 

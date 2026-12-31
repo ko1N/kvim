@@ -1246,6 +1246,7 @@ combined example does not replace a feature example.
 The required examples are:
 
 - `crates/kvim-core/examples/edit_with_undo.rs`
+- `crates/kvim-core/examples/merge_outside_change.rs`
 - `crates/kvim-settings/examples/realize_settings.rs`
 - `crates/kvim-editor/examples/yank_and_paste.rs`
 - `crates/kvim-path/examples/confine_worktree_paths.rs`
