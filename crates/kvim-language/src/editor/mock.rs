@@ -41,12 +41,18 @@ use kvim_lsp::{
 pub use kvim_lsp::Transport;
 
 /// The capacity of one test pipe, in bytes.
+///
+/// Anchor: test support, not a product limit (D-022).
 pub const PIPE_BYTES: usize = 1024 * 1024;
 
 /// The result queue of every mock session.
+///
+/// Anchor: test support, not a product limit (D-022).
 pub const TEST_EVENT_QUEUE_CAPACITY: usize = 256;
 
 /// The guard that stops a broken test instead of hanging the suite.
+///
+/// Anchor: a guard that only ends a failing test is no product limit (D-022).
 pub const TEST_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The workspace root of every session test.

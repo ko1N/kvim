@@ -56,6 +56,8 @@ use crate::{HighlightSpan, LanguageRegistry};
 /// below the bound, and the document reports that it is clipped. The value is
 /// the former hover bound. It goes away together with the float that shows a
 /// part of an answer only.
+///
+/// Anchor: temporary until a float that scrolls (D-022).
 pub const MARKUP_SOURCE_BYTES_MAX: usize = 16 * 1024;
 
 /// The blocks that one document holds.
@@ -63,6 +65,8 @@ pub const MARKUP_SOURCE_BYTES_MAX: usize = 16 * 1024;
 /// One block needs at least one character of its own, so a source of
 /// [`MARKUP_SOURCE_BYTES_MAX`] bytes holds far more blocks than one float
 /// shows. The parse stops at this bound and reports the document as clipped.
+///
+/// Anchor: temporary until a float that scrolls (D-022).
 pub const MARKUP_BLOCKS_MAX: usize = 256;
 
 /// The styled pieces that one document holds, over every block of it.
@@ -74,6 +78,8 @@ pub const MARKUP_BLOCKS_MAX: usize = 256;
 /// after it and never inside it. [`MARKUP_SOURCE_BYTES_MAX`] bounds the lines of
 /// one such block. The parse degrades at this bound exactly as it does at
 /// [`MARKUP_BLOCKS_MAX`].
+///
+/// Anchor: temporary until a float that scrolls (D-022).
 pub const MARKUP_PIECES_MAX: usize = 2048;
 
 /// The containers that the prefix of one block follows.
@@ -82,6 +88,8 @@ pub const MARKUP_PIECES_MAX: usize = 2048;
 /// server can nest without a limit. A container below this depth adds no
 /// further prefix, so the text of the block still reaches the screen and the
 /// prefix cannot consume the whole width.
+///
+/// Anchor: a layout value, not a limit. A deeper container adds no prefix, and its text stays visible (D-022).
 pub const MARKUP_NESTING_DEPTH_MAX: usize = 8;
 
 /// The source of one fence that the highlight reads, in bytes.
@@ -92,6 +100,8 @@ pub const MARKUP_NESTING_DEPTH_MAX: usize = 8;
 /// work in a release build, and one real hover answer of two fences costs
 /// about 68 us. A longer fence keeps every line and carries no span, so it
 /// reads as plain code and costs no highlight at all.
+///
+/// Anchor: temporary until a float that scrolls (D-022).
 pub const MARKUP_FENCE_SOURCE_BYTES_MAX: usize = 4 * 1024;
 
 /// The highlight spans that one fence produces.
@@ -102,6 +112,8 @@ pub const MARKUP_FENCE_SOURCE_BYTES_MAX: usize = 4 * 1024;
 /// holds 16 bytes, so the bound retains 32 KiB for one fence. A fence that
 /// passes the bound carries no span at all, because kvim publishes no partial
 /// result.
+///
+/// Anchor: temporary until a float that scrolls (D-022).
 pub const MARKUP_FENCE_SPANS_MAX: usize = 2048;
 
 /// The fences of one document that the highlight reads.
@@ -112,6 +124,8 @@ pub const MARKUP_FENCE_SPANS_MAX: usize = 2048;
 /// that holds no line. A fence occupies at least one row of the float, and one
 /// blank row stands above it, so a float of 16 rows shows at most 8 fences. A
 /// later fence keeps every line and carries no span.
+///
+/// Anchor: temporary until a float that scrolls (D-022).
 pub const MARKUP_FENCES_MAX: usize = 16;
 
 /// What one stretch of text of a document is.

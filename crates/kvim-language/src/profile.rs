@@ -12,10 +12,16 @@ use crate::server::marker_is_valid;
 use crate::{LanguageServerDeclaration, ServerFormatting};
 
 /// The number of profiles in the first release.
+///
+/// Anchor: structure. The first release declares exactly this many profiles (D-022).
 pub const FIRST_RELEASE_LANGUAGE_PROFILES: usize = 25;
 /// The largest serialized initialization-options value, in bytes.
+///
+/// Anchor: one value travels in one protocol message, so it follows `LSP_MESSAGE_BYTES_MAX` (D-022).
 pub const LANGUAGE_INITIALIZATION_OPTIONS_BYTES_MAX: usize = LSP_MESSAGE_BYTES_MAX;
 /// The largest serialized workspace-settings value, in bytes.
+///
+/// Anchor: one value travels in one protocol message, so it follows `LSP_MESSAGE_BYTES_MAX` (D-022).
 pub const LANGUAGE_WORKSPACE_SETTINGS_BYTES_MAX: usize = LSP_MESSAGE_BYTES_MAX;
 
 /// One grammar-independent language and its declared services.

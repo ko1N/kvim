@@ -375,6 +375,8 @@ fn line_starts(text: &str) -> Vec<usize> {
 ///
 /// The value only sizes one allocation. A longer or shorter line still records
 /// its start, so no bound depends on this number.
+///
+/// Anchor: not a limit. It sizes one reserve, and a longer line grows the buffer (D-022).
 const LINE_BYTES_TYPICAL: usize = 32;
 
 /// Returns the UTF-16 code units of one character, which is one or two.

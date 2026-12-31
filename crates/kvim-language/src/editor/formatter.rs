@@ -32,6 +32,8 @@ use crate::server::LanguageServerDeclaration;
 /// The limit counts standard output and standard error separately. The
 /// formatted text must fit a buffer, so each stream holds the buffer bound
 /// (temporary, D-022).
+///
+/// Anchor: twice the file bound, temporary with it (D-026). The test `limit_relations` keeps it above the file bound.
 pub const FORMATTER_OUTPUT_BYTES_MAX: usize = 8 * 1024 * 1024;
 
 /// One argument of an external formatter command.

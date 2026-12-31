@@ -55,6 +55,8 @@ pub const LSP_STDERR_LINE_BYTES_MAX: usize = STDERR_CHUNK_BYTES;
 /// The bytes that one read of the standard error takes.
 ///
 /// The value is the size of one read buffer, not a bound on the recorded text.
+///
+/// Anchor: a read buffer size, not a limit (D-022).
 const STDERR_CHUNK_BYTES: usize = 4 * 1024;
 
 /// The frames that the reader task of one session holds before the session
