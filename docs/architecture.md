@@ -24,12 +24,12 @@ instead of a review rule. A reverse dependency no longer builds, so the layering
 below cannot drift.
 
 Build time is the second reason. One 41,000-line crate is the smallest unit that
-`cargo` can recompile, so an edit anywhere recompiled all of it. After the split,
-an edit recompiles its own crate and the crates above it only. The measured gain
-on a warm incremental cache is small, because this codebase already compiles in
-seconds: a one-item edit cost about 0.7 s to check and about 1.3 s to build
-before the split. The enforced boundary, not the clock, is the reason to keep
-the split.
+`cargo` can recompile, so an edit anywhere recompiled all of it. After the
+split, an edit recompiles its own crate and the crates above it only. The
+measured gain on a warm incremental cache is small. This codebase already
+compiles in seconds. A one-item edit cost about 0.7 s to check and about 1.3 s
+to build before the split. The enforced boundary, not the clock, is the reason
+to keep the split.
 
 Keep the crate set below stable. Add a crate only when a new charter appears.
 
@@ -70,12 +70,12 @@ adapter selects a path, by file extension or by file name. A lock file that
 carries the format of another language, for example `flake.lock`, reaches its
 adapter through the file-name key.
 
-One narrow exception exists: the file tree selects an icon by file extension and
-by well-known file name, and the which-key overlay selects an icon by command
-group. An icon is presentation data, so one table serves both and lives in
-`kvim-tui` beside the theme. An icon must never select a parser, an indent rule,
-a comment token, or a language server, and no icon value may reach the language
-adapters. [`files.md`](files.md) owns the icon table.
+One narrow exception exists. The file tree selects an icon by file extension and
+by well-known file name. The which-key overlay selects an icon by command group.
+An icon is presentation data, so one table serves both and lives in `kvim-tui`
+beside the theme. An icon must never select a parser, an indent rule, a comment
+token, or a language server. No icon value may reach the language adapters.
+[`files.md`](files.md) owns the icon table.
 
 The color palette follows the same rule. A color is presentation data, so the
 complete palette lives in `crates/kvim-tui/src/theme.rs` beside the semantic
@@ -93,11 +93,11 @@ directory helper serve every layer. A normal build enables neither feature.
 A test states every path and every value that it needs. It never passes or
 fails by a property of the host that runs it. Three rules hold:
 
-- The temporary-directory helper returns a canonical path. A host that reaches
-  its temporary directory through a symbolic link, as macOS does with `/tmp`,
-  must not make two spellings of one path look different. A test that needs two
-  spellings of one file builds the second spelling itself, for example with a
-  parent step, so the two paths differ on every host.
+-  The temporary-directory helper returns a canonical path. A host can reach its
+  temporary directory through a symbolic link, as macOS does with `/tmp`. Such a
+  link must not make two spellings of one path look different. A test that needs
+  two spellings of one file builds the second spelling itself, for example with
+  a parent step. So the two paths differ on every host.
 - A test asserts a message that holds a path against the message of the
   session, never against the painted message line. The message line paints one
   terminal row and drops every character behind it, so the length of the
@@ -108,17 +108,17 @@ fails by a property of the host that runs it. Three rules hold:
 
 The product follows the same rule. The `kvim` binary is the only reader of
 `HOME` and `XDG_STATE_HOME`. It passes the state directory and the home
-directory to the editor as values, so no library and no test writes into the
+directory to the editor as values. So no library and no test writes into the
 real home by default. `crates/kvim/tests/repository_policy.rs` fails when
-another crate names one of these variables.
-A `$NAME` in a typed path follows the same rule. The binary passes the lookup of
-the variables, and a test passes its own.
+another crate names one of these variables. A `$NAME` in a typed path follows
+the same rule. The binary passes the lookup of the variables, and a test passes
+its own.
 
 The build sandbox of `nix flake check` holds the same test suite, but it holds
 another environment. Do not use it to find the cause of a test that fails there
-and passes on a developer machine, because each run rebuilds every crate.
-Reproduce the environment locally instead, and run the compiled test binary
-under `./target` with the changed value:
+and passes on a developer machine. Each run rebuilds every crate. Reproduce the
+environment locally instead, and run the compiled test binary under `./target`
+with the changed value:
 
 | Difference | Local reproduction |
 |---|---|
@@ -218,12 +218,11 @@ terminal, or rendering dependencies.
 `kvim-tui` keeps its dependency on `kvim-terminal`. The edge carries the
 `TerminalEvent` value alone. Its pointer payload uses the terminal-neutral
 values that `kvim-keymap` owns. `Session`, the standalone presentation adapter,
-applies one normalized event as one pure transition. `kvim-tui` owns no
-terminal lifecycle code: no raw mode, no alternate screen, no event stream, no
+applies one normalized event as one pure transition. `kvim-tui` owns no terminal
+lifecycle code. It has no raw mode, no alternate screen, no event stream, no
 signal handler, no panic hook, and no write to standard output. A structural
-test in `kvim-tui` proves that no module of that crate names such an owner, and
-a structural test in `kvim` proves that its terminal loop holds every one of
-them.
+test in `kvim-tui` proves that no module of that crate names such an owner. A
+structural test in `kvim` proves that its terminal loop holds every one of them.
 
 The alternative was to move `TerminalEvent` down into `kvim-keymap` and leave
 the crossterm conversion in `kvim-terminal`. That move is refused, because the
@@ -241,14 +240,14 @@ navigation even if those states unexpectedly coexist, so prompt-specific
 empty-`Backspace` policy remains intact. The composer performs this narrow
 resolver mutation internally and publishes no general `step_back` or mutable
 resolver API. `WhichKeyOverlay` remains presentation-only; it owns no pending
-input or physical key arbitration. The split tree, the sidebar, and the which-key
-widget still name no keymap type, so a consumer of those parts alone compiles no
-dispatch code that it does not use.
+input or physical key arbitration. The split tree, the sidebar, and the
+which-key widget still name no keymap type. So a consumer of those parts alone
+compiles no dispatch code that it does not use.
 
 `kvim-ui` depends on `kvim-fuzzy` because `Selector<R>` ranks its candidates
-through `kvim_fuzzy::rank`. `kvim-fuzzy` is layer 0 and depends on no other
-kvim crate, so the edge adds no cycle and no other module of `kvim-ui`
-compiles ranking code that it does not use.
+through `kvim_fuzzy::rank`. `kvim-fuzzy` is layer 0 and depends on no other kvim
+crate, so the edge adds no cycle. No other module of `kvim-ui` compiles ranking
+code that it does not use.
 
 `kvim-workspace` depends on `kvim-ui` because `Picker` holds one
 `Selector<usize>` for its query, its ranking, its match list, and its
@@ -301,37 +300,37 @@ the facade forwards only the answer and exposes no buffer internals.
 `kvim-input` publishes `Command`, the semantic reducer, and the binding preset,
 so its action list is public. A consumer that resolves keys itself reads the
 resolved command, count, and register name from it. `kvim-editor` publishes the
-modal editing state over one `TextBuffer`, so a consumer can put a real Vim
+modal editing state over one `TextBuffer`. So a consumer can put a real Vim
 buffer behind its own text field without the terminal session.
 
-`kvim-input` also publishes the edit vocabulary of one prompt line.
-`PromptEdit` names every edit that an open prompt takes, and
-`PromptEdit::of_command` turns a resolved command into that edit, so a host
-that draws its own prompt line reaches the same vocabulary that kvim uses. The
-vocabulary holds the two text edits, the two completion edits, `Accept`,
-`Cancel`, and six cursor motions: one character each way, one word each way,
-and each end of the line. The preset binds the motions in the prompt scope
-alone, over the arrow keys, `Home`, `End`, and the readline chords `Ctrl-B`,
-`Ctrl-F`, `Ctrl-A`, and `Ctrl-E`. A host that binds one of those chords in its
-own global scope wins that key, because the resolver walks a global scope
-before a focused one. Such a host keeps the plain key of the same motion.
-`kvim-input` publishes the line that those edits edit as well. `EditedLine`
-holds one text and one cursor counted in characters, and it owns every edit
-that applies at that cursor, so a host holds the verbs and the noun.
-`EditedLine::apply` reports one `LineChange`, and the caller-owned edits report
-`Deferred`, because a candidate list and a prompt belong to the host. The line
-names no prompt kind and no completion: the prompt of kvim is that line plus
-its kind and its candidate list, exactly as `kvim_workspace::Picker` is one
-`kvim_ui::Selector` plus the file vocabulary.
-[`input-actions.md`](input-actions.md) owns the prompt line and its keys.
+`kvim-input` also publishes the edit vocabulary of one prompt line. `PromptEdit`
+names every edit that an open prompt takes. `PromptEdit::of_command` turns a
+resolved command into that edit. So a host that draws its own prompt line
+reaches the same vocabulary that kvim uses. The vocabulary holds the two text
+edits, the two completion edits, `Accept`, `Cancel`, and six cursor motions.
+They are one character each way, one word each way, and each end of the line.
+The preset binds the motions in the prompt scope alone, over the arrow keys,
+`Home`, `End`, and the readline chords `Ctrl-B`, `Ctrl-F`, `Ctrl-A`, and
+`Ctrl-E`. A host that binds one of those chords in its own global scope wins
+that key. The resolver walks a global scope before a focused one. Such a host
+keeps the plain key of the same motion. `kvim-input` publishes the line that
+those edits edit as well. `EditedLine` holds one text and one cursor counted in
+characters. It owns every edit that applies at that cursor, so a host holds the
+verbs and the noun. `EditedLine::apply` reports one `LineChange`, and the
+caller-owned edits report `Deferred`, because a candidate list and a prompt
+belong to the host. The line names no prompt kind and no completion. The prompt
+of kvim is that line plus its kind and its candidate list.
+`kvim_workspace::Picker` is one `kvim_ui::Selector` plus the file vocabulary in
+the same way. [`input-actions.md`](input-actions.md) owns the prompt line and
+its keys.
 
 `kvim-fuzzy` holds the ranking rule alone: `score_candidate` scores one
-candidate against one query, and `rank` turns those scores into one ordered
-list of source indexes. A host that ranks a list of its own values takes
-either without the file, buffer, and picker charter of `kvim-workspace`,
-which is not a supported package. `kvim-ui` publishes `Selector<R>` over that
-same rule, so a host that also wants the bounded query, candidate, match, and
-selection mechanics takes `kvim-ui` instead of calling `kvim-fuzzy` directly.
+candidate against one query, and `rank` turns those scores into one ordered list
+of source indexes. A host that ranks a list of its own values takes either
+without the file, buffer, and picker charter of `kvim-workspace`. That crate is
+not a supported package. `kvim-ui` publishes `Selector<R>` over that same rule.
+A host that also wants the bounded query, candidate, match, and selection
+mechanics takes `kvim-ui` instead of calling `kvim-fuzzy` directly.
 
 `kvim-ui` also publishes `LineInput`, the presentation of one edited line.
 The caller supplies a prefix, text, a validated byte cursor, and semantic
@@ -356,51 +355,52 @@ and a one-cell hit area. `CompositionLayout::borders` forwards the same
 placements. `WindowTree::resize_border` and `WorkspaceComposer::resize_border`
 move one named border by an absolute cell delta, and the focus takes no part in
 the move. A host that drags a divider with a pointer, or binds its own resize
-key, therefore reaches the rule that kvim uses instead of writing a second
-geometry of its own. [`windows.md`](windows.md) owns the rule.
+key, therefore reaches the rule that kvim uses. It writes no second geometry of
+its own. [`windows.md`](windows.md) owns the rule.
 
 `kvim-ui` also publishes the tree mechanics of one sidebar. `SidebarRow<R>`
 carries a depth, a collapsed flag, and a section index, through `with_depth`,
 `with_collapsed`, and `with_section`. `SidebarState<R>` hides a collapsed
-subtree and a collapsed section from every motion, from the placements, and
-from the line count, and `set_sections` holds the collapsed flag of each
-section. `sidebar_guides` draws the indent guides of one row, over the
+subtree and a collapsed section from every motion, from the placements, and from
+the line count. `set_sections` holds the collapsed flag of each section.
+`sidebar_guides` draws the indent guides of one row, over the
 `SIDEBAR_GUIDE_TRUNK`, `SIDEBAR_GUIDE_ELBOW`, and `SIDEBAR_GUIDE_BLANK`
-constants. The depth, the section count, and the row
-count have no bound of their own. A host supplies the row identities and the meaning. It
-writes no indent rule, no collapse rule, and no motion rule of its own.
+constants. The depth, the section count, and the row count have no bound of
+their own. A host supplies the row identities and the meaning. It writes no
+indent rule, no collapse rule, and no motion rule of its own.
 [`windows.md`](windows.md) owns these rules.
 
 `kvim-ui` also publishes the one scroll rule of every bounded list.
 `ListWindow::reconciled` is that rule, as a pure function that stores nothing.
-`ListViewport` is the stateful shell over it: it owns a height, a scroll margin,
-and the last answer, and it keeps a selected item inside the window without
-scrolling past the end of the list. `ListItem` is the measure of one item, and
+`ListViewport` is the stateful shell over it. It owns a height, a scroll margin,
+and the last answer. It keeps a selected item inside the window without
+scrolling past the end of the list. `ListItem` is the measure of one item.
 `ListItem::single` builds a list of one line for each item, so a uniform list is
 the simple case of the same rule. `ListPlacement` names the visible part of one
-item and carries no host identity. The total line count is a saturating `u32`. `SidebarState<R>` and `Selector<R>` each hold one viewport, so a
-host paints a bounded sidebar or a bounded picker without writing an offset rule
-of its own. Both also publish `window_for_height`, which answers one window
-through a shared reference for a height that the caller supplies at draw time,
-so a host whose frame builder holds its state by shared reference reads the
-window without a mutable borrow. [`windows.md`](windows.md) owns the rule.
+item and carries no host identity. The total line count is a saturating `u32`.
+`SidebarState<R>` and `Selector<R>` each hold one viewport. So a host paints a
+bounded sidebar or a bounded picker without writing an offset rule of its own.
+Both also publish `window_for_height`, which answers one window through a shared
+reference for a height that the caller supplies at draw time. So a host whose
+frame builder holds its state by shared reference reads the window without a
+mutable borrow. [`windows.md`](windows.md) owns the rule.
 
 `ListMotion` is the one motion type that both lists answer. It replaces
-`SidebarMotion`, which is gone from the public surface with no alias, and a
-host renames its import. `ListMotion::ToRow` names a row of the row space of
-the list that receives it, and the two lists keep different row spaces, so a
-host reads that section before it reuses one value across both.
-`Selector::apply_motion` answers every variant, so a host picker reaches the
-last row and jumps to a row exactly as a host sidebar does.
+`SidebarMotion`, which is gone from the public surface with no alias, and a host
+renames its import. `ListMotion::ToRow` names a row of the row space of the list
+that receives it. The two lists keep different row spaces, so a host reads that
+section before it reuses one value across both. `Selector::apply_motion` answers
+every variant, so a host picker reaches the last row and jumps to a row exactly
+as a host sidebar does.
 
 `ListMotion::Parent` climbs to the nearest earlier row of a smaller depth that a
-reader can select, so a host tree binds one key and writes no depth scan.
+reader can select. So a host tree binds one key and writes no depth scan.
 `parent_row` publishes that climb as a pure function over one iterator of
-`ParentScanRow`, which names the depth, the section, and the selectable state of
-one row. One iterator refuses a short or misordered argument that three parallel
-slices would accept, and neither caller allocates. `SidebarState<R>` answers the
-motion, `kvim_workspace::FileTree::select_parent` calls the same rule, and
-`Selector<R>` keeps its row, because a match list carries no depth.
+`ParentScanRow`. That type names the depth, the section, and the selectable
+state of one row. One iterator refuses a short or misordered argument that three
+parallel slices would accept, and neither caller allocates. `SidebarState<R>`
+answers the motion, `kvim_workspace::FileTree::select_parent` calls the same
+rule, and `Selector<R>` keeps its row, because a match list carries no depth.
 [`windows.md`](windows.md) owns the rule.
 
 `Selector<R>` publishes that window beside its ranking. `set_height_rows`,
@@ -411,54 +411,53 @@ so a host separates a list with no candidate from a query that keeps nothing.
 The two cases show different text.
 
 `WhichKeyOverlay` pages a list that outgrows its frame. `at_page` consumes and
-returns the overlay, so a page and the rows it pages stay one value, and
-`render` answers one `WhichKeyPlacement` that names the drawn rows, the size of
-the complete list, the drawn page, and the number of pages. One page is one
-full frame of columns, so the pages reach every row exactly once.
+returns the overlay, so a page and the rows it pages stay one value. `render`
+answers one `WhichKeyPlacement`. It names the drawn rows, the size of the
+complete list, the drawn page, and the number of pages. One page is one full
+frame of columns, so the pages reach every row exactly once.
 `WhichKeyOverlayRow` is the drawn row. It replaces `kvim_ui::WhichKeyHint`,
-which is gone with no alias, because `kvim_keymap::WhichKeyHint` keeps that
-name for what a key reaches. The row carries two independent facts:
-`WhichKeyOverlayRow::icon` marks the table that holds the key, and
+which is gone with no alias, because `kvim_keymap::WhichKeyHint` keeps that name
+for what a key reaches. The row carries two independent facts.
+`WhichKeyOverlayRow::icon` marks the table that holds the key.
 `WhichKeyOverlayRow::key_style` marks whether the key continues the pending
 sequence or abandons it. Both fields are public, so a struct literal outside
-this repository names the new one.
-`WhichKeyOverlay` draws a footer on its last row instead of a title on its first
-one. `WhichKeyOverlay::new` therefore takes one `WhichKeyFooter` where it took a
-title text, and one `WhichKeyMarker` beside the hints. `WhichKeyFooter` carries
-the breadcrumb of the pressed keys and a legend of `WhichKeyLegendEntry` values,
-the legend has no bound of its own. `WhichKeyStyles` drops `title` and gains `note`,
-`breadcrumb`, `legend_key`, and `legend_action`, because the footer paints three
-parts in three styles. The widget keeps one constructor: the top-title layout is
-gone rather than kept beside the footer layout, so one layout rule serves every
-host. Every hint row also moves up by the row that the title held, so a host
-that recorded row coordinates across versions reads new ones. That is a behavior
-change and not an API change, because `WhichKeyPlacement` still reports the
-exact cells. kvim is before its first release, so this break takes the
-obligations of the stability section below: updated rustdoc and an updated
-dedicated example, and no version increase and no migration note.
+this repository names the new one. `WhichKeyOverlay` draws a footer on its last
+row instead of a title on its first one. `WhichKeyOverlay::new` therefore takes
+one `WhichKeyFooter` where it took a title text, and one `WhichKeyMarker` beside
+the hints. `WhichKeyFooter` carries the breadcrumb of the pressed keys and a
+legend of `WhichKeyLegendEntry` values, the legend has no bound of its own.
+`WhichKeyStyles` drops `title` and gains `note`, `breadcrumb`, `legend_key`, and
+`legend_action`, because the footer paints three parts in three styles. The
+widget keeps one constructor: the top-title layout is gone rather than kept
+beside the footer layout, so one layout rule serves every host. Every hint row
+also moves up by the row that the title held, so a host that recorded row
+coordinates across versions reads new ones. That is a behavior change and not an
+API change, because `WhichKeyPlacement` still reports the exact cells. Since
+kvim is before its first release, this break takes the obligations of the
+stability section below. They are updated rustdoc and an updated dedicated
+example, and no version increase and no migration note.
 
 `WhichKeyOverlay::placement_for` answers that same `WhichKeyPlacement` from the
-hints and the body rectangle, without a buffer and without a mutable borrow, so
+hints and the body rectangle, without a buffer and without a mutable borrow. So
 a host that writes "page 1 of 2" into a footer reads the count before it draws.
 `WhichKeyPlacement::rows` publishes one `WhichKeyRowPlacement` for each visible
 row. Each placement carries the source hint index and the exact clipped,
 half-open row rectangle used by rendering. Empty and too-small layouts publish
 no row placement. `WhichKeyPlacement::row_at` uses those rectangles for pointer
 hit-testing. Both entry points call one private geometry, so one capacity rule
-remains.
-[`input-actions.md`](input-actions.md) owns these rules.
+remains. [`input-actions.md`](input-actions.md) owns these rules.
 
 `kvim-ui` also publishes the shedding rule of every one-row band. `ChromeBand`
-holds a list of `BandSegment`, and each segment carries the text that the caller
+holds a list of `BandSegment`. Each segment carries the text that the caller
 already rendered, one `BandSide` for the edge that it sits against, and one
 `BandRank`. `ChromeBand::placements` answers one `BandPlacement` for each kept
-segment. A band that cannot hold every segment sheds the lowest rank first, the
-highest rank survives every shed, and two segments of one rank shed the later
-one first. The list has no bound of its own, and `ChromeBand::new` takes
-any list. The band names no subject,
-no color, and no glyph, so a host fills it with its own parts and keeps kvim's
-precedence. The statusline and the winbar of kvim draw through the same band,
-so no second shedding rule exists. [`windows.md`](windows.md) owns the rule.
+segment. A band that cannot hold every segment sheds the lowest rank first. The
+highest rank survives every shed. Two segments of one rank shed the later one
+first. The list has no bound of its own, and `ChromeBand::new` takes any list.
+The band names no subject, no color, and no glyph, so a host fills it with its
+own parts and keeps kvim's precedence. The statusline and the winbar of kvim
+draw through the same band, so no second shedding rule exists.
+[`windows.md`](windows.md) owns the rule.
 
 `kvim-ui` owns generic dialog state, bounded validation, deterministic layout,
 rendering, exact popup and choice placements, and pointer hit-testing. A dialog
@@ -500,19 +499,18 @@ stale, ambiguous, contradictory, or uncovered overrides without using
 registration order. It validates the facade context by requiring its reserved
 escape key to complete one host-global command. It then projects the picker
 overlay intact. It publishes bounded owner and semantic group labels while
-leaving resolution and hint generation in `kvim-keymap`.
-`Resolver::which_key` returns one `WhichKeyView`, and `WhichKeyView::hints`
-reports the hints of every scope that extends the pending prefix. Each hint
-names its own scope. `WhichKeyView::interruptions` reports the complete one-key
-bindings of every scope that precedes the scope owning that prefix, so an
-overlay names the keys that abandon the sequence beside the keys that continue
-it. `Resolver::idle_which_key` lists the top-level bindings of every scope of
-one context, with no pending prefix, so a host-global escape stays
-discoverable.
+leaving resolution and hint generation in `kvim-keymap`. `Resolver::which_key`
+returns one `WhichKeyView`, and `WhichKeyView::hints` reports the hints of every
+scope that extends the pending prefix. Each hint names its own scope.
+`WhichKeyView::interruptions` reports the complete one-key bindings of every
+scope that precedes the scope owning that prefix. So an overlay names the keys
+that abandon the sequence beside the keys that continue it.
+`Resolver::idle_which_key` lists the top-level bindings of every scope of one
+context, with no pending prefix, so a host-global escape stays discoverable.
 `Registry::all_bindings` yields every `(scope, KeySequence, BoundCommand)`
-triple of one registry, so a host takes kvim's preset without walking the
-scopes itself. [`input-actions.md`](input-actions.md) owns the resolution
-order, and [`embedding.md`](embedding.md) owns the host recipe.
+triple of one registry. So a host takes kvim's preset without walking the scopes
+itself. [`input-actions.md`](input-actions.md) owns the resolution order, and
+[`embedding.md`](embedding.md) owns the host recipe.
 
 `kvim-keymap` also publishes `Dispatch::Interrupted`, and `kvim-ui` carries it
 to a host as `Composition::Interrupted`. A complete binding of a preceding
@@ -526,15 +524,14 @@ ignores the outcome does not compile.
 
 `kvim-keymap` also publishes `UnboundInput` on `InputContextSnapshot`, beside
 `TextFallback`. A scope that waits for one answer it does not bind declares
-`UnboundInput::Cancels`, so input that no binding, no extension, no
+`UnboundInput::Cancels`. So input that no binding, no extension, no
 interruption, and no text fallback took ends that scope. The default is
 `UnboundInput::Ignored`, so a present host keeps its behavior. The resolver
-answers a cancelling scope with `Dispatch::Cancelled`, and `kvim-ui` carries it
-to a host as `Composition::Cancelled`, which names the surface and no command.
-kvim's own `BindingScope::RegisterSelection` declares the rule instead of
-holding a special case outside the registry.
-[`input-actions.md`](input-actions.md) owns the rule, and
-[`embedding.md`](embedding.md) owns the host contract.
+answers a cancelling scope with `Dispatch::Cancelled`. `kvim-ui` carries it to a
+host as `Composition::Cancelled`, which names the surface and no command.
+`BindingScope::RegisterSelection` of kvim declares the rule instead of holding a
+special case outside the registry. [`input-actions.md`](input-actions.md) owns
+the rule, and [`embedding.md`](embedding.md) owns the host contract.
 
 The internal presentation implementation renders one built-in file sidebar.
 The supported `WorktreeEditor` facade renders that sidebar when presentation
@@ -559,27 +556,27 @@ The lower-level candidate-menu model and painter remain component APIs of
 `kvim-tui`. They are not payloads of the supported high-level facade.
 
 The embedded facade also publishes the candidate menu of one prompt line.
-`LineCompletion` is the model, `CompletionCycle` names the direction of the key
-that opened it, `CompletionOutcome` reports whether one candidate answered the
-line alone, and `draw_completion_menu` paints the model. `COMPLETION_ROWS_MAX` and
+`LineCompletion` is the model. `CompletionCycle` names the direction of the key
+that opened it. `CompletionOutcome` reports whether one candidate answered the
+line alone. `draw_completion_menu` paints the model. `COMPLETION_ROWS_MAX` and
 `COMPLETION_COLUMNS_MAX` bound the rows and the width, and the menu scrolls over
-a candidate list of any length. The model holds the line without its prompt prefix, so no row
-repeats a prefix that the prompt itself paints. kvim's own command line draws
-through the same call, so no second appearance exists. The menu is no
-`Selector`: a selector ranks against a query and stops at both ends, while a
-menu wraps at both ends and restores the typed text on a cancel, so the facade
+a candidate list of any length. The model holds the line without its prompt
+prefix, so no row repeats a prefix that the prompt itself paints. The command
+line of kvim draws through the same call, so no second appearance exists. The
+menu is no `Selector`. A selector ranks against a query and stops at both ends.
+A menu wraps at both ends and restores the typed text on a cancel. So the facade
 publishes two types. [`windows.md`](windows.md) owns the placement rule.
 
 `WorktreeEditor::mode` answers the editing mode of one editor. A host that names
 the mode in a band of its own reads this value. `WorktreeEditor::input_context`
 answers the scope that owns the keys instead, so it names a prompt, a sidebar,
-or a picker while one of those reads them. The two answer different questions,
-and a host that read the scope alone would lose its mode label whenever a prompt
+or a picker while one of those reads them. The two answer different questions. A
+host that read the scope alone would lose its mode label whenever a prompt
 opened. [`embedding.md`](embedding.md) owns the host contract.
 
 `kvim-core` and `kvim-settings` are the vocabulary of those signatures.
 `TextBuffer`, `EditTransaction`, the coordinate types, `FileSettings`, and
-`EditorSettings` all appear in a public parameter or return value, so a consumer
+`EditorSettings` all appear in a public parameter or return value. So a consumer
 cannot use the editor or the embedded facade without naming both packages.
 
 Unsaved-edit recovery belongs to file-backed `WorktreeEditor` buffers. The
@@ -684,39 +681,46 @@ patch release must not intentionally break a documented public facade.
     use `u16`, and `RECOVERY_RECORD_BYTES_MAX` is `RECOVERY_BYTES_MAX` plus the 76-byte
     header plus `WORKTREE_PATH_BYTES_MAX`. The header constant counted 68 bytes before; the
     layout holds 76.
-  - `kvim_ui`: `WINDOWS_MAX`, `SPLIT_DEPTH_MAX`, `COMPOSED_SURFACES_MAX`,
-    `SIDEBAR_WIDTH_MAX_CELLS`, `LIST_VIEWPORT_LINES_MAX`, `SIDEBAR_ROWS_MAX`,
+  -  `kvim_ui`: `WINDOWS_MAX`, `SPLIT_DEPTH_MAX`, `COMPOSED_SURFACES_MAX`,
+    `SIDEBAR_WIDTH_MAX_CELLS`, `LIST_VIEWPORT_LINES_MAX`. `SIDEBAR_ROWS_MAX`,
     `SIDEBAR_ROW_LINES_MAX`, `SIDEBAR_ROW_DEPTH_MAX`, `SIDEBAR_SECTIONS_MAX`,
-    `SIDEBAR_LABEL_CHARS_MAX`, `SIDEBAR_ACTION_CHARS_MAX`, `SIDEBAR_ROW_DRAWS_MAX`,
-    `TABS_MAX`, `BAND_SEGMENTS_MAX`, `WHICH_KEY_HINTS_MAX`, `WHICH_KEY_TEXT_CHARS_MAX`,
+    `SIDEBAR_LABEL_CHARS_MAX`, `SIDEBAR_ACTION_CHARS_MAX`,
+    `SIDEBAR_ROW_DRAWS_MAX`, `TABS_MAX`, `BAND_SEGMENTS_MAX`,
+    `WHICH_KEY_HINTS_MAX`, `WHICH_KEY_TEXT_CHARS_MAX`,
     `WHICH_KEY_LEGEND_ENTRIES_MAX`, and the `DIALOG_QUESTION_CHARS_MAX`,
     `DIALOG_BODY_LINES_MAX`, `DIALOG_BODY_LINE_CHARS_MAX`, `DIALOG_CHOICES_MAX`,
     `DIALOG_CHOICE_LABEL_CHARS_MAX`, `DIALOG_CHOICE_DESCRIPTION_CHARS_MAX`, and
-    `DIALOG_DIRECT_KEYS_MAX` constants. `kvim_embed` also drops its re-exports of the
-    `DIALOG_*` ones, and `kvim_embed` and `kvim_tui` drop `FILE_SIDEBAR_ROWS_MAX` and
-    `FILE_SIDEBAR_LABEL_CHARS_MAX`.
-  - `kvim_tui` and `kvim_embed`: `EDITOR_EVENTS_MAX`, `EVENT_CAPACITY_MAX`, `ROW_SCAN_CHARS_MAX`
-    (never public), `MESSAGE_CHARS_MAX`, `FILE_SIDEBAR_ROWS_MAX`, and
-    `FILE_SIDEBAR_LABEL_CHARS_MAX`. The event queue has no fixed size, so the `Saturated`
-    variants of `kvim_tui::Refusal`, `FileSidebarClipboardRefusal`, `WorktreeRefusal`,
-    `WorktreeRecoveryError`, and the recovery decision error are gone, and no save,
-    mutation, or paste is refused for a full queue. `SOURCE_CHANGE_RANGES_MAX`,
-    `SOURCE_ANNOTATIONS_MAX`, `SOURCE_ANNOTATION_MESSAGE_CHARS_MAX`, and the `TooMany`
-    and `Message` variants of the source build errors are gone, `SourceAnnotation::new`
-    returns `Self`, and `SOURCE_LINE_MAX` is 2,147,483,647. A row, a message, and a log
-    entry keep every character, and the log keeps 500 entries.
-  - `kvim_ui` errors: `SplitError::WindowLimit` and `DepthLimit`; `TabError` (the type: `TabStrip::open` returns `()`, and a label above `TAB_LABEL_CHARS_MAX` keeps its start and ends in the new `TAB_LABEL_CLIP_MARK`);
-    `BandError` (the type); `WhichKeyError::Hints`, `Text`, and `Legend`;
-    `SidebarError::Rows`, `RowHeight`, `Depth`, `Sections`, `Label`, and `VisibleOutput`;
-    `DialogError::QuestionChars`, `BodyLines`, `BodyLineChars`, `Choices`,
-    `ChoiceLabelChars`, and `ChoiceDescriptionChars`. `SidebarError::Action` loses `max`.
-  - `kvim_ui` signatures: `ChromeBand::new` returns `Self`, `WhichKeyOverlay::new` returns
-    `Self`, and `SidebarState::set_rows` and `set_sections` return `()`. A caller drops its
-    `?` or `expect`. The window tree, the sidebar, the dialog, the tab strip, and the
-    overlay clip or page what they draw, and a window split stops only at
-    `SplitError::AreaTooSmall`.
-    Every walk of the window tree uses a loop with its own stack, and the child links drop,
-    clone, and compare without recursion, so a deep tree needs no call stack.
+    `DIALOG_DIRECT_KEYS_MAX` constants. `kvim_embed` also drops its re-exports
+    of the `DIALOG_*` ones, and `kvim_embed` and `kvim_tui` drop
+    `FILE_SIDEBAR_ROWS_MAX` and `FILE_SIDEBAR_LABEL_CHARS_MAX`.
+  -  `kvim_tui` and `kvim_embed`: `EDITOR_EVENTS_MAX`, `EVENT_CAPACITY_MAX`,
+    `ROW_SCAN_CHARS_MAX` (never public), `MESSAGE_CHARS_MAX`,
+    `FILE_SIDEBAR_ROWS_MAX`, and `FILE_SIDEBAR_LABEL_CHARS_MAX`. The event queue
+    has no fixed size. So the `Saturated` variants of `kvim_tui::Refusal`,
+    `FileSidebarClipboardRefusal`, `WorktreeRefusal`, `WorktreeRecoveryError`,
+    and the recovery decision error are gone. No save, mutation, or paste is
+    refused for a full queue. `SOURCE_CHANGE_RANGES_MAX`,
+    `SOURCE_ANNOTATIONS_MAX`, `SOURCE_ANNOTATION_MESSAGE_CHARS_MAX`, and the
+    `TooMany` and `Message` variants of the source build errors are gone,
+    `SourceAnnotation::new` returns `Self`, and `SOURCE_LINE_MAX` is
+    2,147,483,647. A row, a message, and a log entry keep every character, and
+    the log keeps 500 entries.
+  -  `kvim_ui` errors: `SplitError::WindowLimit` and `DepthLimit`. `TabError`
+    (the type: `TabStrip::open` returns `()`, and a label above
+    `TAB_LABEL_CHARS_MAX` keeps its start and ends in the new
+    `TAB_LABEL_CLIP_MARK`). `BandError` (the type); `WhichKeyError::Hints`,
+    `Text`, and `Legend`. `SidebarError::Rows`, `RowHeight`, `Depth`,
+    `Sections`, `Label`, and `VisibleOutput`; `DialogError::QuestionChars`,
+    `BodyLines`, `BodyLineChars`, `Choices`, `ChoiceLabelChars`, and
+    `ChoiceDescriptionChars`. `SidebarError::Action` loses `max`.
+  -  `kvim_ui` signatures: `ChromeBand::new` returns `Self`,
+    `WhichKeyOverlay::new` returns `Self`, and `SidebarState::set_rows` and
+    `set_sections` return `()`. A caller drops its `?` or `expect`. The window
+    tree, the sidebar, the dialog, the tab strip, and the overlay clip or page
+    what they draw. A window split stops only at `SplitError::AreaTooSmall`.
+    Every walk of the window tree uses a loop with its own stack. The child
+    links drop, clone, and compare without recursion, so a deep tree needs no
+    call stack.
   - `kvim_workspace`: `GIT_STATUS_ENTRIES_MAX`, `GIT_STATUS_OUTPUT_BYTES_MAX`,
     `GIT_STATUS_DEADLINE`, and `GIT_PATH_DEPTH_MAX`. A status read keeps every record, has
     no byte bound and no deadline, and `GIT_PREFIX_OUTPUT_BYTES_MAX` is
@@ -731,11 +735,11 @@ patch release must not intentionally break a documented public facade.
   also ends a line at a lone carriage return (D-012).
 - The `ropey` features `cr_lines` and `unicode_lines` must stay disabled in a
   build that holds kvim. `kvim-core` asserts it (D-012).
-- Input now also waits while a file loads and while a save that closes a window
-  runs. A host input in that time answers as applied, and a request that it
-  produces later, such as `OpenCommandLine` or `FocusBoundary`, does not reach
-  the caller. A host calls its dispatch step after each completion, which runs
-  the held input. [`input-actions.md`](input-actions.md#held-input) owns the rule
+-  Input now also waits while a file loads and while a save that closes a window
+  runs. A host input in that time answers as applied. A request that it produces
+  later, such as `OpenCommandLine` or `FocusBoundary`, does not reach the
+  caller. A host calls its dispatch step after each completion, which runs the
+  held input. [`input-actions.md`](input-actions.md#held-input) owns the rule
   (D-012, D-017).
 - `WorktreeEditorBuilder::recovery_state_directory` is now
   `WorktreeEditorBuilder::state_directory`. The directory holds the persistent
@@ -887,41 +891,49 @@ patch release must not intentionally break a documented public facade.
     `LSP_MESSAGE_BYTES_MAX` is 2,147,483,647, `LSP_REQUESTS_MAX` is
     2,147,483,647 and wraps to 1, and `LSP_HEADER_BYTES_MAX` is 87.
     `ProtocolWriter::settle` ends the pending state of one request identity.
-  - `kvim_lsp` (process and project): `LSP_SHUTDOWN_DEADLINE`, `LSP_FORCED_CLEANUP_DEADLINE`,
-    `LSP_PROJECT_CLOSE_DEADLINE`, `LSP_RESULT_ID_BYTES_MAX`, `LSP_SERVER_ARGUMENTS_MAX`,
-    `LSP_SERVER_ARGUMENT_BYTES_MAX`, `LSP_SERVER_COMMAND_BYTES_MAX`, `LSP_STDERR_BYTES_MAX`,
-    `LSP_ENVELOPE_QUEUE_CAPACITY`, `LSP_EVENT_QUEUE_CAPACITY`, `LSP_PROJECTS_MAX`,
-    `LSP_SESSIONS_MAX`, `LSP_OPEN_DOCUMENTS_MAX`, `LSP_MANAGER_PROCESSES_MAX`,
+  -  `kvim_lsp` (process and project): `LSP_SHUTDOWN_DEADLINE`,
+    `LSP_FORCED_CLEANUP_DEADLINE`, `LSP_PROJECT_CLOSE_DEADLINE`,
+    `LSP_RESULT_ID_BYTES_MAX`, `LSP_SERVER_ARGUMENTS_MAX`,
+    `LSP_SERVER_ARGUMENT_BYTES_MAX`, `LSP_SERVER_COMMAND_BYTES_MAX`,
+    `LSP_STDERR_BYTES_MAX`, `LSP_ENVELOPE_QUEUE_CAPACITY`,
+    `LSP_EVENT_QUEUE_CAPACITY`, `LSP_PROJECTS_MAX`, `LSP_SESSIONS_MAX`,
+    `LSP_OPEN_DOCUMENTS_MAX`, `LSP_MANAGER_PROCESSES_MAX`,
     `LSP_MANAGER_DOCUMENTS_MAX`, `LSP_MANAGER_QUEUE_CAPACITY_MAX`,
-    `LSP_RELATED_INFORMATION_MAX`, `LSP_DIAGNOSTIC_MESSAGE_BYTES_MAX`, `LSP_REQUEST_BYTES_MAX`,
-    `LSP_SERVER_LANGUAGES_MAX`, `LSP_LANGUAGE_BYTES_MAX`, `LSP_SERVER_SOURCE_BYTES_MAX`,
+    `LSP_RELATED_INFORMATION_MAX`, `LSP_DIAGNOSTIC_MESSAGE_BYTES_MAX`.
+    `LSP_REQUEST_BYTES_MAX`, `LSP_SERVER_LANGUAGES_MAX`,
+    `LSP_LANGUAGE_BYTES_MAX`, `LSP_SERVER_SOURCE_BYTES_MAX`,
     `LSP_DIAGNOSTIC_REFRESH_PULLS_MAX`, `ManagerLimits`, `ServerCloseIntent`,
     `ServerCleanupError::ForcedTimeout`, `ServerReport::OutputBound`,
     `DiagnosticsLimits::{related_information, message_bytes, protocol_bytes}`,
-    `ProjectDeclaration::{open_documents, queue_capacity}`, `ProjectHandle::open_documents`,
-    `LspBound::{InputBytes, OutputBytes, Messages, RelatedInformation, SourceBytes,
-    DiagnosticMessageBytes, RequestBytes, Languages, ResultIdBytes, ServerArguments,
-    ServerArgumentBytes, ServerCommandBytes, Sessions, Projects, Processes, QueueCapacity}`.
-    `ProjectManager::new` takes no argument. `ServerProcess::close` is async, takes no
-    intent, and returns the collecting task after the group received its kill, and
-    `shutdown` takes the writer alone and waits for no answer. `ServerProcess::open` and
-    `ServerSupervisor` take a `ReportSink`, which waits for room, instead of a closure that
-    never waits. `LspError::EmptyLanguage` replaces the bound error of an empty language.
-    The result queue of a project holds one result, and `ProjectHandle::close` reads the
-    results that the driver still records.
-  - `kvim_language`: `ANALYSIS_SOURCE_BYTES_MAX`, `ANALYSIS_SOURCE_LINES_MAX`,
+    `ProjectDeclaration::{open_documents, queue_capacity}`,
+    `ProjectHandle::open_documents`. `LspBound::{InputBytes, OutputBytes,
+    Messages, RelatedInformation, SourceBytes, DiagnosticMessageBytes,
+    RequestBytes, Languages, ResultIdBytes, ServerArguments,
+    ServerArgumentBytes, ServerCommandBytes, Sessions, Projects, Processes,
+    QueueCapacity}`. `ProjectManager::new` takes no argument.
+    `ServerProcess::close` is async, takes no intent, and returns the collecting
+    task after the group received its kill. `shutdown` takes the writer alone
+    and waits for no answer. `ServerProcess::open` and `ServerSupervisor` take a
+    `ReportSink`, which waits for room, instead of a closure that never waits.
+    `LspError::EmptyLanguage` replaces the bound error of an empty language. The
+    result queue of a project holds one result, and `ProjectHandle::close` reads
+    the results that the driver still records.
+  -  `kvim_language`: `ANALYSIS_SOURCE_BYTES_MAX`, `ANALYSIS_SOURCE_LINES_MAX`,
     `ANALYSIS_NODES_MAX`, `ANALYSIS_DEPTH_MAX`, `ANALYSIS_HIGHLIGHT_SPANS_MAX`,
     `ANALYSIS_DEADLINE`, `BoundMeasure`, `AnalysisError::Bounds`,
-    `LANGUAGE_ADAPTERS_MAX`, `RegistryError::TooManyAdapters`, `LANGUAGE_PROFILES_MAX`,
-    `LANGUAGE_NAMES_MAX`, `LANGUAGE_SELECTOR_BYTES_MAX`, `LANGUAGE_SERVICE_ID_BYTES_MAX`,
-    `LANGUAGE_SERVERS_MAX`, `LANGUAGE_ROOT_MARKERS_MAX`,
-    `FORMATTER_ARGS_MAX`, `LSP_REQUEST_QUEUE_CAPACITY`, `LSP_CONTENT_CHANGES_MAX`,
-    `LSP_FORMAT_EDITS_MAX`, `LSP_PROGRESS_CHARS_MAX`, and the re-exports of every removed
-    `kvim_syntax` and `kvim_lsp` item. `DiagnosticsRegistryMeasure` loses `Arguments`,
-    `Argument`, and `Command`, and `DiagnosticsRegistryError::InvalidValue` also names an
-    empty table. `MarkupDocument::highlighted` takes a `CancellationSignal` after the
-    highlighter, and `kvim_language` re-exports `CancellationSignal` and `NeverCancelled`.
-    `LspError::Saturated` is removed with the request queue bound.
+    `LANGUAGE_ADAPTERS_MAX`, `RegistryError::TooManyAdapters`.
+    `LANGUAGE_PROFILES_MAX`, `LANGUAGE_NAMES_MAX`,
+    `LANGUAGE_SELECTOR_BYTES_MAX`, `LANGUAGE_SERVICE_ID_BYTES_MAX`,
+    `LANGUAGE_SERVERS_MAX`, `LANGUAGE_ROOT_MARKERS_MAX`, `FORMATTER_ARGS_MAX`,
+    `LSP_REQUEST_QUEUE_CAPACITY`, `LSP_CONTENT_CHANGES_MAX`,
+    `LSP_FORMAT_EDITS_MAX`, `LSP_PROGRESS_CHARS_MAX`, and the re-exports of
+    every removed `kvim_syntax` and `kvim_lsp` item.
+    `DiagnosticsRegistryMeasure` loses `Arguments`, `Argument`, and `Command`,
+    and `DiagnosticsRegistryError::InvalidValue` also names an empty table.
+    `MarkupDocument::highlighted` takes a `CancellationSignal` after the
+    highlighter, and `kvim_language` re-exports `CancellationSignal` and
+    `NeverCancelled`. `LspError::Saturated` is removed with the request queue
+    bound.
   - `kvim_tui`: `LANGUAGE_OUTBOX_MAX` and `HOST_PROGRAMS_MAX`. The language outbox has no
     fixed size, and a host report probes every declared program.
 - Slice 34 simplifies the embedding interface:
@@ -939,34 +951,33 @@ patch release must not intentionally break a documented public facade.
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays
 exhaustive, so a new variant stops the build until the host answers it. An enum
-that holds a growing vocabulary carries `#[non_exhaustive]`, because a host
-binds the members it wants and ignoring a new member is the correct answer.
-`WorktreeEvent` and `Dispatch` are of the first kind. `kvim_input::Command` is of
-the second: it names every editor command, a host binds the ones it publishes,
-and a new command breaks nothing. `kvim_syntax::SyntaxRole` is of the second
-kind for the same reason, so the two carry `#[non_exhaustive]` and are no
-exception to reconcile.
-`kvim_input::PromptEdit` is of the first kind, although it lives beside
-`kvim_input::Command`. A host that draws its own prompt line must answer every
-edit, and a host that absorbed a cursor motion into a wildcard arm would drop
-that key with no compile error. The six cursor motions of the prompt line
-arrived as such a break: a host adds one match arm for each and moves the
-cursor of its own line by characters. kvim is before its first release, so that
-break takes the obligations of this section for one: updated rustdoc and an
-updated dedicated example, and no version increase and no migration note.
-Neither `kvim-tui` nor `kvim-ui` adds a `#[non_exhaustive]` attribute to a
-published enum, because every enum of the facade is of the first kind. A new
-variant is therefore a breaking change, by design. The compile error is how a
-host learns that a new behavior exists. The compile error forces the host to
-decide how it handles that behavior. `Dispatch::Interrupted` proves the rule.
-It is a new variant, not a flag. Every consumer must handle
-the new variant or fail to build. A host that ignored the interruption would
-run a command with a stale count, or leave an operator armed. A new variant
-costs a host one added match arm. That cost falls due at the version bump that
-a breaking facade change already requires. The rejected alternative is
-`#[non_exhaustive]`. That attribute would let a host absorb a new variant into
-a wildcard arm. A wildcard arm ships the wrong behavior with no compile error
-to catch it.
+that holds a growing vocabulary carries `#[non_exhaustive]`. A host binds the
+members it wants, and ignoring a new member is the correct answer.
+`WorktreeEvent` and `Dispatch` are of the first kind. `kvim_input::Command` is
+of the second: it names every editor command, a host binds the ones it
+publishes, and a new command breaks nothing. `kvim_syntax::SyntaxRole` is of the
+second kind for the same reason, so the two carry `#[non_exhaustive]` and are no
+exception to reconcile. `kvim_input::PromptEdit` is of the first kind, although
+it lives beside `kvim_input::Command`. A host that draws its own prompt line
+must answer every edit. A host that absorbed a cursor motion into a wildcard arm
+would drop that key with no compile error. The six cursor motions of the prompt
+line arrived as such a break. A host adds one match arm for each and moves the
+cursor of its own line by characters. Since kvim is before its first release,
+that break takes the obligations of this section for one. They are updated
+rustdoc and an updated dedicated example, and no version increase and no
+migration note. Neither `kvim-tui` nor `kvim-ui` adds a `#[non_exhaustive]`
+attribute to a published enum, because every enum of the facade is of the first
+kind. A new variant is therefore a breaking change, by design. The compile error
+is how a host learns that a new behavior exists. The compile error forces the
+host to decide how it handles that behavior. `Dispatch::Interrupted` proves the
+rule. It is a new variant, not a flag. Every consumer must handle the new
+variant or fail to build. A host that ignored the interruption would run a
+command with a stale count, or leave an operator armed. A new variant costs a
+host one added match arm. That cost falls due at the version bump that a
+breaking facade change already requires. The rejected alternative is
+`#[non_exhaustive]`. That attribute would let a host absorb a new variant into a
+wildcard arm. A wildcard arm ships the wrong behavior with no compile error to
+catch it.
 
 A published enum that names an input also derives `Ord` and `PartialOrd`. A
 host can use that value inside its own command vocabulary without building a
@@ -982,12 +993,12 @@ private presentation and workspace types must not leak through `kvim-embed`.
 Every supported surface in this section carries rustdoc, one owning document,
 and the dedicated example of its feature. The supported set includes generic
 `kvim-ui` composition, dialog, and sidebar components. It also includes prompt
-editing, candidate menus, editing mode, semantic commands, worktree status,
-worktree sidebar publications, host-owned search and page motion, and the
-rendered worktree facade. It does not include private `kvim-tui` adapter
-payloads or a multi-surface composer adapter for `WorktreeEditor`.
-`crates/kvim/tests/repository_policy.rs` proves that last link, so the same
-rule governs all of them.
+editing, candidate menus, and editing mode. It includes semantic commands,
+worktree status, worktree sidebar publications, host-owned search and page
+motion, and the rendered worktree facade. It does not include private `kvim-tui`
+adapter payloads or a multi-surface composer adapter for `WorktreeEditor`.
+`crates/kvim/tests/repository_policy.rs` proves that last link, so the same rule
+governs all of them.
 
 Continuous integration checks minimal features, one representative grammar,
 default features, and all valid grammar combinations. Independent external
@@ -1180,9 +1191,9 @@ imperative boundary.
     path traversal or symbolic-link replacement.
 - `rustix`
   - Replaces: local system call declarations, which need `unsafe` code.
-  - May run: behind `kvim-workspace` file boundaries. It asks whether the user
-    can write a file and which user runs the process, it clears `O_NONBLOCK`
-    after an open, and on macOS it clones a copied file. In `kvim-lsp` it ends the
+  -  May run: behind `kvim-workspace` file boundaries. It asks whether the user
+    can write a file and which user runs the process. It clears `O_NONBLOCK`
+    after an open. On macOS it clones a copied file. In `kvim-lsp` it ends the
     process group of a language server. In `kvim-runtime` it reads the bytes
     that the pipe of an ended command still holds. In `kvim-terminal` it sends
     the stop signals of job control and asks for the session of the process.
@@ -1263,10 +1274,10 @@ These dependencies run only on the bounded worker service.
 
 - `tree-sitter`
   - Replaces: a local Rust parser and incremental reparse logic.
-  - May run: in `kvim-syntax`, when a direct consumer or editor driver submits
-    synchronous highlight work through its bounded worker spawner, and in the
-    analysis module of `kvim-language`, which owns the parse that the indent
-    query and the next incremental reparse also read.
+  -  May run: in `kvim-syntax`, when a direct consumer or editor driver submits
+    synchronous highlight work through its bounded worker spawner. May also run
+    in the analysis module of `kvim-language`, which owns the parse that the
+    indent query and the next incremental reparse also read.
   - Cost: compile time, native code, and bounded parse memory for each buffer.
 - `tree-sitter-highlight`
   - Replaces: nothing in the product. It is the reference of the span walk in the
@@ -1277,9 +1288,9 @@ These dependencies run only on the bounded worker service.
   - Replaces: a local Rust grammar and local highlight queries.
   - May run: in `kvim-syntax` when its Cargo grammar feature is enabled.
   - Cost: generated C code and compile time.
-- The other 23 grammar crates: `tree-sitter-asm`, `tree-sitter-bash`,
+-  The other 23 grammar crates: `tree-sitter-asm`, `tree-sitter-bash`,
   `tree-sitter-c`, `tree-sitter-cpp`, `tree-sitter-css`, `tree-sitter-fish`,
-  `tree-sitter-glsl`, `tree-sitter-go`, `tree-sitter-hcl`, `tree-sitter-html`,
+  `tree-sitter-glsl`, `tree-sitter-go`, `tree-sitter-hcl`. `tree-sitter-html`,
   `tree-sitter-javascript`, `tree-sitter-json`, `tree-sitter-lua`,
   `tree-sitter-md`, `tree-sitter-nix`, `tree-sitter-python`, `tree-sitter-scss`,
   `tree-sitter-sequel`, `tree-sitter-toml-ng`, `tree-sitter-typescript`,
@@ -1289,15 +1300,15 @@ These dependencies run only on the bounded worker service.
     table.
   - May run: in `kvim-syntax` when its Cargo grammar feature is enabled. Each
     crate is catalog data. No crate name reaches code above that boundary.
-  - Cost: generated C code and compile time for each grammar. Standalone kvim
-    enables every grammar, so a user installs no parser file. One host and
-    one toolchain measured the whole set: the release executable grew from
-    5,402,048 bytes to 19,872,288 bytes, and the cold release build grew from
-    22.2 s to 29.5 s. The user accepted that cost, so the complete language
-    table works in the standalone build. Public consumers enable only the
-    grammar features that they use.
-  - Version reason: every one of these crates carries its parser through
-    `tree-sitter-language`, not through the `tree-sitter` runtime, so all of
+  -  Cost: generated C code and compile time for each grammar. Standalone kvim
+    enables every grammar, so a user installs no parser file. One host and one
+    toolchain measured the whole set. The release executable grew from 5,402,048
+    bytes to 19,872,288 bytes. The cold release build grew from 22.2 s to 29.5
+    s. The user accepted that cost, so the complete language table works in the
+    standalone build. Public consumers enable only the grammar features that
+    they use.
+  -  Version reason: every one of these crates carries its parser through
+    `tree-sitter-language`, not through the `tree-sitter` runtime. So all of
     them link against the single pinned `tree-sitter` version. `tree-sitter-md`
     keeps its `tree-sitter` dependency behind an optional feature that kvim
     leaves off, which is what keeps a second runtime version out of the build.
@@ -1329,17 +1340,17 @@ These dependencies run only in the bounded language-server task.
 ### The Markup Of One Answer
 
 - `pulldown-cmark` 0.13, with no default feature
-  - Replaces: a local CommonMark reader. A local reader would have to answer
-    the edge cases of the grammar itself: an emphasis run, a link reference, a
-    lazy continuation line, a list item that continues, and a fence that never
-    closes.
-  - May run: in the markup module of `kvim-language` only. No type of the crate
+  -  Replaces: a local CommonMark reader. A local reader would have to answer
+    the edge cases of the grammar itself. They are an emphasis run, a link
+    reference, a lazy continuation line, a list item that continues, and a fence
+    that never closes.
+  -  May run: in the markup module of `kvim-language` only. No type of the crate
     leaves that module, so the dependency stays at one boundary. The parse is
     pure and bounded, so the terminal event loop may run it. The parse of one
-    hover answer still runs off that loop, because the code of a fence takes
-    the Tree-sitter highlight of its language, and only a crate below
-    `kvim-tui` may hold a grammar and select by a language name. The document
-    is complete when it leaves `kvim-language`, and `kvim-tui` paints it. See
+    hover answer still runs off that loop. The code of a fence takes the
+    Tree-sitter highlight of its language. Only a crate below `kvim-tui` may
+    hold a grammar and select by a language name. The document is complete when
+    it leaves `kvim-language`, and `kvim-tui` paints it. See
     [`language-services.md`](language-services.md).
   - Cost: compile time, and one further crate in the build, `unicase`. Every
     other dependency of the crate already stands in the lock file. One parse
@@ -1356,17 +1367,17 @@ not depend on unwinding.
 
 A panic hook is the primary restoration path on every platform. The terminal
 session installs the hook when it enters the terminal and removes it after a
-successful restore, so the hook exists exactly while the terminal holds the
-setup steps. The hook restores the cursor shape and keyboard reporting first.
-It then disables bracketed paste and mouse capture. It shows the cursor before
-it leaves the alternate screen, and it disables raw mode last. It then calls
-the hook that it replaced, so the normal panic message still reaches the user.
-The hook writes the terminal steps and records one report. It allocates nothing
-and locks no editor state, because a panic can leave both unusable, and it
-ignores every write failure, because no report path remains.
+successful restore. So the hook exists exactly while the terminal holds the
+setup steps. The hook restores the cursor shape and keyboard reporting first. It
+then disables bracketed paste and mouse capture. It shows the cursor before it
+leaves the alternate screen, and it disables raw mode last. It then calls the
+hook that it replaced, so the normal panic message still reaches the user. The
+hook writes the terminal steps and records one report. It allocates nothing and
+locks no editor state, because a panic can leave both unusable. It ignores every
+write failure, because no report path remains.
 
 The setup order is the exact reverse of the restore order. A terminal with the
-kitty keyboard protocol keeps one flag stack for each screen, so the push of the
+kitty keyboard protocol keeps one flag stack for each screen. So the push of the
 keyboard flags follows the entry into the alternate screen, and the pop precedes
 the leave. The terminal is asked once whether it holds that stack. A later setup
 runs beside the event stream, which reads the same input, so it reuses the
@@ -1389,9 +1400,9 @@ halves: a `Drop` guard did not run, and a hook of `std::panic::set_hook` did run
 before the abort.
 
 The behavior belongs to the operating system, not to one toolchain. The same
-measurement aborts identically on the nixpkgs Rust 1.97.1 toolchain, on the
-nixpkgs Rust 1.95.0 toolchain, and on the official upstream 1.97.1 toolchain
-from fenix. No toolchain pin avoids it.
+measurement aborts identically on the nixpkgs Rust 1.97.1 toolchain and on the
+nixpkgs Rust 1.95.0 toolchain. It also aborts on the official upstream 1.97.1
+toolchain from fenix. No toolchain pin avoids it.
 
 The `KVIM_PANIC_PROBE` environment variable makes the running executable panic
 after its first frame. It verifies the restoration path in a pseudo-terminal.
@@ -1424,8 +1435,8 @@ platform from the toolchain with `makeRustPlatform`, because the
 `rustPlatform` attribute set of `nixpkgs` builds with the Rust of `nixpkgs`.
 
 Continuous integration runs every Rust command except the minimum supported
-version checks through `nix develop .#ci`, so it uses the pinned toolchain,
-mbx, and cargo-nextest of the flake. The minimum supported version jobs use the
+version checks through `nix develop .#ci`. So it uses the pinned toolchain, mbx,
+and cargo-nextest of the flake. The minimum supported version jobs use the
 `msrv` shell, which reads `Cargo.toml`, not the pinned development version.
 Continuous integration caches the Nix store and the mbx and Cargo entries; only
 pushes to the default branch save them (D-036).
@@ -1434,22 +1445,21 @@ The package output builds the `kvim` executable from `Cargo.lock`. The package
 version comes from `Cargo.toml`. Package metadata declares the MIT license.
 
 kvim calls external commands for the read-only Git status, ripgrep search, the
-language servers, the external formatters, and the system clipboard. The
-package output wraps the executable and supplies `git`, ripgrep, and
-`rust-analyzer`. The wrapper takes `rust-analyzer` from the pinned toolchain,
-so the server version matches the compiler that the flake pins. It takes that
-one program from the toolchain, and no other program of it. The complete
-toolchain would put its Cargo and its Rust in front of the commands that the
-user chose for the edited project. The wrapper supplies no other language
-server and no formatter. The
-registry declares 22 server programs and 12 formatter programs, and one
-workspace uses few of them, so each of those programs comes from the host
-`PATH`. The package check also needs `git` inside the build sandbox, because
-the Git status tests run one real repository. The clipboard command comes from
-the host platform, because it differs between macOS and each Linux display
-server. A direct Cargo installation requires all of these commands on the
-caller's `PATH`. kvim reports a missing command as a typed unavailable state
-and stays usable.
+language servers, the external formatters, and the system clipboard. The package
+output wraps the executable and supplies `git`, ripgrep, and `rust-analyzer`.
+The wrapper takes `rust-analyzer` from the pinned toolchain, so the server
+version matches the compiler that the flake pins. It takes that one program from
+the toolchain, and no other program of it. The complete toolchain would put its
+Cargo and its Rust in front of the commands that the user chose for the edited
+project. The wrapper supplies no other language server and no formatter. The
+registry declares 22 server programs and 12 formatter programs. One workspace
+uses few of them, so each of those programs comes from the host `PATH`. The
+package check also needs `git` inside the build sandbox, because the Git status
+tests run one real repository. The clipboard command comes from the host
+platform, because it differs between macOS and each Linux display server. A
+direct Cargo installation requires all of these commands on the caller's `PATH`.
+Still, kvim reports a missing command as a typed unavailable state and stays
+usable.
 
 Continuous integration verifies macOS and Linux together. Windows verification
 stays outside the first release.
@@ -1463,15 +1473,16 @@ that the editor runs? Two entry points ask it, and one builder answers both.
 builder serves both, so the flag and the command can never disagree about what
 the host holds.
 
-The report names the version of the executable, the resolved workspace root and
-whether the language services attach to it, the search command of the picker,
-the Git command of the file tree, every language-server program and every
-formatter program of the registry, the clipboard commands of this host, and the
-resource limits. One program row names the program, whether the search path
-holds it, and the languages that declare it. Each heading of a program section
-counts the declared, the found, and the missing programs of that section, so a
-reader finds an incomplete host in one line. The report carries no escape
-sequence, so a redirected output and an editor buffer both stay readable.
+The report names the version of the executable. It names the resolved workspace
+root and whether the language services attach to it. It names the search command
+of the picker and the Git command of the file tree. It names every
+language-server program and every formatter program of the registry. It names
+the clipboard commands of this host and the resource limits. One program row
+names the program, whether the search path holds it, and the languages that
+declare it. Each heading of a program section counts the declared, the found,
+and the missing programs of that section. So a reader finds an incomplete host
+in one line. The report carries no escape sequence, so a redirected output and
+an editor buffer both stay readable.
 
 `crates/kvim-tui/src/diagnostics.rs` owns the internal report builder because it
 also serves the `:diagnostics` buffer. `kvim-embed` wraps that builder with
@@ -1491,8 +1502,8 @@ run it. `kvim --diagnostics` runs before that loop exists and probes directly.
 that the probe runs, the editor stays fully usable, and the buffer opens when
 the job answers. A second `:diagnostics` starts no second probe while one runs.
 A cancelled, saturated, timed out, or failed probe opens no buffer and reports
-the outcome on the message line, because the user asked for the report and must
-learn that it failed. See [`responsiveness.md`](responsiveness.md).
+the outcome on the message line. The user asked for the report and must learn
+that it failed. See [`responsiveness.md`](responsiveness.md).
 
 ## Binding Documents
 
