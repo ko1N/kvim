@@ -370,6 +370,11 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   think about maschine again."
 - Consequences/constraints: Follow mode gets its own plan. Fable leads its design round,
   and the user approves the design before the implementation.
+- Amendment (2026-12-31, user): Follow mode comes before the plan for large files. The
+  order is: the audit fixes, follow mode, large files, and then Maschine. This also
+  replaces the words "directly after the audit fixes" of D-026. The user said:
+  - "after that is done i want you to build the follow mode (sublime mode will be after
+    that)".
 - Owning architecture section: none; the plans own the order.
 
 **D-025 - kvim reads each submodule with the same protection**
