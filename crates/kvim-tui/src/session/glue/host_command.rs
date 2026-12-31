@@ -1,6 +1,8 @@
 //! The `impl Session` part of the host command line: the host entry points,
 //! the generated buffer of the host report, and the probe commands.
 
+use std::sync::Arc;
+
 use kvim_core::TextBuffer;
 use kvim_ui::WindowId;
 use kvim_workspace::FileBuffer;
@@ -20,12 +22,10 @@ impl Session {
         request: u64,
         line: &str,
     ) -> bool {
-        let Some(walk) = self.host.queue_completion(
-            session,
-            request,
-            line,
-            std::sync::Arc::clone(&self.env.root),
-        ) else {
+        let Some(walk) =
+            self.host
+                .queue_completion(session, request, line, Arc::clone(&self.env.root))
+        else {
             return false;
         };
         self.prompt.walk = walk;
