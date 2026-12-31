@@ -3,6 +3,7 @@
 //! The unit keeps no list of matches, so an edit costs no search work. See
 //! `docs/responsiveness.md`.
 
+use kvim_core::NotResident;
 use kvim_core::TextBuffer;
 use kvim_editor::{
     CommandContext, CommandOutcome, EditingState, SearchDirection, SearchQuery, WindowState,
@@ -65,8 +66,10 @@ impl SearchState {
         };
         let outcome = editing.search(&context, window, &query);
         self.active = Some(ActiveSearch { query });
-        if outcome == CommandOutcome::SearchMissed {
-            out.message("no match", MessageLevel::Warning);
+        match outcome {
+            Ok(CommandOutcome::SearchMissed) => out.message("no match", MessageLevel::Warning),
+            Ok(_) => {}
+            Err(NotResident) => return out.not_resident(),
         }
         Redraw::Needed
     }

@@ -37,7 +37,13 @@ impl Session {
         };
         let text = file.text();
         let revision = text.revision();
-        let position = document_position(text, self.cursor().position(text));
+        let position = self
+            .cursor()
+            .position(text)
+            .and_then(|cursor| document_position(text, cursor));
+        let Ok(position) = position else {
+            return self.out.not_resident();
+        };
         let origin = Origin {
             buffer,
             window: self.windows.focused_window(),
@@ -112,7 +118,10 @@ impl Session {
         self.still_asks(origin)
             && self.buffers.get(origin.buffer).is_some_and(|file| {
                 let text = file.text();
-                document_position(text, self.cursor().position(text)) == position
+                self.cursor()
+                    .position(text)
+                    .and_then(|cursor| document_position(text, cursor))
+                    == Ok(position)
             })
     }
 

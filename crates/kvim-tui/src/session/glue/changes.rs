@@ -8,11 +8,12 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use kvim_core::{LineHunk, MergeConflict, TextBuffer};
+use kvim_core::{LineHunk, MergeConflict, TextBuffer, TextRead};
 use kvim_editor::Cursor;
 use kvim_ui::WindowId;
 use kvim_workspace::BufferId;
 
+use crate::changes::first_non_blank;
 use crate::changes::{ChangeKind, PreviousText, step};
 use crate::float::Float;
 use crate::session::Session;
@@ -222,12 +223,9 @@ impl Session {
             };
             return self.step_into_file(forward, note);
         }
-        let column = text.line_index(line).map_or(0, |index| {
-            text.line_text(index)
-                .chars()
-                .take_while(|character| character.is_whitespace())
-                .count()
-        });
+        let Ok(column) = first_non_blank(text, line) else {
+            return self.out.not_resident();
+        };
         self.place_cursor(line, column);
         self.reconcile_viewports(None);
         self.incoming.mark_seen(buffer, generation, line);
@@ -274,6 +272,9 @@ impl Session {
                 self.set_message(NO_CHANGE_AT_CURSOR_NOTE, MessageLevel::Info);
                 return Redraw::Needed;
             };
+        let Ok(lines): TextRead<Vec<String>> = lines else {
+            return self.out.not_resident();
+        };
         if lines.is_empty() && sources.is_empty() {
             self.set_message(ADDED_CHANGE_NOTE, MessageLevel::Info);
             return Redraw::Needed;

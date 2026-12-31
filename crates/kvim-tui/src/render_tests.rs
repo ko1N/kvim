@@ -1313,7 +1313,7 @@ fn a_confirmation_renders_over_the_body_and_keeps_the_message_line() {
     );
     let mut cursor_buffer = CellBuffer::empty(session.area());
     assert_eq!(
-        super::draw(&mut cursor_buffer, &session.visible()),
+        super::draw(&mut cursor_buffer, &session.visible()).unwrap(),
         None,
         "the confirmation owns the frame and hides the editor cursor"
     );

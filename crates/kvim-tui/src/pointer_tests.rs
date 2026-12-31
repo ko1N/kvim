@@ -19,6 +19,7 @@ fn position(text: &str, cell: CellPosition, first_line: usize, left_column: usiz
         left_column,
         cell,
     )
+    .unwrap()
     .expect("the cell belongs to text")
     .get()
 }
@@ -35,6 +36,7 @@ fn winbar_cells_do_not_map_to_source_text() {
             0,
             CellPosition::new(5, 7),
         )
+        .unwrap()
         .is_none()
     );
 }
@@ -51,6 +53,7 @@ fn scrollbar_cells_do_not_map_to_source_text() {
             0,
             CellPosition::new(24, 8),
         )
+        .unwrap()
         .is_none()
     );
 }

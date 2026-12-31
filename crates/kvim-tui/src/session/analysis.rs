@@ -230,7 +230,12 @@ impl AnalysisState {
             }
             return;
         };
-        entry.reuse = Some((after, tree.edited(before, transaction)));
+        // A tree that cannot move over the change is dropped, and the next
+        // parse reads the complete text.
+        entry.reuse = tree
+            .edited(before, transaction)
+            .ok()
+            .map(|tree| (after, tree));
     }
 
     /// Returns the analysis job that the visible text needs, if any.

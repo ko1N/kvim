@@ -83,7 +83,7 @@ async fn recovery_uses_capacity_independent_from_a_saturated_normal_worker_lane(
         .unwrap();
     entered_rx.await.unwrap();
 
-    let _ = driver.dispatch(&mut editor).unwrap();
+    let _ = driver.dispatch(&mut editor);
     let completed = driver.recv().await;
     let _ = driver.apply(&mut editor, completed, NOW).unwrap();
 
@@ -460,8 +460,8 @@ async fn wrong_instance_completion_is_rejected_before_clock_or_result_mutation()
     let mut second_driver =
         EditorDriver::new(second_editor.instance(), second_spawner, second_results);
 
-    let _ = first_driver.dispatch(&mut first_editor).unwrap();
-    let _ = second_driver.dispatch(&mut second_editor).unwrap();
+    let _ = first_driver.dispatch(&mut first_editor);
+    let _ = second_driver.dispatch(&mut second_editor);
     let completion = first_driver.recv().await;
     let second_completion = second_driver.recv().await;
     while second_editor.take_event().is_some() {}
@@ -671,7 +671,7 @@ async fn a_shutdown_right_after_a_yank_still_writes_the_clipboard() {
         let (runtime, results) = Runtime::<EditorWork>::with_limits(RuntimeLimits::default());
         let mut driver = EditorDriver::new(editor.instance(), runtime, results);
         if dispatched {
-            let _ = driver.dispatch(&mut editor).unwrap();
+            let _ = driver.dispatch(&mut editor);
         }
 
         let drain = driver.shutdown(&mut editor, deadline).await.unwrap();
@@ -1016,7 +1016,7 @@ async fn the_driver_reports_outstanding_work_from_dispatch_until_the_last_result
     let (_directory, mut editor, mut driver) = session_with_a_queued_open("driver-outstanding");
     assert!(!driver.has_outstanding_work(), "nothing was dispatched");
 
-    let _ = driver.dispatch(&mut editor).unwrap();
+    let _ = driver.dispatch(&mut editor);
     assert!(driver.has_outstanding_work(), "the open runs");
 
     // The open ends in one or two results, and the host stops at the first
@@ -1024,7 +1024,7 @@ async fn the_driver_reports_outstanding_work_from_dispatch_until_the_last_result
     while driver.has_outstanding_work() {
         let completed = driver.recv().await;
         let _ = driver.apply(&mut editor, completed, NOW).unwrap();
-        let _ = driver.dispatch(&mut editor).unwrap();
+        let _ = driver.dispatch(&mut editor);
     }
     assert!(
         editor.active_buffer().target().is_some(),
@@ -1037,7 +1037,7 @@ async fn a_queued_open_waits_for_a_worker_names_its_wait_and_then_runs() {
     let (_directory, mut editor, mut driver) = session_with_a_queued_open("driver-queued-open");
     let release = park_the_worker(&driver).await;
 
-    let _ = driver.dispatch(&mut editor).unwrap();
+    let _ = driver.dispatch(&mut editor);
     assert!(
         driver.awaiting_worker,
         "the open stays queued while the worker is busy"
@@ -1055,7 +1055,7 @@ async fn a_queued_open_waits_for_a_worker_names_its_wait_and_then_runs() {
     for _ in 0..8 {
         let completed = driver.recv().await;
         let _ = driver.apply(&mut editor, completed, NOW).unwrap();
-        let _ = driver.dispatch(&mut editor).unwrap();
+        let _ = driver.dispatch(&mut editor);
         if editor.active_buffer().target().is_some() {
             break;
         }
@@ -1070,11 +1070,11 @@ async fn a_queued_open_waits_for_a_worker_names_its_wait_and_then_runs() {
 async fn ctrl_c_stops_a_queued_open_and_a_free_worker_never_runs_it() {
     let (_directory, mut editor, mut driver) = session_with_a_queued_open("driver-stopped-open");
     let release = park_the_worker(&driver).await;
-    let _ = driver.dispatch(&mut editor).unwrap();
+    let _ = driver.dispatch(&mut editor);
     assert!(driver.awaiting_worker);
 
     let _ = editor.stop_waiting(NOW);
-    let _ = driver.dispatch(&mut editor).unwrap();
+    let _ = driver.dispatch(&mut editor);
 
     release.send(()).unwrap();
     // The parked job ends on a blocking thread, so the test waits for its result.
@@ -1085,7 +1085,7 @@ async fn ctrl_c_stops_a_queued_open_and_a_free_worker_never_runs_it() {
         let parked = matches!(&completed.outcome, Outcome::Work(event)
             if event.as_ref().as_ref().is_some_and(|event| event.request.slot() == PARKED_SLOT));
         let _ = driver.apply(&mut editor, completed, NOW).unwrap();
-        let _ = driver.dispatch(&mut editor).unwrap();
+        let _ = driver.dispatch(&mut editor);
         if parked {
             break;
         }
@@ -1095,7 +1095,7 @@ async fn ctrl_c_stops_a_queued_open_and_a_free_worker_never_runs_it() {
     }
     while let Some(completed) = now_or_never(driver.recv()) {
         let _ = driver.apply(&mut editor, completed, NOW).unwrap();
-        let _ = driver.dispatch(&mut editor).unwrap();
+        let _ = driver.dispatch(&mut editor);
         for _ in 0..32 {
             tokio::task::yield_now().await;
         }

@@ -12,7 +12,7 @@ use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 
-use kvim_core::{LineIndex, TextBuffer};
+use kvim_core::{LineIndex, TextBuffer, TextRead};
 use kvim_editor::{Cursor, Delimiter, DelimiterShape, SearchQuery, Selection, matching_bracket};
 use kvim_language::{Diagnostic, DiagnosticSeverity, HighlightSpan, SyntaxRole};
 use kvim_settings::{DisplaySettings, SearchSettings, SignColumn};
@@ -361,21 +361,21 @@ pub(super) fn render_window(
     area: Rect,
     theme: Theme,
     view: &WindowView<'_>,
-) {
+) -> TextRead<()> {
     if area.is_empty() {
-        return;
+        return Ok(());
     }
     let geometry = text_surface_geometry(area, view.buffer, view.display);
     winbar::render_winbar(target, area, theme, view, geometry.rows.height);
     if geometry.content.is_empty() {
-        return;
+        return Ok(());
     }
     let painter = RowPainter {
         view,
         theme,
         gutter: geometry.gutter,
-        spans: view.match_spans(geometry.content.height),
-        brackets: view.bracket_cells(geometry.content.height),
+        spans: view.match_spans(geometry.content.height)?,
+        brackets: view.bracket_cells(geometry.content.height)?,
     };
     let mut scratch = String::new();
     for row in 0..geometry.content.height {
@@ -386,9 +386,10 @@ pub(super) fn render_window(
             continue;
         }
         painter.render_gutter(target, geometry.content, y, line);
-        painter.render_text(target, geometry.content, y, line, &mut scratch);
+        painter.render_text(target, geometry.content, y, line, &mut scratch)?;
     }
     render_scrollbar(target, theme, view, geometry);
+    Ok(())
 }
 
 /// Renders the track and proportional thumb of one editor surface.
@@ -488,24 +489,24 @@ impl RowPainter<'_> {
         y: u16,
         line: usize,
         scratch: &mut String,
-    ) {
+    ) -> TextRead<()> {
         let width = text.width.saturating_sub(self.gutter);
         if width == 0 {
-            return;
+            return Ok(());
         }
         let Ok(index) = self.view.buffer.line_index(line) else {
             debug_assert!(false, "the caller checked the line against the buffer");
-            return;
+            return Ok(());
         };
-        let content = self.view.buffer.line_text(index);
+        let content = self.view.buffer.line_text(index)?;
         let tab_width = self.view.tab_width;
         let first_cell = terminal_column(&content, tab_width, self.view.left_column);
         let row = layout_row(&content, tab_width, first_cell, usize::from(width));
-        let line_len = self.view.buffer.line_len_chars(index);
+        let line_len = self.view.buffer.line_len_chars(index)?;
         let overlays = LineOverlays {
             line,
             line_len,
-            selected: self.view.selected_columns(index, line_len),
+            selected: self.view.selected_columns(index, line_len)?,
             roles: line_roles(self.view.highlights, line, &content),
             marked: line_severities(self.view.diagnostics, line, &content),
             changed: kind_of(self.view.changes, line),
@@ -528,6 +529,7 @@ impl RowPainter<'_> {
             target_cell.set_symbol(cell.symbol.as_str(scratch));
             target_cell.set_style(self.cell_style(base, &overlays, *cell));
         }
+        Ok(())
     }
 
     /// Returns the style of one rendered cell.
@@ -605,37 +607,42 @@ impl RowPainter<'_> {
 /// scroll, so the terminal draws its own cursor over the character that the
 /// editor edits. Returns `None` while the cursor sits outside the visible
 /// cells, which keeps the cursor inside its window rectangle at all times.
-pub(super) fn cursor_cell(area: Rect, view: &WindowView<'_>) -> Option<Position> {
+pub(super) fn cursor_cell(area: Rect, view: &WindowView<'_>) -> TextRead<Option<Position>> {
     let geometry = text_surface_geometry(area, view.buffer, view.display);
     if geometry.content.is_empty() {
-        return None;
+        return Ok(None);
     }
     let gutter = geometry.gutter;
     let width = geometry.text_width();
     if width == 0 {
-        return None;
+        return Ok(None);
     }
     let line = view.cursor.line().get();
-    let row = u16::try_from(line.checked_sub(view.first_line)?).ok()?;
-    if row >= geometry.content.height {
-        return None;
-    }
-    let index = view.buffer.line_index(line).ok()?;
-    let content = view.buffer.line_text(index);
+    let row = line
+        .checked_sub(view.first_line)
+        .and_then(|row| u16::try_from(row).ok())
+        .filter(|row| *row < geometry.content.height);
+    let (Some(row), Ok(index)) = (row, view.buffer.line_index(line)) else {
+        return Ok(None);
+    };
+    let content = view.buffer.line_text(index)?;
     let first_cell = terminal_column(&content, view.tab_width, view.left_column).get();
     let cursor_cell = terminal_column(&content, view.tab_width, view.cursor.column().get()).get();
-    let column = u16::try_from(cursor_cell.checked_sub(first_cell)?).ok()?;
-    if column >= width {
-        return None;
-    }
-    Some(Position {
+    let column = cursor_cell
+        .checked_sub(first_cell)
+        .and_then(|column| u16::try_from(column).ok())
+        .filter(|column| *column < width);
+    let Some(column) = column else {
+        return Ok(None);
+    };
+    Ok(Some(Position {
         x: geometry
             .content
             .x
             .saturating_add(gutter)
             .saturating_add(column),
         y: geometry.content.y.saturating_add(row),
-    })
+    }))
 }
 
 /// Converts ascending byte offsets of one line into source columns.
@@ -792,30 +799,36 @@ impl WindowView<'_> {
     /// Every result ends at the last character of the line at the latest, so the
     /// selection never paints a cell behind the text. A line without a selected
     /// character returns `None`. See `docs/windows.md`.
-    fn selected_columns(&self, line: LineIndex, line_len: usize) -> Option<(usize, usize)> {
-        let selection = self.selection?;
+    fn selected_columns(
+        &self,
+        line: LineIndex,
+        line_len: usize,
+    ) -> TextRead<Option<(usize, usize)>> {
         let buffer = self.buffer;
         // An empty line holds no character, so no shape selects a cell on it.
-        let last_character = line_len.checked_sub(1)?;
+        let (Some(selection), Some(last_character)) = (self.selection, line_len.checked_sub(1))
+        else {
+            return Ok(None);
+        };
         let (first_column, last_column) = match selection {
             Selection::Characterwise(range) => {
-                let first_line = buffer.char_to_line(range.start());
+                let first_line = buffer.char_to_line(range.start())?;
                 // The range ends after the last selected character, so the last
                 // selected position is one character back.
-                let last = buffer
-                    .char_position(range.end().get().saturating_sub(1))
-                    .ok()?;
-                let last_line = buffer.char_to_line(last);
+                let Ok(last) = buffer.char_position(range.end().get().saturating_sub(1)) else {
+                    return Ok(None);
+                };
+                let last_line = buffer.char_to_line(last)?;
                 if line < first_line || line > last_line {
-                    return None;
+                    return Ok(None);
                 }
                 let first_column = if line == first_line {
-                    buffer.char_to_column(range.start()).get()
+                    buffer.char_to_column(range.start())?.get()
                 } else {
                     0
                 };
                 let last_column = if line == last_line {
-                    buffer.char_to_column(last).get()
+                    buffer.char_to_column(last)?.get()
                 } else {
                     last_character
                 };
@@ -823,7 +836,7 @@ impl WindowView<'_> {
             }
             Selection::Linewise { first, last } => {
                 if line < first || line > last {
-                    return None;
+                    return Ok(None);
                 }
                 (0, last_character)
             }
@@ -834,38 +847,38 @@ impl WindowView<'_> {
                 right,
             } => {
                 if line < first_line || line > last_line {
-                    return None;
+                    return Ok(None);
                 }
                 (left.get(), right.get())
             }
         };
         let last_column = last_column.min(last_character);
-        (first_column <= last_column).then_some((first_column, last_column))
+        Ok((first_column <= last_column).then_some((first_column, last_column)))
     }
 
     /// Collects the search matches that start inside the visible lines.
     ///
     /// The scan reads the visible lines alone, so its cost is independent of the
     /// buffer length and of the number of matches in the buffer.
-    fn match_spans(&self, rows: u16) -> Vec<MatchSpan> {
+    fn match_spans(&self, rows: u16) -> TextRead<Vec<MatchSpan>> {
         let Some((query, settings)) = self.search else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let match_chars = query.text().chars().count();
         let last_line = self
             .first_line
             .saturating_add(usize::from(rows))
             .min(self.buffer.line_count());
-        let cursor = self.cursor.position(self.buffer);
-        let cursor_line = self.buffer.char_to_line(cursor).get();
-        let cursor_column = self.buffer.char_to_column(cursor).get();
+        let cursor = self.cursor.position(self.buffer)?;
+        let cursor_line = self.buffer.char_to_line(cursor)?.get();
+        let cursor_column = self.buffer.char_to_column(cursor)?.get();
         let mut spans = Vec::new();
         for line in self.first_line..last_line {
             let Ok(index) = self.buffer.line_index(line) else {
                 debug_assert!(false, "the loop stops at the line count");
                 break;
             };
-            for column in query.line_matches(self.buffer, index, settings) {
+            for column in query.line_matches(self.buffer, index, settings)? {
                 let first_column = column.get();
                 let last_column = first_column + match_chars - 1;
                 spans.push(MatchSpan {
@@ -878,7 +891,7 @@ impl WindowView<'_> {
                 });
             }
         }
-        spans
+        Ok(spans)
     }
 
     /// Collects the visible cells of the bracket pair under the cursor.
@@ -891,36 +904,37 @@ impl WindowView<'_> {
     ///
     /// A bracket outside the visible lines contributes no cell, so a partner far
     /// from the viewport costs no paint work.
-    fn bracket_cells(&self, rows: u16) -> Vec<BracketCell> {
+    fn bracket_cells(&self, rows: u16) -> TextRead<Vec<BracketCell>> {
         if self.brackets == BracketHighlight::Hidden {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let buffer = self.buffer;
-        let cursor = self.cursor.position(buffer);
-        let line = buffer.char_to_line(cursor);
-        let column = buffer.char_to_column(cursor).get();
+        let cursor = self.cursor.position(buffer)?;
+        let line = buffer.char_to_line(cursor)?;
+        let column = buffer.char_to_column(cursor)?.get();
         if !buffer
-            .line_text(line)
+            .line_text(line)?
             .chars()
             .nth(column)
             .is_some_and(is_match_pair)
         {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let Some(matched) = matching_bracket(buffer, cursor) else {
-            return Vec::new();
+        let Some(matched) = matching_bracket(buffer, cursor)? else {
+            return Ok(Vec::new());
         };
         let last_line = self.first_line.saturating_add(usize::from(rows));
-        [cursor, matched]
-            .into_iter()
-            .filter_map(|position| {
-                let line = buffer.char_to_line(position).get();
-                (line >= self.first_line && line < last_line).then(|| BracketCell {
+        let mut cells = Vec::with_capacity(2);
+        for position in [cursor, matched] {
+            let line = buffer.char_to_line(position)?.get();
+            if line >= self.first_line && line < last_line {
+                cells.push(BracketCell {
                     line,
-                    column: buffer.char_to_column(position).get(),
-                })
-            })
-            .collect()
+                    column: buffer.char_to_column(position)?.get(),
+                });
+            }
+        }
+        Ok(cells)
     }
 }
 

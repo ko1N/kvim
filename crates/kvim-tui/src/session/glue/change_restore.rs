@@ -8,12 +8,15 @@
 
 use kvim_core::LineSpan;
 
+use crate::changes::first_non_blank;
 use crate::changes::{lines_text, replacing_lines};
 use crate::commit_marks::LineMarks;
 use crate::session::Session;
 use crate::session::glue::changes::NO_CHANGE_AT_CURSOR_NOTE;
 use crate::session::messages::MessageLevel;
+use crate::session::out::NOT_RESIDENT_NOTE;
 use crate::session::types::Redraw;
+use kvim_core::NotResident;
 
 /// The message that `Space gu` shows for a change whose previous text is gone.
 pub(in crate::session) const BASE_GONE_NOTE: &str = "the previous text of the change is gone";
@@ -49,8 +52,13 @@ impl Session {
         };
         let text = file.text();
         let cursor = self.cursor();
-        let cursor = text.column_to_char(cursor.line(), cursor.column());
-        let Some(transaction) = replacing_lines(text, cursor, span, &previous) else {
+        let transaction = text
+            .column_to_char(cursor.line(), cursor.column())
+            .and_then(|cursor| replacing_lines(text, cursor, span, &previous));
+        let Ok(transaction) = transaction else {
+            return self.out.not_resident();
+        };
+        let Some(transaction) = transaction else {
             self.set_message(BASE_GONE_NOTE, MessageLevel::Info);
             return Redraw::Needed;
         };
@@ -64,12 +72,9 @@ impl Session {
         };
         let text = file.text();
         let line = span.start.min(text.line_count() - 1);
-        let column = text.line_index(line).map_or(0, |index| {
-            text.line_text(index)
-                .chars()
-                .take_while(|character| character.is_whitespace())
-                .count()
-        });
+        let Ok(column) = first_non_blank(text, line) else {
+            return self.out.not_resident();
+        };
         self.place_cursor(line, column);
         self.reconcile_viewports(None);
         Redraw::Needed
@@ -86,11 +91,11 @@ impl Session {
         let line = self.cursor().line().get();
         if let Some(range) = self.incoming.at(buffer, text.revision().generation(), line) {
             let span = LineSpan::new(range.first(), range.end());
-            return range
-                .previous_text()
-                .map_or(Found::Note(BASE_GONE_NOTE), |previous| {
-                    Found::Change(span, previous)
-                });
+            return match range.previous_text() {
+                Ok(Some(previous)) => Found::Change(span, previous),
+                Ok(None) => Found::Note(BASE_GONE_NOTE),
+                Err(NotResident) => Found::Note(NOT_RESIDENT_NOTE),
+            };
         }
         let hunk = match self.commit.marks(buffer) {
             None => return Found::Note(NO_CHANGE_AT_CURSOR_NOTE),
@@ -104,12 +109,14 @@ impl Session {
         if self.commit.marks_revision(buffer) != Some(text.revision()) {
             return Found::Note(STALE_MARKS_NOTE);
         }
-        self.commit
-            .marks_base(buffer)
-            .and_then(|base| lines_text(base, hunk.old))
-            .map_or(Found::Note(BASE_GONE_NOTE), |previous| {
-                Found::Change(hunk.new, previous)
-            })
+        let Some(base) = self.commit.marks_base(buffer) else {
+            return Found::Note(BASE_GONE_NOTE);
+        };
+        match lines_text(base, hunk.old) {
+            Ok(Some(previous)) => Found::Change(hunk.new, previous),
+            Ok(None) => Found::Note(BASE_GONE_NOTE),
+            Err(NotResident) => Found::Note(NOT_RESIDENT_NOTE),
+        }
     }
 }
 

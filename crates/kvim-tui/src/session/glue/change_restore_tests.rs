@@ -19,7 +19,7 @@ fn leader_keys(session: &mut Session, keys: &str) {
 }
 
 fn content(session: &Session) -> String {
-    session.buffer().file_content()
+    session.buffer().file_content().unwrap()
 }
 
 fn incoming_count(session: &Session) -> usize {

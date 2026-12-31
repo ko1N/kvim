@@ -496,11 +496,16 @@ impl Session {
                 debug_assert!(false, "the identity list names leaves of the window tree");
                 continue;
             };
-            *state = if owner == Some(window) {
+            let moved = if owner == Some(window) {
                 state.with_anchor_inside(text)
             } else {
                 state.following(text, text.line_splices(), limit, &self.env.settings.display)
             };
+            // A window whose lines are not resident keeps its positions. Its
+            // next reconciliation moves them, when the pages arrived.
+            if let Ok(moved) = moved {
+                *state = moved;
+            }
         }
         // A waiting operator belongs to the text that its key named.
         if buffer == self.active() {

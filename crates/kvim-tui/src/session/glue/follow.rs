@@ -14,6 +14,7 @@ use kvim_input::Mode;
 use kvim_ui::WindowId;
 use kvim_workspace::BufferId;
 
+use crate::changes::first_non_blank;
 use crate::language::LanguageRequest;
 use crate::session::Session;
 use crate::session::file_ops::OpenTarget;
@@ -242,14 +243,12 @@ impl Session {
         };
         let text = file.text();
         let line = line.min(file_counts(text).0.saturating_sub(1));
-        let column = text.line_index(line).map_or(0, |index| {
-            text.line_text(index)
-                .chars()
-                .take_while(|character| character.is_whitespace())
-                .count()
-        });
+        let Ok(column) = first_non_blank(text, line) else {
+            return self.out.not_resident();
+        };
         if let Some(state) = self.windows.state_mut(window) {
-            self.editing.move_to(text, state, line, column);
+            // A line that is not resident keeps the cursor of the window.
+            let _ = self.editing.move_to(text, state, line, column);
         }
         self.reconcile_viewports(None);
         Redraw::Needed

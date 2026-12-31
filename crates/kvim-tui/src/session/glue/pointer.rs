@@ -27,6 +27,7 @@ use super::super::{Session, effect::Step};
 use crate::chrome::shell_areas;
 use crate::completion::{self, completion_menu_layout};
 use crate::picker::picker_areas;
+use kvim_core::NotResident;
 
 impl Session {
     /// Reads the facts that a pointer context takes by value.
@@ -160,8 +161,10 @@ impl Session {
                     presented: facts.0,
                     tree_first_line: facts.1,
                 };
-                let step = self.pointer.wheel_window(cx, window, rows, direction);
-                self.apply_pointer_step(step)
+                match self.pointer.wheel_window(cx, window, rows, direction) {
+                    Ok(step) => self.apply_pointer_step(step),
+                    Err(NotResident) => self.out.not_resident(),
+                }
             }
         }
     }
@@ -279,10 +282,10 @@ impl Session {
                     presented: facts.0,
                     tree_first_line: facts.1,
                 };
-                let PointerEffect::Focus(press) =
-                    PointerState::press_surface(&cx, window, pointer.position())
-                else {
-                    return Redraw::Skipped;
+                let press = match PointerState::press_surface(&cx, window, pointer.position()) {
+                    Ok(PointerEffect::Focus(press)) => press,
+                    Ok(_) => return Redraw::Skipped,
+                    Err(NotResident) => return self.out.not_resident(),
                 };
                 let focus_changed = self.windows.focused_region() != window;
                 self.windows.focus_region(window);
@@ -295,8 +298,10 @@ impl Session {
                     presented: facts.0,
                     tree_first_line: facts.1,
                 };
-                if !self.pointer.place_cursor(cx, press) {
-                    return Redraw::Skipped;
+                match self.pointer.place_cursor(cx, press) {
+                    Ok(true) => {}
+                    Ok(false) => return Redraw::Skipped,
+                    Err(NotResident) => return self.out.not_resident(),
                 }
                 self.settle_pointer_move();
                 if focus_changed {
@@ -345,8 +350,10 @@ impl Session {
             presented: facts.0,
             tree_first_line: facts.1,
         };
-        let Some(settle) = self.pointer.drag_scroll(cx, pointer.position()) else {
-            return Redraw::Skipped;
+        let settle = match self.pointer.drag_scroll(cx, pointer.position()) {
+            Ok(Some(settle)) => settle,
+            Ok(None) => return Redraw::Skipped,
+            Err(NotResident) => return self.out.not_resident(),
         };
         if settle {
             self.settle_pointer_move();
@@ -359,8 +366,10 @@ impl Session {
             presented: facts.0,
             tree_first_line: facts.1,
         };
-        if !self.pointer.drag_select(cx, pointer.position()) {
-            return Redraw::Skipped;
+        match self.pointer.drag_select(cx, pointer.position()) {
+            Ok(true) => {}
+            Ok(false) => return Redraw::Skipped,
+            Err(NotResident) => return self.out.not_resident(),
         }
         self.sync_context();
         Redraw::Needed

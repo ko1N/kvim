@@ -93,7 +93,10 @@ fn assert_positions_inside(session: &Session, reached: &mut BTreeSet<Reached>) {
         let state = windows.state(window).expect("a window holds a view");
         let inside = |line: usize, column: usize| {
             line < text.line_count()
-                && column <= text.line_len_chars(text.line_index(line).expect("checked"))
+                && column
+                    <= text
+                        .line_len_chars(text.line_index(line).expect("checked"))
+                        .unwrap()
         };
         let cursor = state.cursor();
         assert!(

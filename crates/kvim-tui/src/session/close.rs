@@ -358,7 +358,8 @@ impl Session {
         } else {
             Mode::Normal
         };
-        self.editing.enter_mode(file.text(), state, mode);
+        // A cursor line that is not resident keeps the cursor of the window.
+        let _ = self.editing.enter_mode(file.text(), state, mode);
         // The next window can show the same buffer with another cursor.
         self.settle_pointer_move();
         self.sync_context();

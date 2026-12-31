@@ -4,6 +4,7 @@
 //! modified buffer, and the publication of one completed write. The types of a
 //! save live in `file_ops/save.rs`.
 
+use kvim_core::TextRead;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -27,8 +28,10 @@ use crate::session::file_ops::{
 };
 use crate::session::messages::MessageLevel;
 use crate::session::messages::failure_text;
+use crate::session::out::NOT_RESIDENT_NOTE;
 use crate::session::types::{JOB_FORMATTER, JOB_OBSOLETE, Redraw, RunState};
 use crate::session::waiting::SaveWait;
+use kvim_core::NotResident;
 
 use super::super::file_ops::save::{
     FormatBeforeSave, NO_FILE_NAME_NOTE, RunEnd, SaveAllRun, SaveGoal, SaveRun, SaveStep,
@@ -471,9 +474,16 @@ impl Session {
         // Build the complete request before the operation starts, so a rejected
         // save never changes the buffer.
         let notice = WriteNotice::default();
-        let Some(request) = self.save_request(buffer, &goal, &notice) else {
-            self.set_message(NO_FILE_NAME_NOTE, MessageLevel::Error);
-            return self.fail_start(buffer, NO_FILE_NAME_NOTE, run, Redraw::Needed);
+        let request = match self.save_request(buffer, &goal, &notice) {
+            Ok(Some(request)) => request,
+            Ok(None) => {
+                self.set_message(NO_FILE_NAME_NOTE, MessageLevel::Error);
+                return self.fail_start(buffer, NO_FILE_NAME_NOTE, run, Redraw::Needed);
+            }
+            Err(NotResident) => {
+                self.set_message(NOT_RESIDENT_NOTE, MessageLevel::Error);
+                return self.fail_start(buffer, NOT_RESIDENT_NOTE, run, Redraw::Needed);
+            }
         };
         // The write owns the slot of its `FileWritten` fact before the write
         // starts, so a completed write can never lose that fact. A saturated
@@ -553,9 +563,11 @@ impl Session {
         buffer: BufferId,
         goal: &SaveGoal,
         notice: &WriteNotice,
-    ) -> Option<FileRequest> {
-        let file = self.buffers.get(buffer)?;
-        let content = render_content(file.text());
+    ) -> TextRead<Option<FileRequest>> {
+        let Some(file) = self.buffers.get(buffer) else {
+            return Ok(None);
+        };
+        let content = render_content(file.text())?;
         let revision = file.text().revision();
         let snapshot = file.text().clone();
         let files = self.env.settings.files;
@@ -585,7 +597,7 @@ impl Session {
                     .filter(|&other| other != buffer)
                     .filter_map(|other| self.buffers.get(other)?.target().cloned())
                     .collect();
-                return Some(FileRequest::SaveAs(SaveAsRequest {
+                return Ok(Some(FileRequest::SaveAs(SaveAsRequest {
                     buffer,
                     root: Arc::clone(&self.env.root),
                     path: path.clone(),
@@ -599,12 +611,15 @@ impl Session {
                     state_directory,
                     format_first,
                     notice: notice.clone(),
-                }));
+                })));
             }
         };
-        Some(FileRequest::Save(SaveRequest {
+        let Some(target) = file.target() else {
+            return Ok(None);
+        };
+        Ok(Some(FileRequest::Save(SaveRequest {
             buffer,
-            target: file.target()?.clone(),
+            target: target.clone(),
             content,
             revision,
             expected,
@@ -613,7 +628,7 @@ impl Session {
             files,
             state_directory,
             notice: notice.clone(),
-        }))
+        })))
     }
 
     /// Writes every modified buffer that holds a file name.

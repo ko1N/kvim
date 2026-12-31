@@ -195,9 +195,12 @@ fn a_split_and_a_terminal_resize_keep_the_scroll_offset() {
     let buffer = TextBuffer::from_text(&text, kvim_core::BufferBytesMax::default())
         .expect("the text is small");
     let mut state = tree.state(scrolled).expect("the window exists");
-    EditingState::new().move_to(&buffer, &mut state, 120, 300);
-    *tree.state_mut(scrolled).expect("the window exists") =
-        state.reconciled(&buffer, &DisplaySettings::default());
+    EditingState::new()
+        .move_to(&buffer, &mut state, 120, 300)
+        .unwrap();
+    *tree.state_mut(scrolled).expect("the window exists") = state
+        .reconciled(&buffer, &DisplaySettings::default())
+        .unwrap();
 
     let scroll = tree.viewport(scrolled).expect("the window exists");
     assert!(scroll.first_line() > 0, "the test needs a scrolled window");
@@ -235,9 +238,12 @@ fn a_new_window_opens_at_the_place_of_its_source_window() {
     let buffer = TextBuffer::from_text(&text, kvim_core::BufferBytesMax::default())
         .expect("the text is small");
     let mut state = tree.state(source).expect("the window exists");
-    EditingState::new().move_to(&buffer, &mut state, 90, 200);
-    *tree.state_mut(source).expect("the window exists") =
-        state.reconciled(&buffer, &DisplaySettings::default());
+    EditingState::new()
+        .move_to(&buffer, &mut state, 90, 200)
+        .unwrap();
+    *tree.state_mut(source).expect("the window exists") = state
+        .reconciled(&buffer, &DisplaySettings::default())
+        .unwrap();
     let scroll = tree.viewport(source).expect("the window exists");
 
     let created = tree

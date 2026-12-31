@@ -18,6 +18,9 @@ use crate::embed::{
 };
 use crate::log::LogSource;
 
+/// The message of an action that reached text that is not resident.
+pub(crate) const NOT_RESIDENT_NOTE: &str = "the text is not loaded yet; nothing changed";
+
 /// What every unit of the session writes its reports to.
 pub(super) struct Sinks {
     /// The message line, the log, the which-key rows, and the notifications.
@@ -134,6 +137,16 @@ impl Sinks {
             // state as it was.
             CommandOutcome::OperatorAborted | CommandOutcome::Unhandled => Redraw::Skipped,
         }
+    }
+
+    /// Reports an action that reached text that is not resident.
+    ///
+    /// A command of the editing state never comes here, because it runs again
+    /// on a worker. An action of the view that reads beside it ends with this
+    /// report and changes nothing. See `docs/large-files.md`.
+    pub(super) fn not_resident(&mut self) -> Redraw {
+        self.message(NOT_RESIDENT_NOTE, MessageLevel::Warning);
+        Redraw::Needed
     }
 
     /// Refuses one durable change and reports the reason.

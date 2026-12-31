@@ -204,13 +204,21 @@ fn a_range_keeps_the_previous_lines_in_line_order_and_its_source() {
     changes.record(BUFFER, FIRST, &[hunk((5, 6), (2, 3))], 10, &old());
     let ranges = changes.ranges(BUFFER, FIRST);
     assert_eq!(ranges.len(), 1, "the touching ranges join");
-    assert_eq!(ranges[0].previous_lines(9), ["old 1", "old 2", "old 5"]);
-    assert_eq!(ranges[0].previous_lines(2), ["old 1", "old 2"]);
+    assert_eq!(
+        ranges[0].previous_lines(9).unwrap(),
+        ["old 1", "old 2", "old 5"]
+    );
+    assert_eq!(ranges[0].previous_lines(2).unwrap(), ["old 1", "old 2"]);
     assert_eq!(ranges[0].sources(), ["agent"]);
 
     // An added run replaced no line.
     let added = recorded(&[hunk((4, 4), (4, 6))], 10);
-    assert!(added.ranges(BUFFER, FIRST)[0].previous_lines(9).is_empty());
+    assert!(
+        added.ranges(BUFFER, FIRST)[0]
+            .previous_lines(9)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -218,7 +226,10 @@ fn a_second_change_inside_a_range_keeps_the_text_before_the_first() {
     let mut changes = recorded(&[hunk((2, 5), (2, 5))], 10);
     changes.record(BUFFER, FIRST, &[hunk((3, 4), (3, 4))], 10, &old());
     let ranges = changes.ranges(BUFFER, FIRST);
-    assert_eq!(ranges[0].previous_lines(9), ["old 2", "old 3", "old 4"]);
+    assert_eq!(
+        ranges[0].previous_lines(9).unwrap(),
+        ["old 2", "old 3", "old 4"]
+    );
 }
 
 #[test]
@@ -228,7 +239,7 @@ fn a_seen_range_keeps_its_previous_lines_until_its_lines_change_again() {
     assert!(changes.mark_seen(BUFFER, FIRST, 1));
     assert_eq!(runs(&changes), [(5, 6, Incoming), (8, 9, Conflict)]);
     let seen = changes.at(BUFFER, FIRST, 1).expect("the seen range stays");
-    assert_eq!(seen.previous_lines(9), ["old 1"]);
+    assert_eq!(seen.previous_lines(9).unwrap(), ["old 1"]);
     assert!(changes.at(BUFFER, FIRST, 0).is_none());
     assert!(changes.at(BUFFER, SECOND, 1).is_none());
 
@@ -246,7 +257,7 @@ fn a_seen_range_keeps_its_previous_lines_until_its_lines_change_again() {
     changes.record(BUFFER, FIRST, &[hunk((2, 3), (2, 3))], 11, &old());
     let range = changes.at(BUFFER, FIRST, 2).expect("the new range");
     assert_eq!(range.kind(), Incoming);
-    assert_eq!(range.previous_lines(9), ["old 2"]);
+    assert_eq!(range.previous_lines(9).unwrap(), ["old 2"]);
     assert_eq!(runs(&changes), [(2, 3, Incoming), (9, 10, Conflict)]);
 }
 
@@ -271,9 +282,10 @@ fn replaced(text: &str, span: (usize, usize), lines: &str) -> Option<String> {
     let mut buffer =
         TextBuffer::from_text(text, BufferBytesMax::default()).expect("the text is small");
     let cursor = buffer.char_position(0).expect("zero is inside every text");
-    let transaction = replacing_lines(&buffer, cursor, LineSpan::new(span.0, span.1), lines)?;
+    let transaction =
+        replacing_lines(&buffer, cursor, LineSpan::new(span.0, span.1), lines).unwrap()?;
     buffer.apply(transaction).expect("the span fits the text");
-    Some(buffer.file_content())
+    Some(buffer.file_content().unwrap())
 }
 
 #[test]
@@ -309,9 +321,12 @@ fn lines_text_keeps_each_line_ending() {
     let text =
         TextBuffer::from_text("a\r\nb\nc", BufferBytesMax::default()).expect("the text is small");
     assert_eq!(
-        lines_text(&text, LineSpan::new(0, 2)).as_deref(),
+        lines_text(&text, LineSpan::new(0, 2)).unwrap().as_deref(),
         Some("a\r\nb\n")
     );
-    assert_eq!(lines_text(&text, LineSpan::new(1, 1)).as_deref(), Some(""));
-    assert_eq!(lines_text(&text, LineSpan::new(2, 4)), None);
+    assert_eq!(
+        lines_text(&text, LineSpan::new(1, 1)).unwrap().as_deref(),
+        Some("")
+    );
+    assert_eq!(lines_text(&text, LineSpan::new(2, 4)).unwrap(), None);
 }

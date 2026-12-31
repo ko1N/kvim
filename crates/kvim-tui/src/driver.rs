@@ -832,8 +832,8 @@ const DISPATCH_PASSES_MAX: usize = 2;
 /// The runtime is generic over its result, and the editor submits both file work
 /// and language work, so one value names both.
 enum WorkResult {
-    /// One file operation finished.
-    File(FileResult),
+    /// One file operation finished. The box keeps the other results small.
+    File(Box<FileResult>),
     /// One durable crash-recovery checkpoint finished.
     Recovery(super::session::RecoveryCheckpointResult),
     /// One buffer analysis finished.
@@ -1299,7 +1299,7 @@ fn submit_file_work(
     // point. An open and a reload change nothing durable, so a newer request may
     // cancel them. See `docs/responsiveness.md`.
     let commits = request.commits();
-    let job = |_cancellation: CancellationToken| EditorWork(WorkResult::File(request.run()));
+    let job = |_: CancellationToken| EditorWork(WorkResult::File(Box::new(request.run())));
     // A file operation has no deadline. The user ends it with `Ctrl-C` (D-023).
     let submitted = if commits {
         spawner.submit_committing_worker(handle, None, job)
@@ -1413,7 +1413,7 @@ fn publish_result(editor: &mut Session, result: WorkResult) -> Redraw {
             );
             Redraw::Skipped
         }
-        WorkResult::File(result) => editor.apply_file_result(result),
+        WorkResult::File(result) => editor.apply_file_result(*result),
         WorkResult::Analysis(result) => editor.apply_analysis_result(result),
         WorkResult::Workspace(result) => editor.apply_workspace_result(result),
         WorkResult::Picker(result) => editor.apply_picker_result(result),

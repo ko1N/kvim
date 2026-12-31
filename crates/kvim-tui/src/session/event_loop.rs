@@ -243,7 +243,10 @@ impl Session {
             let Some(slot) = self.windows.state_mut(id) else {
                 continue;
             };
-            *slot = slot.resized(height, width).reconciled(text, &display);
+            let resized = slot.resized(height, width);
+            // A cursor line that is not resident keeps the view as it is. The
+            // next reconciliation moves it, when the page arrived.
+            *slot = resized.reconciled(text, &display).unwrap_or(resized);
         }
     }
 }

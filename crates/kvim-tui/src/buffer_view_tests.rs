@@ -57,7 +57,7 @@ fn draw(text: &str, highlights: &[HighlightSpan]) -> CellBuffer {
         tab_width: usize::from(settings.indent.tab_width.get()),
     };
     let mut target = CellBuffer::empty(AREA);
-    render_window(&mut target, AREA, Theme::new(), &view);
+    render_window(&mut target, AREA, Theme::new(), &view).unwrap();
     target
 }
 
@@ -134,7 +134,7 @@ fn winbar_of(
         tab_width: usize::from(settings.indent.tab_width.get()),
     };
     let mut target = CellBuffer::empty(area);
-    render_window(&mut target, area, Theme::new(), &view);
+    render_window(&mut target, area, Theme::new(), &view).unwrap();
     row_of(&target, area.y)
 }
 
@@ -213,7 +213,7 @@ fn scrollbar_renders_only_the_track_when_the_buffer_fully_fits() {
     };
     let area = Rect::new(0, 0, 10, 5);
     let mut target = CellBuffer::empty(area);
-    render_window(&mut target, area, Theme::new(), &view);
+    render_window(&mut target, area, Theme::new(), &view).unwrap();
 
     for y in 1..5 {
         assert_eq!(target[(9, y)].symbol(), "│");
@@ -251,7 +251,7 @@ fn scrollbar_renders_track_and_overflow_thumb_without_changing_the_winbar_width(
     };
     let area = Rect::new(0, 0, 10, 5);
     let mut target = CellBuffer::empty(area);
-    render_window(&mut target, area, Theme::new(), &view);
+    render_window(&mut target, area, Theme::new(), &view).unwrap();
 
     assert_eq!(
         target[(9, 0)].symbol(),
@@ -474,7 +474,7 @@ fn draw_marked(text: &str, diagnostics: &[Diagnostic], width: u16) -> CellBuffer
     };
     let area = Rect { width, ..AREA };
     let mut target = CellBuffer::empty(area);
-    render_window(&mut target, area, Theme::new(), &view);
+    render_window(&mut target, area, Theme::new(), &view).unwrap();
     target
 }
 
@@ -661,6 +661,7 @@ fn a_selection_ends_at_the_last_character_of_every_line() {
     let column = |index: usize| {
         buffer
             .source_column(line(0), index)
+            .unwrap()
             .expect("the column exists")
     };
     let view = |selection| WindowView {
@@ -695,7 +696,7 @@ fn a_selection_ends_at_the_last_character_of_every_line() {
     let cases = [(0, 5, Some((0, 4))), (1, 0, None), (2, 4, Some((0, 3)))];
     for (index, len, expected) in cases {
         assert_eq!(
-            view(linewise).selected_columns(line(index), len),
+            view(linewise).selected_columns(line(index), len).unwrap(),
             expected,
             "the linewise selection of line {index} covers only its characters"
         );
@@ -711,7 +712,7 @@ fn a_selection_ends_at_the_last_character_of_every_line() {
     let cases = [(0, 5, Some((1, 4))), (1, 0, None), (2, 4, Some((1, 3)))];
     for (index, len, expected) in cases {
         assert_eq!(
-            view(block).selected_columns(line(index), len),
+            view(block).selected_columns(line(index), len).unwrap(),
             expected,
             "the block selection of line {index} stops at its last character"
         );
@@ -784,7 +785,7 @@ fn each_commit_mark_colors_the_number_of_its_line() {
             tab_width: usize::from(settings.indent.tab_width.get()),
         };
         let mut target = CellBuffer::empty(AREA);
-        render_window(&mut target, AREA, Theme::new(), &view);
+        render_window(&mut target, AREA, Theme::new(), &view).unwrap();
         target
     };
     let theme = Theme::new();

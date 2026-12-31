@@ -31,6 +31,10 @@ pub struct NotResident;
 /// The result of one read of buffer text.
 pub type TextRead<T> = Result<T, NotResident>;
 
+/// The line ranges that the owner of a buffer pinned.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct PinnedLines(Vec<Range<usize>>);
+
 /// The lines of a buffer that a read reaches without a wait.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) enum Resident {
@@ -38,7 +42,9 @@ pub(super) enum Resident {
     #[default]
     All,
     /// The pinned line ranges. They ascend, and no two touch.
-    Lines(Vec<Range<usize>>),
+    ///
+    /// The box keeps a buffer without pins as small as it was before.
+    Lines(Box<PinnedLines>),
 }
 
 impl Resident {
@@ -53,7 +59,7 @@ impl Resident {
                 _ => merged.push(range),
             }
         }
-        Self::Lines(merged)
+        Self::Lines(Box::new(PinnedLines(merged)))
     }
 
     /// Reports whether one pinned range holds every line of `lines`.
@@ -63,6 +69,7 @@ impl Resident {
             Self::Lines(ranges) => {
                 lines.start >= lines.end
                     || ranges
+                        .0
                         .iter()
                         .any(|range| range.start <= lines.start && lines.end <= range.end)
             }
@@ -87,7 +94,7 @@ impl Resident {
         };
         for splice in splices {
             let removed_end = splice.first + splice.removed;
-            for range in ranges.iter_mut() {
+            for range in &mut ranges.0 {
                 if range.end < splice.first {
                     continue;
                 }
@@ -100,7 +107,7 @@ impl Resident {
                 }
             }
         }
-        *self = Self::pinned(mem::take(ranges));
+        *self = Self::pinned(mem::take(&mut ranges.0));
     }
 }
 

@@ -140,7 +140,8 @@ impl Session {
                 buffer: buffer.area,
             });
         }
-        let position = render::draw(buffer, &self.visible());
+        // A window whose text is not resident ends the frame at that window.
+        let position = render::draw(buffer, &self.visible()).ok().flatten();
         Ok(CursorRequest {
             position,
             shape: cursor_shape(self.editing.mode()),

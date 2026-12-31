@@ -5,7 +5,7 @@
 
 use ratatui::layout::Rect;
 
-use kvim_core::{CharPosition, TextBuffer};
+use kvim_core::{CharPosition, TextBuffer, TextRead};
 use kvim_settings::DisplaySettings;
 use kvim_terminal::CellPosition;
 
@@ -25,10 +25,10 @@ pub(super) fn source_at_cell(
     first_line: usize,
     left_column: usize,
     cell: CellPosition,
-) -> Option<CharPosition> {
+) -> TextRead<Option<CharPosition>> {
     let geometry = text_surface_geometry(area, buffer, display);
     if !contains(geometry.content, cell) || geometry.content.width == 0 {
-        return None;
+        return Ok(None);
     }
     debug_assert!(
         tab_width > 0,
@@ -39,8 +39,10 @@ pub(super) fn source_at_cell(
     let line = first_line
         .saturating_add(visible_row)
         .min(buffer.line_count().saturating_sub(1));
-    let index = buffer.line_index(line).ok()?;
-    let line_len = buffer.line_len_chars(index);
+    let Ok(index) = buffer.line_index(line) else {
+        return Ok(None);
+    };
+    let line_len = buffer.line_len_chars(index)?;
     let gutter = geometry.gutter;
     let text_x = geometry.content.x.saturating_add(gutter);
     let column = if cell.column() < text_x {
@@ -48,15 +50,15 @@ pub(super) fn source_at_cell(
     } else {
         let width = usize::from(geometry.text_width());
         let offset = usize::from(cell.column().saturating_sub(text_x));
-        let content = buffer.line_text(index);
+        let content = buffer.line_text(index)?;
         let first_cell = terminal_column(&content, tab_width, left_column);
         layout_row(&content, tab_width, first_cell, width)
             .get(offset)
             .map_or(line_len, |mapped| mapped.column.min(line_len))
     };
-    buffer
-        .char_position(buffer.line_start(index).get().saturating_add(column))
-        .ok()
+    Ok(buffer
+        .char_position(buffer.line_start(index)?.get().saturating_add(column))
+        .ok())
 }
 
 const fn contains(area: Rect, cell: CellPosition) -> bool {

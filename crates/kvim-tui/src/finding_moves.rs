@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use kvim_core::{CharRange, HistoryMove, HistoryState, TextBuffer};
+use kvim_core::{CharRange, HistoryMove, HistoryState, TextBuffer, TextRead};
 use kvim_language::{Diagnostic, DocumentPosition, SourceSpan, document_position};
 
 /// Whether the buffer still holds the text that a finding marks.
@@ -44,19 +44,21 @@ impl Replaced {
     ///
     /// `before` is the text in front of that change. The conversion reads the
     /// two ends of each range, and no other text.
-    pub(super) fn by_last_change(before: &TextBuffer, after: &TextBuffer) -> Vec<Self> {
-        let span = |text: &TextBuffer, range: CharRange| {
-            SourceSpan::new(
-                document_position(text, range.start()),
-                document_position(text, range.end()),
-            )
+    pub(super) fn by_last_change(before: &TextBuffer, after: &TextBuffer) -> TextRead<Vec<Self>> {
+        let span = |text: &TextBuffer, range: CharRange| -> TextRead<SourceSpan> {
+            Ok(SourceSpan::new(
+                document_position(text, range.start())?,
+                document_position(text, range.end())?,
+            ))
         };
         after
             .text_splices()
             .iter()
-            .map(|splice| Self {
-                old: span(before, splice.removed),
-                new: span(after, splice.inserted),
+            .map(|splice| {
+                Ok(Self {
+                    old: span(before, splice.removed)?,
+                    new: span(after, splice.inserted)?,
+                })
             })
             .collect()
     }

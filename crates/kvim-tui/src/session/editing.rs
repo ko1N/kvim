@@ -8,7 +8,7 @@
 use std::mem;
 use std::num::{NonZeroU8, NonZeroU32};
 
-use kvim_core::{LineIndex, TextBuffer};
+use kvim_core::{LineIndex, TextBuffer, TextRead};
 use kvim_editor::{
     AutoIndent, CommandOutcome, Cursor, EditContext, EditingState, MoveDirection, Selection,
     WindowState, selection_move_indent_line,
@@ -49,7 +49,9 @@ impl Session {
         count: Option<NonZeroU32>,
         register: Option<char>,
     ) -> Redraw {
-        let auto = self.auto_indent(command);
+        let Ok(auto) = self.auto_indent(command) else {
+            return self.out.not_resident();
+        };
         let outcome = self.edit(|editing, context, window| {
             editing.apply_indented_with_register(context, window, command, count, auto, register)
         });
@@ -102,7 +104,8 @@ impl Session {
     #[must_use]
     pub fn selection(&self) -> Option<Selection> {
         let state = self.windows.state(self.windows.focused_window())?;
-        self.editing.selection(self.buffer(), &state)
+        // A selection that reaches text that is not resident shows no range.
+        self.editing.selection(self.buffer(), &state).ok()?
     }
 
     /// Returns the cursor of the focused window.
@@ -129,7 +132,8 @@ impl Session {
             debug_assert!(false, "the focused window is always a leaf of the tree");
             return;
         };
-        self.editing.move_to(active.text(), state, line, column);
+        // A line that is not resident keeps the cursor of the window.
+        let _ = self.editing.move_to(active.text(), state, line, column);
     }
 
     /// Returns the automatic indent that one command uses for a new line.
@@ -139,7 +143,7 @@ impl Session {
     /// version, and falls back to the previous-line rule when no result
     /// answers. The editor never waits for a parse result. See
     /// `docs/language-services.md`.
-    fn auto_indent(&self, command: Command) -> AutoIndent {
+    fn auto_indent(&self, command: Command) -> TextRead<AutoIndent> {
         // `.` opens its line with the indent of the command that it repeats.
         let command = match command {
             Command::RepeatChange => self.editing.repeated_command().unwrap_or(command),
@@ -151,11 +155,12 @@ impl Session {
         // line at the end of that line. Only the editor knows which line that
         // is, because the line follows from the selection and the direction.
         if let Some(direction) = MoveDirection::of_command(command) {
-            let landing = self
-                .selection()
-                .and_then(|selection| selection_move_indent_line(buffer, selection, direction));
+            let landing = match self.selection() {
+                Some(selection) => selection_move_indent_line(buffer, selection, direction)?,
+                None => None,
+            };
             let Some(line) = landing else {
-                return AutoIndent::PreviousLine;
+                return Ok(AutoIndent::PreviousLine);
             };
             return self.indent_level_after(line);
         }
@@ -163,25 +168,25 @@ impl Session {
             // The new line opens after the text of the cursor line.
             Command::OpenLineBelow => return self.indent_level_after(cursor_line),
             // The new line opens before the text of the cursor line.
-            Command::OpenLineAbove => buffer.char_to_byte(buffer.line_start(cursor_line)).get(),
+            Command::OpenLineAbove => buffer.char_to_byte(buffer.line_start(cursor_line)?)?.get(),
             // Every other command ignores the value.
-            _ => return AutoIndent::PreviousLine,
+            _ => return Ok(AutoIndent::PreviousLine),
         };
-        self.indent_level(byte)
+        Ok(self.indent_level(byte))
     }
 
     /// Returns the syntax indent for a new line behind the text of one line.
-    fn indent_level_after(&self, line: LineIndex) -> AutoIndent {
+    fn indent_level_after(&self, line: LineIndex) -> TextRead<AutoIndent> {
         let buffer = self.buffer();
-        let end = buffer.line_len_chars(line);
-        let Ok(column) = buffer.source_column(line, end) else {
-            return AutoIndent::PreviousLine;
+        let end = buffer.line_len_chars(line)?;
+        let Ok(column) = buffer.source_column(line, end)? else {
+            return Ok(AutoIndent::PreviousLine);
         };
-        self.indent_level(
+        Ok(self.indent_level(
             buffer
-                .char_to_byte(buffer.column_to_char(line, column))
+                .char_to_byte(buffer.column_to_char(line, column)?)?
                 .get(),
-        )
+        ))
     }
 
     /// Returns the syntax indent for a new line at one byte offset.
@@ -245,7 +250,7 @@ impl Session {
             &mut EditingState,
             &mut EditContext<'_>,
             &mut WindowState,
-        ) -> kvim_editor::CommandResult,
+        ) -> TextRead<kvim_editor::CommandResult>,
     {
         let window = self.windows.focused_window();
         let Some(mut state) = self.windows.state(window) else {
@@ -282,7 +287,7 @@ impl Session {
             &mut EditingState,
             &mut EditContext<'_>,
             &mut WindowState,
-        ) -> kvim_editor::CommandResult,
+        ) -> TextRead<kvim_editor::CommandResult>,
     {
         let language_indent_width = self.language_indent_width(buffer);
         let Some(file) = self.buffers.get_mut(buffer) else {
@@ -300,7 +305,10 @@ impl Session {
             language_indent_width,
             registers: &mut self.registers,
         };
-        let result = change(editing, &mut context, state);
+        // No buffer of the session holds pins, so the command reads every line.
+        let Ok(result) = change(editing, &mut context, state) else {
+            return CommandOutcome::Unhandled;
+        };
         let outcome = result.outcome();
         let applied = result.transaction();
         // Every text change passes one access gate before it reaches this
@@ -350,8 +358,13 @@ impl Session {
             debug_assert!(false, "one command changes the text of a buffer once");
             return;
         }
-        self.language
-            .follow_edit(buffer, &Replaced::by_last_change(before, text), crossed);
+        // The conversion reads the ends of each replaced range, which the
+        // change itself holds.
+        let Ok(replaced) = Replaced::by_last_change(before, text) else {
+            debug_assert!(false, "the ends of a change are resident");
+            return;
+        };
+        self.language.follow_edit(buffer, &replaced, crossed);
     }
 
     /// Inserts one typed character while Insert mode is active.
@@ -400,8 +413,14 @@ impl Session {
     /// that byte offset.
     pub(super) fn insert_line_break(&mut self) -> Redraw {
         let buffer = self.buffer();
-        let byte = buffer.char_to_byte(self.cursor().position(buffer)).get();
-        let auto = self.indent_level(byte);
+        let byte = self
+            .cursor()
+            .position(buffer)
+            .and_then(|position| buffer.char_to_byte(position));
+        let Ok(byte) = byte else {
+            return self.out.not_resident();
+        };
+        let auto = self.indent_level(byte.get());
         let outcome = self.edit(|editing, context, window| {
             editing.insert_line_break_indented(context, window, auto)
         });

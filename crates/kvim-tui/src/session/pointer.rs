@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use ratatui::layout::Rect;
 
-use kvim_core::CharPosition;
+use kvim_core::{CharPosition, TextRead};
 use kvim_editor::{ColumnLimit, EditingState};
 use kvim_input::Mode;
 use kvim_terminal::CellPosition;
@@ -135,29 +135,29 @@ impl PointerState {
         window: WindowId,
         rows: u32,
         direction: ScrollDirection,
-    ) -> Step<PointerEffect> {
+    ) -> TextRead<Step<PointerEffect>> {
         let Some(buffer) = cx.windows.buffer(window) else {
-            return Step::done(Redraw::Skipped);
+            return Ok(Step::done(Redraw::Skipped));
         };
         let limit = cx.scroll_limit(window);
         let Some(file) = cx.buffers.get(buffer) else {
-            return Step::done(Redraw::Skipped);
+            return Ok(Step::done(Redraw::Skipped));
         };
         let Some(state) = cx.windows.state_mut(window) else {
-            return Step::done(Redraw::Skipped);
+            return Ok(Step::done(Redraw::Skipped));
         };
         let display = &cx.env.settings.display;
         *state = if direction == ScrollDirection::Down {
-            state.scrolled_down(file.text(), rows as usize, limit, display)
+            state.scrolled_down(file.text(), rows as usize, limit, display)?
         } else {
-            state.scrolled_up(file.text(), rows as usize, limit, display)
+            state.scrolled_up(file.text(), rows as usize, limit, display)?
         };
         self.scrolled = Some(PointerScrollTarget::Window(window));
         let mut step = Step::done(Redraw::Needed);
         if window == cx.windows.focused_window() {
             step.effects.push(PointerEffect::Settle);
         }
-        step
+        Ok(step)
     }
 
     /// Finds the tree row that a press on the sidebar selects.
@@ -215,22 +215,22 @@ impl PointerState {
         cx: &PointerCx<'_>,
         window: WindowId,
         position: CellPosition,
-    ) -> PointerEffect {
+    ) -> TextRead<PointerEffect> {
         let Some(area) = cx.windows.layout().area(window) else {
-            return PointerEffect::None;
+            return Ok(PointerEffect::None);
         };
         let Some(buffer) = cx.windows.buffer(window) else {
-            return PointerEffect::None;
+            return Ok(PointerEffect::None);
         };
         let (source_area, _) = cx.source_area(window, area);
         let Some(file) = cx.buffers.get(buffer) else {
-            return PointerEffect::None;
+            return Ok(PointerEffect::None);
         };
         let display = &cx.env.settings.display;
         let geometry = text_surface_geometry(source_area, file.text(), display);
         let text_press = geometry.is_text_column(position.column());
         let Some(state) = cx.windows.state(window) else {
-            return PointerEffect::None;
+            return Ok(PointerEffect::None);
         };
         let Some(at) = source_at_cell(
             file.text(),
@@ -240,45 +240,50 @@ impl PointerState {
             state.first_line(),
             state.left_column(),
             position,
-        ) else {
-            return PointerEffect::None;
+        )?
+        else {
+            return Ok(PointerEffect::None);
         };
-        PointerEffect::Focus(SurfacePress {
+        Ok(PointerEffect::Focus(SurfacePress {
             window,
             buffer,
-            line: file.text().char_to_line(at).get(),
-            column: file.text().char_to_column(at).get(),
+            line: file.text().char_to_line(at)?.get(),
+            column: file.text().char_to_column(at)?.get(),
             text_press,
-        })
+        }))
     }
 
     /// Places the cursor of a press in the focused window and starts the drag.
     ///
     /// Reports whether the buffer and the window state still exist.
-    pub(super) fn place_cursor(&mut self, cx: PointerCx<'_>, press: SurfacePress) -> bool {
+    pub(super) fn place_cursor(
+        &mut self,
+        cx: PointerCx<'_>,
+        press: SurfacePress,
+    ) -> TextRead<bool> {
         let Some(file) = cx.buffers.get(press.buffer) else {
-            return false;
+            return Ok(false);
         };
         let Some(state) = cx.windows.state_mut(press.window) else {
-            return false;
+            return Ok(false);
         };
         if matches!(
             cx.editing.mode(),
             Mode::Visual | Mode::VisualLine | Mode::VisualBlock
         ) {
-            cx.editing.enter_mode(file.text(), state, Mode::Normal);
+            cx.editing.enter_mode(file.text(), state, Mode::Normal)?;
         }
         cx.editing
-            .move_to(file.text(), state, press.line, press.column);
+            .move_to(file.text(), state, press.line, press.column)?;
         if press.text_press {
-            let anchor = state.cursor().position(file.text());
+            let anchor = state.cursor().position(file.text())?;
             self.set_drag(PointerDragState::Dragging {
                 window: press.window,
                 buffer: press.buffer,
                 anchor,
             });
         }
-        true
+        Ok(true)
     }
 
     /// Scrolls the window under a buffer drag when the pointer leaves its text.
@@ -289,13 +294,13 @@ impl PointerState {
         &mut self,
         cx: PointerCx<'_>,
         position: CellPosition,
-    ) -> Option<bool> {
+    ) -> TextRead<Option<bool>> {
         let PointerDragState::Dragging { window, buffer, .. } = self.drag() else {
-            return None;
+            return Ok(None);
         };
         let Some(area) = cx.windows.layout().area(window) else {
             self.set_drag(PointerDragState::Idle);
-            return None;
+            return Ok(None);
         };
         if cx.windows.buffer(window) != Some(buffer)
             || !cx
@@ -306,65 +311,69 @@ impl PointerState {
                 .any(|region| region.id == window && region.kind == RegionKind::Surface)
         {
             self.set_drag(PointerDragState::Idle);
-            return None;
+            return Ok(None);
         }
         let (source_area, panel) = cx.source_area(window, area);
         if panel
             .is_some_and(|panel| contains_cell(panel, Cell::new(position.column(), position.row())))
         {
             self.set_drag(PointerDragState::Idle);
-            return None;
+            return Ok(None);
         }
         let Some(file) = cx.buffers.get(buffer) else {
             self.set_drag(PointerDragState::Idle);
-            return None;
+            return Ok(None);
         };
         let display = &cx.env.settings.display;
         let geometry = text_surface_geometry(source_area, file.text(), display);
         if geometry.content.is_empty() {
             self.set_drag(PointerDragState::Idle);
-            return None;
+            return Ok(None);
         }
         let scroll_down = position.row() >= geometry.content.bottom();
         let scroll_up = position.row() < geometry.content.y;
         if !scroll_up && !scroll_down {
-            return Some(false);
+            return Ok(Some(false));
         }
         let limit = cx.scroll_limit(window);
         let Some(state) = cx.windows.state_mut(window) else {
             self.set_drag(PointerDragState::Idle);
-            return None;
+            return Ok(None);
         };
         let rows = usize::from(cx.env.settings.mouse.scroll_rows);
         *state = if scroll_down {
-            state.scrolled_down_to_last_page(file.text(), rows, limit, display)
+            state.scrolled_down_to_last_page(file.text(), rows, limit, display)?
         } else {
-            state.scrolled_up(file.text(), rows, limit, display)
+            state.scrolled_up(file.text(), rows, limit, display)?
         };
         self.scrolled = Some(PointerScrollTarget::Window(window));
-        Some(window == cx.windows.focused_window())
+        Ok(Some(window == cx.windows.focused_window()))
     }
 
     /// Extends the selection of a buffer drag to the pointer.
     ///
     /// Returns `false` when the drag ended instead.
-    pub(super) fn drag_select(&mut self, cx: PointerCx<'_>, position: CellPosition) -> bool {
+    pub(super) fn drag_select(
+        &mut self,
+        cx: PointerCx<'_>,
+        position: CellPosition,
+    ) -> TextRead<bool> {
         let PointerDragState::Dragging {
             window,
             buffer,
             anchor,
         } = self.drag()
         else {
-            return false;
+            return Ok(false);
         };
         let Some(area) = cx.windows.layout().area(window) else {
             self.set_drag(PointerDragState::Idle);
-            return false;
+            return Ok(false);
         };
         let (source_area, _) = cx.source_area(window, area);
         let Some(file) = cx.buffers.get(buffer) else {
             self.set_drag(PointerDragState::Idle);
-            return false;
+            return Ok(false);
         };
         let display = &cx.env.settings.display;
         let geometry = text_surface_geometry(source_area, file.text(), display);
@@ -384,7 +393,7 @@ impl PointerState {
         let cell = CellPosition::new(column, row);
         let Some(state) = cx.windows.state(window) else {
             self.set_drag(PointerDragState::Idle);
-            return false;
+            return Ok(false);
         };
         let Some(head) = source_at_cell(
             file.text(),
@@ -394,25 +403,26 @@ impl PointerState {
             state.first_line(),
             state.left_column(),
             cell,
-        ) else {
+        )?
+        else {
             self.set_drag(PointerDragState::Idle);
-            return false;
+            return Ok(false);
         };
-        let anchor_line = file.text().char_to_line(anchor).get();
-        let anchor_column = file.text().char_to_column(anchor).get();
-        let head_line = file.text().char_to_line(head).get();
-        let head_column = file.text().char_to_column(head).get();
+        let anchor_line = file.text().char_to_line(anchor)?.get();
+        let anchor_column = file.text().char_to_column(anchor)?.get();
+        let head_line = file.text().char_to_line(head)?.get();
+        let head_column = file.text().char_to_column(head)?.get();
         let Some(state) = cx.windows.state_mut(window) else {
             self.set_drag(PointerDragState::Idle);
-            return false;
+            return Ok(false);
         };
         cx.editing
-            .move_to(file.text(), state, anchor_line, anchor_column);
-        cx.editing.enter_mode(file.text(), state, Mode::Normal);
-        cx.editing.enter_mode(file.text(), state, Mode::Visual);
+            .move_to(file.text(), state, anchor_line, anchor_column)?;
+        cx.editing.enter_mode(file.text(), state, Mode::Normal)?;
+        cx.editing.enter_mode(file.text(), state, Mode::Visual)?;
         cx.editing
-            .move_to(file.text(), state, head_line, head_column);
-        true
+            .move_to(file.text(), state, head_line, head_column)?;
+        Ok(true)
     }
 
     /// Returns the buffer drag.

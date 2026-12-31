@@ -3,6 +3,7 @@
 //!
 //! See `docs/input-actions.md`.
 
+use kvim_core::TextRead;
 use std::path::Path;
 
 use kvim_language::{DocumentPosition, buffer_position};
@@ -14,6 +15,7 @@ use super::messages::MessageLevel;
 use super::types::Redraw;
 use crate::jumps::{JumpDirection, JumpEntry, JumpStep};
 use crate::language::PendingPosition;
+use kvim_core::NotResident;
 
 impl Session {
     /// Moves the cursor to one jump target of the active buffer.
@@ -33,12 +35,20 @@ impl Session {
             return Redraw::Skipped;
         };
         let text = active.text();
-        let Ok(target) = buffer_position(position, text) else {
-            self.set_message(OUTSIDE_BUFFER_NOTE, MessageLevel::Warning);
-            return Redraw::Needed;
+        let place = |target| -> TextRead<_> {
+            Ok((text.char_to_line(target)?, text.char_to_column(target)?))
         };
-        let line = text.char_to_line(target).get();
-        let column = text.char_to_column(target).get();
+        let (line, column) = match buffer_position(position, text) {
+            Ok(Ok(target)) => match place(target) {
+                Ok((line, column)) => (line.get(), column.get()),
+                Err(NotResident) => return self.out.not_resident(),
+            },
+            Ok(Err(_)) => {
+                self.set_message(OUTSIDE_BUFFER_NOTE, MessageLevel::Warning);
+                return Redraw::Needed;
+            }
+            Err(NotResident) => return self.out.not_resident(),
+        };
         self.place_cursor(line, column);
         self.reconcile_viewports(None);
         Redraw::Needed

@@ -46,8 +46,10 @@ impl Edited {
 
     fn follow(&mut self, before: &TextBuffer) {
         let crossed = self.text.history_move().expect("the text changed");
-        self.findings
-            .follow(&Replaced::by_last_change(before, &self.text), crossed);
+        self.findings.follow(
+            &Replaced::by_last_change(before, &self.text).unwrap(),
+            crossed,
+        );
     }
 
     fn transaction(&self, start: usize, end: usize, new: &str) -> EditTransaction {

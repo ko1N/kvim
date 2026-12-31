@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use kvim_core::{
     BufferGeneration, CharPosition, CharRange, EditTransaction, HunkKind, LineHunk, LineSpan,
-    LineSplice, MergeConflict, TextBuffer, TextChange,
+    LineSplice, MergeConflict, TextBuffer, TextChange, TextRead,
 };
 use kvim_workspace::BufferId;
 
@@ -88,33 +88,36 @@ impl ChangeRange {
     ///
     /// A conflict holds the lines of the file. A run that only added lines
     /// replaced none.
-    pub(crate) fn previous_lines(&self, lines_max: usize) -> Vec<String> {
+    pub(crate) fn previous_lines(&self, lines_max: usize) -> TextRead<Vec<String>> {
         let mut lines = Vec::new();
         for part in &self.previous {
             let text = &part.previous.text;
             for line in part.lines.start..part.lines.end {
                 if lines.len() == lines_max {
-                    return lines;
+                    return Ok(lines);
                 }
                 let Ok(index) = text.line_index(line) else {
                     break;
                 };
-                lines.push(text.line_text(index));
+                lines.push(text.line_text(index)?);
             }
         }
-        lines
+        Ok(lines)
     }
 
     /// Returns the whole text that the run replaced, with each line ending.
     ///
     /// A conflict holds the lines of the file. Returns `None` when a previous
     /// text no longer holds the lines of its part, because its base is gone.
-    pub(crate) fn previous_text(&self) -> Option<String> {
+    pub(crate) fn previous_text(&self) -> TextRead<Option<String>> {
         let mut text = String::new();
         for part in &self.previous {
-            text.push_str(&lines_text(&part.previous.text, part.lines)?);
+            let Some(lines) = lines_text(&part.previous.text, part.lines)? else {
+                return Ok(None);
+            };
+            text.push_str(&lines);
         }
-        Some(text)
+        Ok(Some(text))
     }
 
     /// Returns the source labels of the run, each one once, in order.
@@ -506,26 +509,47 @@ pub(crate) fn step(changes: &[(usize, usize)], line: usize, forward: bool) -> Op
 
 /// Returns the character position where one line starts, or the end of the
 /// text for the line behind the last one.
-fn line_position(text: &TextBuffer, line: usize) -> Option<CharPosition> {
+fn line_position(text: &TextBuffer, line: usize) -> TextRead<Option<CharPosition>> {
     if line == text.line_count() {
-        return text.char_position(text.len_chars()).ok();
+        return Ok(text.char_position(text.len_chars()).ok());
     }
     text.line_index(line)
         .ok()
         .map(|index| text.line_start(index))
+        .transpose()
+}
+
+/// Returns the column of the first non-blank character of one line, or zero
+/// for a line that the text does not hold.
+pub(crate) fn first_non_blank(text: &TextBuffer, line: usize) -> TextRead<usize> {
+    let Ok(index) = text.line_index(line) else {
+        return Ok(0);
+    };
+    Ok(text
+        .line_text(index)?
+        .chars()
+        .take_while(|character| character.is_whitespace())
+        .count())
 }
 
 /// Returns the text of some lines, with each line ending, or `None` when the
 /// text does not hold them.
-pub(crate) fn lines_text(text: &TextBuffer, lines: LineSpan) -> Option<String> {
+///
+/// The read fails for lines that are not resident.
+pub(crate) fn lines_text(text: &TextBuffer, lines: LineSpan) -> TextRead<Option<String>> {
     if lines.start == lines.end {
-        return Some(String::new());
+        return Ok(Some(String::new()));
     }
-    let start = line_position(text, lines.start)?;
-    let end = line_position(text, lines.end)?;
+    let (Some(start), Some(end)) = (
+        line_position(text, lines.start)?,
+        line_position(text, lines.end)?,
+    ) else {
+        return Ok(None);
+    };
     CharRange::new(start, end)
         .ok()
         .map(|range| text.range_text(range))
+        .transpose()
 }
 
 /// Builds the transaction that replaces some lines of a text with `lines`.
@@ -539,26 +563,35 @@ pub(crate) fn replacing_lines(
     cursor: CharPosition,
     span: LineSpan,
     lines: &str,
-) -> Option<EditTransaction> {
-    let start = line_position(text, span.start)?;
-    let end = line_position(text, span.end)?;
+) -> TextRead<Option<EditTransaction>> {
+    let (Some(start), Some(end)) = (
+        line_position(text, span.start)?,
+        line_position(text, span.end)?,
+    ) else {
+        return Ok(None);
+    };
     let lines = text.line_ending().ending_lines(lines);
     if span.start == span.end && lines.is_empty() {
-        return None;
+        return Ok(None);
     }
     if lines.is_empty() && span.start == 0 && span.end == text.line_count() {
         // Every buffer keeps its last line ending, so the delete leaves it.
-        let last = text.char_position(end.get().checked_sub(1)?).ok()?;
-        let range = CharRange::new(start, last).ok()?;
-        return Some(EditTransaction::removing_every_line(cursor, range));
+        let range = end
+            .get()
+            .checked_sub(1)
+            .and_then(|last| text.char_position(last).ok())
+            .and_then(|last| CharRange::new(start, last).ok());
+        return Ok(range.map(|range| EditTransaction::removing_every_line(cursor, range)));
     }
-    let range = CharRange::new(start, end).ok()?;
+    let Ok(range) = CharRange::new(start, end) else {
+        return Ok(None);
+    };
     let change = if lines.is_empty() {
         TextChange::delete(range)
     } else {
         TextChange::replace(range, lines.into_owned())
     };
-    Some(EditTransaction::single(cursor, change))
+    Ok(Some(EditTransaction::single(cursor, change)))
 }
 
 #[cfg(test)]

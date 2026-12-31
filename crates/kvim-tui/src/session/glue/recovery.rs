@@ -264,7 +264,7 @@ impl Session {
         )
         .expect("the worker listed only text inside this buffer's bound");
         // A recovered empty text holds no line, so its save writes no byte.
-        let transaction = if recovered.file_content().is_empty() {
+        let transaction = if recovered.logical_len_bytes() == 0 {
             let last = file
                 .text()
                 .char_position(file.text().len_chars() - 1)

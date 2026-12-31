@@ -165,7 +165,7 @@ impl Session {
             debug_assert!(false, "the focused window is always a leaf of the tree");
             return;
         };
-        *state = if target >= current {
+        let scrolled = if target >= current {
             state.scrolled_down(
                 file.text(),
                 target - current,
@@ -180,6 +180,11 @@ impl Session {
                 &self.env.settings.display,
             )
         };
+        // Lines that are not resident keep the view where it is.
+        let Ok(scrolled) = scrolled else {
+            return;
+        };
+        *state = scrolled;
         self.place_cursor(first, 0);
     }
 }

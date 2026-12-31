@@ -11,7 +11,7 @@ use ratatui::Frame;
 use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::{Position, Rect};
 
-use kvim_core::TextBuffer;
+use kvim_core::{TextBuffer, TextRead};
 use kvim_input::{Mode, PromptKind};
 use kvim_ui::{DialogStyles, RegionKind};
 
@@ -31,8 +31,11 @@ use super::tree::{TreeChrome, render_tree};
 ///
 /// The terminal owns its cursor, so the standalone adapter applies the request
 /// that [`draw`] returns.
+///
+/// A window whose text is not resident ends the frame at that window. The page
+/// arrives as a result of a worker, and the frame after it draws the text.
 pub(super) fn frame(frame: &mut Frame<'_>, view: &Visible<'_>) {
-    if let Some(position) = draw(frame.buffer_mut(), view) {
+    if let Ok(Some(position)) = draw(frame.buffer_mut(), view) {
         frame.set_cursor_position(position);
     }
 }
@@ -42,10 +45,10 @@ pub(super) fn frame(frame: &mut Frame<'_>, view: &Visible<'_>) {
 /// The caller validated that every band of `view.area` fits inside the buffer,
 /// so this function writes no cell outside that rectangle. It returns the one
 /// cursor cell of the frame instead of moving a terminal cursor.
-pub(super) fn draw(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> {
-    let cursor = draw_editor(target, view);
+pub(super) fn draw(target: &mut CellBuffer, view: &Visible<'_>) -> TextRead<Option<Position>> {
+    let cursor = draw_editor(target, view)?;
     let Some(question) = view.confirmation else {
-        return cursor;
+        return Ok(cursor);
     };
     // The question renders last, so no other layer hides what a key answers.
     // It owns the keys, so the frame reports no cursor.
@@ -71,11 +74,11 @@ pub(super) fn draw(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Positi
             .style(ThemeRole::Text)
             .patch(theme.style(ThemeRole::Warning)),
     );
-    None
+    Ok(None)
 }
 
 /// Renders every layer below an open question.
-fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> {
+fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> TextRead<Option<Position>> {
     let bands = shell_areas(view.area, view.presentation);
     let theme = view.theme;
     target.set_style(view.area, theme.style(ThemeRole::Text));
@@ -139,21 +142,20 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
                 // The frame reads the findings of its own lines alone.
                 let first = state.first_line();
                 let found = view.findings(id).overlapping(
-                    server_line(text, first),
-                    server_line(text, first.saturating_add(usize::from(region.area.height))),
+                    server_line(text, first)?,
+                    server_line(text, first.saturating_add(usize::from(region.area.height)))?,
                 );
                 // The renderer marks buffer lines, and a server counts its own.
                 let moved: Vec<Finding> = if text.lone_carriage_returns().is_empty() {
                     Vec::new()
                 } else {
-                    found
-                        .iter()
-                        .map(|&finding| {
-                            let mut moved = finding.clone();
-                            moved.diagnostic.span = buffer_span(moved.diagnostic.span, text);
-                            moved
-                        })
-                        .collect()
+                    let mut moved = Vec::with_capacity(found.len());
+                    for &finding in &found {
+                        let mut finding = finding.clone();
+                        finding.diagnostic.span = buffer_span(finding.diagnostic.span, text)?;
+                        moved.push(finding);
+                    }
+                    moved
                 };
                 let found = if moved.is_empty() {
                     found
@@ -179,7 +181,7 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
                     left_column: state.left_column(),
                     cursor: state.cursor(),
                     selection: match focus {
-                        RegionFocus::Focused => view.editing.selection(text, &state),
+                        RegionFocus::Focused => view.editing.selection(text, &state)?,
                         RegionFocus::Unfocused => None,
                     },
                     search: marked.filter(|_| id == view.active),
@@ -211,7 +213,7 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
                     display: &view.settings.display,
                     tab_width: usize::from(view.settings.indent.tab_width.get()),
                 };
-                render_window(target, source_region, theme, &window);
+                render_window(target, source_region, theme, &window)?;
                 if focus == RegionFocus::Focused {
                     if let (Some(presentation), Some(panel)) = (presentation, panel) {
                         let selected = presentation.selected();
@@ -227,7 +229,7 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
                         );
                     }
                     focused_area = Some(source_region);
-                    cursor_at = cursor_cell(source_region, &window);
+                    cursor_at = cursor_cell(source_region, &window)?;
                 }
             }
             // The file tree is the one sidebar of the first release. It paints
@@ -385,10 +387,10 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
     } else {
         message_cursor
     };
-    picker_cursor
+    Ok(picker_cursor
         .or(message_cursor)
         .or(sidebar_cursor.filter(outside_message))
-        .or(cursor_at.filter(outside_message))
+        .or(cursor_at.filter(outside_message)))
 }
 
 #[cfg(test)]
@@ -399,8 +401,9 @@ mod tests;
 ///
 /// The two differ only behind a lone carriage return. A line behind the buffer
 /// stands for every further line.
-fn server_line(text: &TextBuffer, line: usize) -> u32 {
-    text.line_index(line).map_or(u32::MAX, |index| {
-        document_position(text, text.line_start(index)).line
-    })
+fn server_line(text: &TextBuffer, line: usize) -> TextRead<u32> {
+    let Ok(index) = text.line_index(line) else {
+        return Ok(u32::MAX);
+    };
+    Ok(document_position(text, text.line_start(index)?)?.line)
 }

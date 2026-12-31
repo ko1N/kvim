@@ -53,8 +53,9 @@ fn a_run_moves_the_cursor_to_the_next_match_and_remembers_the_query() {
 
     assert_eq!(redraw, Redraw::Needed);
     assert_eq!(
-        view.cursor().position(&text),
+        view.cursor().position(&text).unwrap(),
         text.line_start(text.line_index(1).expect("the second line exists"),)
+            .unwrap()
     );
     assert!(state.active.is_some());
     assert!(message_of(&out).is_none());

@@ -507,11 +507,16 @@ impl RecoveryState {
             return;
         };
         let change = if file.is_modified() {
+            // A text that is not resident gets its checkpoint with the next
+            // change that the event loop holds completely.
+            let Ok(content) = render_content(file.text()) else {
+                return;
+            };
             match RecoveryRecord::new(
                 target,
                 file.recovery_baseline().clone(),
                 file.text().revision(),
-                render_content(file.text()),
+                content,
                 cx.env.settings.files.recovery_max_bytes,
                 cx.env.settings.files.max_file_bytes,
             ) {
@@ -631,7 +636,7 @@ impl RecoveryState {
     /// buffer, once the queued checkpoint work ends.
     pub(super) fn keeps_record(&self, buffer: BufferId, env: &Env, buffers: &Buffers) -> bool {
         let fits = buffers.get(buffer).is_some_and(|file| {
-            render_content(file.text()).len() as u64 <= env.settings.files.recovery_max_bytes
+            file.text().logical_len_bytes() as u64 <= env.settings.files.recovery_max_bytes
         });
         fits && self
             .lanes

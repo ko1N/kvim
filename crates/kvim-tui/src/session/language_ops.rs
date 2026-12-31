@@ -10,7 +10,7 @@ use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use kvim_core::{BufferRevision, EditTransaction, TextBuffer};
+use kvim_core::{BufferRevision, EditTransaction, TextBuffer, TextRead};
 use kvim_editor::{EditContext, EditingState, Viewport, WindowState};
 use kvim_language::{
     DiagnosticSet, DocumentPosition, FormatEdits, FormattedDocument, FormatterFailure,
@@ -31,6 +31,7 @@ use crate::language::{
     changes_exceed_text,
 };
 use crate::log::LogSource;
+use kvim_core::NotResident;
 
 impl Session {
     /// Sends the applied transaction of one buffer to its server.
@@ -60,7 +61,7 @@ impl Session {
             self.language.mark_resync(buffer);
             return;
         };
-        let Ok(changes) = content_changes(before, transaction) else {
+        let Ok(Ok(changes)) = content_changes(before, transaction) else {
             self.language.mark_resync(buffer);
             return;
         };
@@ -535,12 +536,17 @@ impl Session {
         let Some(file) = self.buffers.get(buffer) else {
             return Redraw::Skipped;
         };
-        let cursor = self.view_of(buffer).cursor().position(file.text());
-        let transaction = match edits.transaction(file.text(), cursor) {
-            Ok(Some(transaction)) => transaction,
+        let answer = self
+            .view_of(buffer)
+            .cursor()
+            .position(file.text())
+            .and_then(|cursor| edits.transaction(file.text(), cursor));
+        let transaction = match answer {
+            Ok(Ok(Some(transaction))) => transaction,
             // The buffer already matches the formatter.
-            Ok(None) => return Redraw::Skipped,
-            Err(error) => {
+            Ok(Ok(None)) => return Redraw::Skipped,
+            Err(NotResident) => return self.out.not_resident(),
+            Ok(Err(error)) => {
                 self.set_message(
                     format!("the formatting answer was discarded: {error}"),
                     MessageLevel::Warning,
@@ -566,7 +572,9 @@ impl Session {
         let Some(file) = self.buffers.get(buffer) else {
             return Redraw::Skipped;
         };
-        let cursor = self.view_of(buffer).cursor().position(file.text());
+        let Ok(cursor) = self.view_of(buffer).cursor().position(file.text()) else {
+            return self.out.not_resident();
+        };
         let transaction = match document.transaction(file.text(), cursor) {
             Ok(transaction) => transaction,
             // The user typed while the formatter ran, so its answer describes
@@ -629,8 +637,10 @@ impl Session {
     /// The diagnostics ascend by position, so the jump is deterministic. It
     /// wraps at both ends, and an empty set moves no cursor.
     pub(super) fn jump_diagnostic(&mut self, jump: DiagnosticJump) -> Redraw {
-        let Some(cursor) = self.cursor_position() else {
-            return Redraw::Skipped;
+        let cursor = match self.cursor_position() {
+            Ok(Some(cursor)) => cursor,
+            Ok(None) => return Redraw::Skipped,
+            Err(NotResident) => return self.out.not_resident(),
         };
         let target = self.language.findings(self.active()).jump(cursor, jump);
         let Some(target) = target else {
@@ -642,8 +652,10 @@ impl Session {
 
     /// Shows the diagnostics at the cursor position as a float.
     pub(super) fn show_diagnostic_float(&mut self) -> Redraw {
-        let Some(cursor) = self.cursor_position() else {
-            return Redraw::Skipped;
+        let cursor = match self.cursor_position() {
+            Ok(Some(cursor)) => cursor,
+            Ok(None) => return Redraw::Skipped,
+            Err(NotResident) => return self.out.not_resident(),
         };
         let found = self.language.findings(self.active()).at(cursor);
         if found.is_empty() {
@@ -661,9 +673,12 @@ impl Session {
     }
 
     /// Returns the protocol position of the cursor in the active buffer.
-    fn cursor_position(&self) -> Option<DocumentPosition> {
-        let text = self.buffers.get(self.active())?.text();
-        Some(document_position(text, self.cursor().position(text)))
+    fn cursor_position(&self) -> TextRead<Option<DocumentPosition>> {
+        let Some(file) = self.buffers.get(self.active()) else {
+            return Ok(None);
+        };
+        let text = file.text();
+        document_position(text, self.cursor().position(text)?).map(Some)
     }
 
     /// Returns the format-on-save state of one buffer.
