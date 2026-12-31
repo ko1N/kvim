@@ -100,9 +100,7 @@ toward the sidebar changes the width of the open sidebar, not this default.
 The file tree icons setting is a mode with two values: shown and hidden. An icon
 needs a patched font, and the reference configuration installs one, so the
 default shows the icons. A terminal without a patched font hides them, and the
-tree still aligns. The one setting turns every file icon off together: the file
-tree, the which-key rows, and the picker result rows all read it, so no list
-loses its alignment while another keeps its glyphs. [`files.md`](files.md) owns
+tree still aligns. The one setting turns every file icon off together. The file tree, the which-key rows, and the picker result rows all read it. So no list loses its alignment while another keeps its glyphs. [`files.md`](files.md) owns
 the icon table.
 
 ## Files
@@ -215,8 +213,7 @@ who recolors the editor edits one file and rebuilds.
 This is a deliberate exception to the rule that every adjustable value belongs
 to `EditorSettings`. A color is presentation data, not behavior, and splitting
 the palette between two crates made the simple act of recoloring the editor
-touch two files. The same reasoning already places the icon table of the file
-tree in `kvim-tui`. [`windows.md`](windows.md) owns the palette, the semantic
+touch two files. The same reasoning places the icon table of the file tree in `kvim-tui`. [`windows.md`](windows.md) owns the palette, the semantic
 roles, and the instructions for recoloring.
 
 ## Typed Values
@@ -238,11 +235,14 @@ bare primitive:
   and the file sidebar. It needs no numeric validation.
 
 A constructor validates each value and establishes its invariant. Public fields
-do not bypass this boundary. Realization rejects zero resolver and window bounds,
-file limits outside their supported range, a recovery limit above the file
-limit, malformed linewise values, oversized
-registers and edited-line seeds, and runtime capacities above their published
-maximum. These checks run in release builds and return typed errors for invalid
+do not bypass this boundary. Realization rejects these values:
+
+- zero resolver and window bounds
+- file limits outside their supported range
+- a recovery limit above the file limit
+- malformed linewise values
+- oversized registers and edited-line seeds
+- runtime capacities above their published maximum These checks run in release builds and return typed errors for invalid
 consumer input. Debug assertions protect only invariants that a validated
 boundary already established.
 
