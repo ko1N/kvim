@@ -29,14 +29,10 @@ pub use kvim_path::WorktreeRelativePath;
 pub use profile::{
     DiagnosticsRegistry, DiagnosticsRegistryError, DiagnosticsRegistryMeasure,
     DiagnosticsSelectionError, FIRST_RELEASE_LANGUAGE_PROFILES,
-    LANGUAGE_INITIALIZATION_OPTIONS_BYTES_MAX, LANGUAGE_NAMES_MAX, LANGUAGE_PROFILES_MAX,
-    LANGUAGE_SELECTOR_BYTES_MAX, LANGUAGE_SERVICE_ID_BYTES_MAX,
-    LANGUAGE_WORKSPACE_SETTINGS_BYTES_MAX, LanguageServiceProfile,
+    LANGUAGE_INITIALIZATION_OPTIONS_BYTES_MAX, LANGUAGE_WORKSPACE_SETTINGS_BYTES_MAX,
+    LanguageServiceProfile,
 };
-pub use server::{
-    LANGUAGE_ROOT_MARKERS_MAX, LANGUAGE_SERVERS_MAX, LanguageServerDeclaration, LanguageServerId,
-    ServerFormatting,
-};
+pub use server::{LanguageServerDeclaration, LanguageServerId, ServerFormatting};
 
 /// A path-selection error in a grammar-free editor registry.
 #[cfg(not(feature = "editor-services"))]

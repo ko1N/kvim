@@ -137,9 +137,6 @@ pub enum LspError {
     /// The session stopped, so it accepts no further request.
     #[error("the language server session stopped")]
     Stopped,
-    /// The bounded request queue of the session is full.
-    #[error("the language server request queue is saturated")]
-    Saturated,
     /// The client withdrew the request, and the server received
     /// `$/cancelRequest` when the request had reached it.
     ///

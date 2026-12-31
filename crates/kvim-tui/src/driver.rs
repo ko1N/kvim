@@ -30,8 +30,7 @@ use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
 
 use kvim_language::{
-    ANALYSIS_DEADLINE, FormattedDocument, FormatterFailure, FormatterFault, LanguageEvent,
-    LanguageServices, LspError,
+    FormattedDocument, FormatterFailure, FormatterFault, LanguageEvent, LanguageServices, LspError,
 };
 use kvim_runtime::{
     EventReceiver, FileWatcher, ProcessOutput, ProcessPurpose, PublicationGate, RequestSlot,
@@ -45,7 +44,7 @@ use kvim_workspace::{
 
 use super::clipboard::{command_failure, refused_submission};
 use super::embed::EditorInstanceId;
-use super::language::{LanguageRequest, Refusal, dispatch_request};
+use super::language::{LanguageRequest, dispatch_request};
 use super::picker::PickerFailure;
 use super::session::{
     AnalysisResult, FileRequestFailure, HELD_INPUTS_MAX, HostProbeFailure, JOB_ANALYSIS,
@@ -936,8 +935,8 @@ fn submit_language_work(
     mut language: Option<&mut LanguageServices>,
 ) -> Redraw {
     let mut redraw = Redraw::Skipped;
-    // The session holds a bounded outbox and one fresh open for each loaded
-    // buffer, and each request leaves the outbox once, so the loop ends.
+    // The outbox has no fixed size (D-022): the loop sends every request that
+    // the session holds and ends when the outbox is empty.
     while let Some(request) = editor.take_language_request() {
         let result = match (language.as_deref_mut(), &request) {
             (Some(language), LanguageRequest::Start { path }) => {
@@ -952,15 +951,7 @@ fn submit_language_work(
             // usable with no language service at all.
             (None, _) => Err(LspError::NoServerDeclared),
         };
-        let refusal = result.as_ref().err().map(Refusal::of);
         redraw = redraw.or(editor.apply_language_dispatch(&request, result));
-        if refusal == Some(Refusal::CopyDrifted) {
-            // The queue of that session stays full until the session drains it,
-            // so every further request of this pass meets the same refusal. The
-            // editor marked the refused document for a fresh open, and the next
-            // pass sends that open.
-            return redraw;
-        }
     }
     redraw
 }
@@ -1460,7 +1451,7 @@ fn submit_analysis_work(
         return Redraw::Skipped;
     };
     let handle = gate.begin(ANALYSIS_SLOT, &spawner.cancellation_root());
-    let submitted = spawner.submit_worker(handle, ANALYSIS_DEADLINE, move |cancellation| {
+    let submitted = spawner.submit_worker(handle, None, move |cancellation| {
         EditorWork(WorkResult::Analysis(request.run(&cancellation)))
     });
     if submitted.is_err() {

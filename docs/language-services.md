@@ -414,9 +414,7 @@ bound, which was `MessageBytes` before and ended the session.
 `data` and `retriggers`. `kvim_lsp::LSP_SERVER_CANCELLED` and
 `LSP_CONTENT_MODIFIED` name the two codes.
 
-`kvim_tui::LanguageRequest` has the new variant `Saved`. `send_request` now
-returns `LspError::Saturated` when one full server refused a document that
-other servers took.
+`kvim_tui::LanguageRequest` has the new variant `Saved`.
 
 ### Formatter deadline
 
@@ -617,77 +615,14 @@ the user indents a continuation of that list.
 
 ## Analysis Limits
 
-Analysis enforces explicit limits on buffer bytes, buffer lines, syntax nodes,
-and traversal depth. The public syntax facade has no limit of its own and
+Analysis has no limit of its own (D-022). The buffer bound of
+[`text-model.md`](text-model.md) covers the bytes and the lines of the source,
+and the text bounds the tree and the spans. The indent query climbs the
+ancestors of one position with a loop, so no depth bound applies. A newer
+revision cancels an older analysis, and the cancellation signal alone stops a
+parse that runs without an end (D-023): every parse of this crate reads it,
+including the fence highlight of a hover answer. The public syntax facade
 reports no truncation.
-
-| Bound | Constant | Value | Rationale |
-|---|---|---|---|
-| Source bytes | `ANALYSIS_SOURCE_BYTES_MAX` | 4 MiB | The maximum file size of [`text-model.md`](text-model.md), so no larger text reaches the parser. A buffer that kvim loads must also hold the line bound of the row below, and two real files exceed that bound. |
-| Source lines | `ANALYSIS_SOURCE_LINES_MAX` | 100000 lines | A source file of this length already exceeds normal practice. The check runs before the parse, so a generated one-line-per-byte file fails early. |
-| Syntax nodes | `ANALYSIS_NODES_MAX` | 1000000 nodes | The densest measured source produces one node for each 5.6 bytes, so the byte limit produces about 750000 nodes. A larger tree means a pathological grammar result, not source that a reader edits. |
-| Traversal depth | `ANALYSIS_DEPTH_MAX` | 128 levels | The indent query walks ancestors, and the highlight walk stacks captures. The bound measures syntax-tree depth, not source indentation, and a generated header reaches far more levels than a reader expects. |
-| Analysis deadline | `ANALYSIS_DEADLINE` | 2 s | An incremental reparse and a highlight of a bounded file finish far below this value. Two seconds reports a runaway job, and highlighting is optional decoration, so a shorter deadline than the general worker deadline is safe. |
-
-The deadline belongs to the request, and the bounded worker service enforces it.
-See [`responsiveness.md`](responsiveness.md) for the worker bounds.
-
-The bounds above were sized for five small grammars. A measurement over large
-real files of the heavy grammars confirms two of them. A second measurement
-showed that a span bound hid the highlighting of real files, and slice 29
-removed that bound.
-
-The node bound and the depth bound hold. The densest measured file is a 7.97
-MiB C++ header with one node for each 5.6 bytes, so the source-byte limit
-produces about 750000 nodes. That same header reaches 119 levels of tree depth,
-and a 574 KiB TypeScript declaration file reaches 91 levels. Both stay below
-128 levels, but the margin is small, and a deeper real file would lose its
-indent answer for one line.
-
-The line bound rejects two real files that the byte bound admits. `data.rs` of
-`encoding_rs` at 2.5 MiB and `parser.c` of `tree-sitter-c` at 3.87 MiB each hold
-more than 100000 lines. The check runs before the parse, so neither file reaches
-the parser, and each one renders plain text. A generated table of one value for
-each line is the shape that reaches this bound. The bound keeps its present
-value, because a change of it is behavior and not reconciliation.
-
-The first highlight-span bound of 100000 spans was too small, and no bound replaces it. Three real files
-above 1.6 MiB exceeded it and rendered plain text. The measurement below counts
-the spans of large real files of nine grammars, and it sets the present bound.
-
-| File | Adapter | Bytes | Highlight spans | Bytes for each span |
-|---|---|---|---|---|
-| `vulkan_funcs.hpp` | cpp | 2300965 | 155076 | 14.84 |
-| `lib.dom.d.ts` | typescript | 1874901 | 116081 | 16.15 |
-| `vulkan_raii.hpp` | cpp | 1773393 | 102991 | 17.22 |
-| `vulkan_handles.hpp` | cpp | 1668256 | 96319 | 17.32 |
-| `parser.c` of tree-sitter-go | c | 1572685 | 147659 | 10.65 |
-| `tables.rs` of unicode-width | rust | 1484709 | 257191 | 5.77 |
-| `typeEvaluator.ts` of pyright | typescript | 1244484 | 130405 | 9.54 |
-| `vulkan.hpp` | cpp | 1103199 | 64379 | 17.14 |
-| `pnpm-lock.yaml` | yaml | 993669 | 74977 | 13.25 |
-
-Three results decide the value of 750000 spans.
-
-- A generated Rust table is the densest real source. It produces one span for
-  each 5.77 bytes, so a source of that density produces about 727000 spans at
-  the 4 MiB byte limit. The bound therefore holds every measured real file at
-  the largest size that kvim loads.
-- One `HighlightSpan` holds 16 bytes, so the bound retains 12 MB for one
-  buffer. The syntax tree of the same source costs more, and the session
-  already retains that tree beside the spans.
-- Every span comes from one captured node, and a line break splits one range
-  into at most one more span for each line, so the node bound already caps the
-  count. The densest source of any kind produces one span for each byte, and it
-  reaches 980011 spans before the node bound rejects it.
-
-The renderer reads the spans of the visible lines only. It finds the first span
-of one line with a binary search, so a longer list costs no frame time.
-
-Highlighting is optional decoration. Unsupported, malformed, cancelled, timed
-out, or oversized analysis renders plain text. It never changes buffer content,
-line mappings, or the cursor position. Every such outcome reaches the editor log
-under the `JOB` source, so a user reads why one file carries no highlighting.
 
 ## Highlight Roles
 
@@ -850,8 +785,8 @@ The session owns:
 
 The session runs as one tracked background task. The host or editor driver sends
 bounded requests through one queue and reads typed results from another queue.
-No event loop reads, writes, or waits for a server. A full request queue returns
-a typed saturated result at once, and the caller keeps its previous state.
+No event loop reads, writes, or waits for a server. The request queue has no
+fixed size (D-022), so a request never meets a refusal for its count.
 
 That work splits over two crates at one seam. `kvim-lsp` owns the neutral half:
 validated launch requests, injectable launch and lifecycle capabilities, the
@@ -1331,17 +1266,9 @@ answers with empty values. The editor therefore reports
 ### The Refused Synchronization
 
 The dispatch of one synchronization can fail before the request reaches a
-server. The typed state of that failure decides whether a server copy drifted.
-
-A full request queue answers `Saturated`. That session runs, it holds a copy of
-each open document, and it drops the request. kvim therefore opens that document
-again, also when another server of the language took the request. The fresh open
-carries the complete text of the current buffer version, and it supersedes every
-queued change of that buffer. The dispatch of that pass stops, because the same
-session refuses every further request of the pass. The next pass sends the open
-to a queue that drained.
-
-Every other refusal names a state where no session holds a copy:
+server. The request queue of a running session takes every request, so no
+refusal leaves a copy of a running session behind the buffer. Each refusal names
+a state where no session holds a copy:
 
 - No adapter serves the path.
 - The adapter declares no language server.
@@ -1908,18 +1835,11 @@ row below must always agree.
 
 | Bound | Constant | Value | Rationale |
 |---|---|---|---|
-| Registered language adapters | `LANGUAGE_ADAPTERS_MAX` | 64 adapters | Registry construction rejects a larger table before it performs pairwise identity and alias validation. |
-| Servers of one adapter | `LANGUAGE_SERVERS_MAX` | 4 servers | One language splits its work over a type checker, a linter, and few other tools. Four declarations cover that practice and still bound the merge of one buffer. |
-| Root markers of one server | `LANGUAGE_ROOT_MARKERS_MAX` | 16 markers | One linter names every file name that can hold its configuration. The reference `eslint` configuration names twelve of them, so sixteen covers that practice and still bounds the probe of one workspace. |
 | Frame header | `LSP_HEADER_BYTES_MAX` | 87 B (derived) | The two header fields that the protocol defines: `Content-Length` with at most ten digits, and `Content-Type` with its one defined value. A header that never ends stops early. The session ends with a message. |
 | Frame body | `LSP_MESSAGE_BYTES_MAX` | 2,147,483,647 B | The protocol counts the body length in a signed 32-bit integer (D-022). The reader allocates as the bytes arrive, so a header that names more bytes than the server sends costs nothing, and a complete document that needs JSON escapes fits. A larger body of the server ends the session with a message that names the size. A larger body of kvim is not written and fails alone. |
 | Request identity | `LSP_REQUESTS_MAX` | 2,147,483,647 | The protocol names an integer identifier in 32 bits (D-022). The identity after the last starts at 1 again and skips a pending request. |
-| Request queue | `LSP_REQUEST_QUEUE_CAPACITY` | 64 requests | The queue absorbs one burst of editor requests. A full queue returns a saturated result instead of waiting on the event loop. |
 | Result queue | one slot (not a constant) | 1 result | Every send waits for the host to take the result (back-pressure, D-022), so no result is dropped. |
-| Content changes | `LSP_CONTENT_CHANGES_MAX` | 4,096 changes | The transaction bound of [`text-model.md`](text-model.md). Every transaction that the buffer accepts can therefore synchronize. |
 | Changed document text | `LSP_DOCUMENT_BYTES_MAX` | 4 MiB | The exact text that one changed-file request supplies. The value matches the file bound of [`text-model.md`](text-model.md), so every buffer that the editor holds also reaches a language server. |
-| Formatting edits | `LSP_FORMAT_EDITS_MAX` | 4,096 edits | The transaction bound of [`text-model.md`](text-model.md), so every accepted formatter answer becomes exactly one undoable transaction. |
-| Progress string | `LSP_PROGRESS_CHARS_MAX` | 128 characters | One progress token, title, or message names one operation. A longer string cannot fit on the overlay row, so the session clips it and drops a token above it. |
 | Standard error line | `LSP_STDERR_LINE_BYTES_MAX` | 4 KiB | The size of one read of the standard error. A longer line continues in the next entry, and the editor log bounds the entries (D-022). |
 | Diagnostic pull delay | `LSP_DIAGNOSTIC_PULL_DELAY` | 150 ms | The delay after which a change settles and the session pulls again. The value is `debounce_text_changes` of Neovim 0.12, so one burst of edits starts one pull. |
 
@@ -1934,11 +1854,9 @@ count of their own. Each one arrives in one message, so
 that wait are bounded by their structure: one of each query kind of the editor,
 and one pull for each open document.
 
-Session bounds apply to one session. Manager and project configuration also
-bound projects, aggregate processes, aggregate documents, and aggregate queue
-capacity. Only the servers of one adapter describe
-one buffer, so the merged diagnostics of one buffer come from at most
-`LANGUAGE_SERVERS_MAX` servers. A pull server holds a published set and a pulled
+Session bounds apply to one session. The manager has no count limit (D-022).
+Only the servers of one adapter describe one buffer, so the merged diagnostics
+of one buffer come from the declared servers of that adapter. A pull server holds a published set and a pulled
 set of one document, each of one message. The merge removes the duplicates.
 
 A language-server session uses `TransportFactory::process(request)` with the
@@ -2186,8 +2104,7 @@ the row must always agree.
 
 | Bound | Constant | Value | Rationale |
 |---|---|---|---|
-| Arguments of one formatter | `FORMATTER_ARGS_MAX` | 8 arguments | One formatter names a subcommand, a standard-input flag, and the document path. Eight covers that practice and still bounds the command of one buffer. |
-| Captured output | `FORMATTER_OUTPUT_BYTES_MAX` | 8 MiB | The limit counts standard output and standard error together. [`text-model.md`](text-model.md) bounds one file at 4 MiB, so 8 MiB holds the formatted document beside the warnings of the program. |
+| Captured output | `FORMATTER_OUTPUT_BYTES_MAX` | 4 MiB for each stream | Standard output and standard error count separately. The formatted text must fit a buffer, so each stream holds the buffer bound (temporary, D-022). |
 
 kvim also rejects a formatted document above the maximum file size of
 [`text-model.md`](text-model.md), because that document would build a buffer

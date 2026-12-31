@@ -5,8 +5,8 @@ use tokio_util::sync::CancellationToken;
 
 use kvim_core::TextBuffer;
 use kvim_language::{
-    AnalysisInput, HighlightSpan, LanguageRegistry, MarkupDocument, MarkupRole, SyntaxHighlighter,
-    SyntaxRole,
+    AnalysisInput, HighlightSpan, LanguageRegistry, MarkupDocument, MarkupRole, NeverCancelled,
+    SyntaxHighlighter, SyntaxRole,
 };
 
 use super::{FloatLine, FloatStyle, markup_lines};
@@ -27,8 +27,11 @@ const RUST_ANALYZER_HOVER: &str = "\n```rust\nkvim_language::session\n```\n\n```
 /// paints and never the parse alone.
 fn rows(source: &str, cells: usize) -> Vec<FloatLine> {
     let mut highlighter = SyntaxHighlighter::new();
-    let document = MarkupDocument::parse(source)
-        .highlighted(LanguageRegistry::first_release(), &mut highlighter);
+    let document = MarkupDocument::parse(source).highlighted(
+        LanguageRegistry::first_release(),
+        &mut highlighter,
+        &NeverCancelled,
+    );
     markup_lines(&document, cells)
 }
 

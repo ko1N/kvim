@@ -20,9 +20,9 @@ use std::sync::Arc;
 use kvim_core::{BufferRevision, HistoryMove};
 use kvim_language::{
     ContentChange, Diagnostic, DiagnosticSet, DiagnosticSeverity, DocumentPosition, FormatEdits,
-    FormatterRequest, LANGUAGE_SERVERS_MAX, LanguageFormatter, LanguageRegistry, LanguageRequestId,
-    LanguageServerHandle, LanguageServerId, LspError, MarkupDocument, MarkupKind, MarkupText,
-    ServerFormatting, SourceLocation,
+    FormatterRequest, LanguageFormatter, LanguageRegistry, LanguageRequestId, LanguageServerHandle,
+    LanguageServerId, LspError, MarkupDocument, MarkupKind, MarkupText, ServerFormatting,
+    SourceLocation,
 };
 use kvim_ui::WindowId;
 use kvim_workspace::FilePath;
@@ -30,14 +30,6 @@ use kvim_workspace::{BufferId, SaveIntent};
 
 use super::finding_moves::{Finding, MovedFindings, Replaced};
 use super::findings::FindingIndex;
-
-/// The requests that the session holds for the event loop.
-///
-/// The event loop drains the queue after every step, so the queue holds one
-/// burst of one transition. A full queue means the loop stopped draining, and
-/// the session then opens every document again instead of sending a change that
-/// describes text the server never received.
-pub const LANGUAGE_OUTBOX_MAX: usize = 64;
 
 /// The rows that one floating overlay shows below its title.
 ///
@@ -165,26 +157,6 @@ impl LanguageRequest {
         }
     }
 
-    /// Returns the buffer that the request describes.
-    ///
-    /// A close names one path alone, because the editor no longer holds that
-    /// document at that path. No fresh open can therefore repair the copy of a
-    /// refused close. See `docs/language-services.md`.
-    #[must_use]
-    pub(super) const fn buffer(&self) -> Option<BufferId> {
-        match self {
-            Self::Open { buffer, .. }
-            | Self::Change { buffer, .. }
-            | Self::Query { buffer, .. } => Some(*buffer),
-            // A lost save notification leaves no server copy behind the
-            // buffer, so no fresh open repairs anything.
-            Self::Start { .. }
-            | Self::Withdraw { .. }
-            | Self::Close { .. }
-            | Self::Saved { .. } => None,
-        }
-    }
-
     /// Reports whether this request carries a change of one buffer.
     ///
     /// A fresh open carries the complete text, so it supersedes every such
@@ -227,17 +199,12 @@ pub struct AcceptedQuery {
 /// request reaches the one declared server that formats.
 ///
 /// One server that refuses a question leaves the remaining servers serving, and
-/// the question fails only when no server took it. A document that one full
-/// server could not take is behind that server, so the call reports
-/// [`LspError::Saturated`] although other servers took it. The caller then opens
-/// the document again.
+/// the question fails only when no server took it.
 ///
 /// # Errors
 ///
 /// Returns [`LspError::NoServerDeclared`] when no running server serves this
-/// request, [`LspError::Saturated`] when a question meets only full request
-/// queues or a synchronization meets one, and
-/// [`LspError::Stopped`] after every session stopped.
+/// request, and [`LspError::Stopped`] after every session stopped.
 pub(super) fn send_request(
     handles: &[&LanguageServerHandle],
     request: &LanguageRequest,
@@ -273,18 +240,15 @@ pub(super) fn send_request(
             }
             Ok(None) => served += 1,
             // The first refusal names the state that the message line reports,
-            // because a later refusal describes the same lost request. A full
-            // queue takes its place, because that server must be repaired.
+            // because a later refusal describes the same lost request.
             Err(error) => {
-                if refused.is_none() || matches!(error, LspError::Saturated) {
+                if refused.is_none() {
                     refused = Some(error);
                 }
             }
         }
     }
-    let drifted = matches!(refused, Some(LspError::Saturated))
-        && request.kind() == LanguageRequestKind::Synchronization;
-    if served > 0 && !drifted {
+    if served > 0 {
         return Ok(accepted);
     }
     // No server took the request. A refusal names its typed reason, and no
@@ -787,34 +751,6 @@ impl LanguageNotice {
     }
 }
 
-/// What one refused language request leaves behind.
-///
-/// A running session holds a copy of every document that it opened. A refusal
-/// of such a session therefore leaves that copy behind the buffer, and the
-/// editor must open the document again. See `docs/language-services.md`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Refusal {
-    /// A running session dropped the request, so its copy is behind the buffer.
-    CopyDrifted,
-    /// No running session took the request, so no session holds a copy.
-    NoCopyHeld,
-}
-
-impl Refusal {
-    /// Returns what one refusal of one dispatched request leaves behind.
-    ///
-    /// A full request queue is the one refusal that a running session produces.
-    /// Every other state names a path that no session serves, a process that
-    /// never started, or a session that stopped.
-    #[must_use]
-    pub(super) const fn of(error: &LspError) -> Self {
-        match error {
-            LspError::Saturated => Self::CopyDrifted,
-            _ => Self::NoCopyHeld,
-        }
-    }
-}
-
 /// Returns the formatter that formats one document.
 ///
 /// An external formatter takes precedence over a formatting server, so the
@@ -1094,8 +1030,8 @@ pub(super) enum DiagnosticSource {
 ///
 /// The map holds the newest accepted set of each server, and the merged list is
 /// the view that the float, the markers, and the navigation read. Only the
-/// servers of one adapter describe one buffer, so the map holds at most
-/// [`LANGUAGE_SERVERS_MAX`] sets.
+/// servers of one adapter describe one buffer, so the map holds one set for each
+/// declared server of that adapter.
 #[derive(Debug, Default)]
 struct BufferDiagnostics {
     /// The newest accepted set of each server, in declaration order.
@@ -1122,10 +1058,6 @@ impl BufferDiagnostics {
     fn publish(&mut self, server: LanguageServerId, set: DiagnosticSet) {
         let moved = MovedFindings::reported(set.diagnostics());
         self.servers.insert(server, ServerFindings { set, moved });
-        debug_assert!(
-            self.servers.len() <= LANGUAGE_SERVERS_MAX,
-            "only the servers of one adapter describe one buffer"
-        );
         self.merged = FindingIndex::new(merge(&self.servers));
         self.failed.remove(&server);
     }
@@ -1213,13 +1145,10 @@ pub(super) struct LanguageState {
 }
 
 impl LanguageState {
-    /// Queues one request, and reports whether the outbox accepted it.
-    pub(super) fn queue(&mut self, request: LanguageRequest) -> bool {
-        if self.outbox.len() >= LANGUAGE_OUTBOX_MAX {
-            return false;
-        }
+    /// Queues one request. The outbox has no fixed size (D-022): the event loop
+    /// drains it after every step, and one transition queues its own requests.
+    pub(super) fn queue(&mut self, request: LanguageRequest) {
         self.outbox.push_back(request);
-        true
     }
 
     /// Takes the next request that the event loop must send.

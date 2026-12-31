@@ -24,7 +24,7 @@ use kvim_language::mock::{
 use kvim_language::{
     FormatterFailure, LanguageEvent, LanguageOutcome, LanguageRegistry, LanguageServerHandle,
     LspError, MARKUP_SOURCE_BYTES_MAX, MarkupDocument, MarkupKind, MarkupRole, MarkupText,
-    SyntaxHighlighter, SyntaxRole,
+    NeverCancelled, SyntaxHighlighter, SyntaxRole,
 };
 use kvim_runtime::ProcessOutput;
 use kvim_settings::EditorSettings;
@@ -32,12 +32,11 @@ use kvim_terminal::{Key, KeyCode, TerminalEvent};
 use kvim_workspace::temp::TempDir;
 
 use crate::language::{
-    FLOAT_COLUMNS_MAX, FLOAT_ROWS_MAX, Float, LanguageRequest, LanguageRequestKind,
-    dispatch_request, send_request,
+    FLOAT_COLUMNS_MAX, FLOAT_ROWS_MAX, Float, LanguageRequest, dispatch_request,
 };
 use crate::markup::{FloatLine, FloatStyle};
 use crate::overlay::float_lines;
-use crate::session::{MessageLevel, Redraw, Session, test_root};
+use crate::session::{MessageLevel, Session, test_root};
 
 /// The elapsed time of every transition. The session reads no clock.
 const NOW: Duration = Duration::ZERO;
@@ -1554,6 +1553,7 @@ fn hover_answer(kind: MarkupKind, text: &str) -> MarkupText {
         MarkupKind::Markdown => MarkupDocument::parse(text).highlighted(
             LanguageRegistry::first_release(),
             &mut SyntaxHighlighter::new(),
+            &NeverCancelled,
         ),
         MarkupKind::PlainText => MarkupDocument::default(),
     };
@@ -1941,59 +1941,6 @@ async fn a_restart_opens_every_document_again() {
 }
 
 #[tokio::test]
-async fn a_refused_change_opens_the_document_again_with_the_current_text() {
-    let mut editor =
-        Editor::start("language-refused-change", &[("main.rs", "fn main() {}\n")]).await;
-    let uri = editor.uri("main.rs");
-
-    // The edit produces one incremental change of the open document.
-    editor.press("ix");
-    editor.press_code(KeyCode::Esc);
-    let change = editor
-        .session
-        .take_language_request()
-        .expect("the edit queued one synchronization");
-    assert_eq!(change.kind(), LanguageRequestKind::Synchronization);
-
-    // A full request queue drops that change, so the copy of the running
-    // session stays behind the buffer.
-    let redraw = editor
-        .session
-        .apply_language_dispatch(&change, Err(LspError::Saturated));
-    assert_eq!(redraw, Redraw::Needed);
-    assert_eq!(
-        editor.message(),
-        "the language server queue is full; the editor opens the buffer again"
-    );
-
-    // The next pass repairs the copy. The old document closes, and the fresh
-    // open carries the text that the buffer holds now.
-    editor.pump();
-    let closed = editor.server.expect("textDocument/didClose").await;
-    assert_eq!(closed["params"]["textDocument"]["uri"], uri);
-    let reopened = editor.server.expect("textDocument/didOpen").await;
-    assert_eq!(reopened["params"]["textDocument"]["uri"], uri);
-    assert_eq!(
-        reopened["params"]["textDocument"]["text"], "xfn main() {}\n",
-        "the fresh open carries the exact text of the current buffer version"
-    );
-    assert_eq!(
-        editor.session.buffer().to_string(),
-        "xfn main() {}\n",
-        "a repair never changes the buffer text"
-    );
-
-    // The editor stays usable, and the next edit synchronizes against the copy
-    // that the server holds now.
-    editor.press("iy");
-    editor.press_code(KeyCode::Esc);
-    editor.pump();
-    let changed = editor.server.expect("textDocument/didChange").await;
-    assert_eq!(changed["params"]["contentChanges"][0]["text"], "y");
-    assert_eq!(editor.session.buffer().to_string(), "yxfn main() {}\n");
-}
-
-#[tokio::test]
 async fn an_external_formatter_formats_a_buffer_that_its_server_never_formats() {
     // The Nix adapter declares `nixfmt`, so the declared program formats the
     // buffer and the session sends no formatting request to its server.
@@ -2378,26 +2325,6 @@ async fn equal_request_numbers_of_two_servers_complete_one_hover() {
     editor.publish_other().await;
 
     assert_eq!(editor.float_rows(), ["first", "", "second"]);
-}
-
-#[tokio::test]
-async fn a_change_that_one_full_server_refuses_is_reported_as_saturated() {
-    let editor =
-        Editor::start_with_two_servers("language-one-full", &[("main.rs", "fn main() {}\n")]).await;
-    let path = editor.root.join("main.rs");
-    let second = editor.second.as_ref().expect("two servers run");
-    // The test never yields here, so the second session drains nothing.
-    while second.handle().close(&path).is_ok() {}
-    let change = LanguageRequest::Change {
-        buffer: editor.session.active(),
-        path,
-        revision: editor.session.buffer().revision(),
-        changes: Vec::new(),
-    };
-
-    let result = send_request(&editor.handles(), &change);
-
-    assert!(matches!(result, Err(LspError::Saturated)), "{result:?}");
 }
 
 #[tokio::test]

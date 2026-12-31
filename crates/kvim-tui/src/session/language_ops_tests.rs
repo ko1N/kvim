@@ -128,7 +128,7 @@ fn a_refusal_opens_no_document_again_without_a_lost_copy() {
         .take_language_request()
         .expect("the keys asked one question");
     assert_eq!(query.kind(), LanguageRequestKind::Query);
-    let _ = session.apply_language_dispatch(&query, Err(LspError::Saturated));
+    let _ = session.apply_language_dispatch(&query, Err(LspError::NoServerDeclared));
     assert!(
         session.take_language_request().is_none(),
         "a refused question opens no document again"

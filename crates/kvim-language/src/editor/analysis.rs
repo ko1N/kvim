@@ -20,9 +20,8 @@ use kvim_syntax::{Grammar, SyntaxHighlighter};
 
 use super::LanguageAdapter;
 use super::{
-    ANALYSIS_DEPTH_MAX, ANALYSIS_NODES_MAX, Analysis, AnalysisError, AnalysisInput, BoundMeasure,
-    IndentLevel, IndentRule, IndentScope, IndentSpan, analysis, enforce_count, previous_tree,
-    validate_source,
+    Analysis, AnalysisError, AnalysisInput, IndentLevel, IndentRule, IndentScope, IndentSpan,
+    analysis, previous_tree,
 };
 
 /// Parses one buffer version and collects its highlight spans.
@@ -44,7 +43,6 @@ where
     A: LanguageAdapter + ?Sized,
 {
     let source = input.source();
-    validate_source(source)?;
     if cancellation.is_cancelled() {
         return Err(AnalysisError::Cancelled);
     }
@@ -54,12 +52,6 @@ where
     if cancellation.is_cancelled() {
         return Err(AnalysisError::Cancelled);
     }
-    enforce_count(
-        tree.root_node().descendant_count(),
-        ANALYSIS_NODES_MAX,
-        BoundMeasure::Nodes,
-    )?;
-
     // The highlighter reads the tree of the parse above, so one analysis
     // parses one time, and a small change parses only what it touched.
     let highlighted = highlighter
@@ -137,10 +129,7 @@ pub(super) fn indent_level(
         .root_node()
         .descendant_for_byte_range(byte.saturating_sub(1), byte);
     let mut levels: u16 = 0;
-    let mut depth = 0;
     while let Some(current) = node {
-        depth += 1;
-        enforce_count(depth, ANALYSIS_DEPTH_MAX, BoundMeasure::Depth)?;
         if encloses(rule, current, byte) {
             levels = levels.saturating_add(1);
         }

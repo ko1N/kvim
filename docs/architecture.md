@@ -860,9 +860,21 @@ patch release must not intentionally break a documented public facade.
     never waits. `LspError::EmptyLanguage` replaces the bound error of an empty language.
     The result queue of a project holds one result, and `ProjectHandle::close` reads the
     results that the driver still records.
-  - `kvim_language`: `ANALYSIS_HIGHLIGHT_SPANS_MAX`,
-    `BoundMeasure::HighlightSpans`, and the re-exports of the removed
-    `kvim_syntax` items.
+  - `kvim_language`: `ANALYSIS_SOURCE_BYTES_MAX`, `ANALYSIS_SOURCE_LINES_MAX`,
+    `ANALYSIS_NODES_MAX`, `ANALYSIS_DEPTH_MAX`, `ANALYSIS_HIGHLIGHT_SPANS_MAX`,
+    `ANALYSIS_DEADLINE`, `BoundMeasure`, `AnalysisError::Bounds`,
+    `LANGUAGE_ADAPTERS_MAX`, `RegistryError::TooManyAdapters`, `LANGUAGE_PROFILES_MAX`,
+    `LANGUAGE_NAMES_MAX`, `LANGUAGE_SELECTOR_BYTES_MAX`, `LANGUAGE_SERVICE_ID_BYTES_MAX`,
+    `LANGUAGE_SERVERS_MAX`, `LANGUAGE_ROOT_MARKERS_MAX`,
+    `FORMATTER_ARGS_MAX`, `LSP_REQUEST_QUEUE_CAPACITY`, `LSP_CONTENT_CHANGES_MAX`,
+    `LSP_FORMAT_EDITS_MAX`, `LSP_PROGRESS_CHARS_MAX`, and the re-exports of every removed
+    `kvim_syntax` and `kvim_lsp` item. `DiagnosticsRegistryMeasure` loses `Arguments`,
+    `Argument`, and `Command`, and `DiagnosticsRegistryError::InvalidValue` also names an
+    empty table. `MarkupDocument::highlighted` takes a `CancellationSignal` after the
+    highlighter, and `kvim_language` re-exports `CancellationSignal` and `NeverCancelled`.
+    `LspError::Saturated` is removed with the request queue bound.
+  - `kvim_tui`: `LANGUAGE_OUTBOX_MAX` and `HOST_PROGRAMS_MAX`. The language outbox has no
+    fixed size, and a host report probes every declared program.
 
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays
@@ -1380,14 +1392,10 @@ also serves the `:diagnostics` buffer. `kvim-embed` wraps that builder with
 without exposing its implementation type. The standalone binary uses those
 facade-owned types and has no direct `kvim-tui` or `kvim-language` dependency.
 
-The probe reads the executable search path once for each distinct program. One
-adapter declares at most `LANGUAGE_SERVERS_MAX` servers and at most one
-formatter. The registry of this build holds 25 adapters, so it names at most
-125 programs. The picker and the file tree add one program each, so one report
-of this registry probes at most 127 programs. `HOST_PROGRAMS_MAX` holds 128
-lookups and covers every one of them. This build declares 22 server programs
-and 12 formatter programs. A registry that passes the bound fails the report
-loudly, because the adapter table and the bound then drifted apart.
+The probe reads the executable search path once for each distinct program,
+and the picker and the file tree add one program each. The declared tables have
+no count bound (D-022). This build declares 22 server programs and 12 formatter
+programs.
 
 A search-path lookup is filesystem work, so the terminal event loop must never
 run it. `kvim --diagnostics` runs before that loop exists and probes directly.

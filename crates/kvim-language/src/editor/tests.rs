@@ -8,8 +8,7 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    DiagnosticsRegistry, LANGUAGE_ROOT_MARKERS_MAX, LANGUAGE_SERVERS_MAX,
-    LanguageServerDeclaration, LanguageServiceProfile, ServerFormatting,
+    DiagnosticsRegistry, LanguageServerDeclaration, LanguageServiceProfile, ServerFormatting,
 };
 use kvim_core::{EditTransaction, TextBuffer, TextChange};
 use kvim_lsp::{CompletionPolicy, DocumentPosition, SourceSpan, TextEdit};
@@ -23,13 +22,12 @@ use crate::server::declarations_are_valid;
 use kvim_syntax::NeverCancelled;
 
 use super::{
-    ANALYSIS_DEADLINE, ANALYSIS_DEPTH_MAX, ANALYSIS_SOURCE_BYTES_MAX, ANALYSIS_SOURCE_LINES_MAX,
-    Analysis, AnalysisError, AnalysisInput, BoundMeasure, BufferSyntax, CommentStyle,
-    FORMATTER_ARGS_MAX, FORMATTER_OUTPUT_BYTES_MAX, FormatEdits, FormattedDocument,
-    FormatterArgument, FormatterDeclaration, FormatterFailure, FormatterFault, FormatterRequest, Grammar,
-    IndentRule, IndentScope, JsonAdapter, LanguageAdapter, LanguageCatalogEntry, LanguageFormatter,
-    LanguageRegistry, MarkdownAdapter, NixAdapter, Publication, RegistryError, RustAdapter,
-    SyntaxHighlighter, SyntaxRole, SyntaxTree, buffer_position, buffer_span, document_position,
+    Analysis, AnalysisError, AnalysisInput, BufferSyntax, CommentStyle, FORMATTER_OUTPUT_BYTES_MAX,
+    FormatEdits, FormattedDocument, FormatterArgument, FormatterDeclaration, FormatterFailure,
+    FormatterFault, FormatterRequest, Grammar, IndentRule, IndentScope, JsonAdapter,
+    LanguageAdapter, LanguageCatalogEntry, LanguageFormatter, LanguageRegistry, MarkdownAdapter,
+    NixAdapter, Publication, RegistryError, RustAdapter, SyntaxHighlighter, SyntaxRole, SyntaxTree,
+    buffer_position, buffer_span, document_position,
 };
 
 /// The node kind that a test adapter indents.
@@ -166,10 +164,6 @@ static FORMAT_SERVERS: [LanguageServerDeclaration; 2] = [
 ];
 static FORMAT_SERVER_PROFILE: LanguageServiceProfile =
     LanguageServiceProfile::new("invalid", "1", &["invalid"], &[], &[], &FORMAT_SERVERS);
-static TOO_MANY_SERVERS: [LanguageServerDeclaration; LANGUAGE_SERVERS_MAX + 1] =
-    [SERVER; LANGUAGE_SERVERS_MAX + 1];
-static TOO_MANY_SERVER_PROFILE: LanguageServiceProfile =
-    LanguageServiceProfile::new("invalid", "1", &["invalid"], &[], &[], &TOO_MANY_SERVERS);
 static BAD_MARKER_SERVER: [LanguageServerDeclaration; 1] = [LanguageServerDeclaration {
     root_markers: &["../escape"],
     ..SERVER
@@ -194,11 +188,6 @@ static DUPLICATE_SERVER_ADAPTER: InvalidAdapter = InvalidAdapter {
 static FORMAT_SERVER_ADAPTER: InvalidAdapter = InvalidAdapter {
     catalog: &INVALID_CATALOG,
     profile: &FORMAT_SERVER_PROFILE,
-    formatter: None,
-};
-static TOO_MANY_SERVER_ADAPTER: InvalidAdapter = InvalidAdapter {
-    catalog: &INVALID_CATALOG,
-    profile: &TOO_MANY_SERVER_PROFILE,
     formatter: None,
 };
 static BAD_MARKER_ADAPTER: InvalidAdapter = InvalidAdapter {
@@ -236,17 +225,14 @@ fn analyze(buffer: &TextBuffer) -> Analysis {
         .expect("the test source stays inside every bound")
 }
 
-/// Analyzes one source text and returns the typed failure.
-fn analysis_error(source: &str) -> AnalysisError {
+/// Analyzes one source text and returns the typed result.
+fn analysis_result(source: &str) -> Result<Analysis, AnalysisError> {
     let input = AnalysisInput::new(buffer("").version(), Arc::from(source));
-    match rust().analyze(
+    rust().analyze(
         &input,
         &mut SyntaxHighlighter::new(),
         &CancellationToken::new(),
-    ) {
-        Err(error) => error,
-        Ok(_) => panic!("the test source must pass one bound"),
-    }
+    )
 }
 
 /// Analyzes one source with the adapter that the registry selects for a path.
@@ -457,8 +443,10 @@ fn an_indent_query_outside_the_source_is_rejected() {
 }
 
 #[test]
-fn a_deeper_tree_than_the_depth_bound_is_rejected() {
-    let nesting = ANALYSIS_DEPTH_MAX + 8;
+fn a_deep_tree_answers_the_indent_level_without_a_depth_bound() {
+    // The walk climbs the ancestors with a loop, so no depth bound applies
+    // (D-022).
+    let nesting = 300;
     let source = format!(
         "fn main() {}{}{}\n",
         "{".repeat(nesting),
@@ -468,41 +456,16 @@ fn a_deeper_tree_than_the_depth_bound_is_rejected() {
     let analysis = analyze(&buffer(&source));
 
     let deepest = source.rfind('{').expect("the source holds braces") + 1;
-    assert!(matches!(
-        analysis.indent_level(deepest),
-        Err(AnalysisError::Bounds {
-            measure: BoundMeasure::Depth,
-            ..
-        })
-    ));
+    assert!(analysis.indent_level(deepest).is_ok());
 }
 
 #[test]
-fn an_oversized_source_is_rejected_before_the_parse() {
-    let source = "a".repeat(ANALYSIS_SOURCE_BYTES_MAX + 1);
+fn a_source_of_many_lines_is_analysed() {
+    // The former bound was 100,000 lines. The buffer bound covers the text
+    // now (D-022).
+    let source = "\n".repeat(150_000);
 
-    assert!(matches!(
-        analysis_error(&source),
-        AnalysisError::Bounds {
-            measure: BoundMeasure::Bytes,
-            limit: ANALYSIS_SOURCE_BYTES_MAX,
-            ..
-        }
-    ));
-}
-
-#[test]
-fn a_source_with_too_many_lines_is_rejected_before_the_parse() {
-    let source = "\n".repeat(ANALYSIS_SOURCE_LINES_MAX + 1);
-
-    assert!(matches!(
-        analysis_error(&source),
-        AnalysisError::Bounds {
-            measure: BoundMeasure::Lines,
-            limit: ANALYSIS_SOURCE_LINES_MAX,
-            ..
-        }
-    ));
+    assert!(analysis_result(&source).is_ok());
 }
 
 /// Returns a dense literal list of one element count.
@@ -608,7 +571,7 @@ async fn the_worker_service_runs_one_analysis_off_the_event_loop() {
     let request = gate.begin(RequestSlot::new(1), &runtime.cancellation_root());
 
     runtime
-        .submit_worker(request, ANALYSIS_DEADLINE, move |cancellation| {
+        .submit_worker(request, None, move |cancellation| {
             adapter.analyze(&input, &mut SyntaxHighlighter::new(), &cancellation)
         })
         .expect("the worker service holds one free permit");
@@ -619,7 +582,7 @@ async fn the_worker_service_runs_one_analysis_off_the_event_loop() {
 
     let analysis = event
         .result
-        .expect("the worker finished inside the deadline")
+        .expect("the worker finished")
         .expect("the source stays inside every bound");
     assert!(!analysis.highlights().is_empty());
     assert_eq!(analysis.version(), text.version());
@@ -676,11 +639,7 @@ fn registry_rejects_duplicate_aliases_inside_one_adapter() {
 
 #[test]
 fn registry_rejects_invalid_server_declarations() {
-    for adapter in [
-        &DUPLICATE_SERVER_ADAPTER,
-        &FORMAT_SERVER_ADAPTER,
-        &TOO_MANY_SERVER_ADAPTER,
-    ] {
+    for adapter in [&DUPLICATE_SERVER_ADAPTER, &FORMAT_SERVER_ADAPTER] {
         let adapters: &'static [&'static dyn LanguageAdapter] =
             Box::leak(Box::new([adapter as &dyn LanguageAdapter]));
         assert!(matches!(
@@ -765,9 +724,8 @@ fn every_registered_adapter_declares_a_valid_server_table() {
         );
         assert!(
             declarations_are_valid(adapter.language_servers()),
-            "the {id} adapter declares at most {LANGUAGE_SERVERS_MAX} servers, names each \
-             identifier once, carries at most one formatting server, and names at most \
-             {LANGUAGE_ROOT_MARKERS_MAX} valid root markers for each server",
+            "the {id} adapter names each identifier once, carries at most one formatting \
+             server, and names valid root markers for each server",
         );
         assert!(
             adapter
@@ -2290,7 +2248,7 @@ fn every_registered_adapter_declares_the_formatter_of_its_language() {
         );
         assert!(
             declaration.is_none_or(declaration_is_valid),
-            "{path} names a program and at most {FORMATTER_ARGS_MAX} arguments",
+            "{path} names a program",
         );
         assert_eq!(
             adapter.formatter().is_some(),
@@ -2683,7 +2641,7 @@ fn a_formatting_edit_behind_an_end_stops_at_that_end() {
 
 #[test]
 fn one_deep_syntax_error_keeps_the_highlights() {
-    let nesting = ANALYSIS_DEPTH_MAX + 12;
+    let nesting = 140;
     let source = format!("{}1 2{}\n", "[".repeat(nesting), "]".repeat(nesting));
 
     let analysis = analyze_path("/workspace/deep.json", &source);

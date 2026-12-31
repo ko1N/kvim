@@ -26,7 +26,6 @@ use crate::embed::{EditorAccess, Refusal};
 use crate::language::{
     AcceptedQuery, Answer, DiagnosticJump, Float, FormatOnSave, LanguageNotice, LanguageRequest,
     LanguageRequestKind, Origin, PendingPosition, PendingQuery, QueryPurpose, QueryState,
-    Refusal as LanguageRefusal,
 };
 use crate::log::LogSource;
 
@@ -123,41 +122,13 @@ impl Session {
                 let redraw = self.report_language_error(&error);
                 match request.kind() {
                     LanguageRequestKind::Query => self.refuse_question(&error).or(redraw),
-                    LanguageRequestKind::Synchronization => {
-                        self.repair_document(request, &error).or(redraw)
-                    }
+                    // A refused synchronization leaves no copy behind: the
+                    // request queue of a session drops nothing, so a refusal
+                    // names a state where no running session holds a copy.
+                    LanguageRequestKind::Synchronization => redraw,
                 }
             }
         }
-    }
-
-    /// Opens one document again after a running session dropped its request.
-    ///
-    /// The session holds a copy of that document, and the dropped request
-    /// leaves that copy behind the buffer. A drifted copy answers with
-    /// diagnostics on the wrong lines, and it computes an edit against text
-    /// that the buffer no longer holds. The fresh open carries the complete
-    /// text of the current buffer version, and it supersedes every queued
-    /// change of that buffer.
-    ///
-    /// Every other refusal names a state where no session holds a copy, so
-    /// nothing drifted and nothing opens again. See
-    /// `docs/language-services.md`.
-    fn repair_document(&mut self, request: &LanguageRequest, error: &LspError) -> Redraw {
-        if LanguageRefusal::of(error) == LanguageRefusal::NoCopyHeld {
-            return Redraw::Skipped;
-        }
-        let Some(buffer) = request.buffer() else {
-            // A close names one path that no buffer holds any longer, so no
-            // fresh open repairs that copy.
-            return Redraw::Skipped;
-        };
-        self.language.mark_resync(buffer);
-        self.set_message(
-            "the language server queue is full; the editor opens the buffer again",
-            MessageLevel::Warning,
-        );
-        Redraw::Needed
     }
 
     /// Applies one typed result of the language services.
@@ -269,19 +240,10 @@ impl Session {
 
     /// Queues one language request for the event loop.
     ///
-    /// A full outbox means the event loop stopped draining it. Every server
-    /// copy is then unreliable, so the session opens every document again
-    /// instead of sending a change that describes text the server never
-    /// received.
+    /// The outbox has no fixed size (D-022): the event loop drains it after
+    /// every step, and one transition queues the requests of that transition.
     pub(super) fn queue_language(&mut self, request: LanguageRequest) {
-        if self.language.queue(request) {
-            return;
-        }
-        debug_assert!(
-            false,
-            "the event loop drains the language outbox after every step"
-        );
-        self.language.resync_all(self.buffers.ids());
+        self.language.queue(request);
     }
 
     /// Opens every document again after the server restarted.

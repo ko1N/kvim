@@ -10,17 +10,10 @@ use serde_json::value::RawValue;
 
 use kvim_lsp::SessionGeneration;
 
-/// The largest number of characters that one progress string may hold.
-///
-/// A token, a title, and a message all pass this bound. A longer value is a
-/// report that the overlay cannot show, so the session drops it instead of
-/// keeping an unbounded string.
-pub const LSP_PROGRESS_CHARS_MAX: usize = 128;
-
 /// The identity that one server assigns to one progress item.
 ///
 /// The protocol allows a string token and an integer token. The boundary
-/// normalizes both into one bounded string, so one comparison covers both
+/// normalizes both into one string, so one comparison covers both
 /// forms. A value that no `begin` created addresses no item.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ProgressToken(String);
@@ -28,9 +21,9 @@ pub struct ProgressToken(String);
 impl ProgressToken {
     /// Creates a token from one server value.
     ///
-    /// Returns `None` for an empty token and for a token above
-    /// [`LSP_PROGRESS_CHARS_MAX`] characters, because neither addresses an item
-    /// that the overlay can show.
+    /// Returns `None` for an empty token, because it addresses no item. A long
+    /// token is kept whole (D-022): the message bound of the protocol covers it,
+    /// and the view clips what it shows.
     ///
     /// # Examples
     ///
@@ -42,7 +35,7 @@ impl ProgressToken {
     /// ```
     #[must_use]
     pub fn new(value: String) -> Option<Self> {
-        if value.is_empty() || value.chars().count() > LSP_PROGRESS_CHARS_MAX {
+        if value.is_empty() {
             return None;
         }
         Some(Self(value))
@@ -196,9 +189,8 @@ pub(super) fn parse(
 
 /// Converts one wire value into one stage.
 ///
-/// A string above [`LSP_PROGRESS_CHARS_MAX`] is clipped, and a percentage
-/// outside the protocol range is dropped, because progress is decoration and
-/// must never fail the session.
+/// A string stays whole, and a percentage outside the protocol range is
+/// dropped, because progress is decoration and must never fail the session.
 fn stage(value: RawStage) -> ProgressStage {
     match value {
         RawStage::Begin {
@@ -206,29 +198,19 @@ fn stage(value: RawStage) -> ProgressStage {
             message,
             percentage,
         } => ProgressStage::Begin {
-            title: clipped(title),
-            message: message.map(clipped),
+            title,
+            message,
             percentage: completion(percentage),
         },
         RawStage::Report {
             message,
             percentage,
         } => ProgressStage::Report {
-            message: message.map(clipped),
+            message,
             percentage: completion(percentage),
         },
-        RawStage::End { message } => ProgressStage::End {
-            message: message.map(clipped),
-        },
+        RawStage::End { message } => ProgressStage::End { message },
     }
-}
-
-/// Clips one string to [`LSP_PROGRESS_CHARS_MAX`] characters.
-fn clipped(text: String) -> String {
-    if text.chars().count() <= LSP_PROGRESS_CHARS_MAX {
-        return text;
-    }
-    text.chars().take(LSP_PROGRESS_CHARS_MAX).collect()
 }
 
 /// Returns the reported completion, or `None` outside the protocol range.

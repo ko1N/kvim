@@ -15,9 +15,7 @@ use kvim_core::{
     BufferRevision, BufferVersion, CharPosition, CharRange, EditTransaction, LineIndex, TextBuffer,
     TextChange,
 };
-use kvim_lsp::{
-    ContentChange, Diagnostic, DocumentPosition, LspBound, LspError, SourceSpan, TextEdit, enforce,
-};
+use kvim_lsp::{ContentChange, Diagnostic, DocumentPosition, LspError, SourceSpan, TextEdit};
 
 use super::markup::MarkupDocument;
 
@@ -487,21 +485,18 @@ pub fn buffer_span(span: SourceSpan, buffer: &TextBuffer) -> SourceSpan {
 /// untouched. This is the order that the protocol requires for one
 /// notification.
 ///
+/// The call has no count bound (D-022): the transaction that the buffer accepted
+/// is the transaction that the server receives.
+///
 /// # Errors
 ///
-/// Returns [`LspError::Bounds`] above [`LSP_CONTENT_CHANGES_MAX`].
-///
-/// [`LSP_CONTENT_CHANGES_MAX`]: super::LSP_CONTENT_CHANGES_MAX
+/// The function never fails today. The result type keeps the signature stable for
+/// a later conversion that can refuse a range.
 pub fn content_changes(
     before: &TextBuffer,
     transaction: &EditTransaction,
 ) -> Result<Vec<ContentChange>, LspError> {
     let changes = transaction.changes();
-    enforce(
-        changes.len(),
-        super::LSP_CONTENT_CHANGES_MAX,
-        LspBound::ContentChanges,
-    )?;
     Ok(changes
         .iter()
         .rev()

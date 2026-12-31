@@ -45,41 +45,30 @@ fn servers(values: Vec<LanguageServerDeclaration>) -> &'static [LanguageServerDe
 }
 
 #[test]
-fn rejects_profile_count_bounds() {
+fn rejects_an_empty_profile_table_and_accepts_a_large_one() {
     assert!(matches!(
         DiagnosticsRegistry::new(&[]),
-        Err(DiagnosticsRegistryError::Bound {
-            measure: DiagnosticsRegistryMeasure::Profiles,
-            actual: 0,
-            ..
-        })
-    ));
-    let values = vec![profile("p", &["p"], &[], &[], EMPTY); LANGUAGE_PROFILES_MAX + 1];
-    assert!(matches!(
-        DiagnosticsRegistry::new(Box::leak(values.into_boxed_slice())),
-        Err(DiagnosticsRegistryError::Bound {
+        Err(DiagnosticsRegistryError::InvalidValue {
             measure: DiagnosticsRegistryMeasure::Profiles,
             ..
         })
     ));
+    // The declared table has no count bound (D-022). Each profile names itself.
+    let values: Vec<LanguageServiceProfile> = (0..200)
+        .map(|index| {
+            let id = leaked(format!("profile{index}"));
+            profile(id, strings(vec![id]), &[], &[], EMPTY)
+        })
+        .collect();
+    assert!(DiagnosticsRegistry::new(Box::leak(values.into_boxed_slice())).is_ok());
 }
 
 #[test]
 fn rejects_profile_identity_and_version_dimensions() {
     for (id, version, measure) in [
         ("", "1", DiagnosticsRegistryMeasure::ProfileId),
-        (
-            leaked("x".repeat(LANGUAGE_SERVICE_ID_BYTES_MAX + 1)),
-            "1",
-            DiagnosticsRegistryMeasure::ProfileId,
-        ),
         ("démo", "1", DiagnosticsRegistryMeasure::ProfileId),
         ("demo", "", DiagnosticsRegistryMeasure::ProfileVersion),
-        (
-            "demo",
-            leaked("x".repeat(LANGUAGE_SERVICE_ID_BYTES_MAX + 1)),
-            DiagnosticsRegistryMeasure::ProfileVersion,
-        ),
     ] {
         let names = strings(vec![id]);
         assert!(
@@ -96,12 +85,7 @@ fn rejects_profile_identity_and_version_dimensions() {
 
 #[test]
 fn rejects_language_name_dimensions() {
-    for names in [
-        &[][..],
-        strings(vec!["demo"; LANGUAGE_NAMES_MAX + 1]),
-        &[""][..],
-        strings(vec![leaked("x".repeat(LANGUAGE_SELECTOR_BYTES_MAX + 1))]),
-    ] {
+    for names in [&[][..], &[""][..]] {
         assert!(registry(profile("demo", names, &[], &[], EMPTY)).is_err());
     }
     assert!(matches!(
@@ -114,17 +98,7 @@ fn rejects_language_name_dimensions() {
 fn rejects_path_selector_dimensions_and_duplicates() {
     for (extensions, files, measure) in [
         (&[""][..], &[][..], DiagnosticsRegistryMeasure::Extension),
-        (
-            strings(vec![leaked("x".repeat(LANGUAGE_SELECTOR_BYTES_MAX + 1))]),
-            &[][..],
-            DiagnosticsRegistryMeasure::Extension,
-        ),
         (&[][..], &[""][..], DiagnosticsRegistryMeasure::FileName),
-        (
-            &[][..],
-            strings(vec![leaked("x".repeat(LANGUAGE_SELECTOR_BYTES_MAX + 1))]),
-            DiagnosticsRegistryMeasure::FileName,
-        ),
     ] {
         assert!(
             matches!(registry(profile("demo", &["demo"], extensions, files, EMPTY)), Err(DiagnosticsRegistryError::InvalidValue { measure: found, .. }) | Err(DiagnosticsRegistryError::Bound { measure: found, .. }) if found == measure)
@@ -155,14 +129,17 @@ fn explicit_cross_profile_path_duplicates_are_typed_ambiguity() {
 
 #[test]
 fn rejects_server_count_identity_and_formatter_dimensions() {
-    let many = servers(vec![server(); LANGUAGE_SERVERS_MAX + 1]);
-    assert!(matches!(
-        registry(profile("demo", &["demo"], &[], &[], many)),
-        Err(DiagnosticsRegistryError::Bound {
-            measure: DiagnosticsRegistryMeasure::Servers,
-            ..
-        })
-    ));
+    // The server table has no count bound (D-022).
+    let many = servers(
+        (0..20)
+            .map(|index| {
+                let mut value = server();
+                value.id = leaked(format!("server{index}"));
+                value
+            })
+            .collect(),
+    );
+    assert!(registry(profile("demo", &["demo"], &[], &[], many)).is_ok());
     let duplicate = servers(vec![server(), server()]);
     assert!(matches!(
         registry(profile("demo", &["demo"], &[], &[], duplicate)),
@@ -183,7 +160,7 @@ fn rejects_server_count_identity_and_formatter_dimensions() {
         )),
         Err(DiagnosticsRegistryError::DuplicateFormatter { .. })
     ));
-    for id in ["", leaked("x".repeat(LANGUAGE_SERVICE_ID_BYTES_MAX + 1))] {
+    for id in [""] {
         let mut value = server();
         value.id = id;
         assert!(registry(profile("demo", &["demo"], &[], &[], servers(vec![value]))).is_err());
@@ -219,24 +196,11 @@ fn rejects_program_and_language_id_dimensions_and_accepts_any_arguments() {
 }
 
 #[test]
-fn rejects_marker_dimensions() {
-    let cases = [
-        (
-            strings(vec!["x"; LANGUAGE_ROOT_MARKERS_MAX + 1]),
-            DiagnosticsRegistryMeasure::RootMarkers,
-        ),
-        (
-            strings(vec![leaked("x".repeat(LANGUAGE_SELECTOR_BYTES_MAX + 1))]),
-            DiagnosticsRegistryMeasure::RootMarker,
-        ),
-    ];
-    for (markers, measure) in cases {
-        let mut value = server();
-        value.root_markers = markers;
-        assert!(
-            matches!(registry(profile("demo", &["demo"], &[], &[], servers(vec![value]))), Err(DiagnosticsRegistryError::Bound { measure: found, .. }) if found == measure)
-        );
-    }
+fn rejects_invalid_markers_and_accepts_any_number_of_them() {
+    // The marker table has no count or length bound (D-022).
+    let mut many = server();
+    many.root_markers = strings(vec!["x"; 100]);
+    assert!(registry(profile("demo", &["demo"], &[], &[], servers(vec![many]))).is_ok());
     let mut value = server();
     value.root_markers = &["dir/file"];
     assert!(matches!(

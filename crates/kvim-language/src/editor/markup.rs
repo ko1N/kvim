@@ -45,7 +45,7 @@
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Parser, Tag, TagEnd};
 
-use kvim_syntax::{NeverCancelled, SyntaxHighlighter};
+use kvim_syntax::{CancellationSignal, SyntaxHighlighter};
 
 use crate::{HighlightSpan, LanguageRegistry};
 
@@ -385,7 +385,11 @@ impl MarkupBlock {
 /// assert!(highlights.is_empty());
 ///
 /// let mut highlighter = SyntaxHighlighter::new();
-/// let document = document.highlighted(LanguageRegistry::first_release(), &mut highlighter);
+/// let document = document.highlighted(
+///     LanguageRegistry::first_release(),
+///     &mut highlighter,
+///     &kvim_syntax::NeverCancelled,
+/// );
 /// let MarkupBody::Code { highlights, .. } = document.blocks()[0].body() else {
 ///     panic!("the fence stays a code block");
 /// };
@@ -457,16 +461,18 @@ impl MarkupDocument {
     /// the terminal event loop. See `docs/responsiveness.md`.
     ///
     /// The caller owns `highlighter`, which keeps the compiled query of each
-    /// language that a fence named.
+    /// language that a fence named, and `cancellation`, which stops the pass at
+    /// the next fence. A cancelled fence stays plain.
     #[must_use]
     pub fn highlighted(
         mut self,
         registry: LanguageRegistry,
         highlighter: &mut SyntaxHighlighter,
+        cancellation: &dyn CancellationSignal,
     ) -> Self {
         // The bounds below hold this pass under one frame, and the caller runs
-        // it off the terminal event loop, so it needs no cancellation owner of
-        // its own.
+        // it off the terminal event loop. Every parse of the pass reads the
+        // signal of the caller (D-023).
         let mut fences = 0_usize;
 
         for block in &mut self.blocks {
@@ -494,8 +500,7 @@ impl MarkupDocument {
             // bound all leave the fence plain, exactly as an unknown language
             // does. kvim publishes no partial result, so a fence above the
             // bound carries no span at all.
-            if let Ok(highlighted) =
-                highlighter.highlight(adapter.catalog(), &source, &NeverCancelled)
+            if let Ok(highlighted) = highlighter.highlight(adapter.catalog(), &source, cancellation)
                 && highlighted.spans().len() <= MARKUP_FENCE_SPANS_MAX
             {
                 *highlights = highlighted.spans().to_vec();

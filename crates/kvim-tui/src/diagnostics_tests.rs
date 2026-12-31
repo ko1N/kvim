@@ -4,8 +4,8 @@ use kvim_clipboard::ClipboardSelection;
 use kvim_language::LanguageRegistry;
 
 use super::{
-    HOST_PROGRAMS_MAX, HostFacts, HostReportRequest, HostWorkspace, LanguageProgram, ProgramReport,
-    ProgramRole, ProgramState, WorkspaceReport, probe_declared, report,
+    HostFacts, HostReportRequest, HostWorkspace, LanguageProgram, ProgramReport, ProgramRole,
+    ProgramState, WorkspaceReport, probe_declared, report,
 };
 
 /// Returns one declared program with a fixed state and one language.
@@ -132,10 +132,6 @@ fn the_report_names_every_declared_program_of_the_registry() {
         formatters.len(),
         12,
         "the registry declares 12 formatter programs"
-    );
-    assert!(
-        servers.len() + formatters.len() + 2 <= HOST_PROGRAMS_MAX,
-        "the probe stays inside its bound"
     );
 
     let text = HostReportRequest::new(

@@ -20,9 +20,7 @@ use std::path::PathBuf;
 
 use kvim_clipboard::{ClipboardSelection, DisplaySession, program_on_path};
 use kvim_core::COPIED_TEXT_BYTES_MAX;
-use kvim_language::{
-    LANGUAGE_SERVERS_MAX, LanguageAdapter, LanguageRegistry, LspError, WorkspaceRoot,
-};
+use kvim_language::{LanguageAdapter, LanguageRegistry, LspError, WorkspaceRoot};
 use kvim_settings::{COUNT_MAX, FILE_BYTES_MAX, PENDING_KEYS_MAX};
 use kvim_workspace::{
     GIT_PROGRAM, PICKER_CANDIDATES_MAX, RIPGREP_MATCHES_MAX, RIPGREP_PROGRAM, UNDO_FILE_STEPS_MAX,
@@ -30,18 +28,6 @@ use kvim_workspace::{
 
 /// The name of the buffer that holds one host report.
 pub(super) const HOST_BUFFER_NAME: &str = "[Diagnostics]";
-
-/// The largest number of external programs that one host report probes.
-///
-/// The report probes the search command of the picker, the Git command of the
-/// file tree, every distinct language-server program of the registry, and every
-/// distinct formatter program of it. One adapter declares at most
-/// [`LANGUAGE_SERVERS_MAX`] servers and at most one formatter, so a registry of
-/// 25 adapters names at most 125 programs. The picker and the file tree add one
-/// program each, so one report probes at most 127 programs and this bound holds
-/// every one of them. This build declares 22 server programs and 12 formatter
-/// programs. One probe is one search-path lookup.
-pub const HOST_PROGRAMS_MAX: usize = 128;
 
 /// The width of the label column of one report row, in characters.
 const REPORT_LABEL_WIDTH: usize = 22;
@@ -123,8 +109,7 @@ impl ProgramRole {
     /// Returns the programs that one adapter declares for this role, in
     /// declaration order.
     ///
-    /// One adapter declares at most [`LANGUAGE_SERVERS_MAX`] servers and at
-    /// most one formatter, so the answer is bounded.
+    /// One adapter declares at most one formatter.
     fn programs(self, adapter: &'static dyn LanguageAdapter) -> Vec<&'static str> {
         match self {
             Self::Server => adapter
@@ -275,24 +260,13 @@ impl HostReportRequest {
     /// program, and it asks `kvim-clipboard` which commands this host selects.
     /// It never reads and never prints an environment value.
     ///
-    /// # Panics
-    ///
-    /// Panics when the registry declares more than [`HOST_PROGRAMS_MAX`]
-    /// distinct programs. The bound follows from the adapter table, so a
-    /// violation means that the table and the bound drifted apart. The report
-    /// runs once for each request, so this cold-path check must fail loudly.
+    /// The report probes the search command of the picker, the Git command of
+    /// the file tree, and every distinct program of the registry. The declared
+    /// tables have no count bound (D-022).
     #[must_use]
     pub fn run(self) -> String {
         let servers = probe_declared(self.registry, ProgramRole::Server);
         let formatters = probe_declared(self.registry, ProgramRole::Formatter);
-        let probed = servers.len() + formatters.len() + 2;
-        assert!(
-            probed <= HOST_PROGRAMS_MAX,
-            "one adapter declares at most {LANGUAGE_SERVERS_MAX} servers and one formatter, \
-             so {} adapters name {probed} programs, above the {HOST_PROGRAMS_MAX} of this bound; \
-             the adapter table and the bound drifted apart, see docs/architecture.md",
-            self.registry.adapters().len()
-        );
         let facts = HostFacts {
             workspace: WorkspaceReport::of(self.workspace),
             ripgrep: ProgramReport::probe(RIPGREP_PROGRAM),

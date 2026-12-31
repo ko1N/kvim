@@ -15,12 +15,12 @@ use kvim_lsp::{
 use kvim_path::WorktreeRelativePath;
 use kvim_settings::LanguageSettings;
 
+use crate::LanguageServerId;
 use crate::profile::{
     DiagnosticsRegistry, DiagnosticsSelectionError, LANGUAGE_INITIALIZATION_OPTIONS_BYTES_MAX,
     LANGUAGE_WORKSPACE_SETTINGS_BYTES_MAX, LanguageServiceProfile,
 };
 use crate::server::{MarkerKind, RootMarkers, ServerGate};
-use crate::{LANGUAGE_SERVICE_ID_BYTES_MAX, LanguageServerId};
 
 /// The marker decision for one realized server declaration.
 ///
@@ -486,10 +486,6 @@ fn validate_json(
             },
         });
     }
-    debug_assert!(
-        id.server().len() <= LANGUAGE_SERVICE_ID_BYTES_MAX,
-        "registry validation bounds stable source identifiers"
-    );
     Ok(())
 }
 

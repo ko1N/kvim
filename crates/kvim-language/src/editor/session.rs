@@ -45,33 +45,23 @@ use tokio_util::sync::CancellationToken;
 
 use kvim_core::BufferRevision;
 use kvim_lsp::{
-    ArrayBudget, Attempt, AttemptEnd, ContentChange, Diagnostic, DiagnosticsModel, DocumentMapping,
+    Attempt, AttemptEnd, ContentChange, Diagnostic, DiagnosticsModel, DocumentMapping,
     DocumentPosition, Envelopes, Handshake, LSP_CONTENT_MODIFIED, LSP_SERVER_CANCELLED, LspBound,
     LspError, PositionEncoding, ProjectEvent, ProjectEvents, ProjectId, ProtocolSpan,
     ProtocolWriter, PublishedDiagnostics, PulledReport, RawDiagnostic, RawTextEdit, ReportSink,
     RpcEnvelope, RpcId, SERVER_STATUS_METHOD, SaveNotification, ServerConversation, ServerEvent,
     ServerId, ServerInput, ServerReport, ServerRequest, ServerSupervisor, SessionGeneration,
     SourceLocation, SynchronizationMode, TextEdit, TransportFactory, UNCHANGED_REPORT,
-    WorkspaceRoot, answer_server, deserialize_bounded_array, enforce, file_path_uri,
-    file_uri_path, server_is_ready,
+    WorkspaceRoot, answer_server, file_path_uri, file_uri_path, server_is_ready,
 };
 use kvim_settings::IndentSettings;
-use kvim_syntax::SyntaxHighlighter;
+use kvim_syntax::{CancellationSignal, SyntaxHighlighter};
 
 use super::LanguageRegistry;
 use super::document::{DiagnosticSet, FormatEdits, MarkupKind, MarkupText, ReportState};
 use super::markup::MarkupDocument;
 use super::progress::{ProgressReport, parse as parse_progress};
 use crate::server::{LanguageServerId, ServerFormatting};
-
-/// The editor requests that one session queue holds.
-pub const LSP_REQUEST_QUEUE_CAPACITY: usize = 64;
-
-/// The content changes of one document synchronization.
-pub const LSP_CONTENT_CHANGES_MAX: usize = 4_096;
-
-/// The edits of one formatting answer.
-pub const LSP_FORMAT_EDITS_MAX: usize = 4_096;
 
 /// The delay after which a change settles and the session pulls again.
 ///
@@ -281,15 +271,14 @@ enum SessionRequest {
 /// The editor side of one session.
 ///
 /// Every method returns without waiting, so the terminal event loop never
-/// blocks on the server. A full queue returns [`LspError::Saturated`], and the
-/// caller keeps its previous visible state.
+/// blocks on the server. The request queue has no fixed size (D-022): one
+/// request follows each transition, and no request is dropped.
 #[derive(Debug)]
 pub struct LanguageServerHandle {
     id: LanguageServerId,
     formatting: ServerFormatting,
-    requests: mpsc::Sender<SessionRequest>,
-    /// The newest request that the editor withdrew. A value of this kind holds
-    /// no queue, so a full request queue loses no withdrawal.
+    requests: mpsc::UnboundedSender<SessionRequest>,
+    /// The newest request that the editor withdrew.
     withdrawn: watch::Sender<u64>,
     next_id: AtomicU64,
     cancellation: CancellationToken,
@@ -316,8 +305,7 @@ impl LanguageServerHandle {
     ///
     /// # Errors
     ///
-    /// Returns [`LspError::Saturated`] when the queue is full and
-    /// [`LspError::Stopped`] after the session stopped.
+    /// Returns [`LspError::Stopped`] after the session stopped.
     pub fn open(
         &self,
         path: &Path,
@@ -446,8 +434,7 @@ impl LanguageServerHandle {
     ///
     /// # Errors
     ///
-    /// Returns [`LspError::Saturated`] when the queue is full and
-    /// [`LspError::Stopped`] after the session ended.
+    /// Returns [`LspError::Stopped`] after the session ended.
     pub fn revive(&self) -> Result<(), LspError> {
         self.send(SessionRequest::Revive)
     }
@@ -474,12 +461,7 @@ impl LanguageServerHandle {
     }
 
     fn send(&self, request: SessionRequest) -> Result<(), LspError> {
-        self.requests
-            .try_send(request)
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => LspError::Saturated,
-                mpsc::error::TrySendError::Closed(_) => LspError::Stopped,
-            })
+        self.requests.send(request).map_err(|_| LspError::Stopped)
     }
 }
 
@@ -633,7 +615,7 @@ pub(super) fn start(
     events: mpsc::Sender<LanguageEvent>,
     cancellation: CancellationToken,
 ) -> (LanguageServerHandle, tokio::task::JoinHandle<()>) {
-    let (sender, receiver) = mpsc::channel(LSP_REQUEST_QUEUE_CAPACITY);
+    let (sender, receiver) = mpsc::unbounded_channel();
     let (withdraw, withdrawn) = watch::channel(0);
     let handle = LanguageServerHandle {
         id: config.id,
@@ -662,7 +644,7 @@ pub(super) fn start(
 async fn supervise(
     factory: TransportFactory,
     config: SessionConfig,
-    mut requests: mpsc::Receiver<SessionRequest>,
+    mut requests: mpsc::UnboundedReceiver<SessionRequest>,
     withdrawn: watch::Receiver<u64>,
     events: mpsc::Sender<LanguageEvent>,
     cancellation: CancellationToken,
@@ -801,7 +783,7 @@ impl ProjectEvents for LanguageEvents {
 struct LanguageConversation<'a> {
     config: &'a SessionConfig,
     events: &'a mpsc::Sender<LanguageEvent>,
-    requests: &'a mut mpsc::Receiver<SessionRequest>,
+    requests: &'a mut mpsc::UnboundedReceiver<SessionRequest>,
     withdrawn: watch::Receiver<u64>,
     cancellation: &'a CancellationToken,
 }
@@ -912,7 +894,7 @@ impl Session<'_> {
     async fn serve(
         &mut self,
         envelopes: &mut Envelopes,
-        requests: &mut mpsc::Receiver<SessionRequest>,
+        requests: &mut mpsc::UnboundedReceiver<SessionRequest>,
         cancellation: &CancellationToken,
     ) -> AttemptEnd {
         loop {
@@ -1237,11 +1219,6 @@ impl Session<'_> {
         buffer_revision: BufferRevision,
         changes: &[ContentChange],
     ) -> Result<(), LspError> {
-        enforce(
-            changes.len(),
-            LSP_CONTENT_CHANGES_MAX,
-            LspBound::ContentChanges,
-        )?;
         let pulls = self.pulls();
         let document = self.documents.get(path).ok_or(LspError::DocumentNotOpen)?;
         let revision = document.revision.saturating_add(1);
@@ -1460,7 +1437,9 @@ impl Session<'_> {
             Query::Hover(_) => Ok(LanguageOutcome::Hover {
                 request,
                 revision: pending.buffer_revision,
-                markup: hover_markup(result, self.config.registry, &mut self.highlighter)?,
+                markup: hover_markup(result, self.config.registry, &mut self.highlighter, &|| {
+                    self.cancellation.is_cancelled()
+                })?,
             }),
             Query::Diagnostics => {
                 debug_assert!(
@@ -1470,13 +1449,8 @@ impl Session<'_> {
                 Err(LspError::MalformedResponse)
             }
             Query::Format => {
-                let mut budget = ArrayBudget::new(LSP_FORMAT_EDITS_MAX, LSP_FORMAT_EDITS_MAX);
-                let raw: Vec<RawTextEdit> = deserialize_bounded_array(
-                    result,
-                    LSP_FORMAT_EDITS_MAX,
-                    LspBound::FormatEdits,
-                    &mut budget,
-                )?;
+                let raw: Vec<RawTextEdit> =
+                    serde_json::from_str(result.get()).map_err(|_| LspError::MalformedResponse)?;
                 let edits: Vec<TextEdit> = raw
                     .into_iter()
                     .map(|edit| edit.into_edit(&document.mapping))
@@ -1840,12 +1814,13 @@ fn hover_markup(
     result: &RawValue,
     registry: LanguageRegistry,
     highlighter: &mut SyntaxHighlighter,
+    cancellation: &dyn CancellationSignal,
 ) -> Result<Option<MarkupText>, LspError> {
     let value: Value = serde_json::from_str(result.get()).map_err(LspError::Json)?;
     let Some(contents) = value.get("contents") else {
         return Ok(None);
     };
-    hover_contents(contents, registry, highlighter)
+    hover_contents(contents, registry, highlighter, cancellation)
 }
 
 /// Returns the answer of one hover `contents` value.
@@ -1857,11 +1832,12 @@ fn hover_contents(
     contents: &Value,
     registry: LanguageRegistry,
     highlighter: &mut SyntaxHighlighter,
+    cancellation: &dyn CancellationSignal,
 ) -> Result<Option<MarkupText>, LspError> {
     let mut answer = HoverAnswer::default();
-    // One answer is one bounded message, which bounds the text.
+    // One answer is one message, which bounds the text.
     answer.append(contents);
-    Ok(answer.finish(registry, highlighter))
+    Ok(answer.finish(registry, highlighter, cancellation))
 }
 
 /// The collected parts of one hover answer and the kind that covers them.
@@ -1918,6 +1894,7 @@ impl HoverAnswer {
         self,
         registry: LanguageRegistry,
         highlighter: &mut SyntaxHighlighter,
+        cancellation: &dyn CancellationSignal,
     ) -> Option<MarkupText> {
         let text = self.text.trim().to_owned();
         if text.is_empty() {
@@ -1929,7 +1906,9 @@ impl HoverAnswer {
         );
         let kind = self.kind.unwrap_or(MarkupKind::PlainText);
         let document = match kind {
-            MarkupKind::Markdown => MarkupDocument::parse(&text).highlighted(registry, highlighter),
+            MarkupKind::Markdown => {
+                MarkupDocument::parse(&text).highlighted(registry, highlighter, cancellation)
+            }
             MarkupKind::PlainText => MarkupDocument::default(),
         };
         Some(MarkupText {

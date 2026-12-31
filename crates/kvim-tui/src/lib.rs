@@ -141,7 +141,7 @@ pub use completion::{
     LineCompletion, draw_completion_menu,
 };
 #[cfg(feature = "editor")]
-pub use diagnostics::{HOST_PROGRAMS_MAX, HostReportRequest, HostWorkspace};
+pub use diagnostics::{HostReportRequest, HostWorkspace};
 #[cfg(feature = "editor")]
 pub use file_sidebar::{
     FILE_SIDEBAR_ICON_CELLS, FILE_SIDEBAR_LINK_SUFFIX, FILE_SIDEBAR_MARK_CELLS,
@@ -156,8 +156,8 @@ pub use kvim_ui::{
 };
 #[cfg(feature = "editor")]
 pub use language::{
-    DiagnosticJump, FLOAT_COLUMNS_MAX, FLOAT_ROWS_MAX, FormatOnSave, LANGUAGE_OUTBOX_MAX,
-    LanguageQuery, LanguageRequest, LanguageRequestKind,
+    DiagnosticJump, FLOAT_COLUMNS_MAX, FLOAT_ROWS_MAX, FormatOnSave, LanguageQuery,
+    LanguageRequest, LanguageRequestKind,
 };
 #[cfg(feature = "editor")]
 pub use picker::PickerFailure;

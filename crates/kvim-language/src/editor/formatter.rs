@@ -26,17 +26,11 @@ use kvim_settings::FILE_BYTES_MAX;
 
 use crate::server::LanguageServerDeclaration;
 
-/// The largest number of arguments that one formatter declaration names.
+/// The captured output of one formatter run, in bytes, for each stream.
 ///
-/// One formatter names a subcommand, a standard-input flag, and the document
-/// path. Eight covers that practice and still bounds the command of one buffer.
-pub const FORMATTER_ARGS_MAX: usize = 8;
-
-/// The captured output of one formatter run, in bytes.
-///
-/// The limit counts standard output and standard error together. `text-model.md`
-/// bounds one file at 4 MiB, so 8 MiB holds the formatted document beside the
-/// warnings of the program.
+/// The limit counts standard output and standard error separately. The
+/// formatted text must fit a buffer, so each stream holds the buffer bound
+/// (temporary, D-022).
 pub const FORMATTER_OUTPUT_BYTES_MAX: usize = 8 * 1024 * 1024;
 
 /// One argument of an external formatter command.
@@ -82,13 +76,12 @@ pub struct FormatterDeclaration {
 
 /// Reports whether one adapter declares a valid external formatter.
 ///
-/// The declaration names a program, and it holds at most
-/// [`FORMATTER_ARGS_MAX`] arguments. The rules belong to
-/// `docs/language-services.md`, and a debug assertion of the request checks
-/// them once for each declaration.
+/// The declaration names a program. It has no argument count bound (D-022).
+/// The rules belong to `docs/language-services.md`, and a debug assertion of
+/// the request checks them once for each declaration.
 #[must_use]
 pub(super) const fn declaration_is_valid(declaration: &FormatterDeclaration) -> bool {
-    !declaration.program.is_empty() && declaration.args.len() <= FORMATTER_ARGS_MAX
+    !declaration.program.is_empty()
 }
 
 /// Why one formatter changed no buffer content.
@@ -232,7 +225,7 @@ impl FormatterRequest {
     ) -> Self {
         debug_assert!(
             declaration_is_valid(declaration),
-            "an adapter declares a program and at most FORMATTER_ARGS_MAX arguments"
+            "an adapter declares a program"
         );
         Self {
             declaration,

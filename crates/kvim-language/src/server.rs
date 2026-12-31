@@ -17,20 +17,6 @@ use serde_json::Value;
 use kvim_lsp::CompletionPolicy;
 use kvim_settings::LanguageSettings;
 
-/// The largest number of servers that one language adapter declares.
-///
-/// One language splits its work over a type checker, a linter, and few other
-/// tools. Four declarations cover that practice and still bound the merged
-/// answer of one buffer.
-pub const LANGUAGE_SERVERS_MAX: usize = 4;
-
-/// The largest number of workspace root markers that one declaration names.
-///
-/// One linter names every file name that can hold its configuration. The
-/// reference `eslint` configuration names twelve of them, so sixteen covers
-/// that practice and still bounds the probe of one workspace.
-pub const LANGUAGE_ROOT_MARKERS_MAX: usize = 16;
-
 /// Whether one declared server receives the document-formatting requests.
 ///
 /// Exactly one declaration of one adapter carries this role, so two servers of
@@ -236,12 +222,11 @@ impl RootMarkers {
         let mut declared: HashSet<&'static str> = HashSet::new();
         for declaration in declarations {
             debug_assert!(
-                declaration.root_markers.len() <= LANGUAGE_ROOT_MARKERS_MAX
-                    && declaration
-                        .root_markers
-                        .iter()
-                        .all(|marker| marker_is_valid(marker)),
-                "registry validation bounds and validates every root marker"
+                declaration
+                    .root_markers
+                    .iter()
+                    .all(|marker| marker_is_valid(marker)),
+                "registry validation validates every root marker"
             );
             declared.extend(declaration.root_markers);
         }
@@ -292,18 +277,14 @@ pub(crate) fn marker_is_valid(marker: &str) -> bool {
 
 /// Reports whether one adapter declares a valid server table.
 ///
-/// The table holds at most [`LANGUAGE_SERVERS_MAX`] declarations, every
-/// identifier is unique inside the adapter, and at most one declaration
-/// formats. Each declaration names at most [`LANGUAGE_ROOT_MARKERS_MAX`] root
-/// markers, and each marker names one entry of the workspace root. The rules
+/// Every identifier is unique inside the adapter, and at most one declaration
+/// formats. Each marker of a declaration names one entry of the workspace root.
+/// The table has no count bound (D-022). The rules
 /// belong to `docs/language-services.md`, and a debug assertion of the services
 /// checks them once for each adapter table.
 #[cfg(feature = "editor-services")]
 #[must_use]
 pub(super) fn declarations_are_valid(declarations: &[LanguageServerDeclaration]) -> bool {
-    if declarations.len() > LANGUAGE_SERVERS_MAX {
-        return false;
-    }
     let formatters = declarations
         .iter()
         .filter(|declaration| declaration.formatting == ServerFormatting::Enabled)
@@ -312,11 +293,10 @@ pub(super) fn declarations_are_valid(declarations: &[LanguageServerDeclaration])
         return false;
     }
     declarations.iter().enumerate().all(|(index, declaration)| {
-        declaration.root_markers.len() <= LANGUAGE_ROOT_MARKERS_MAX
-            && declaration
-                .root_markers
-                .iter()
-                .all(|marker| marker_is_valid(marker))
+        declaration
+            .root_markers
+            .iter()
+            .all(|marker| marker_is_valid(marker))
             && declarations[..index]
                 .iter()
                 .all(|earlier| earlier.id != declaration.id)

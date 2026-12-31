@@ -14,8 +14,7 @@ use tokio::time;
 
 use kvim_core::{BufferVersion, CharRange, EditTransaction, TextBuffer, TextChange};
 use kvim_lsp::{
-    ContentChange, DocumentPosition, LSP_STDERR_LINE_BYTES_MAX, LspBound, LspError, ServerReport,
-    SourceSpan,
+    ContentChange, DocumentPosition, LSP_STDERR_LINE_BYTES_MAX, LspError, ServerReport, SourceSpan,
 };
 use kvim_settings::EditorSettings;
 
@@ -23,8 +22,7 @@ use crate::editor::document::{DiagnosticSet, MarkupKind, ReportState, content_ch
 use crate::editor::markup::MarkupDocument;
 use crate::editor::progress::{ProgressPercentage, ProgressReport, ProgressStage};
 use crate::editor::session::{
-    LSP_DIAGNOSTIC_PULL_DELAY, LSP_FORMAT_EDITS_MAX, LSP_REQUEST_QUEUE_CAPACITY, LanguageOutcome,
-    LanguageRequestId, MarkupText, hover_contents,
+    LSP_DIAGNOSTIC_PULL_DELAY, LanguageOutcome, LanguageRequestId, MarkupText, hover_contents,
 };
 use crate::mock::{
     self, DOCUMENT, DOCUMENT_URI, FULL_SYNC, Harness, INCREMENTAL_SYNC, MockServer, ROOT,
@@ -32,9 +30,9 @@ use crate::mock::{
 };
 use crate::{
     CommentStyle, CompletionPolicy, DiagnosticSeverity, Grammar, IndentRule, IndentScope,
-    LSP_CONTENT_CHANGES_MAX, LanguageAdapter, LanguageCatalogEntry, LanguageRegistry,
-    LanguageServerDeclaration, LanguageServerId, LanguageServiceProfile, LanguageServices,
-    RustAdapter, ServerFormatting, ServerLoad, SessionGeneration, SyntaxHighlighter,
+    LanguageAdapter, LanguageCatalogEntry, LanguageRegistry, LanguageServerDeclaration,
+    LanguageServerId, LanguageServiceProfile, LanguageServices, NeverCancelled, RustAdapter,
+    ServerFormatting, ServerLoad, SessionGeneration, SyntaxHighlighter,
 };
 
 /// The node kind that a test adapter indents.
@@ -1454,24 +1452,19 @@ async fn every_buffer_of_a_language_has_its_document_at_the_server() {
 }
 
 #[tokio::test]
-async fn rejects_a_full_request_queue_without_waiting() {
+async fn the_request_queue_takes_every_request_without_waiting() {
     let (transport, mut server) = pipe();
     let harness = session(vec![transport], true);
     // The session waits for the handshake, so it reads no editor request yet.
     server.expect("initialize").await;
 
-    for _ in 0..LSP_REQUEST_QUEUE_CAPACITY {
+    // The queue has no fixed size (D-022), so no request meets a refusal.
+    for _ in 0..500 {
         harness
             .handle()
             .close(Path::new(DOCUMENT))
             .expect("the queue holds the request");
     }
-    let error = harness
-        .handle()
-        .close(Path::new(DOCUMENT))
-        .expect_err("the queue is full");
-
-    assert!(matches!(error, LspError::Saturated));
 }
 
 #[tokio::test]
@@ -1561,7 +1554,7 @@ async fn a_hover_text_above_the_former_count_is_complete() {
 }
 
 #[tokio::test]
-async fn rejects_more_format_edits_than_the_bound_allows() {
+async fn an_answer_of_many_format_edits_becomes_one_formatting() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
     let text = opened(&harness, &mut server, "fn main() {}\n").await;
@@ -1576,25 +1569,19 @@ async fn rejects_more_format_edits_than_the_bound_allows() {
                    "end": { "line": 0, "character": 0 } },
         "newText": ""
     });
-    server
-        .respond(&sent["id"], json!(vec![edit; LSP_FORMAT_EDITS_MAX + 1]))
-        .await;
+    // The former bound was 4,096 edits. The message bound covers the answer
+    // now (D-022).
+    server.respond(&sent["id"], json!(vec![edit; 5_000])).await;
 
     assert!(matches!(
         harness.next().await,
-        LanguageOutcome::Failed {
-            error: LspError::Bounds {
-                measure: LspBound::FormatEdits,
-                ..
-            },
-            ..
-        }
+        LanguageOutcome::Formatting { .. }
     ));
 }
 
 #[tokio::test]
-async fn rejects_more_content_changes_than_the_bound_allows() {
-    let (mut harness, mut server) = connected();
+async fn a_synchronization_of_many_changes_reaches_the_server() {
+    let (harness, mut server) = connected();
     server.handshake().await;
     let text = opened(&harness, &mut server, "fn main() {}\n").await;
 
@@ -1602,25 +1589,14 @@ async fn rejects_more_content_changes_than_the_bound_allows() {
         span: SourceSpan::new(DocumentPosition::new(0, 0), DocumentPosition::new(0, 0)),
         text: String::new(),
     };
+    // The former bound was 4,096 changes (D-022).
     harness
         .handle()
-        .change(
-            Path::new(DOCUMENT),
-            text.version(),
-            vec![change; LSP_CONTENT_CHANGES_MAX + 1],
-        )
+        .change(Path::new(DOCUMENT), text.version(), vec![change; 5_000])
         .expect("the queue is empty");
 
-    assert!(matches!(
-        harness.next().await,
-        LanguageOutcome::Refused {
-            error: LspError::Bounds {
-                measure: LspBound::ContentChanges,
-                ..
-            },
-            ..
-        }
-    ));
+    let changed = server.expect("textDocument/didChange").await;
+    assert!(changed["params"]["contentChanges"].is_array());
 }
 
 /// Returns the grammar that every test language reuses.
@@ -2766,8 +2742,9 @@ fn answer(contents: &Value) -> Option<MarkupText> {
         contents,
         LanguageRegistry::first_release(),
         &mut SyntaxHighlighter::new(),
+        &NeverCancelled,
     )
-    .expect("the text stays under the bound")
+    .expect("the answer reads")
 }
 
 #[test]

@@ -12,7 +12,7 @@ use super::{
 use super::{
     MARKUP_FENCE_SOURCE_BYTES_MAX, MARKUP_FENCE_SPANS_MAX, MARKUP_FENCES_MAX, fence_language,
 };
-use crate::{AnalysisInput, HighlightSpan, LanguageRegistry, SyntaxHighlighter};
+use crate::{AnalysisInput, HighlightSpan, LanguageRegistry, NeverCancelled, SyntaxHighlighter};
 
 /// The answer that rust-analyzer sends for one function of kvim.
 ///
@@ -52,6 +52,7 @@ fn highlighted(source: &str) -> MarkupDocument {
     MarkupDocument::parse(source).highlighted(
         LanguageRegistry::first_release(),
         &mut SyntaxHighlighter::new(),
+        &NeverCancelled,
     )
 }
 

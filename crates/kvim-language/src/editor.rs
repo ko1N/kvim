@@ -91,7 +91,6 @@ use std::fmt;
 use std::num::NonZeroU8;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
 
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -184,8 +183,8 @@ pub use document::{
 #[cfg(feature = "grammar-fish")]
 pub use fish::FishAdapter;
 pub use formatter::{
-    FORMATTER_ARGS_MAX, FORMATTER_OUTPUT_BYTES_MAX, FormattedDocument, FormatterArgument,
-    FormatterDeclaration, FormatterFailure, FormatterFault, FormatterRequest, LanguageFormatter,
+    FORMATTER_OUTPUT_BYTES_MAX, FormattedDocument, FormatterArgument, FormatterDeclaration,
+    FormatterFailure, FormatterFault, FormatterRequest, LanguageFormatter,
 };
 #[cfg(feature = "grammar-glsl")]
 pub use glsl::GlslAdapter;
@@ -204,7 +203,8 @@ pub use kvim_lsp::{
     WorkspaceRoot,
 };
 pub use kvim_syntax::{
-    Grammar, HighlightSpan, Highlighted, LanguageCatalogEntry, SyntaxHighlighter, SyntaxRole,
+    CancellationSignal, Grammar, HighlightSpan, Highlighted, LanguageCatalogEntry, NeverCancelled,
+    SyntaxHighlighter, SyntaxRole,
 };
 #[cfg(feature = "grammar-lua")]
 pub use lua::LuaAdapter;
@@ -217,9 +217,7 @@ pub use markup::{
 };
 #[cfg(feature = "grammar-nix")]
 pub use nix::NixAdapter;
-pub use progress::{
-    LSP_PROGRESS_CHARS_MAX, ProgressPercentage, ProgressReport, ProgressStage, ProgressToken,
-};
+pub use progress::{ProgressPercentage, ProgressReport, ProgressStage, ProgressToken};
 #[cfg(feature = "grammar-python")]
 pub use python::PythonAdapter;
 #[cfg(feature = "grammar-rust")]
@@ -228,9 +226,8 @@ pub use rust::RustAdapter;
 pub use scss::ScssAdapter;
 pub use services::LanguageServices;
 pub use session::{
-    DefinitionTargets, LSP_CONTENT_CHANGES_MAX, LSP_DIAGNOSTIC_PULL_DELAY, LSP_FORMAT_EDITS_MAX,
-    LSP_REQUEST_QUEUE_CAPACITY, LanguageEvent, LanguageOutcome, LanguageRequestId,
-    LanguageServerHandle, ServerLoad,
+    DefinitionTargets, LSP_DIAGNOSTIC_PULL_DELAY, LanguageEvent, LanguageOutcome,
+    LanguageRequestId, LanguageServerHandle, ServerLoad,
 };
 #[cfg(feature = "grammar-sql")]
 pub use sql::SqlAdapter;
@@ -249,35 +246,7 @@ pub use yaml::YamlAdapter;
 #[cfg(feature = "grammar-zig")]
 pub use zig::ZigAdapter;
 
-/// The largest source that one analysis reads, in bytes.
-pub const ANALYSIS_SOURCE_BYTES_MAX: usize = 4 * 1024 * 1024;
-
-/// The largest source that one analysis reads, in lines.
-pub const ANALYSIS_SOURCE_LINES_MAX: usize = 100_000;
-
-/// The largest syntax tree that one analysis publishes, in nodes.
-pub const ANALYSIS_NODES_MAX: usize = 1_000_000;
-
-/// The largest number of ancestors that the indent query walks.
-pub const ANALYSIS_DEPTH_MAX: usize = 128;
-
-/// The deadline of one analysis on the bounded worker service.
-pub const ANALYSIS_DEADLINE: Duration = Duration::from_secs(2);
-
-/// The quantity that one bound measures.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BoundMeasure {
-    /// The source size, in bytes.
-    Bytes,
-    /// The source size, in lines.
-    Lines,
-    /// The number of nodes in the syntax tree.
-    Nodes,
-    /// The number of ancestors that one query walks.
-    Depth,
-}
-
-/// A typed registry, parser, cancellation, or bounds failure.
+/// A typed registry, parser, or cancellation failure.
 ///
 /// Every variant renders plain text. No variant changes buffer content, a line
 /// mapping, or the cursor position.
@@ -298,33 +267,14 @@ pub enum AnalysisError {
     /// The request was cancelled or superseded.
     #[error("analysis was cancelled")]
     Cancelled,
-    /// The complete result exceeds one bound. kvim publishes no partial result.
-    #[error("analysis exceeded its {measure:?} limit of {limit}")]
-    Bounds {
-        /// The quantity that the bound measures.
-        measure: BoundMeasure,
-        /// The limit that the analysis passed.
-        limit: usize,
-        /// The measured value.
-        actual: usize,
-    },
     /// The parser returned a range that the source does not hold.
     #[error("the language adapter returned malformed spans")]
     MalformedOutput,
 }
 
-/// The largest number of grammar-backed adapters in one registry.
-pub const LANGUAGE_ADAPTERS_MAX: usize = 64;
-
 /// A public language registry declaration did not establish its invariants.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum RegistryError {
-    /// The registry declares too many adapters.
-    #[error("the language registry declares {actual} adapters, above its limit")]
-    TooManyAdapters {
-        /// The supplied adapter count.
-        actual: usize,
-    },
     /// Two adapters claim one language name.
     #[error("more than one language adapter owns the name {name}")]
     DuplicateLanguageName {
@@ -722,9 +672,7 @@ impl Analysis {
     /// # Errors
     ///
     /// Returns [`AnalysisError::MalformedOutput`] when the offset falls outside
-    /// the analyzed source or inside a character, and
-    /// [`AnalysisError::Bounds`] when the tree is deeper than
-    /// [`ANALYSIS_DEPTH_MAX`].
+    /// the analyzed source or inside a character.
     pub fn indent_level(&self, byte: usize) -> Result<IndentLevel, AnalysisError> {
         analysis::indent_level(&self.tree.0, self.indent, &self.source, byte)
     }
@@ -833,10 +781,9 @@ pub trait LanguageAdapter: Send + Sync {
     /// declaration names, so a new language server needs only this method and
     /// no change above the adapter boundary.
     ///
-    /// The table holds at most [`crate::LANGUAGE_SERVERS_MAX`] declarations, every
-    /// identifier is unique inside the adapter, and at most one declaration
-    /// formats. Each declaration names at most [`crate::LANGUAGE_ROOT_MARKERS_MAX`]
-    /// root markers. The default answer is the empty table. A language without
+    /// Every identifier is unique inside the adapter, and at most one
+    /// declaration formats. The table has no count bound (D-022). The default
+    /// answer is the empty table. A language without
     /// a server stays a normal, fully editable buffer without diagnostics.
     fn language_servers(&self) -> &'static [LanguageServerDeclaration] {
         self.service_profile().language_servers()
@@ -1153,13 +1100,8 @@ impl LanguageRegistry {
     ///
     /// Returns [`RegistryError`] for duplicate aliases, duplicate server IDs,
     /// conflicting server formatters, invalid formatter declarations, invalid
-    /// root markers, or server and marker bounds above their maxima.
+    /// root markers. The tables have no count bound (D-022).
     pub fn new(adapters: &'static [&'static dyn LanguageAdapter]) -> Result<Self, RegistryError> {
-        if adapters.len() > LANGUAGE_ADAPTERS_MAX {
-            return Err(RegistryError::TooManyAdapters {
-                actual: adapters.len(),
-            });
-        }
         for (index, adapter) in adapters.iter().enumerate() {
             for (name_index, name) in adapter.language_names().iter().enumerate() {
                 if adapter.language_names()[..name_index]
@@ -1366,30 +1308,6 @@ fn analysis(
 /// Returns the reuse tree of one input.
 fn previous_tree(input: &AnalysisInput) -> Option<&Tree> {
     input.previous.as_ref().map(|previous| &previous.0)
-}
-
-/// Rejects a value above one limit.
-fn enforce_count(actual: usize, limit: usize, measure: BoundMeasure) -> Result<(), AnalysisError> {
-    if actual > limit {
-        return Err(AnalysisError::Bounds {
-            measure,
-            limit,
-            actual,
-        });
-    }
-    Ok(())
-}
-
-/// Rejects a source that passes the byte bound or the line bound.
-fn validate_source(source: &str) -> Result<(), AnalysisError> {
-    enforce_count(source.len(), ANALYSIS_SOURCE_BYTES_MAX, BoundMeasure::Bytes)?;
-    let lines = source
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .take(ANALYSIS_SOURCE_LINES_MAX + 1)
-        .count()
-        + usize::from(!source.is_empty());
-    enforce_count(lines, ANALYSIS_SOURCE_LINES_MAX, BoundMeasure::Lines)
 }
 
 /// Converts one change into the edit that moves the tree.

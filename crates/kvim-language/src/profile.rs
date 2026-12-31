@@ -8,23 +8,10 @@ use kvim_lsp::{LSP_MESSAGE_BYTES_MAX, LSP_SERVER_PROGRAM_BYTES_MAX};
 use kvim_settings::{CheckDepth, LanguageSettings};
 
 use crate::server::marker_is_valid;
-use crate::{
-    LANGUAGE_ROOT_MARKERS_MAX, LANGUAGE_SERVERS_MAX, LanguageServerDeclaration, ServerFormatting,
-};
+use crate::{LanguageServerDeclaration, ServerFormatting};
 
 /// The number of profiles in the first release.
 pub const FIRST_RELEASE_LANGUAGE_PROFILES: usize = 25;
-/// The largest number of profiles accepted by one registry.
-pub const LANGUAGE_PROFILES_MAX: usize = 64;
-/// The largest stable profile or server identifier, in bytes.
-///
-/// A server declaration uses its identifier as the fallback diagnostic source.
-/// This one bound therefore limits both values.
-pub const LANGUAGE_SERVICE_ID_BYTES_MAX: usize = 64;
-/// The largest number of names declared by one profile.
-pub const LANGUAGE_NAMES_MAX: usize = 8;
-/// The largest language name, extension, file name, or root marker, in bytes.
-pub const LANGUAGE_SELECTOR_BYTES_MAX: usize = 128;
 /// The largest serialized initialization-options value, in bytes.
 pub const LANGUAGE_INITIALIZATION_OPTIONS_BYTES_MAX: usize = LSP_MESSAGE_BYTES_MAX;
 /// The largest serialized workspace-settings value, in bytes.
@@ -273,7 +260,7 @@ pub enum DiagnosticsRegistryMeasure {
 /// Why a diagnostics profile registry is invalid.
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum DiagnosticsRegistryError {
-    /// A count or byte length is outside its accepted bound.
+    /// A serialized payload passes its byte bound.
     #[error("profile {profile} server {server:?} has invalid {measure:?}: {actual}, limit {limit}")]
     Bound {
         /// Profile identifier, or an empty string for the registry itself.
@@ -287,7 +274,7 @@ pub enum DiagnosticsRegistryError {
         /// Largest accepted count or byte length.
         limit: usize,
     },
-    /// A required string is empty or a stable identity is not ASCII.
+    /// A required string or table is empty, or a stable identity is not ASCII.
     #[error("profile {profile} server {server:?} has invalid {measure:?}")]
     InvalidValue {
         /// Profile identifier.
@@ -380,8 +367,8 @@ fn required_ascii(
     server: Option<usize>,
     measure: DiagnosticsRegistryMeasure,
     value: &str,
-    limit: usize,
 ) -> Result<(), DiagnosticsRegistryError> {
+    // The declared tables have no count or length bound (D-022).
     if value.is_empty() || !value.is_ascii() {
         return Err(DiagnosticsRegistryError::InvalidValue {
             profile,
@@ -389,7 +376,7 @@ fn required_ascii(
             measure,
         });
     }
-    bound(profile, server, measure, value.len(), limit)
+    Ok(())
 }
 
 fn validate_profiles(
@@ -397,35 +384,24 @@ fn validate_profiles(
     payload_limit: usize,
 ) -> Result<(), DiagnosticsRegistryError> {
     if profiles.is_empty() {
-        return Err(DiagnosticsRegistryError::Bound {
+        return Err(DiagnosticsRegistryError::InvalidValue {
             profile: "",
             server: None,
             measure: DiagnosticsRegistryMeasure::Profiles,
-            actual: 0,
-            limit: LANGUAGE_PROFILES_MAX,
         });
     }
-    bound(
-        "",
-        None,
-        DiagnosticsRegistryMeasure::Profiles,
-        profiles.len(),
-        LANGUAGE_PROFILES_MAX,
-    )?;
     for (index, profile) in profiles.iter().enumerate() {
         required_ascii(
             profile.id,
             None,
             DiagnosticsRegistryMeasure::ProfileId,
             profile.id,
-            LANGUAGE_SERVICE_ID_BYTES_MAX,
         )?;
         required_ascii(
             profile.id,
             None,
             DiagnosticsRegistryMeasure::ProfileVersion,
             profile.version,
-            LANGUAGE_SERVICE_ID_BYTES_MAX,
         )?;
         if profiles[..index]
             .iter()
@@ -436,28 +412,18 @@ fn validate_profiles(
             });
         }
         if profile.language_names.is_empty() {
-            return Err(DiagnosticsRegistryError::Bound {
+            return Err(DiagnosticsRegistryError::InvalidValue {
                 profile: profile.id,
                 server: None,
                 measure: DiagnosticsRegistryMeasure::LanguageNames,
-                actual: 0,
-                limit: LANGUAGE_NAMES_MAX,
             });
         }
-        bound(
-            profile.id,
-            None,
-            DiagnosticsRegistryMeasure::LanguageNames,
-            profile.language_names.len(),
-            LANGUAGE_NAMES_MAX,
-        )?;
         for (name_index, name) in profile.language_names.iter().enumerate() {
             required_ascii(
                 profile.id,
                 None,
                 DiagnosticsRegistryMeasure::LanguageName,
                 name,
-                LANGUAGE_SELECTOR_BYTES_MAX,
             )?;
             if profile.language_names[..name_index]
                 .iter()
@@ -482,7 +448,6 @@ fn validate_profiles(
                 None,
                 DiagnosticsRegistryMeasure::Extension,
                 selector,
-                LANGUAGE_SELECTOR_BYTES_MAX,
             )?;
             if profile.extensions[..selector_index].contains(selector) {
                 return Err(DiagnosticsRegistryError::DuplicatePathSelector {
@@ -498,7 +463,6 @@ fn validate_profiles(
                 None,
                 DiagnosticsRegistryMeasure::FileName,
                 selector,
-                LANGUAGE_SELECTOR_BYTES_MAX,
             )?;
             if profile.file_names[..selector_index].contains(selector) {
                 return Err(DiagnosticsRegistryError::DuplicatePathSelector {
@@ -517,13 +481,6 @@ fn validate_servers(
     profile: &LanguageServiceProfile,
     payload_limit: usize,
 ) -> Result<(), DiagnosticsRegistryError> {
-    bound(
-        profile.id,
-        None,
-        DiagnosticsRegistryMeasure::Servers,
-        profile.language_servers.len(),
-        LANGUAGE_SERVERS_MAX,
-    )?;
     let mut formatters = 0;
     for (index, server) in profile.language_servers.iter().enumerate() {
         if profile.language_servers[..index]
@@ -541,13 +498,19 @@ fn validate_servers(
             Some(index),
             DiagnosticsRegistryMeasure::ServerIdAndSource,
             server.id,
-            LANGUAGE_SERVICE_ID_BYTES_MAX,
         )?;
         required_ascii(
             profile.id,
             Some(index),
             DiagnosticsRegistryMeasure::Program,
             server.program,
+        )?;
+        // A program is a path, so the path bound of a worktree holds it.
+        bound(
+            profile.id,
+            Some(index),
+            DiagnosticsRegistryMeasure::Program,
+            server.program.len(),
             LSP_SERVER_PROGRAM_BYTES_MAX,
         )?;
         required_ascii(
@@ -555,16 +518,6 @@ fn validate_servers(
             Some(index),
             DiagnosticsRegistryMeasure::LanguageId,
             server.language_id,
-            // The declared table holds the identifier, so no length bound
-            // applies (D-022).
-            usize::MAX,
-        )?;
-        bound(
-            profile.id,
-            Some(index),
-            DiagnosticsRegistryMeasure::RootMarkers,
-            server.root_markers.len(),
-            LANGUAGE_ROOT_MARKERS_MAX,
         )?;
         for marker in server.root_markers {
             if !marker_is_valid(marker) {
@@ -573,13 +526,6 @@ fn validate_servers(
                     server: index,
                 });
             }
-            bound(
-                profile.id,
-                Some(index),
-                DiagnosticsRegistryMeasure::RootMarker,
-                marker.len(),
-                LANGUAGE_SELECTOR_BYTES_MAX,
-            )?;
         }
         for check_depth in [CheckDepth::Compile, CheckDepth::Lints] {
             for diagnostics_enabled in [false, true] {
