@@ -209,7 +209,6 @@ fn event_conversion_owns_bounded_workspace_vocabulary() {
     };
     assert_eq!(operation.kind(), WorkspaceOperationKind::Delete);
     assert_eq!(operation.deleted_paths().unwrap().len(), 1);
-    assert!(operation.deleted_paths().unwrap().len() <= WORKSPACE_OPERATION_PATHS_MAX);
 }
 
 #[test]

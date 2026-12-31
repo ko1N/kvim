@@ -10,13 +10,7 @@
 
 use kvim_path::{WorktreeDirectoryPath, WorktreeRelativePath};
 
-use super::mutation::{FileOperation, MUTATION_PATHS_MAX, TransferMode};
-
-/// The largest number of entries that the file-operation clipboard holds.
-///
-/// The value matches [`MUTATION_PATHS_MAX`], so every held entry fits into one
-/// paste.
-pub const FILE_CLIPBOARD_PATHS_MAX: usize = MUTATION_PATHS_MAX;
+use super::mutation::{FileOperation, TransferMode};
 
 /// The entries that one paste transfers, and what the paste does with them.
 #[derive(Clone, Debug)]
@@ -56,10 +50,8 @@ pub struct FileClipboard {
 impl FileClipboard {
     /// Holds the named entries for the next paste.
     ///
-    /// The clipboard keeps the first [`FILE_CLIPBOARD_PATHS_MAX`] entries and
-    /// replaces every entry that it held before.
-    pub fn hold(&mut self, mode: TransferMode, mut paths: Vec<WorktreeRelativePath>) {
-        paths.truncate(FILE_CLIPBOARD_PATHS_MAX);
+    /// The clipboard replaces every entry that it held before.
+    pub fn hold(&mut self, mode: TransferMode, paths: Vec<WorktreeRelativePath>) {
         self.held = if paths.is_empty() {
             None
         } else {

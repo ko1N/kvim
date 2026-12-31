@@ -244,8 +244,8 @@ change returns `Unchanged`. A failure after one commit rename, failed rollback,
 or cleanup after commit returns `Indeterminate`.
 
 Recovery reports keep at most `RECOVERY_FAILURES_MAX` failures. Affected paths
-keep at most `INDETERMINATE_PATHS_MAX` paths. One mutation uses the smaller
-`MUTATION_PATHS_MAX` operation bound.
+keep at most `INDETERMINATE_PATHS_MAX` paths. One mutation has no path count
+bound.
 
 An `Indeterminate` outcome retains mandatory event capacity and schedules
 bounded reconciliation for every affected path. The editor keeps affected
@@ -1478,9 +1478,9 @@ complete name. A name that already ends in a numeric suffix keeps that suffix
 and adds a new one. For example, `AGENTS.md` becomes `AGENTS_2.md`, `.gitignore`
 becomes `.gitignore_2`, and `draft_2.md` becomes `draft_2_2.md`.
 
-Candidate selection checks at most `SAME_DIRECTORY_COPY_CANDIDATES_MAX` names
-on the bounded worker service. Exhaustion returns a typed refusal and changes
-nothing. A move onto itself still refuses the mutation. A collision in another
+Candidate selection lists the directory once on the worker service and takes
+the first free suffix. A suffixed name that is no valid path returns a typed
+refusal and changes nothing. A move onto itself still refuses the mutation. A collision in another
 directory still follows the normal overwrite flow.
 
 kvim builds one staged transition that describes the filesystem operation and
@@ -1590,10 +1590,6 @@ instead.
 
 | Bound | Constant | Value | Rationale |
 |---|---|---|---|
-| Paths of one mutation | `MUTATION_PATHS_MAX` | 128 | One paste holds the entries of one directory selection. |
-| Same-directory copy candidates | `SAME_DIRECTORY_COPY_CANDIDATES_MAX` | 128 | A copy tries a finite set of predictable sibling names. |
-| Entries of one recursive copy | `COPY_ENTRIES_MAX` | 4096 | The bound stops a copy of a build directory or of a looping link. |
-| Depth of one recursive copy | `COPY_DEPTH_MAX` | 32 | A copied source directory nests far less. |
 
 After completion, kvim refreshes only the affected workspace state. It does not
 rebuild the complete tree.
@@ -1615,8 +1611,7 @@ cut never moves the same entry twice and no row reports an operation that
 already finished. `Esc` and `Ctrl-C` in the sidebar cancel the pending operation
 together with the tree search, which releases the held entries as well.
 
-The clipboard holds at most `FILE_CLIPBOARD_PATHS_MAX` entries, which is the
-value of `MUTATION_PATHS_MAX` above, so every held entry fits into one paste.
+The clipboard holds every entry that the user marks.
 
 ## Pickers
 

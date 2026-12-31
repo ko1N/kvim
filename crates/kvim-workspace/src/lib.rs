@@ -62,7 +62,7 @@ pub use buffer::{
     SaveApplyOutcome,
 };
 #[cfg(feature = "services")]
-pub use clipboard::{FILE_CLIPBOARD_PATHS_MAX, FileClipboard};
+pub use clipboard::FileClipboard;
 #[cfg(feature = "services")]
 pub use durable::{
     DurableOutcome, INDETERMINATE_PATHS_MAX, Indeterminate, IndeterminateLimitError,
@@ -87,9 +87,8 @@ pub use git::{
 };
 #[cfg(feature = "services")]
 pub use mutation::{
-    BufferPathUpdate, COPY_DEPTH_MAX, COPY_ENTRIES_MAX, FileOperation, MUTATION_PATHS_MAX,
-    MutationError, MutationOutcome, MutationPlan, NamedEntry, OpenBuffer, Overwrite,
-    ReplacedBuffer, SAME_DIRECTORY_COPY_CANDIDATES_MAX, TakenDestination, TransferMode,
+    BufferPathUpdate, FileOperation, MutationError, MutationOutcome, MutationPlan, NamedEntry, OpenBuffer, Overwrite,
+    ReplacedBuffer, TakenDestination, TransferMode,
 };
 #[cfg(feature = "services")]
 pub use picker::{

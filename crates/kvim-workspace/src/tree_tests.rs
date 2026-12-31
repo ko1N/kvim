@@ -12,11 +12,11 @@ use std::sync::Arc;
 use kvim_path::{WorktreeDirectoryPath, WorktreeRelativePath, WorktreeRoot};
 
 use crate::BufferId;
-use crate::clipboard::{FILE_CLIPBOARD_PATHS_MAX, FileClipboard};
+use crate::clipboard::FileClipboard;
 use crate::durable::{DurableOutcome, FailurePoint, RecoveryAction, inject_failure};
 use crate::mutation::{
-    FileOperation, MUTATION_PATHS_MAX, MutationError, MutationPlan, OpenBuffer, Overwrite,
-    SAME_DIRECTORY_COPY_CANDIDATES_MAX, TakenDestination, TransferMode,
+    FileOperation, MutationError, MutationPlan, OpenBuffer, Overwrite,
+    TakenDestination, TransferMode,
 };
 use crate::temp::TempDir;
 use crate::tree::{
@@ -973,15 +973,15 @@ fn same_directory_copy_names_are_consistent_across_entry_kinds() {
 }
 
 #[test]
-fn same_directory_copy_refuses_when_its_candidate_bound_is_exhausted() {
-    let directory = TempDir::new("mutate-copy-sibling-bound");
+fn same_directory_copy_takes_the_first_free_suffix_past_many_taken_names() {
+    let directory = TempDir::new("mutate-copy-sibling-many");
     directory.file("note.txt", "source");
-    for suffix in 2..(2 + SAME_DIRECTORY_COPY_CANDIDATES_MAX) {
+    for suffix in 2..300 {
         directory.file(&format!("note_{suffix}.txt"), "kept");
     }
     let root = root_of(&directory);
 
-    let error = MutationPlan::stage(
+    let plan = MutationPlan::stage(
         &FileOperation::Transfer {
             mode: TransferMode::Copy,
             sources: vec![relative("note.txt")],
@@ -990,19 +990,10 @@ fn same_directory_copy_refuses_when_its_candidate_bound_is_exhausted() {
         &worktree(&root),
         &[],
     )
-    .expect_err("every bounded candidate holds an entry");
+    .expect("a free suffix always exists");
+    plan.apply();
 
-    assert!(matches!(
-        error,
-        MutationError::SameDirectoryCopyNamesExhausted {
-            max: SAME_DIRECTORY_COPY_CANDIDATES_MAX,
-            ..
-        }
-    ));
-    assert_eq!(
-        entry_names(&root).len(),
-        SAME_DIRECTORY_COPY_CANDIDATES_MAX + 1
-    );
+    assert!(root.join("note_300.txt").is_file());
 }
 
 #[test]
@@ -1267,7 +1258,6 @@ fn a_failed_restoration_is_preserved_in_the_report() {
         panic!("the committed rename is uncertain");
     };
     assert_eq!(report.recovery_failures().len(), 1);
-    assert!(report.affected_paths().len() <= MUTATION_PATHS_MAX);
 }
 
 #[test]
@@ -1492,23 +1482,18 @@ fn a_directory_cannot_move_into_its_own_descendant() {
 }
 
 #[test]
-fn the_path_bound_refuses_an_oversized_operation() {
-    let directory = TempDir::new("mutate-bound");
+fn an_operation_of_many_paths_is_staged() {
+    let directory = TempDir::new("mutate-many");
     let root = root_of(&directory);
-    let paths: Vec<WorktreeRelativePath> = (0..=MUTATION_PATHS_MAX)
-        .map(|index| relative(&format!("file-{index}.rs")))
+    let paths: Vec<WorktreeRelativePath> = (0..200)
+        .map(|index| {
+            directory.file(&format!("file-{index}.rs"), "");
+            relative(&format!("file-{index}.rs"))
+        })
         .collect();
 
-    let error = MutationPlan::stage(&FileOperation::Delete { paths }, &worktree(&root), &[])
-        .expect_err("the operation names too many entries");
-
-    assert!(matches!(
-        error,
-        MutationError::TooManyPaths {
-            max: MUTATION_PATHS_MAX,
-            ..
-        }
-    ));
+    MutationPlan::stage(&FileOperation::Delete { paths }, &worktree(&root), &[])
+        .expect("the operation has no path count bound");
 }
 
 #[test]
@@ -1735,15 +1720,15 @@ fn the_clipboard_builds_one_paste_of_the_held_entries() {
 }
 
 #[test]
-fn the_clipboard_holds_no_more_than_the_bound() {
-    let paths: Vec<WorktreeRelativePath> = (0..FILE_CLIPBOARD_PATHS_MAX + 5)
+fn the_clipboard_holds_every_entry() {
+    let paths: Vec<WorktreeRelativePath> = (0..300)
         .map(|index| relative(&format!("file-{index}.rs")))
         .collect();
 
     let mut clipboard = FileClipboard::default();
     clipboard.hold(TransferMode::Copy, paths);
 
-    assert_eq!(clipboard.paths().len(), FILE_CLIPBOARD_PATHS_MAX);
+    assert_eq!(clipboard.paths().len(), 300);
 }
 
 #[test]

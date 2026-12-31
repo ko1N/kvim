@@ -63,7 +63,7 @@ pub use worktree::{
     SourceChangeEmphasisSnapshot, SourceLineRange, SourcePresentation,
     SourcePresentationBuildError, SourcePresentationError, SourcePresentationOutcome,
     SourcePresentationSnapshot, SurfaceOwnership, WAIT_NOTICE_DELAY, WORKER_CAPACITY_MAX,
-    WORKSPACE_OPERATION_PATHS_MAX, WorkspaceEntryKind, WorkspaceOperation, WorkspaceOperationKind,
+    WorkspaceEntryKind, WorkspaceOperation, WorkspaceOperationKind,
     WorkspaceTransfer, WorktreeAccess, WorktreeApplyError, WorktreeApplyErrorKind,
     WorktreeBindingContext, WorktreeBindingMode, WorktreeCapabilities, WorktreeCapacity,
     WorktreeCommandError, WorktreeCommandSurface, WorktreeCompletion, WorktreeCursor,

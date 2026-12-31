@@ -1439,9 +1439,6 @@ pub enum WorkspaceTransfer {
     Move,
 }
 
-/// The maximum number of paths in one published workspace operation.
-pub const WORKSPACE_OPERATION_PATHS_MAX: usize = kvim_workspace::MUTATION_PATHS_MAX;
-
 /// The discoverable kind of one workspace operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WorkspaceOperationKind {
@@ -4805,10 +4802,6 @@ fn convert_workspace_operation(operation: FileOperation) -> WorkspaceOperation {
             },
         },
         FileOperation::Delete { paths } => {
-            debug_assert!(
-                paths.len() <= WORKSPACE_OPERATION_PATHS_MAX,
-                "workspace validates mutation path bounds before publication"
-            );
             WorkspaceOperation {
                 data: WorkspaceOperationData::Delete { paths },
             }
@@ -4821,10 +4814,6 @@ fn convert_workspace_operation(operation: FileOperation) -> WorkspaceOperation {
             sources,
             destination,
         } => {
-            debug_assert!(
-                sources.len() <= WORKSPACE_OPERATION_PATHS_MAX,
-                "workspace validates mutation path bounds before publication"
-            );
             WorkspaceOperation {
                 data: WorkspaceOperationData::Transfer {
                     mode: match mode {

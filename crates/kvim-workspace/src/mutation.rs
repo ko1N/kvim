@@ -55,18 +55,6 @@ use super::file::temporary_name;
 use super::tree::{EntryKind, LinkKind};
 use crate::open::{PRIVATE_DIRECTORY_MODE, PRIVATE_FILE_MODE, accept_mode, open_regular};
 
-/// The largest number of paths that one mutation names.
-pub const MUTATION_PATHS_MAX: usize = 128;
-
-/// The largest number of sibling names that one same-directory copy tests.
-pub const SAME_DIRECTORY_COPY_CANDIDATES_MAX: usize = 128;
-
-/// The largest number of entries that one recursive copy visits.
-pub const COPY_ENTRIES_MAX: usize = 4096;
-
-/// The largest directory depth that one recursive copy visits.
-pub const COPY_DEPTH_MAX: usize = 32;
-
 /// Whether a transfer keeps the source or removes it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TransferMode {
@@ -246,14 +234,6 @@ pub enum MutationError {
     /// The operation names no path.
     #[error("the operation names no entry")]
     Empty,
-    /// The operation names more paths than the bound allows.
-    #[error("the operation names {count} entries; the limit is {max} entries")]
-    TooManyPaths {
-        /// The number of named paths.
-        count: usize,
-        /// The bound.
-        max: usize,
-    },
     /// The path did not remain contained in the workspace root.
     ///
     /// The path itself is contained by construction, so this names a link that
@@ -323,25 +303,12 @@ pub enum MutationError {
         /// The path of the modified buffer.
         path: PathBuf,
     },
-    /// The copy visits more entries than the bound allows.
-    #[error("the copy holds more than {max} entries")]
-    CopyTooLarge {
-        /// The bound.
-        max: usize,
-    },
-    /// The copy visits a deeper directory than the bound allows.
-    #[error("the copy is deeper than {max} directories")]
-    CopyTooDeep {
-        /// The bound.
-        max: usize,
-    },
-    /// A same-directory copy found no free sibling name inside its bound.
-    #[error("{path} has no free copy name among {max} candidates")]
+    /// A same-directory copy cannot name any sibling, because the suffixed
+    /// name is not a valid path.
+    #[error("{path} has no valid copy name")]
     SameDirectoryCopyNamesExhausted {
         /// The source that the user copied.
         path: PathBuf,
-        /// The number of candidate names that staging checked.
-        max: usize,
     },
     /// The platform offers no symbolic link support.
     #[error("{path} is a symbolic link, which this platform cannot copy")]
@@ -880,14 +847,15 @@ fn same_directory_copy_destination(
     let name = path
         .file_name()
         .expect("a contained relative path ends with one ordinary component");
-    for offset in 0..SAME_DIRECTORY_COPY_CANDIDATES_MAX {
-        let suffix = offset
-            .checked_add(2)
-            .expect("the candidate bound fits inside usize");
+    let taken = sibling_names(root, parent)?;
+    for suffix in 2_usize.. {
         let candidate_name = suffixed_copy_name(name, kind, suffix);
-        let requested = match WorktreeRelativePath::new(parent.join(candidate_name)) {
-            Ok(requested) => requested,
-            Err(_) => continue,
+        if taken.contains(&candidate_name) {
+            continue;
+        }
+        let Ok(requested) = WorktreeRelativePath::new(parent.join(candidate_name)) else {
+            // A longer suffix only lengthens the name, so no later one fits.
+            break;
         };
         let candidate = StagedPath::stage(root, &requested)?;
         if peek(root, candidate.as_path())?.is_none() {
@@ -896,8 +864,29 @@ fn same_directory_copy_destination(
     }
     Err(MutationError::SameDirectoryCopyNamesExhausted {
         path: origin.display_path(root),
-        max: SAME_DIRECTORY_COPY_CANDIDATES_MAX,
     })
+}
+
+/// Lists the names of one directory once.
+fn sibling_names(
+    root: &WorktreeRoot,
+    parent: &Path,
+) -> Result<std::collections::HashSet<OsString>, MutationError> {
+    let failed = |source| MutationError::Filesystem {
+        path: display_path(root, parent),
+        source,
+    };
+    let listed = if parent.as_os_str().is_empty() {
+        root.directory().entries()
+    } else {
+        root.directory().read_dir(parent)
+    }
+    .map_err(failed)?;
+    let mut names = std::collections::HashSet::new();
+    for entry in listed {
+        names.insert(entry.map_err(failed)?.file_name());
+    }
+    Ok(names)
 }
 
 /// Adds one copy suffix while preserving a file's final extension.
@@ -1073,16 +1062,10 @@ fn check_saved_subtree(
     }
 }
 
-/// Rejects an empty or oversized path list.
+/// Rejects an empty path list.
 fn check_count(count: usize) -> Result<(), MutationError> {
     if count == 0 {
         return Err(MutationError::Empty);
-    }
-    if count > MUTATION_PATHS_MAX {
-        return Err(MutationError::TooManyPaths {
-            count,
-            max: MUTATION_PATHS_MAX,
-        });
     }
     Ok(())
 }
@@ -1753,26 +1736,15 @@ impl Drop for StagedDiscard<'_> {
 /// Copies one file, one symbolic link, or one complete directory.
 ///
 /// The walk uses an explicit stack, so a deep directory never grows the call
-/// stack. The entry and depth bounds stop a very large or looping tree. Every
+/// stack. A symbolic link is copied as a link and never followed, so a looping
+/// tree ends. Every
 /// step names a contained path, so the copy stays inside the root.
 fn copy_tree(root: &WorktreeRoot, source: &Path, target: &Path) -> Result<(), MutationError> {
     let directory = root.directory();
-    let mut stack = vec![(source.to_path_buf(), target.to_path_buf(), 0usize)];
-    let mut visited = 0usize;
+    let mut stack = vec![(source.to_path_buf(), target.to_path_buf())];
     // Each copied directory stays private until the walk filled it.
     let mut directories: Vec<(PathBuf, cap_std::fs::Permissions)> = Vec::new();
-    while let Some((from, to, depth)) = stack.pop() {
-        visited += 1;
-        if visited > COPY_ENTRIES_MAX {
-            return Err(MutationError::CopyTooLarge {
-                max: COPY_ENTRIES_MAX,
-            });
-        }
-        if depth > COPY_DEPTH_MAX {
-            return Err(MutationError::CopyTooDeep {
-                max: COPY_DEPTH_MAX,
-            });
-        }
+    while let Some((from, to)) = stack.pop() {
         let metadata =
             directory
                 .symlink_metadata(&from)
@@ -1809,7 +1781,7 @@ fn copy_tree(root: &WorktreeRoot, source: &Path, target: &Path) -> Result<(), Mu
                 source,
             })?;
             let name = entry.file_name();
-            stack.push((from.join(&name), to.join(&name), depth + 1));
+            stack.push((from.join(&name), to.join(&name)));
         }
     }
     // The deepest directory comes first, while the ones above it are private.
