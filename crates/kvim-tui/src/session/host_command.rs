@@ -14,9 +14,9 @@ use kvim_path::WorktreeRoot;
 use kvim_ui::WindowId;
 use kvim_workspace::PickerRequest;
 
+use super::completion_walk::CompletionWalk;
 use super::messages::MessageLevel;
 use super::out::Sinks;
-use super::pickers::CompletionWalk;
 use super::types::HostProbeFailure;
 use crate::completion::command_line_candidates;
 use crate::diagnostics::{HostReportRequest, HostWorkspace};

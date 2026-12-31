@@ -3,14 +3,15 @@
 //!
 //! See `docs/input-actions.md`.
 
+use std::num::NonZeroU16;
 use std::path::Path;
 
 use kvim_input::{EditedLine, LineChange, PromptEdit, PromptKind, TreePrompt};
 use kvim_path::WORKTREE_PATH_BYTES_MAX;
-use kvim_ui::ListViewport;
+use kvim_ui::{ListItem, ListViewport};
 
+use super::completion_walk::CompletionWalk;
 use super::effect::{Effects, Step};
-use super::pickers::CompletionWalk;
 use super::types::Redraw;
 use crate::completion::{
     CompletionCycle, CompletionOutcome, LineCompletion, PathContext, command_line_candidates,
@@ -192,6 +193,25 @@ impl PromptLine {
             self.completion = None;
         }
         change
+    }
+
+    /// Reconciles the completion viewport with the open candidate list.
+    ///
+    /// `shown` is the number of candidate rows that the layout shows.
+    pub(super) fn reconcile_completion(&mut self, shown: usize) {
+        let Some(completion) = self.completion.as_ref() else {
+            debug_assert!(false, "the completion layout belongs to an open completion");
+            return;
+        };
+        self.completion_viewport
+            .set_height_rows(u16::try_from(shown).unwrap_or(u16::MAX));
+        self.completion_viewport.reconcile(
+            completion
+                .candidates()
+                .iter()
+                .map(|_| ListItem::new(NonZeroU16::MIN)),
+            Some(completion.selected_row()),
+        );
     }
 
     /// Writes pasted or literal text into the line, up to its first line break.

@@ -1,18 +1,17 @@
 //! The workspace walk of the path completion.
 //!
-//! A path completion reads the workspace off the event loop. The session builds
-//! the request here and rejects an obsolete result. See
+//! A path completion reads the workspace off the event loop. The prompt state
+//! builds the request here and rejects an obsolete result. See
 //! `docs/responsiveness.md`.
 
 use std::mem;
-use std::num::NonZeroU16;
 use std::sync::Arc;
 
 use kvim_input::{CommandLineCommand, PromptKind};
-use kvim_ui::ListItem;
+use kvim_path::WorktreeRoot;
 use kvim_workspace::{Candidate, PickerRequest, PickerResult};
 
-use super::Session;
+use super::prompt::PromptLine;
 use super::types::Redraw;
 
 /// The workspace walk that completes the path argument of one command line.
@@ -62,7 +61,7 @@ impl CompletionWalk {
     ///
     /// The recorded state outlives the request, so the next character of the
     /// same line queues no second walk.
-    fn take_request(&mut self) -> Option<PickerRequest> {
+    pub(super) fn take_request(&mut self) -> Option<PickerRequest> {
         match mem::replace(self, Self::Taken(Vec::new())) {
             Self::Queued(request) => Some(request),
             Self::HostQueued {
@@ -87,9 +86,7 @@ impl CompletionWalk {
             }
         }
     }
-}
 
-impl Session {
     /// Asks for the workspace walk when the line first holds a path argument.
     ///
     /// Most command lines take no path, so `:w`, `:q`, and a line number ask
@@ -99,41 +96,32 @@ impl Session {
     ///
     /// The state of the walk records the request of the line, so every later
     /// character of that line asks for no second walk. See `docs/files.md`.
-    pub(super) fn sync_completion_walk(&mut self) {
-        if !matches!(self.prompt.walk, CompletionWalk::Unasked) {
+    pub(super) fn sync(&mut self, line: Option<&PromptLine>, root: &Arc<WorktreeRoot>) {
+        if !matches!(self, Self::Unasked) {
             return;
         }
-        let takes_path = self.prompt.line.as_ref().is_some_and(|prompt| {
+        let takes_path = line.is_some_and(|prompt| {
             prompt.kind == PromptKind::CommandLine
                 && CommandLineCommand::path_argument(prompt.line.text()).is_some()
         });
         if !takes_path {
             return;
         }
-        self.prompt.walk = CompletionWalk::Queued(PickerRequest::Files {
-            root: Arc::clone(&self.env.root),
+        *self = Self::Queued(PickerRequest::Files {
+            root: Arc::clone(root),
         });
-    }
-
-    /// Takes the workspace walk that the open command line asked for.
-    ///
-    /// The session walks no directory, so the event loop hands the request to
-    /// the bounded worker service. The command line keeps every key while the
-    /// walk runs. See `docs/responsiveness.md`.
-    pub fn take_completion_request(&mut self) -> Option<PickerRequest> {
-        self.prompt.walk.take_request()
     }
 
     /// Applies the finished workspace walk of the command-line completion.
     ///
     /// The list opens on the next completion key, so the result changes no
-    /// visible state and requests no frame.
+    /// visible state and requests no frame. `prompt_open` tells whether a
+    /// prompt line is open now.
     ///
     /// A result that reaches a closed command line changes nothing, because the
     /// user already left the line that asked for it. A line that asked for no
     /// walk holds no result either.
-    #[must_use]
-    pub fn apply_completion_result(&mut self, result: PickerResult) -> Redraw {
+    pub(super) fn apply_result(&mut self, result: PickerResult, prompt_open: bool) -> Redraw {
         let PickerResult::Candidates { candidates, .. } = result else {
             debug_assert!(
                 false,
@@ -141,7 +129,7 @@ impl Session {
             );
             return Redraw::Skipped;
         };
-        if let CompletionWalk::HostTaken { files, .. } = &mut self.prompt.walk {
+        if let Self::HostTaken { files, .. } = self {
             *files = Some(candidates);
             return Redraw::Skipped;
         }
@@ -149,42 +137,13 @@ impl Session {
         // still runs, so the result of that older walk meets a queued request
         // and changes nothing.
         debug_assert!(
-            self.prompt.line.is_some()
-                || matches!(
-                    self.prompt.walk,
-                    CompletionWalk::Unasked | CompletionWalk::HostQueued { .. }
-                ),
+            prompt_open || matches!(self, Self::Unasked | Self::HostQueued { .. }),
             "the closed prompt drops the walk of the line that asked for it"
         );
-        let CompletionWalk::Taken(files) = &mut self.prompt.walk else {
+        let Self::Taken(files) = self else {
             return Redraw::Skipped;
         };
         *files = candidates;
         Redraw::Skipped
-    }
-
-    /// Reconciles the completion viewport after selection, data, or geometry changes.
-    pub(super) fn reconcile_completion(&mut self) {
-        let Some(layout) = self.completion_layout() else {
-            return;
-        };
-        let Some(prompt) = self.prompt.line.as_mut() else {
-            debug_assert!(false, "the completion layout belongs to an open prompt");
-            return;
-        };
-        let Some(completion) = prompt.completion.as_ref() else {
-            debug_assert!(false, "the completion layout belongs to an open completion");
-            return;
-        };
-        prompt
-            .completion_viewport
-            .set_height_rows(u16::try_from(layout.shown).unwrap_or(u16::MAX));
-        prompt.completion_viewport.reconcile(
-            completion
-                .candidates()
-                .iter()
-                .map(|_| ListItem::new(NonZeroU16::MIN)),
-            Some(completion.selected_row()),
-        );
     }
 }

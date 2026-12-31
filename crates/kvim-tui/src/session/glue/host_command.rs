@@ -9,9 +9,9 @@ use kvim_workspace::FileBuffer;
 
 use crate::diagnostics::{HOST_BUFFER_NAME, HostReportRequest};
 use crate::session::Session;
+use crate::session::completion_walk::CompletionWalk;
 use crate::session::host_command::HostCommandLine;
 use crate::session::messages::MessageLevel;
-use crate::session::pickers::CompletionWalk;
 use crate::session::types::{HostProbeFailure, Redraw};
 
 impl Session {

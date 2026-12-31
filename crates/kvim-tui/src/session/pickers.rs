@@ -11,9 +11,6 @@ use kvim_workspace::{
 };
 
 use super::env::Env;
-// The prompt and the host command line name the walk through this module, so
-// their imports stay as they are until their own units move.
-pub(super) use super::completion_walk::CompletionWalk;
 use super::messages::MessageLevel;
 use super::out::Sinks;
 use super::types::Redraw;
