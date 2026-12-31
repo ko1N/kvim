@@ -254,10 +254,11 @@ impl Session {
             Command::NextChange => self.step_change(true, count).or(cleared),
             Command::PreviousChange => self.step_change(false, count).or(cleared),
             Command::ShowChange => self.show_change().or(cleared),
+            Command::RestoreChange => self.restore_change().or(cleared),
             Command::MarkChangesSeen => self.mark_changes_seen().or(cleared),
             Command::ToggleFollow => self.toggle_follow().or(cleared),
             _ => {
-                debug_assert!(false, "the change family names five commands");
+                debug_assert!(false, "the change family names six commands");
                 cleared
             }
         }
@@ -379,6 +380,7 @@ const fn family(command: Command) -> CommandFamily {
         Command::NextChange
         | Command::PreviousChange
         | Command::ShowChange
+        | Command::RestoreChange
         | Command::MarkChangesSeen
         | Command::ToggleFollow => CommandFamily::Changes,
         Command::JumpBack | Command::JumpForward => CommandFamily::Jump,

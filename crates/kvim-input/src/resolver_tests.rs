@@ -468,7 +468,7 @@ fn the_which_key_overlay_appears_after_the_delay_and_lists_next_keys() {
             ("c".to_owned(), "Toggle format-on-save".to_owned()),
             ("e".to_owned(), "Show diagnostic".to_owned()),
             ("f".to_owned(), "+3 commands".to_owned()),
-            ("g".to_owned(), "+4 commands".to_owned()),
+            ("g".to_owned(), "+5 commands".to_owned()),
             ("k".to_owned(), "Show hover".to_owned()),
             ("o".to_owned(), "Open buffer picker".to_owned()),
             ("q".to_owned(), "Close window".to_owned()),

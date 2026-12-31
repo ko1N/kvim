@@ -1814,6 +1814,7 @@ mode (D-045). They join the tables of this document with their actions.
 | `]c` | Move to the next change: `next-change` | Normal |
 | `[c` | Move to the previous change: `previous-change` | Normal |
 | `Space gp` | Show the previous text of the change under the cursor: `show-change` | Normal |
+| `Space gu` | Bring back the previous text of the change under the cursor: `restore-change` | Normal |
 | `Space gx` | Mark every incoming change of the buffer as seen: `mark-changes-seen` | Normal |
 | `Space gc` | Open the change list: `open-change-list` | Normal |
 | `Space gf` | Turn follow on or off for the focused window, or resume it: `toggle-follow` | Normal |
@@ -1826,6 +1827,11 @@ fact. The report names the next or the previous file of the change list. A secon
 at the same place opens that file at its first change. Like `]d` and `[d`, the steps
 inside a buffer record no jump. The step into another file records one. The which-key overlay lists
 `Space g` as one group. See [`changes.md`](changes.md#navigation).
+
+`Space gu` replaces the lines of the change under the cursor with its previous text, as one
+undo step. A conflict takes the lines of the file. A change without a previous text changes
+nothing and says so. A file that the commit does not hold has none. Commit marks of an older
+text wait for the next comparison.
 
 `Space gc` opens a picker of the files with incoming changes, newest first. The files
 that the Git status names as changed follow in path order. A row shows the mark of

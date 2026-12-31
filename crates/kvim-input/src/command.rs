@@ -267,6 +267,7 @@ semantic_commands! {
     NextChange => ("next-change", "Next change"),
     PreviousChange => ("previous-change", "Previous change"),
     ShowChange => ("show-change", "Show previous text of change"),
+    RestoreChange => ("restore-change", "Restore previous text of change"),
     MarkChangesSeen => ("mark-changes-seen", "Mark changes seen"),
     OpenChangeList => ("open-change-list", "Open change list"),
     ToggleFollow => ("toggle-follow", "Toggle follow window"),
@@ -346,7 +347,8 @@ impl Command {
             | Self::MoveSelectionUp
             | Self::ShiftSelectionLeft
             | Self::ShiftSelectionRight
-            | Self::ToggleComment => CommandAuthority::Text,
+            | Self::ToggleComment
+            | Self::RestoreChange => CommandAuthority::Text,
 
             Self::SaveBuffer
             | Self::SaveBufferAndClose
@@ -600,6 +602,7 @@ impl Command {
             | Self::NextChange
             | Self::PreviousChange
             | Self::ShowChange
+            | Self::RestoreChange
             | Self::MarkChangesSeen
             | Self::OpenChangeList
             | Self::ToggleFollow => CommandGroup::Buffer,

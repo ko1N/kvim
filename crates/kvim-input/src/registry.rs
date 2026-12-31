@@ -812,6 +812,12 @@ fn first_release_bindings() -> Vec<Binding> {
     add_scoped(
         table,
         LEADER_SCOPES,
+        &[leader(), ch('g'), ch('u')],
+        Command::RestoreChange,
+    );
+    add_scoped(
+        table,
+        LEADER_SCOPES,
         &[leader(), ch('g'), ch('x')],
         Command::MarkChangesSeen,
     );

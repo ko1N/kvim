@@ -442,27 +442,33 @@ fn the_change_keys_reach_their_commands_and_the_leader_lists_the_change_group() 
         (&[ch(']'), ch('c')][..], Command::NextChange),
         (&[ch('['), ch('c')][..], Command::PreviousChange),
         (&[leader(), ch('g'), ch('p')][..], Command::ShowChange),
+        (&[leader(), ch('g'), ch('u')][..], Command::RestoreChange),
         (&[leader(), ch('g'), ch('x')][..], Command::MarkChangesSeen),
         (&[leader(), ch('g'), ch('c')][..], Command::OpenChangeList),
         (&[leader(), ch('g'), ch('f')][..], Command::ToggleFollow),
     ] {
         assert_eq!(registry.command(Mode::Normal, keys), Some(expected));
         assert_eq!(registry.command(Mode::Insert, keys), None);
-        assert_eq!(expected.authority(), CommandAuthority::Read);
+        let authority = if expected == Command::RestoreChange {
+            CommandAuthority::Text
+        } else {
+            CommandAuthority::Read
+        };
+        assert_eq!(expected.authority(), authority);
     }
     let rows = registry.rows_for_prefix(Mode::Normal, &[leader()]);
     let group = rows
         .iter()
         .find(|row| row.key_label().to_string() == "g")
         .expect("the leader reaches the change group");
-    assert_eq!(group.target, WhichKeyTarget::Group { commands: 4 });
+    assert_eq!(group.target, WhichKeyTarget::Group { commands: 5 });
     assert_eq!(group.group, CommandGroup::Buffer);
     let labels: Vec<String> = registry
         .rows_for_prefix(Mode::Normal, &[leader(), ch('g')])
         .iter()
         .map(|row| row.key_label().to_string())
         .collect();
-    assert_eq!(labels, ["c", "f", "p", "x"]);
+    assert_eq!(labels, ["c", "f", "p", "u", "x"]);
 }
 
 #[test]

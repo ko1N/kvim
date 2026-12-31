@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use kvim_core::BufferBytesMax;
+
 use super::*;
 
 const BUFFER: BufferId = BufferId::new(1);
@@ -18,8 +20,7 @@ fn hunk(old: (usize, usize), new: (usize, usize)) -> LineHunk {
 /// Returns a previous text of ten numbered lines without a source.
 fn old() -> PreviousText {
     let text: String = (0..10).map(|line| format!("old {line}\n")).collect();
-    let text = TextBuffer::from_text(&text, kvim_core::BufferBytesMax::default())
-        .expect("the text is small");
+    let text = TextBuffer::from_text(&text, BufferBytesMax::default()).expect("the text is small");
     PreviousText::new(Arc::new(text), None)
 }
 
@@ -263,4 +264,54 @@ fn a_step_finds_the_next_or_the_previous_start_and_never_wraps() {
     assert_eq!(step(&changes, 5, false), Some(1));
     assert_eq!(step(&changes, 1, false), None);
     assert_eq!(step(&[], 0, true), None);
+}
+
+/// Applies the transaction that replaces `span` of `text` with `lines`.
+fn replaced(text: &str, span: (usize, usize), lines: &str) -> Option<String> {
+    let mut buffer =
+        TextBuffer::from_text(text, BufferBytesMax::default()).expect("the text is small");
+    let cursor = buffer.char_position(0).expect("zero is inside every text");
+    let transaction = replacing_lines(&buffer, cursor, LineSpan::new(span.0, span.1), lines)?;
+    buffer.apply(transaction).expect("the span fits the text");
+    Some(buffer.file_content())
+}
+
+#[test]
+fn replacing_lines_replaces_inserts_and_deletes_whole_lines() {
+    assert_eq!(
+        replaced("a\nb\nc\n", (1, 2), "x\ny\n").as_deref(),
+        Some("a\nx\ny\nc\n")
+    );
+    assert_eq!(
+        replaced("a\nc\n", (1, 1), "b\n").as_deref(),
+        Some("a\nb\nc\n")
+    );
+    assert_eq!(
+        replaced("a\nb\n", (2, 2), "c\n").as_deref(),
+        Some("a\nb\nc\n")
+    );
+    assert_eq!(replaced("a\nb\nc\n", (1, 3), "").as_deref(), Some("a\n"));
+    assert_eq!(replaced("a\nb\n", (0, 2), "").as_deref(), Some(""));
+    assert_eq!(
+        replaced("a\r\nb\r\n", (1, 2), "x\n").as_deref(),
+        Some("a\r\nx\r\n")
+    );
+    assert_eq!(replaced("a\n", (1, 1), ""), None, "nothing changes");
+    assert_eq!(
+        replaced("a\n", (0, 3), "x\n"),
+        None,
+        "the span leaves the text"
+    );
+}
+
+#[test]
+fn lines_text_keeps_each_line_ending() {
+    let text =
+        TextBuffer::from_text("a\r\nb\nc", BufferBytesMax::default()).expect("the text is small");
+    assert_eq!(
+        lines_text(&text, LineSpan::new(0, 2)).as_deref(),
+        Some("a\r\nb\n")
+    );
+    assert_eq!(lines_text(&text, LineSpan::new(1, 1)).as_deref(), Some(""));
+    assert_eq!(lines_text(&text, LineSpan::new(2, 4)), None);
 }

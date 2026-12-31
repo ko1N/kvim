@@ -122,14 +122,24 @@ impl LineMarks {
     /// The outer `None` names an unchanged line. A file that the commit does
     /// not hold has no committed lines, so its change names an empty span.
     pub(crate) fn committed_lines(&self, line: usize) -> Option<LineSpan> {
-        let runs = match self {
-            Self::AllAdded => return Some(LineSpan::default()),
-            Self::Runs(runs) => runs,
+        match self {
+            Self::AllAdded => Some(LineSpan::default()),
+            Self::Runs(_) => self.hunk_at(line).map(|hunk| hunk.old),
+        }
+    }
+
+    /// Returns the hunk of the change that holds one buffer line.
+    ///
+    /// `None` names an unchanged line, or a file that the commit does not
+    /// hold, whose change has no hunk.
+    pub(crate) fn hunk_at(&self, line: usize) -> Option<LineHunk> {
+        let Self::Runs(runs) = self else {
+            return None;
         };
         let index = runs.partition_point(|run| run.end <= line);
         runs.get(index)
             .filter(|run| run.first <= line)
-            .map(|run| run.hunk.old)
+            .map(|run| run.hunk)
     }
 }
 

@@ -14,7 +14,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use kvim_core::{
-    BufferGeneration, HunkKind, LineHunk, LineSpan, LineSplice, MergeConflict, TextBuffer,
+    BufferGeneration, CharPosition, CharRange, EditTransaction, HunkKind, LineHunk, LineSpan,
+    LineSplice, MergeConflict, TextBuffer, TextChange,
 };
 use kvim_workspace::BufferId;
 
@@ -102,6 +103,18 @@ impl ChangeRange {
             }
         }
         lines
+    }
+
+    /// Returns the whole text that the run replaced, with each line ending.
+    ///
+    /// A conflict holds the lines of the file. Returns `None` when a previous
+    /// text no longer holds the lines of its part, because its base is gone.
+    pub(crate) fn previous_text(&self) -> Option<String> {
+        let mut text = String::new();
+        for part in &self.previous {
+            text.push_str(&lines_text(&part.previous.text, part.lines)?);
+        }
+        Some(text)
     }
 
     /// Returns the source labels of the run, each one once, in order.
@@ -489,6 +502,63 @@ pub(crate) fn step(changes: &[(usize, usize)], line: usize, forward: bool) -> Op
             .rev()
             .find(|&first| first < line)
     }
+}
+
+/// Returns the character position where one line starts, or the end of the
+/// text for the line behind the last one.
+fn line_position(text: &TextBuffer, line: usize) -> Option<CharPosition> {
+    if line == text.line_count() {
+        return text.char_position(text.len_chars()).ok();
+    }
+    text.line_index(line)
+        .ok()
+        .map(|index| text.line_start(index))
+}
+
+/// Returns the text of some lines, with each line ending, or `None` when the
+/// text does not hold them.
+pub(crate) fn lines_text(text: &TextBuffer, lines: LineSpan) -> Option<String> {
+    if lines.start == lines.end {
+        return Some(String::new());
+    }
+    let start = line_position(text, lines.start)?;
+    let end = line_position(text, lines.end)?;
+    CharRange::new(start, end)
+        .ok()
+        .map(|range| text.range_text(range))
+}
+
+/// Builds the transaction that replaces some lines of a text with `lines`.
+///
+/// `lines` holds whole lines, each with its ending, and takes the line ending
+/// of the text. An empty span inserts in front of its line. Returns `None`
+/// when the text does not hold the span, or when the transaction changes
+/// nothing.
+pub(crate) fn replacing_lines(
+    text: &TextBuffer,
+    cursor: CharPosition,
+    span: LineSpan,
+    lines: &str,
+) -> Option<EditTransaction> {
+    let start = line_position(text, span.start)?;
+    let end = line_position(text, span.end)?;
+    let lines = text.line_ending().ending_lines(lines);
+    if span.start == span.end && lines.is_empty() {
+        return None;
+    }
+    if lines.is_empty() && span.start == 0 && span.end == text.line_count() {
+        // Every buffer keeps its last line ending, so the delete leaves it.
+        let last = text.char_position(end.get().checked_sub(1)?).ok()?;
+        let range = CharRange::new(start, last).ok()?;
+        return Some(EditTransaction::removing_every_line(cursor, range));
+    }
+    let range = CharRange::new(start, end).ok()?;
+    let change = if lines.is_empty() {
+        TextChange::delete(range)
+    } else {
+        TextChange::replace(range, lines.into_owned())
+    };
+    Some(EditTransaction::single(cursor, change))
 }
 
 #[cfg(test)]

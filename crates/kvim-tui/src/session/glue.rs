@@ -7,6 +7,7 @@
 //! blocks here.
 mod analysis;
 mod change_list;
+mod change_restore;
 mod changes;
 mod clipboard_ops;
 mod commit_marks;
