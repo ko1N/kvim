@@ -12,7 +12,7 @@ use crate::temp::{TempDir, TempRepository, isolate_from_host};
 
 use super::{
     GitStatus, GitStatusFailure, GitStatusRead, GitStatusRequest, GitStatusSnapshot,
-    RepositoryPrefix,
+    GitUnavailable, RepositoryPrefix,
 };
 
 /// The largest number of commands of one status read without a submodule.
@@ -401,7 +401,7 @@ fn a_refused_command_reports_no_status() {
     };
     assert_eq!(
         GitStatusRequest::new(root()).publish(&output),
-        Err(GitStatusFailure::Unavailable)
+        Err(GitStatusFailure::Unavailable(GitUnavailable::Refused))
     );
 }
 
@@ -476,7 +476,7 @@ fn a_directory_outside_a_repository_reports_no_status() {
     let dir = TempDir::new("git-plain");
     assert_eq!(
         read_status(&dir.path),
-        Err(GitStatusFailure::Unavailable),
+        Err(GitStatusFailure::Unavailable(GitUnavailable::Refused)),
         "the refusal is a normal state, never an error of the editor"
     );
 }

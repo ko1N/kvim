@@ -28,8 +28,9 @@ use kvim_ui::{
     SIDEBAR_GUIDE_BLANK, SIDEBAR_GUIDE_ELBOW, SIDEBAR_GUIDE_INDENT_CELLS, SIDEBAR_GUIDE_TRUNK,
 };
 use kvim_workspace::{
-    EntryKind, GIT_PROGRAM, GitStatus, GitStatusFailure, GitStatusRead, GitStatusRequest, LinkKind,
-    Notice, RowContent, TakenDestination, TransferMode, TreeRow, temp::TempDir,
+    EntryKind, GIT_PROGRAM, GitStatus, GitStatusFailure, GitStatusRead, GitStatusRequest,
+    GitUnavailable, LinkKind, Notice, RowContent, TakenDestination, TransferMode, TreeRow,
+    temp::TempDir,
 };
 
 use crate::file_sidebar::{FILE_SIDEBAR_MARK_CELLS, FILE_SIDEBAR_SELECTION_MARK, FileRowGit};
@@ -3066,7 +3067,7 @@ fn a_save_asks_for_the_repository_state_again() {
     );
     drain(&mut session);
     let _opening_read = session.take_git_request();
-    let _ = session.apply_git_result(Err(GitStatusFailure::Unavailable));
+    let _ = session.apply_git_result(Err(GitStatusFailure::Unavailable(GitUnavailable::Refused)));
 
     session.open_path(path);
     refuse_language_requests(&mut session);
@@ -3185,7 +3186,7 @@ fn a_failed_status_read_keeps_the_tree_and_its_marks() {
     drain(&mut session);
     let _refused_read = session.take_git_request();
     assert_eq!(
-        session.apply_git_result(Err(GitStatusFailure::Unavailable)),
+        session.apply_git_result(Err(GitStatusFailure::Unavailable(GitUnavailable::Refused))),
         Redraw::Skipped
     );
 
@@ -3232,7 +3233,7 @@ fn a_submodule_read_without_output_marks_only_that_submodule() {
     }
 
     // The process service reports a passed bound without an output.
-    let _ = session.apply_git_result(Err(GitStatusFailure::Unavailable));
+    let _ = session.apply_git_result(Err(GitStatusFailure::Unavailable(GitUnavailable::Refused)));
     assert!(
         session.take_git_request().is_none(),
         "no submodule waits for a read"

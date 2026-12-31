@@ -843,7 +843,9 @@ fn refresh_queues_each_expanded_directory_and_one_git_read() {
     let mut session = editor(&directory.path);
     read_directories(&mut session);
     let _opening_git = session.take_git_request();
-    let _ = session.apply_git_result(Err(kvim_workspace::GitStatusFailure::Unavailable));
+    let _ = session.apply_git_result(Err(kvim_workspace::GitStatusFailure::Unavailable(
+        kvim_workspace::GitUnavailable::Refused,
+    )));
 
     select(&mut session, "src");
     let _ = session.reduce_file_sidebar(FileSidebarInput::Open);

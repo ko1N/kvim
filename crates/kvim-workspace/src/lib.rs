@@ -80,7 +80,7 @@ pub use named::NamedPathError;
 #[cfg(feature = "services")]
 pub use git::{
     GIT_PREFIX_OUTPUT_BYTES_MAX, GIT_PROGRAM, GitExecutionPolicy, GitStatus, GitStatusFailure,
-    GitStatusRead, GitStatusRequest, GitStatusSnapshot,
+    GitStatusRead, GitStatusRequest, GitStatusSnapshot, GitUnavailable,
 };
 #[cfg(feature = "services")]
 pub use mutation::{

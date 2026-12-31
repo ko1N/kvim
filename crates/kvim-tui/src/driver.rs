@@ -39,7 +39,8 @@ use kvim_runtime::{
     parallelism,
 };
 use kvim_workspace::{
-    FileResult, GitStatusFailure, GitStatusRead, PickerResult, PickerSlot, WorkspaceResult,
+    FileResult, GitStatusFailure, GitStatusRead, GitUnavailable, PickerResult, PickerSlot,
+    WorkspaceResult,
 };
 
 use super::clipboard::{command_failure, refused_submission};
@@ -1108,7 +1109,9 @@ fn submit_git_work(
         EditorWork(WorkResult::Git(request.publish(&output)))
     });
     if submitted.is_err() {
-        return editor.apply_git_result(Err(GitStatusFailure::Unavailable));
+        return editor.apply_git_result(Err(GitStatusFailure::Unavailable(
+            GitUnavailable::Submission,
+        )));
     }
     Redraw::Skipped
 }
@@ -1122,13 +1125,16 @@ fn git_failure(error: &RuntimeError) -> GitStatusFailure {
         RuntimeError::ProcessSpawn(source) if source.kind() == io::ErrorKind::NotFound => {
             GitStatusFailure::CommandMissing
         }
-        RuntimeError::ProcessSpawn(_)
-        | RuntimeError::Cancelled
-        | RuntimeError::Timeout
-        | RuntimeError::WorkerFailure(_)
-        | RuntimeError::ProcessRead(_)
-        | RuntimeError::ProcessWrite(_)
-        | RuntimeError::OutputLimit { .. } => GitStatusFailure::Unavailable,
+        RuntimeError::ProcessSpawn(_) => GitStatusFailure::Unavailable(GitUnavailable::Spawn),
+        RuntimeError::Cancelled => GitStatusFailure::Unavailable(GitUnavailable::Cancelled),
+        RuntimeError::Timeout => GitStatusFailure::Unavailable(GitUnavailable::Timeout),
+        RuntimeError::WorkerFailure(_) => GitStatusFailure::Unavailable(GitUnavailable::Worker),
+        RuntimeError::ProcessRead(_) | RuntimeError::ProcessWrite(_) => {
+            GitStatusFailure::Unavailable(GitUnavailable::ProcessIo)
+        }
+        RuntimeError::OutputLimit { .. } => {
+            GitStatusFailure::Unavailable(GitUnavailable::OutputLimit)
+        }
     }
 }
 

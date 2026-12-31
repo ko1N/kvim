@@ -812,6 +812,7 @@ patch release must not intentionally break a documented public facade.
   - `kvim_workspace::write_record` returns `Result<(), UndoFileError>`, and
     `SavedBuffer` adds `undo_warning`. `parse_matches` returns `ParsedMatches`.
     `GitStatus` adds `glyph`, and `kvim_tui::FileRowGit` is an alias of it.
+  - `kvim_workspace::GitStatusFailure::Unavailable` carries a `GitUnavailable` cause.
   - `kvim_keymap::PointerModifiers::new` is gone. Start from
     `PointerModifiers::NONE` and call `with_control`, `with_alt`, or
     `with_super_key`.

@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use kvim_path::{WORKTREE_PATH_BYTES_MAX, WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{OutputBound, ProcessOutput, ProcessRequest};
+use thiserror::Error;
 
 use crate::git_filter::{ATTRIBUTE_ARGUMENTS, FilterDrivers, LIST_ARGUMENTS, write_paths};
 use crate::git_submodule::{SubmoduleState, SubmoduleStep, SubmoduleWalk};
@@ -284,8 +285,43 @@ pub enum GitStatusFailure {
     /// Git produced no status.
     ///
     /// The directory is inside no repository, or the request was cancelled,
-    /// passed its deadline, or passed its output bound.
-    Unavailable,
+    /// passed its deadline, or passed its output bound. The cause names which.
+    Unavailable(GitUnavailable),
+}
+
+/// The cause of a status read that produced no snapshot.
+///
+/// The value is `Copy`, so it names the class of the failure and not the
+/// operating-system error below it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
+pub enum GitUnavailable {
+    /// Git refused the command, which includes a root outside a repository.
+    #[error("git refused the command")]
+    Refused,
+    /// Git reported a repository prefix that is not a path below the root.
+    #[error("git reported a malformed repository prefix")]
+    MalformedPrefix,
+    /// The `git` process could not start.
+    #[error("the git process could not start")]
+    Spawn,
+    /// The request was cancelled.
+    #[error("the git read was cancelled")]
+    Cancelled,
+    /// The process service refused the request.
+    #[error("the process service refused the git read")]
+    Submission,
+    /// The request passed its deadline.
+    #[error("the git read passed its deadline")]
+    Timeout,
+    /// The worker that ran the read failed.
+    #[error("the worker of the git read failed")]
+    Worker,
+    /// The process streams of the read failed.
+    #[error("the git process streams failed")]
+    ProcessIo,
+    /// The output passed its bound.
+    #[error("the git output passed its bound")]
+    OutputLimit,
 }
 
 /// The process policy of every Git read.
@@ -622,12 +658,14 @@ impl GitStatusRequest {
             return Ok(Self::submodule_step(policy, snapshot, step));
         }
         if !succeeded {
-            return Err(GitStatusFailure::Unavailable);
+            return Err(GitStatusFailure::Unavailable(GitUnavailable::Refused));
         }
         let stage = match stage {
-            GitStatusStage::Prefix => GitStatusStage::Drivers(
-                RepositoryPrefix::parse(&output.stdout).ok_or(GitStatusFailure::Unavailable)?,
-            ),
+            GitStatusStage::Prefix => {
+                GitStatusStage::Drivers(RepositoryPrefix::parse(&output.stdout).ok_or(
+                    GitStatusFailure::Unavailable(GitUnavailable::MalformedPrefix),
+                )?)
+            }
             GitStatusStage::Drivers(prefix) => {
                 GitStatusStage::Tracked(prefix, FilterDrivers::parse(&output.stdout))
             }

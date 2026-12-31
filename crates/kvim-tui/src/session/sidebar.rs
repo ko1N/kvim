@@ -557,7 +557,7 @@ impl Session {
         // A passed bound of one submodule read leaves only that submodule
         // unchecked, and the read continues.
         let result = match (result, after_failure) {
-            (Err(GitStatusFailure::Unavailable), Some(read)) => Ok(read),
+            (Err(GitStatusFailure::Unavailable(_)), Some(read)) => Ok(read),
             (result, _) => result,
         };
         let failure = match result {
