@@ -605,7 +605,8 @@ pub(super) fn recovery_session(directory: &TempDir, path: &Path) -> Session {
         EditorSettings::default(),
         test_root(directory.path.clone()),
         kvim_input::Registry::first_release(),
-        crate::embed::EditorPresentation::default().recovery_question(false),
+        crate::embed::EditorPresentation::default()
+            .recovery_question(crate::embed::SurfaceOwnership::HostOwned),
     )
     .with_state_directory(directory.join("state"));
     session.open_path(path.to_path_buf());

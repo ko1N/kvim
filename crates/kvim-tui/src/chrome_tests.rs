@@ -1,13 +1,22 @@
 use ratatui::layout::Rect;
 
 use super::{EditorPresentation, message_rows, shell_areas};
+use crate::embed::SurfaceOwnership;
 
 #[test]
 fn every_chrome_ownership_combination_removes_its_rows() {
     for command_line_embedded in [false, true] {
         for statusline_embedded in [false, true] {
-            let presentation =
-                EditorPresentation::new(command_line_embedded, statusline_embedded, true, true);
+            let owner = |embedded| {
+                if embedded {
+                    SurfaceOwnership::Embedded
+                } else {
+                    SurfaceOwnership::HostOwned
+                }
+            };
+            let presentation = EditorPresentation::default()
+                .command_line(owner(command_line_embedded))
+                .statusline(owner(statusline_embedded));
             for height in 1u16..=4 {
                 let area = Rect::new(7, 11, 20, height);
                 let bands = shell_areas(area, presentation);

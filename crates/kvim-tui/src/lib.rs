@@ -107,7 +107,7 @@ pub mod __private {
     pub use crate::embed::{
         CursorShape, EditorAccess, EditorCapacity, EditorDrain, EditorEvent, EditorInstanceId,
         EditorOpenError, EditorPresentation, EditorShutdown, EmbeddedEditor, GeometryError,
-        InputRequest, PublishedEvent, Reduction, ReductionOutcome, Refusal,
+        InputRequest, PublishedEvent, Reduction, ReductionOutcome, Refusal, SurfaceOwnership,
     };
     pub use crate::file_sidebar::{
         FileRow, FileRowDimming, FileRowIdentity, FileRowKind, FileRowNoticeKind,

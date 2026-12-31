@@ -1129,7 +1129,8 @@ fn a_held_input_delivers_its_request_as_one_event_after_the_replay() {
         EditorSettings::default(),
         test_root(directory.path.clone()),
         kvim_input::Registry::first_release(),
-        crate::embed::EditorPresentation::new(false, true, true, true),
+        crate::embed::EditorPresentation::default()
+            .command_line(crate::embed::SurfaceOwnership::HostOwned),
     );
     session.open_path(path);
 

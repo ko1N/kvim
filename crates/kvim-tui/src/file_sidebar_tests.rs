@@ -53,7 +53,8 @@ fn host_sidebar_editor(root: &Path) -> Session {
         settings,
         test_root(root.to_path_buf()),
         Registry::first_release(),
-        crate::embed::EditorPresentation::new(true, true, true, false),
+        crate::embed::EditorPresentation::default()
+            .file_sidebar(crate::embed::SurfaceOwnership::HostOwned),
     )
 }
 

@@ -29,6 +29,7 @@ use kvim_language::{DefinitionTargets, LanguageRegistry, LanguageServices};
 use kvim_path::{FileLocation, WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{FileWatcher, RuntimeLimits};
 use kvim_settings::EditorSettings;
+pub use kvim_tui::__private::SurfaceOwnership;
 use kvim_tui::__private::{
     ClipboardAccess as TuiClipboardAccess, Completed, CursorShape as TuiCursorShape,
     EditorAccess as TuiEditorAccess, EditorCapacity as TuiEditorCapacity,
@@ -1509,16 +1510,6 @@ impl WorktreeHostReportRequest {
     }
 }
 
-/// Who owns one selected presentation surface.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum SurfaceOwnership {
-    /// Kvim renders the surface inside its accepted rectangle.
-    #[default]
-    Embedded,
-    /// The host renders the surface from semantic state.
-    HostOwned,
-}
-
 /// Presentation ownership implemented by one worktree editor.
 ///
 /// The four choices are independent. Construction fixes them for the editor
@@ -2618,16 +2609,12 @@ impl WorktreeEditorBuilder {
             let mut builder = EmbeddedEditor::builder(Arc::clone(&root), self.area)
                 .registry(registry)
                 .presentation(
-                    __private::EditorPresentation::new(
-                        self.presentation.command_line_ownership() == SurfaceOwnership::Embedded,
-                        self.presentation.statusline_ownership() == SurfaceOwnership::Embedded,
-                        self.presentation.which_key_ownership() == SurfaceOwnership::Embedded,
-                        self.presentation.file_sidebar_ownership() == SurfaceOwnership::Embedded,
-                    )
-                    .recovery_question(
-                        self.presentation.recovery_question_ownership()
-                            == SurfaceOwnership::Embedded,
-                    ),
+                    __private::EditorPresentation::default()
+                        .command_line(self.presentation.command_line_ownership())
+                        .statusline(self.presentation.statusline_ownership())
+                        .which_key(self.presentation.which_key_ownership())
+                        .file_sidebar(self.presentation.file_sidebar_ownership())
+                        .recovery_question(self.presentation.recovery_question_ownership()),
                 )
                 .settings(self.settings)
                 .state_directory(self.state_directory)

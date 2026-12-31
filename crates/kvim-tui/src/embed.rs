@@ -756,69 +756,6 @@ impl EditorCapacity {
     }
 }
 
-/// Fixed presentation ownership realized before session construction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct EditorPresentation {
-    command_line_embedded: bool,
-    statusline_embedded: bool,
-    which_key_embedded: bool,
-    file_sidebar_embedded: bool,
-    recovery_question_embedded: bool,
-}
-
-impl EditorPresentation {
-    /// Creates one realized presentation from facade-validated ownership.
-    #[must_use]
-    pub const fn new(
-        command_line_embedded: bool,
-        statusline_embedded: bool,
-        which_key_embedded: bool,
-        file_sidebar_embedded: bool,
-    ) -> Self {
-        Self {
-            command_line_embedded,
-            statusline_embedded,
-            which_key_embedded,
-            file_sidebar_embedded,
-            recovery_question_embedded: true,
-        }
-    }
-
-    /// Selects whether the editor asks about crash-recovery records. A host
-    /// that asks itself receives the candidates instead.
-    #[must_use]
-    pub const fn recovery_question(mut self, embedded: bool) -> Self {
-        self.recovery_question_embedded = embedded;
-        self
-    }
-
-    pub(super) const fn command_line_embedded(self) -> bool {
-        self.command_line_embedded
-    }
-
-    pub(super) const fn statusline_embedded(self) -> bool {
-        self.statusline_embedded
-    }
-
-    pub(super) const fn which_key_embedded(self) -> bool {
-        self.which_key_embedded
-    }
-
-    pub(super) const fn file_sidebar_embedded(self) -> bool {
-        self.file_sidebar_embedded
-    }
-
-    pub(super) const fn recovery_question_embedded(self) -> bool {
-        self.recovery_question_embedded
-    }
-}
-
-impl Default for EditorPresentation {
-    fn default() -> Self {
-        Self::new(true, true, true, true)
-    }
-}
-
 /// The construction of one embedded editor.
 ///
 /// The root and the rectangle are required, because the root bounds every file
@@ -1799,6 +1736,9 @@ impl EditorDrain {
 }
 
 mod idle;
+mod presentation;
+
+pub use presentation::{EditorPresentation, SurfaceOwnership};
 #[cfg(test)]
 #[path = "embed_tests.rs"]
 mod tests;
