@@ -414,7 +414,7 @@ async fn settled(active: &AtomicUsize) {
     .expect("the cleanup tasks end");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_server_starts_again_only_when_its_conversation_asks() {
     let expected = launch_request();
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -475,7 +475,7 @@ async fn a_failed_server_starts_again_only_when_its_conversation_asks() {
     assert_eq!(waited.load(Ordering::Relaxed), WANTED + 2);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_full_event_queue_holds_the_project_only_until_it_is_cancelled() {
     // The queue holds one event, and nobody reads it.
     let (events, mut received) = mpsc::channel(1);
@@ -536,7 +536,7 @@ impl ServerLauncher for StartFailingLauncher {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_launch_failure_keeps_its_typed_source_at_each_attempt() {
     let calls = Arc::new(AtomicUsize::new(0));
     let (events, mut received) = mpsc::channel(16);
@@ -563,7 +563,7 @@ async fn a_launch_failure_keeps_its_typed_source_at_each_attempt() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_missing_program_is_looked_for_again_when_its_conversation_asks() {
     let calls = Arc::new(AtomicUsize::new(0));
     let (events, mut received) = mpsc::channel(16);
@@ -590,7 +590,7 @@ async fn a_missing_program_is_looked_for_again_when_its_conversation_asks() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cancellation_before_launch_starts_no_attempt() {
     let calls = Arc::new(AtomicUsize::new(0));
     let (events, mut received) = mpsc::channel(4);
@@ -612,7 +612,7 @@ async fn cancellation_before_launch_starts_no_attempt() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cancellation_during_launch_cleans_up_without_a_restart() {
     let expected = launch_request();
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -653,7 +653,7 @@ async fn cancellation_during_launch_cleans_up_without_a_restart() {
     assert!(received.try_recv().is_err());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn two_roots_run_two_independent_projects() {
     let answers: Answers = Arc::new(Mutex::new(Vec::new()));
     let manager = ProjectManager::new();
@@ -681,7 +681,7 @@ async fn two_roots_run_two_independent_projects() {
     assert_eq!(manager.projects(), 0, "a closed project returns its budget");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn two_projects_of_one_root_stay_separate() {
     let answers: Answers = Arc::new(Mutex::new(Vec::new()));
     let manager = ProjectManager::new();
@@ -707,7 +707,7 @@ async fn two_projects_of_one_root_stay_separate() {
     mock_two.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn one_request_number_of_two_projects_correlates_apart() {
     let answers: Answers = Arc::new(Mutex::new(Vec::new()));
     let manager = ProjectManager::new();
@@ -752,7 +752,7 @@ async fn one_request_number_of_two_projects_correlates_apart() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn closing_one_project_leaves_the_other_serving() {
     let answers: Answers = Arc::new(Mutex::new(Vec::new()));
     let manager = ProjectManager::new();
@@ -789,7 +789,7 @@ async fn closing_one_project_leaves_the_other_serving() {
     mock_two.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn dropping_the_handle_cancels_the_project() {
     let answers: Answers = Arc::new(Mutex::new(Vec::new()));
     let manager = ProjectManager::new();

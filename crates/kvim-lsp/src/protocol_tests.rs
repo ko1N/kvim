@@ -21,7 +21,7 @@ const DOCUMENT: &str = "/workspace/src/main.rs";
 /// The `file` URI of [`DOCUMENT`].
 const DOCUMENT_URI: &str = "file:///workspace/src/main.rs";
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reads_a_frame_that_arrives_in_pieces() {
     let (mut writer, mut reader) = duplex(PIPE_BYTES);
     let feeder = tokio::spawn(async move {
@@ -42,7 +42,7 @@ async fn reads_a_frame_that_arrives_in_pieces() {
     feeder.await.expect("the feeder ends");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn rejects_a_header_above_its_bound() {
     let (mut writer, mut reader) = duplex(PIPE_BYTES);
     let padding = "X".repeat(LSP_HEADER_BYTES_MAX);
@@ -66,7 +66,7 @@ async fn rejects_a_header_above_its_bound() {
     feeder.await.expect("the feeder ends");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn rejects_a_body_above_its_bound() {
     let (mut writer, mut reader) = duplex(PIPE_BYTES);
     let length = LSP_MESSAGE_BYTES_MAX + 1;
@@ -91,7 +91,7 @@ async fn rejects_a_body_above_its_bound() {
     feeder.await.expect("the feeder ends");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_header_that_names_more_bytes_than_the_server_sends_ends_the_read() {
     let (mut writer, mut reader) = duplex(PIPE_BYTES);
     let feeder = tokio::spawn(async move {
@@ -118,7 +118,7 @@ fn the_header_bound_holds_the_largest_header_of_the_two_defined_fields() {
     assert_eq!(header.len(), LSP_HEADER_BYTES_MAX);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_request_identity_starts_again_at_one_and_skips_a_pending_request() {
     let mut sent = Vec::new();
     let mut writer = ProtocolWriter::new(&mut sent);
@@ -155,7 +155,7 @@ async fn the_request_identity_starts_again_at_one_and_skips_a_pending_request() 
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn rejects_a_frame_without_a_content_length() {
     let (mut writer, mut reader) = duplex(PIPE_BYTES);
     let feeder = tokio::spawn(async move {

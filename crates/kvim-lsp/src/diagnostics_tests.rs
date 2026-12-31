@@ -408,7 +408,7 @@ fn failure(report: &super::ChangedFileReport) -> &LspError {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refresh_aware_pull_repeats_an_initial_empty_report() {
     let (transport, mock) = pipe();
     let session = Session::open(
@@ -426,7 +426,7 @@ async fn a_refresh_aware_pull_repeats_an_initial_empty_report() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refresh_driven_empty_report_is_clean() {
     let (transport, mock) = pipe();
     let session = Session::open(
@@ -449,7 +449,7 @@ async fn a_refresh_driven_empty_report_is_clean() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refresh_before_the_initial_empty_report_is_remembered() {
     let (transport, mut mock) = pipe();
     let session = Session::open(
@@ -490,7 +490,7 @@ async fn a_refresh_before_the_initial_empty_report_is_remembered() {
     server.await.expect("the mock server completes");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_ready_refresh_aware_server_accepts_a_warm_empty_report() {
     let (transport, mut mock) = pipe();
     let session = Session::open(
@@ -527,7 +527,7 @@ async fn a_ready_refresh_aware_server_accepts_a_warm_empty_report() {
     server.await.expect("the mock server completes");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refresh_aware_pull_follows_every_refresh_until_the_server_answers() {
     // The pull has no count bound (D-022): the host cancels a request that a
     // server keeps refreshing, and a server that answers in the end completes
@@ -575,7 +575,7 @@ async fn a_refresh_aware_pull_follows_every_refresh_until_the_server_answers() {
     server.await.expect("the mock server completes");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn one_until_request_survives_the_startup_of_its_server() {
     let (transport, mock) = pipe();
     let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
@@ -603,7 +603,7 @@ async fn one_until_request_survives_the_startup_of_its_server() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_immediate_request_reports_a_server_that_did_not_answer() {
     let (transport, mock) = pipe();
     let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
@@ -616,7 +616,7 @@ async fn an_immediate_request_reports_a_server_that_did_not_answer() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_immediate_request_reads_the_report_of_the_finished_revision() {
     let (transport, mock) = pipe();
     let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
@@ -633,7 +633,7 @@ async fn an_immediate_request_reads_the_report_of_the_finished_revision() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_versioned_push_server_completes_the_exact_revision() {
     let (transport, mock) = pipe();
     let session = Session::open(
@@ -650,7 +650,7 @@ async fn a_versioned_push_server_completes_the_exact_revision() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_published_set_of_another_revision_never_publishes() {
     let (transport, mock) = pipe();
     let session = Session::open(
@@ -680,7 +680,7 @@ async fn a_published_set_of_another_revision_never_publishes() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn utf16_diagnostics_use_byte_columns_of_the_exact_requested_text() {
     let (transport, mock) = pipe();
     let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
@@ -709,7 +709,7 @@ async fn utf16_diagnostics_use_byte_columns_of_the_exact_requested_text() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_range_outside_the_exact_text_refuses_the_answer() {
     let (transport, mock) = pipe();
     let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
@@ -725,7 +725,7 @@ async fn a_range_outside_the_exact_text_refuses_the_answer() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_per_server_bound_keeps_the_errors_of_that_server() {
     let (transport, mock) = pipe();
     let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
@@ -756,7 +756,7 @@ async fn the_per_server_bound_keeps_the_errors_of_that_server() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_aggregate_bound_keeps_the_errors_of_every_server() {
     let (first_transport, first_mock) = pipe();
     let (second_transport, second_mock) = pipe();
@@ -784,7 +784,7 @@ async fn the_aggregate_bound_keeps_the_errors_of_every_server() {
     second.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mixed_servers_merge_in_declaration_order_and_drop_one_duplicate() {
     let (first_transport, first_mock) = pipe();
     let (second_transport, second_mock) = pipe();
@@ -829,7 +829,7 @@ async fn mixed_servers_merge_in_declaration_order_and_drop_one_duplicate() {
     second.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_long_message_and_a_long_related_list_pass_unchanged() {
     let (transport, mock) = pipe();
     let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
@@ -858,7 +858,7 @@ async fn a_long_message_and_a_long_related_list_pass_unchanged() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_text_bound_refuses_a_longer_document() {
     let hub = DiagnosticsHub::new();
     let long = "x".repeat(64);
@@ -937,7 +937,7 @@ async fn a_request_without_a_wait_of_its_own_runs_until_it_is_cancelled() {
     session.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_dropped_request_cancels_its_pull_and_frees_the_hub() {
     let (transport, mock) = pipe();
     let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
@@ -1074,7 +1074,7 @@ async fn a_job_keeps_its_place_until_its_last_caller_leaves() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_report_above_the_former_count_is_complete() {
     let (transport, mock) = pipe();
     let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
@@ -1091,7 +1091,7 @@ async fn a_report_above_the_former_count_is_complete() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_language_that_no_server_declares_is_unsupported() {
     let (transport, mock) = pipe();
     let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
@@ -1115,7 +1115,7 @@ async fn a_language_that_no_server_declares_is_unsupported() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_server_without_a_safe_completion_reports_one_unsupported_outcome() {
     let (first_transport, first_mock) = pipe();
     let (second_transport, second_mock) = pipe();
@@ -1146,7 +1146,7 @@ async fn a_server_without_a_safe_completion_reports_one_unsupported_outcome() {
     second.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_missing_program_reports_one_unavailable_server() {
     let (transport, mock) = pipe();
     let session = Session::open(
@@ -1174,7 +1174,7 @@ async fn a_missing_program_reports_one_unavailable_server() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_deadline_ends_a_request_that_no_server_answers() {
     let (transport, mock) = pipe();
     let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
@@ -1189,7 +1189,7 @@ async fn the_deadline_ends_a_request_that_no_server_answers() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_cancelled_request_returns_the_cancelled_outcome() {
     let (transport, mock) = pipe();
     let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
@@ -1208,7 +1208,7 @@ async fn a_cancelled_request_returns_the_cancelled_outcome() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_newer_revision_supersedes_the_running_one() {
     let (transport, mock) = pipe();
     let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
@@ -1237,7 +1237,7 @@ async fn a_newer_revision_supersedes_the_running_one() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_queued_revision_waits_behind_the_running_one() {
     let (transport, mock) = pipe();
     let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
@@ -1361,7 +1361,7 @@ async fn real_rust_analyzer_reports_a_finding_and_then_clean()
     Ok(())
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_request_over_a_real_child_leaves_no_untracked_process() {
     let marker = std::env::temp_dir().join(format!("kvim-lsp-child-{}", std::process::id()));
     let _ = std::fs::remove_file(&marker);
@@ -1434,7 +1434,7 @@ fn status(health: &str, quiescent: bool) -> Value {
     })
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_empty_report_of_a_loading_server_is_not_clean() {
     let (transport, mut mock) = pipe();
     let session = Session::open(
@@ -1489,7 +1489,7 @@ async fn an_empty_report_of_a_loading_server_is_not_clean() {
     session.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_pull_that_the_server_cancels_before_its_refresh_is_asked_again() {
     let (transport, mut mock) = pipe();
     let session = Session::open(
@@ -1526,7 +1526,7 @@ async fn a_pull_that_the_server_cancels_before_its_refresh_is_asked_again() {
     session.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_published_set_never_completes_a_refresh_aware_request() {
     let (transport, mut mock) = pipe();
     let session = Session::open(
@@ -1622,7 +1622,7 @@ async fn an_idle_session_answers_its_server_and_drains_its_notifications() {
     session.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_session_answers_the_configuration_that_it_declared() {
     let (transport, mut mock) = pipe();
     let settings = json!({ "validate": "on", "run": { "mode": "onType" } });
@@ -1669,7 +1669,7 @@ async fn a_session_answers_the_configuration_that_it_declared() {
     session.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_request_accepts_the_progress_token_that_the_handshake_declared() {
     let (transport, mut mock) = pipe();
     let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
@@ -1701,7 +1701,7 @@ async fn a_request_accepts_the_progress_token_that_the_handshake_declared() {
     session.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refresh_between_two_requests_marks_the_next_empty_report() {
     let (transport, mut mock) = pipe();
     let session = Session::open(
@@ -1742,7 +1742,7 @@ async fn a_refresh_between_two_requests_marks_the_next_empty_report() {
     session.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_later_request_starts_a_server_that_failed_or_was_missing() {
     // The first attempt finds no program, the second one dies before its
     // handshake, and the third one serves.

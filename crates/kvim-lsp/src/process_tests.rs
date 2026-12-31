@@ -170,7 +170,7 @@ fn process_factory_forwards_the_exact_request_and_owns_the_lifecycle() {
     assert!(dropped.load(Ordering::Relaxed));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn lifecycle_termination_and_wait_are_distinct_operations() {
     let dropped = Arc::new(AtomicBool::new(false));
     let terminated = Arc::new(AtomicUsize::new(0));
@@ -389,7 +389,7 @@ fn controlled_process(
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cleanup_of_an_exited_child_terminates_idempotently_and_finishes_stderr() {
     let mut fixture = controlled_process(None, false);
     fixture.stderr.take();
@@ -413,7 +413,7 @@ async fn cleanup_of_an_exited_child_terminates_idempotently_and_finishes_stderr(
     assert!(fixture.reports.recv().await.is_none());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn hung_graceful_cleanup_terminates_once_and_reaps_once() {
     let mut fixture = controlled_process(None, true);
     fixture.stderr.take();
@@ -428,7 +428,7 @@ async fn hung_graceful_cleanup_terminates_once_and_reaps_once() {
     assert!(fixture.dropped.load(Ordering::Relaxed));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn immediate_cleanup_terminates_before_its_single_reap() {
     let mut fixture = controlled_process(None, true);
     fixture.stderr.take();
@@ -442,7 +442,7 @@ async fn immediate_cleanup_terminates_before_its_single_reap() {
     assert_eq!(fixture.waited.load(Ordering::Relaxed), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn immediate_cleanup_of_exited_lifecycle_reports_no_termination_failure() {
     let mut fixture = controlled_process(None, false);
     fixture.stderr.take();
@@ -466,7 +466,7 @@ async fn immediate_cleanup_of_exited_lifecycle_reports_no_termination_failure() 
     assert!(fixture.reports.recv().await.is_none());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cleanup_reports_typed_wait_and_terminate_sources_once() {
     let mut fixture = controlled_process(Some(io::ErrorKind::PermissionDenied), false);
     fixture.stderr.take();
@@ -504,7 +504,7 @@ async fn cleanup_reports_typed_wait_and_terminate_sources_once() {
     assert_eq!((terminate, wait), (1, 1));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn closing_kills_the_group_before_it_returns_and_collects_without_a_deadline() {
     let fixture = controlled_process(None, false);
     let dropped = fixture.dropped.clone();
@@ -524,7 +524,7 @@ async fn closing_kills_the_group_before_it_returns_and_collects_without_a_deadli
     assert!(dropped.load(Ordering::Relaxed));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stream_only_cleanup_ends_at_once_when_the_remote_keeps_output_open() {
     let (input, _) = duplex(64);
     let (output, _remote_output) = duplex(64);
@@ -584,7 +584,7 @@ async fn is_running(pid: u32) -> bool {
         .success()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn server_process_opens_a_fresh_custom_transport_for_each_attempt() {
     let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let created = attempts.clone();
@@ -701,7 +701,7 @@ fn every_capability_that_names_no_mode_sends_no_change() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_recorder_splits_a_long_line_and_keeps_every_byte() {
     let lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let long = "x".repeat(LSP_STDERR_LINE_BYTES_MAX * 2 + 5);
@@ -752,7 +752,7 @@ async fn recorded_bytes(
     lines
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn records_the_standard_error_of_a_server_that_exits_at_once() {
     // The child repeats the failure that this capture exists for: the
     // program names its cause on the standard error and exits at once.
@@ -766,7 +766,7 @@ async fn records_the_standard_error_of_a_server_that_exits_at_once() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn drains_and_records_a_server_that_writes_a_great_deal() {
     // Every line passes the line bound, and the child writes many lines. A
     // reader that stopped draining would fill the pipe, and the child would
@@ -873,7 +873,7 @@ async fn a_server_that_stops_reading_never_holds_a_write() {
         .expect("the cleanup task ends");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_write_ends_the_message_stream_of_the_session() {
     let (input, remote_input) = duplex(64);
     let (output, _remote_output) = duplex(64);
@@ -927,7 +927,7 @@ async fn gone(pid: u32, what: &str) {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_end_of_a_server_ends_the_programs_that_it_started() {
     for close in [true, false] {
         let marker =
@@ -955,7 +955,7 @@ async fn the_end_of_a_server_ends_the_programs_that_it_started() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_handshake_names_the_process_of_the_client() {
     let (client, mut server) = duplex(64 * 1024);
     let (client_output, client_input) = tokio::io::split(client);
