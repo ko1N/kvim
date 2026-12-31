@@ -41,10 +41,18 @@ use cap_std::fs::Dir;
 use thiserror::Error;
 
 /// The maximum encoded bytes in a supplied or canonical worktree path.
+///
+/// The anchor is `PATH_MAX` of Linux, 4,096 bytes (D-022). macOS refuses a
+/// longer path earlier itself.
 pub const WORKTREE_PATH_BYTES_MAX: usize = 4096;
 
 /// The maximum non-root components in a worktree path.
-pub const WORKTREE_PATH_COMPONENTS_MAX: usize = 256;
+///
+/// The value follows from [`WORKTREE_PATH_BYTES_MAX`] by arithmetic (D-022):
+/// each component of a path takes at least one byte and one separator. A path
+/// inside the byte bound therefore never holds more components, and this
+/// bound alone refuses no path that the byte bound admits.
+pub const WORKTREE_PATH_COMPONENTS_MAX: usize = WORKTREE_PATH_BYTES_MAX / 2;
 
 /// The maximum number of symbolic links resolved for one target.
 pub const WORKTREE_SYMLINKS_MAX: usize = 40;

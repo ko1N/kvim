@@ -81,14 +81,16 @@ fn root_rejects_path_byte_limit_exhaustion() {
 }
 
 #[test]
-fn root_rejects_component_limit_exhaustion() {
+fn root_byte_bound_refuses_a_path_before_the_component_bound() {
+    // The component bound follows from the byte bound (D-022), so the byte
+    // bound refuses the shortest path with one component too many.
     let mut path = PathBuf::from("/");
     for _ in 0..=WORKTREE_PATH_COMPONENTS_MAX {
         path.push("x");
     }
     assert!(matches!(
         WorktreeRoot::open(path),
-        Err(WorktreeRootError::PathComponentsLimit { .. })
+        Err(WorktreeRootError::PathBytesLimit { .. })
     ));
 }
 
@@ -253,13 +255,23 @@ fn relative_path_rejects_path_byte_limit_exhaustion() {
 }
 
 #[test]
-fn relative_path_rejects_component_limit_exhaustion() {
-    let path = std::iter::repeat_n("x", WORKTREE_PATH_COMPONENTS_MAX + 1)
-        .collect::<Vec<_>>()
-        .join("/");
+fn relative_path_admits_the_component_bound_and_refuses_one_more_by_bytes() {
+    // The component bound follows from the byte bound (D-022): the shortest
+    // path with the most components fits, and one more exceeds the bytes.
+    let path_of = |components: usize| {
+        std::iter::repeat_n("x", components)
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    let path = WorktreeRelativePath::new(path_of(WORKTREE_PATH_COMPONENTS_MAX))
+        .expect("the shortest path with the most components is inside the byte bound");
+    assert_eq!(
+        path.as_path().components().count(),
+        WORKTREE_PATH_COMPONENTS_MAX
+    );
     assert!(matches!(
-        WorktreeRelativePath::new(path),
-        Err(WorktreeRelativePathError::PathComponentsLimit { .. })
+        WorktreeRelativePath::new(path_of(WORKTREE_PATH_COMPONENTS_MAX + 1)),
+        Err(WorktreeRelativePathError::PathBytesLimit { .. })
     ));
 }
 
