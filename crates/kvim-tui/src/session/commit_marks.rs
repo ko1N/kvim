@@ -6,7 +6,8 @@
 //! computes the difference for one buffer revision. The unit asks for each job
 //! when the driver takes work, so each buffer holds at most one running job of
 //! each kind. A newer revision or `HEAD` makes the stale state the waiting
-//! request, and the result of an obsolete job publishes nothing. The loop holds
+//! request. The driver cancels a running job that a newer request replaced,
+//! and the result of an obsolete job publishes nothing. The loop holds
 //! paths, revisions, and texts only. It reads no file and runs no Git command.
 
 use std::collections::BTreeMap;
@@ -17,6 +18,7 @@ use kvim_core::{BufferBytesMax, BufferRevision, TextBuffer, line_difference};
 use kvim_path::{WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{ProcessOutput, ProcessRequest};
 use kvim_workspace::{BufferId, Buffers, CommittedText, CommittedTextRequest, GitHead, GitStatus};
+use tokio_util::sync::CancellationToken;
 
 use crate::commit_marks::LineMarks;
 
@@ -110,13 +112,21 @@ pub(crate) struct CommitDifferenceJob {
 
 impl CommitDifferenceJob {
     /// Computes the marks on a worker.
-    pub(crate) fn run(self) -> CommitDifferenceResult {
-        let difference = line_difference(&self.base, &self.text);
+    ///
+    /// A job that a newer request cancelled before it started computes
+    /// nothing. Its result never publishes, so its marks stay empty.
+    pub(crate) fn run(self, cancellation: &CancellationToken) -> CommitDifferenceResult {
+        let marks = if cancellation.is_cancelled() {
+            LineMarks::Runs(Vec::new())
+        } else {
+            let difference = line_difference(&self.base, &self.text);
+            LineMarks::from_hunks(difference.hunks(), self.text.line_count())
+        };
         CommitDifferenceResult {
             buffer: self.buffer,
             key: self.key,
             revision: self.revision,
-            marks: LineMarks::from_hunks(difference.hunks(), self.text.line_count()),
+            marks,
         }
     }
 }
@@ -127,6 +137,15 @@ pub(crate) struct CommitDifferenceResult {
     key: ReadKey,
     revision: BufferRevision,
     marks: LineMarks,
+}
+
+/// The running jobs that a newer request replaced, which the driver cancels.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ReplacedJobs {
+    /// The read of a committed text is replaced.
+    pub(crate) text: bool,
+    /// The difference of a buffer revision is replaced.
+    pub(crate) difference: bool,
 }
 
 /// The commit marks of every loaded buffer and the jobs that keep them.
@@ -251,6 +270,38 @@ impl CommitMarks {
             });
         }
         None
+    }
+
+    /// Ends each running job that a newer request replaced.
+    ///
+    /// A read is replaced when its buffer closed, or when the path or `HEAD`
+    /// changed. A difference is replaced when its buffer closed, or when the
+    /// revision or the committed text changed. The caller cancels the job of
+    /// each kind that this names, so its result never publishes, and the next
+    /// scan may start the newer job at once.
+    pub(super) fn take_replaced(&mut self, buffers: &Buffers) -> ReplacedJobs {
+        let text = self.reading.as_ref().is_some_and(|(buffer, key)| {
+            let path = buffers
+                .get(*buffer)
+                .and_then(|file| file.target())
+                .and_then(|target| target.relative_path());
+            path != Some(&key.path) || self.head.as_ref() != Some(&key.head)
+        });
+        let difference = self
+            .comparing
+            .as_ref()
+            .is_some_and(|(buffer, key, revision)| {
+                let current = buffers.get(*buffer).map(|file| file.text().revision());
+                let held = self.buffers.get(buffer).map(|marks| &marks.key);
+                current != Some(*revision) || held != Some(key)
+            });
+        if text {
+            self.reading = None;
+        }
+        if difference {
+            self.comparing = None;
+        }
+        ReplacedJobs { text, difference }
     }
 
     /// Applies one committed text. Returns whether the marks changed.

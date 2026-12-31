@@ -6,11 +6,17 @@ use kvim_core::BufferBytesMax;
 use kvim_workspace::GitHead;
 
 use super::super::commit_marks::{
-    CommitDifferenceJob, CommitDifferenceResult, CommitTextJob, CommitTextResult, ScanContext,
+    CommitDifferenceJob, CommitDifferenceResult, CommitTextJob, CommitTextResult, ReplacedJobs,
+    ScanContext,
 };
 use super::super::{Redraw, Session};
 
 impl Session {
+    /// Takes the running jobs that a newer request or a closed buffer replaced.
+    pub(crate) fn take_replaced_commit_jobs(&mut self) -> ReplacedJobs {
+        self.commit.take_replaced(&self.buffers)
+    }
+
     /// Takes the read of one committed text that the process service runs.
     pub(crate) fn take_commit_text_job(&mut self) -> Option<CommitTextJob> {
         let tree = &self.sidebar.tree;

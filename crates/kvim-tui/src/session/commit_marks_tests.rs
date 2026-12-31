@@ -8,6 +8,7 @@ use kvim_path::WorktreeRelativePath;
 use kvim_runtime::ProcessOutput;
 use kvim_workspace::temp::TempRepository;
 use kvim_workspace::{FileBuffer, load};
+use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::session::env::Env;
@@ -130,7 +131,7 @@ fn a_read_and_a_difference_mark_each_changed_line() {
     let job = marks
         .take_difference_job(&buffers)
         .expect("the revision needs marks");
-    assert!(marks.apply_difference(job.run(), &buffers));
+    assert!(marks.apply_difference(job.run(&CancellationToken::new()), &buffers));
     assert_eq!(
         kinds(&marks, &buffers, buffer),
         vec![None, Some(HunkKind::Changed), Some(HunkKind::Added)]
@@ -158,7 +159,7 @@ fn an_obsolete_difference_shows_nothing_and_the_new_revision_follows() {
         "one difference runs at a time"
     );
     assert!(
-        !marks.apply_difference(job.run(), &buffers),
+        !marks.apply_difference(job.run(&CancellationToken::new()), &buffers),
         "the result is obsolete"
     );
     assert!(marks.marks(buffer).is_none());
@@ -166,7 +167,7 @@ fn an_obsolete_difference_shows_nothing_and_the_new_revision_follows() {
     let job = marks
         .take_difference_job(&buffers)
         .expect("the new revision waits");
-    assert!(marks.apply_difference(job.run(), &buffers));
+    assert!(marks.apply_difference(job.run(&CancellationToken::new()), &buffers));
     assert_eq!(
         kinds(&marks, &buffers, buffer),
         vec![
@@ -245,4 +246,41 @@ fn a_failed_read_is_not_asked_again_for_the_same_head() {
     marks.abandon_text();
     assert!(text_job(&mut marks, &env, &buffers).is_none());
     assert!(marks.marks(buffer).is_none());
+}
+
+#[test]
+fn a_replaced_job_is_named_for_its_cancellation() {
+    let repository = changed_repository("marks-replaced");
+    let env = env(repository.path());
+    let (mut buffers, buffer) = Buffers::new(file(&env, "one.txt"));
+    let mut marks = CommitMarks::default();
+    marks.set_head(Some(&head(&repository)));
+
+    let _old = text_job(&mut marks, &env, &buffers).expect("the buffer needs its text");
+    assert_eq!(marks.take_replaced(&buffers), ReplacedJobs::default());
+    repository.commit("record the change");
+    marks.set_head(Some(&head(&repository)));
+    let replaced = marks.take_replaced(&buffers);
+    assert!(
+        replaced.text && !replaced.difference,
+        "a new HEAD replaces the read"
+    );
+    let read = text_job(&mut marks, &env, &buffers).expect("the newer read starts at once");
+    let output = run(&read.command());
+    marks.apply_text(read.publish(&output), &buffers);
+
+    let _old = marks
+        .take_difference_job(&buffers)
+        .expect("the revision needs marks");
+    assert_eq!(marks.take_replaced(&buffers), ReplacedJobs::default());
+    edit(&mut buffers, buffer);
+    let replaced = marks.take_replaced(&buffers);
+    assert!(
+        replaced.difference && !replaced.text,
+        "an edit replaces the difference"
+    );
+    assert!(
+        marks.take_difference_job(&buffers).is_some(),
+        "the newer difference starts at once"
+    );
 }

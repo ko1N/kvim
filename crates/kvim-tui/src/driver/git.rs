@@ -63,13 +63,21 @@ pub(super) fn git_failure(error: &RuntimeError) -> GitStatusFailure {
 /// Hands the queued jobs of the commit marks to the bounded services.
 ///
 /// The read of a committed text is a process, and the difference is a worker
-/// job. A refused submission leaves the buffer without new marks, and the
+/// job. A newer request or a closed buffer cancels the job that it replaced. A refused submission leaves the buffer without new marks, and the
 /// next transition asks again.
 pub(super) fn submit_commit_work(
     editor: &mut Session,
     spawner: &Runtime<EditorWork>,
     gate: &PublicationGate,
 ) -> Redraw {
+    // A replaced job stops at once, and its result never publishes.
+    let replaced = editor.take_replaced_commit_jobs();
+    if replaced.text {
+        gate.cancel_slot(COMMIT_TEXT_SLOT);
+    }
+    if replaced.difference {
+        gate.cancel_slot(COMMIT_DIFFERENCE_SLOT);
+    }
     if let Some(job) = editor.take_commit_text_job() {
         let handle = gate.begin(COMMIT_TEXT_SLOT, &spawner.cancellation_root());
         let command = job.command();
@@ -82,8 +90,8 @@ pub(super) fn submit_commit_work(
     }
     if let Some(job) = editor.take_commit_difference_job() {
         let handle = gate.begin(COMMIT_DIFFERENCE_SLOT, &spawner.cancellation_root());
-        let submitted = spawner.submit_worker(handle, None, move |_cancellation| {
-            EditorWork(WorkResult::CommitDifference(job.run()))
+        let submitted = spawner.submit_worker(handle, None, move |cancellation| {
+            EditorWork(WorkResult::CommitDifference(job.run(&cancellation)))
         });
         if submitted.is_err() {
             editor.abandon_commit_difference();
