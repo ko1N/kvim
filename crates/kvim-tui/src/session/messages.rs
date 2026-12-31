@@ -177,11 +177,6 @@ impl Session {
             // failure by itself. The lifecycle entry beside it carries the
             // severity of the state.
             ServerReport::Output(text) => self.record_server(server, MessageLevel::Info, text),
-            ServerReport::OutputBound => self.record_server(
-                server,
-                MessageLevel::Warning,
-                "wrote more than the editor records; the log holds no further output of this attempt",
-            ),
             ServerReport::CleanupFailed(error) => {
                 self.record_server(server, MessageLevel::Warning, &error.to_string())
             }

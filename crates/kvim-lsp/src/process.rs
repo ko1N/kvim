@@ -21,15 +21,14 @@ use std::io;
 use std::pin::Pin;
 use std::process::{ExitStatus, Stdio};
 use std::task::{Context, Poll};
-use std::time::Duration;
 
+use kvim_path::WORKTREE_PATH_BYTES_MAX;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
-use tokio::time;
 use tokio_util::sync::CancellationToken;
 
 use crate::encoding::{PositionEncoding, TextMirroring};
@@ -39,75 +38,33 @@ use crate::protocol::{
 use crate::server_request::answer_server;
 
 /// The largest executable name in one launch request, in bytes.
-pub const LSP_SERVER_PROGRAM_BYTES_MAX: usize = 4 * 1024;
-
-/// The largest number of arguments in one launch request.
-pub const LSP_SERVER_ARGUMENTS_MAX: usize = 64;
-
-/// The largest single argument in one launch request, in bytes.
-pub const LSP_SERVER_ARGUMENT_BYTES_MAX: usize = 16 * 1024;
-
-/// The largest executable and argument data in one launch request, in bytes.
-pub const LSP_SERVER_COMMAND_BYTES_MAX: usize = 64 * 1024;
-
-/// The bytes of the standard error of one server attempt that the caller
-/// records.
 ///
-/// A server that fails names its cause in its first lines, so this bound holds
-/// that cause. The reader drains every further byte of that attempt and records
-/// none of it. A server that writes without limit therefore still runs, and it
-/// costs bounded memory. See `docs/language-services.md`.
-pub const LSP_STDERR_BYTES_MAX: usize = 64 * 1024;
+/// Anchor: a program is a path, so the path bound of a worktree holds it. The
+/// operating system refuses an argument list that is too long, and the failed
+/// start names that cause (D-022).
+pub const LSP_SERVER_PROGRAM_BYTES_MAX: usize = WORKTREE_PATH_BYTES_MAX;
 
 /// The bytes that one recorded standard error line keeps.
 ///
-/// One line of a server log names one state. A log entry clips one line
-/// further, so this bound protects the reader from a stream that carries no
-/// line break.
-pub const LSP_STDERR_LINE_BYTES_MAX: usize = 1024;
+/// One read of the standard error gives one entry, so a longer line continues in
+/// the next entry. The log of the caller bounds the entries (D-022).
+pub const LSP_STDERR_LINE_BYTES_MAX: usize = STDERR_CHUNK_BYTES;
 
 /// The bytes that one read of the standard error takes.
 ///
 /// The value is the size of one read buffer, not a bound on the recorded text.
-/// [`LSP_STDERR_BYTES_MAX`] and [`LSP_STDERR_LINE_BYTES_MAX`] bound that text.
 const STDERR_CHUNK_BYTES: usize = 4 * 1024;
 
-/// The frames that the reader task holds for the session.
+/// The frames that the reader task of one session holds before the session
+/// reads them.
 ///
 /// The reader task owns the byte stream, so no cancelled future can drop a
-/// partly read frame and desynchronize that stream. This bound holds the frames
-/// that the session did not read yet.
-pub const LSP_ENVELOPE_QUEUE_CAPACITY: usize = 256;
+/// partly read frame and desynchronize that stream. The channel has one slot,
+/// and the reader waits for the session to take the frame before it reads the
+/// next one (back-pressure, D-022).
+const ENVELOPE_QUEUE_CAPACITY: usize = 1;
 
-/// The largest result identifier that one pulled report may carry, in bytes.
-///
-/// The identifier of a diagnostic provider passes the same bound, because a
-/// session repeats it in every pull. See `docs/language-services.md`.
-pub const LSP_RESULT_ID_BYTES_MAX: usize = 256;
-
-/// The deadline of the `shutdown` and `exit` sequence.
-pub const LSP_SHUTDOWN_DEADLINE: Duration = Duration::from_millis(250);
-
-/// The deadline for forced termination, reaping, and task cleanup.
-///
-/// This budget starts only after graceful cleanup ends or immediate cleanup
-/// begins. Together with [`LSP_SHUTDOWN_DEADLINE`], it remains below the
-/// project close deadline.
-pub const LSP_FORCED_CLEANUP_DEADLINE: Duration = Duration::from_millis(250);
-
-/// Why Kvim closes one server process.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ServerCloseIntent {
-    /// Protocol `shutdown` and `exit` completed before this absolute deadline.
-    Graceful {
-        /// The absolute deadline shared with the protocol shutdown sequence.
-        deadline: time::Instant,
-    },
-    /// The attempt failed before a graceful protocol shutdown completed.
-    Immediate,
-}
-
-/// A typed failure from bounded server-process cleanup.
+/// A typed failure from server-process cleanup.
 #[derive(Debug, thiserror::Error)]
 pub enum ServerCleanupError {
     /// Waiting for and reaping the process failed.
@@ -116,10 +73,31 @@ pub enum ServerCleanupError {
     /// Requesting forced termination failed.
     #[error(transparent)]
     Terminate(#[from] ServerTerminateError),
-    /// Forced cleanup passed its absolute deadline.
-    #[error("forced language server cleanup exceeded its deadline")]
-    ForcedTimeout,
 }
+
+/// The sink of the facts about one server process.
+///
+/// The standard-error task and the cleanup task wait for room in the sink, so
+/// no recorded fact disappears (D-022). A server whose host reads no fact
+/// therefore fills its pipe and waits, which is the back-pressure that the
+/// bounded queue of the host asks for. A closure that never waits is a sink
+/// too.
+pub trait ReportSink: Clone + Send + Sync + 'static {
+    /// Takes one fact and waits for room.
+    fn report(&self, report: ServerReport) -> impl Future<Output = ()> + Send;
+}
+
+impl<F> ReportSink for F
+where
+    F: Fn(ServerReport) + Clone + Send + Sync + 'static,
+{
+    async fn report(&self, report: ServerReport) {
+        self(report);
+    }
+}
+
+/// The sink of one process, behind a pointer that is not generic.
+type BoxedReport = Box<dyn Fn(ServerReport) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
 
 /// The stream that one session writes its messages to.
 pub type ServerInput = Box<dyn AsyncWrite + Send + Unpin>;
@@ -152,12 +130,7 @@ pub enum ServerReport {
     ///
     /// The line holds at most [`LSP_STDERR_LINE_BYTES_MAX`] bytes.
     Output(String),
-    /// The output of one attempt passed [`LSP_STDERR_BYTES_MAX`].
-    ///
-    /// The recorder keeps no further line of that attempt. It still drains the
-    /// stream, so the server never blocks on a full pipe.
-    OutputBound,
-    /// Bounded process cleanup failed after the attempt outcome was decided.
+    /// Process cleanup failed after the attempt outcome was decided.
     CleanupFailed(ServerCleanupError),
 }
 
@@ -165,9 +138,9 @@ pub enum ServerReport {
 ///
 /// Signature: `ServerLaunchRequest::new(OsString, Vec<OsString>, WorkspaceRoot)
 /// -> Result<ServerLaunchRequest, LspError>`. The request preserves argument
-/// order and owns the validated absolute root. It rejects an empty program,
-/// more than [`LSP_SERVER_ARGUMENTS_MAX`] arguments, and values above the
-/// published program, argument, or aggregate byte bounds.
+/// order and owns the validated absolute root. It rejects an empty program and
+/// a program above [`LSP_SERVER_PROGRAM_BYTES_MAX`]. The operating system
+/// refuses an argument list that is too long when the server starts.
 ///
 /// The same request reaches [`ServerLauncher::launch`] for the first attempt
 /// and every later attempt. Start failures preserve their `io::Error` source.
@@ -207,32 +180,6 @@ impl ServerLaunchRequest {
             program_bytes,
             LSP_SERVER_PROGRAM_BYTES_MAX,
             LspBound::ServerProgramBytes,
-        )?;
-        enforce(
-            arguments.len(),
-            LSP_SERVER_ARGUMENTS_MAX,
-            LspBound::ServerArguments,
-        )?;
-        let mut command_bytes = program_bytes;
-        for argument in &arguments {
-            let argument_bytes = argument.as_encoded_bytes().len();
-            enforce(
-                argument_bytes,
-                LSP_SERVER_ARGUMENT_BYTES_MAX,
-                LspBound::ServerArgumentBytes,
-            )?;
-            command_bytes = command_bytes
-                .checked_add(argument_bytes)
-                .ok_or(LspError::Bounds {
-                    measure: LspBound::ServerCommandBytes,
-                    limit: LSP_SERVER_COMMAND_BYTES_MAX,
-                    actual: usize::MAX,
-                })?;
-        }
-        enforce(
-            command_bytes,
-            LSP_SERVER_COMMAND_BYTES_MAX,
-            LspBound::ServerCommandBytes,
         )?;
         Ok(Self {
             program,
@@ -393,9 +340,8 @@ pub trait ServerLauncher: Send {
 /// starts the server in a process group of its own, and a forced end reaches
 /// each process of that group, so no program that the server started
 /// survives. It enables `kill_on_drop`, and its lifecycle separates terminate
-/// from wait and reap. Kvim first gives graceful protocol `shutdown` and `exit` one absolute
-/// [`LSP_SHUTDOWN_DEADLINE`]. It then bounds forced termination and reaping by
-/// [`LSP_FORCED_CLEANUP_DEADLINE`]. Nix wrapping, sandboxing, environment, and
+/// from wait and reap. Kvim sends protocol `shutdown` and `exit`, ends the process group, and
+/// a task without a deadline collects the child (D-023). Nix wrapping, sandboxing, environment, and
 /// executable selection remain host policy outside Kvim.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DefaultServerLauncher;
@@ -442,6 +388,12 @@ impl ServerLauncher for DefaultServerLauncher {
     }
 }
 
+/// The lifecycle commands that wait for the task of one child.
+///
+/// The value is two: one termination and one drop. The sender waits when the
+/// queue is full (D-022).
+const LIFECYCLE_COMMANDS_CAPACITY: usize = 2;
+
 struct TokioServerHandle {
     commands: mpsc::Sender<TokioLifecycleCommand>,
     waited: Option<oneshot::Receiver<Result<ExitStatus, io::Error>>>,
@@ -455,7 +407,7 @@ enum TokioLifecycleCommand {
 impl TokioServerHandle {
     fn new(mut child: Child) -> Self {
         let group = child.id();
-        let (commands, mut requests) = mpsc::channel(2);
+        let (commands, mut requests) = mpsc::channel(LIFECYCLE_COMMANDS_CAPACITY);
         let (waited_tx, waited) = oneshot::channel();
         tokio::spawn(async move {
             let result = loop {
@@ -754,12 +706,12 @@ pub struct ServerStreams {
 /// The value owns the child process, the frame reader, and the standard-error
 /// recorder. Dropping it aborts both tasks and requests best-effort termination,
 /// so no cancelled caller leaves an untracked process. [`ServerProcess::close`]
-/// preserves both readers through graceful exit, then bounds forced cleanup.
+/// ends the process group and collects the child in a task without a deadline.
 pub struct ServerProcess {
     /// The lifecycle capability, or `None` after close started.
     lifecycle: Option<Box<dyn ServerProcessHandle>>,
-    /// The nonblocking report sink shared with the standard-error task.
-    report: Box<dyn Fn(ServerReport) + Send>,
+    /// The report sink shared with the standard-error task.
+    report: BoxedReport,
     /// The task that reads one frame after another.
     reader: JoinHandle<()>,
     /// The task that writes the queued frames to the server.
@@ -771,9 +723,9 @@ pub struct ServerProcess {
 impl ServerProcess {
     /// Starts the next attempt of one session and returns its byte streams.
     ///
-    /// `report` receives every recorded fact about the process. The call never
-    /// waits, because the standard-error task calls it while it drains the
-    /// pipe, and a call that waits would fill that pipe and stop the child.
+    /// `report` receives every recorded fact about the process. A sink that
+    /// waits holds the standard-error task, and the pipe of the child then
+    /// fills, which is the back-pressure of the host queue.
     ///
     /// # Errors
     ///
@@ -799,7 +751,7 @@ impl ServerProcess {
     ///     eprintln!("{report:?}");
     /// })?;
     /// drop(streams);
-    /// process.close(kvim_lsp::ServerCloseIntent::Immediate).await;
+    /// process.close();
     /// # Ok(())
     /// # }
     /// ```
@@ -808,7 +760,7 @@ impl ServerProcess {
         report: F,
     ) -> Result<(Self, ServerStreams), LspError>
     where
-        F: Fn(ServerReport) + Clone + Send + 'static,
+        F: ReportSink,
     {
         let Transport {
             input,
@@ -820,7 +772,7 @@ impl ServerProcess {
         // because a pipe that nobody drains fills and stops the child. See
         // `docs/language-services.md`.
         let errors = errors.map(|stream| tokio::spawn(record_errors(stream, report.clone())));
-        let (sender, envelopes) = mpsc::channel(LSP_ENVELOPE_QUEUE_CAPACITY);
+        let (sender, envelopes) = mpsc::channel(ENVELOPE_QUEUE_CAPACITY);
         // The session hands each frame to a queue and never waits for the
         // pipe. A server that stops reading therefore holds this task alone.
         let (frames, queued) = mpsc::unbounded_channel();
@@ -830,7 +782,10 @@ impl ServerProcess {
         let reader = tokio::spawn(read_envelopes(ProtocolReader::new(output), sender));
         let process = Self {
             lifecycle,
-            report: Box::new(report),
+            report: Box::new(move |fact| {
+                let sink = report.clone();
+                Box::pin(async move { sink.report(fact).await })
+            }),
             reader,
             writer,
             errors,
@@ -843,92 +798,62 @@ impl ServerProcess {
         Ok((process, streams))
     }
 
-    /// Ends the process with the supplied lifecycle intent.
+    /// Ends the process after its queued frames reached it, and returns the
+    /// task that collects it.
     ///
-    /// Graceful cleanup preserves the frame reader while it waits on the
-    /// absolute protocol deadline. Immediate cleanup skips that wait. Forced
-    /// termination, reaping, and task joins share one later absolute deadline.
-    pub async fn close(mut self, intent: ServerCloseIntent) {
-        let Some(mut lifecycle) = self.lifecycle.take() else {
-            let deadline = time::Instant::now() + LSP_FORCED_CLEANUP_DEADLINE;
-            if time::timeout_at(deadline, &mut self.reader).await.is_err() {
-                self.reader.abort();
-            }
-            // The remote end had the same time to take the last frames.
-            self.writer.abort();
-            if let Some(mut task) = self.errors.take()
-                && time::timeout_at(deadline, &mut task).await.is_err()
-            {
-                task.abort();
-            }
-            return;
-        };
+    /// The call returns at once. The returned task waits until the writer task
+    /// has handed every queued frame to the server, or until the server exits
+    /// on its own. It then ends the process group, reaps the child, and joins
+    /// the tasks of the session. The task has no deadline (D-023): the caller
+    /// may drop the handle, and the task goes on, or a test may await it.
+    /// [`ServerProcess::kill`] skips the first wait.
+    pub fn close(self) -> JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut process = self;
+            process.finish(true).await;
+        })
+    }
 
-        let mut wait = lifecycle.wait();
-        let mut forced_deadline = None;
-        let mut wait_finished = false;
-        let exited = match intent {
-            ServerCloseIntent::Graceful { deadline } => {
-                match time::timeout_at(deadline, &mut wait).await {
-                    Ok(Ok(_)) => {
-                        wait_finished = true;
-                        true
-                    }
-                    Ok(Err(error)) => {
-                        wait_finished = true;
-                        (self.report)(ServerReport::CleanupFailed(error.into()));
-                        false
-                    }
-                    Err(_) => false,
-                }
-            }
-            ServerCloseIntent::Immediate => false,
-        };
+    /// Ends the process group at once and returns the task that collects it.
+    pub fn kill(self) -> JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut process = self;
+            process.finish(false).await;
+        })
+    }
 
-        if !exited {
-            let deadline = time::Instant::now() + LSP_FORCED_CLEANUP_DEADLINE;
-            forced_deadline = Some(deadline);
-            let mut timeout_reported = false;
-            match time::timeout_at(deadline, lifecycle.terminate()).await {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    (self.report)(ServerReport::CleanupFailed(error.into()));
-                }
-                Err(_) => {
-                    (self.report)(ServerReport::CleanupFailed(
-                        ServerCleanupError::ForcedTimeout,
-                    ));
-                    timeout_reported = true;
+    /// Terminates, reaps, and joins every task of the process.
+    async fn finish(&mut self, flush: bool) {
+        if let Some(mut lifecycle) = self.lifecycle.take() {
+            let mut wait = lifecycle.wait();
+            let mut reaped = None;
+            if flush {
+                tokio::select! {
+                    biased;
+                    result = &mut wait => reaped = Some(result),
+                    _ = &mut self.writer => {}
                 }
             }
-            if !wait_finished {
-                match time::timeout_at(deadline, &mut wait).await {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(error)) => {
-                        (self.report)(ServerReport::CleanupFailed(error.into()));
+            let result = match reaped {
+                Some(result) => result,
+                None => {
+                    if let Err(error) = lifecycle.terminate().await {
+                        (self.report)(ServerReport::CleanupFailed(error.into())).await;
                     }
-                    Err(_) if !timeout_reported => {
-                        (self.report)(ServerReport::CleanupFailed(
-                            ServerCleanupError::ForcedTimeout,
-                        ));
-                    }
-                    Err(_) => {}
+                    wait.await
                 }
+            };
+            if let Err(error) = result {
+                (self.report)(ServerReport::CleanupFailed(error.into())).await;
             }
         }
-
         self.reader.abort();
         // The process ended, so no frame that still waits can reach it.
         self.writer.abort();
-        if let Some(mut task) = self.errors.take() {
-            // A descendant can inherit the pipe after the owned process was
-            // reaped. Give the recorder one bounded join budget of its own,
-            // then abort it deterministically.
-            let deadline = forced_deadline
-                .unwrap_or_else(|| time::Instant::now() + LSP_FORCED_CLEANUP_DEADLINE);
-            if time::timeout_at(deadline, &mut task).await.is_err() {
-                task.abort();
-            }
+        if let Some(task) = self.errors.take() {
+            // The process group ended, so the pipe closes and the recorder
+            // returns after the last line.
+            let _ = task.await;
         }
     }
 }
@@ -1268,7 +1193,7 @@ async fn negotiate(
     let save = save_notification(answer.pointer("/capabilities/textDocumentSync"));
     // A server that advertises a diagnostic provider answers the request of the
     // client instead of publishing a set on its own.
-    let diagnostics = diagnostics_model(answer.pointer("/capabilities/diagnosticProvider"))?;
+    let diagnostics = diagnostics_model(answer.pointer("/capabilities/diagnosticProvider"));
     writer.notify("initialized", json!({})).await?;
     if let Some(settings) = declaration.settings {
         writer
@@ -1286,52 +1211,16 @@ async fn negotiate(
     })
 }
 
-/// Sends `shutdown` and `exit` in the order that the protocol requires.
+/// Sends the `shutdown` request and the `exit` notification.
 ///
-/// The call carries [`LSP_SHUTDOWN_DEADLINE`]. The project supervisor uses the
-/// same absolute budget for protocol shutdown and graceful process exit.
+/// The call waits for no answer (D-023). The caller ends the process group
+/// right after it, so a server that never answers holds nothing.
 ///
 /// # Errors
 ///
-/// Returns [`LspError::Timeout`] after the deadline,
-/// [`LspError::MalformedResponse`] when the server answers another value than
-/// the null that the protocol requires, and the transport failures of the
-/// streams.
-pub async fn shutdown(
-    writer: &mut ProtocolWriter<ServerInput>,
-    envelopes: &mut Envelopes,
-) -> Result<(), LspError> {
-    shutdown_until(
-        writer,
-        envelopes,
-        time::Instant::now() + LSP_SHUTDOWN_DEADLINE,
-    )
-    .await
-}
-
-/// Sends protocol shutdown within a caller-owned absolute cleanup budget.
-pub(crate) async fn shutdown_until(
-    writer: &mut ProtocolWriter<ServerInput>,
-    envelopes: &mut Envelopes,
-    deadline: time::Instant,
-) -> Result<(), LspError> {
-    time::timeout_at(deadline, exit(writer, envelopes))
-        .await
-        .unwrap_or(Err(LspError::Timeout))
-}
-
-/// Runs the `shutdown` request and the `exit` notification.
-async fn exit(
-    writer: &mut ProtocolWriter<ServerInput>,
-    envelopes: &mut Envelopes,
-) -> Result<(), LspError> {
-    let id = writer.request("shutdown", Value::Null).await?;
-    let result = await_response(writer, envelopes, id, None).await?;
-    // The protocol requires exactly null here. Another value means that the
-    // server did not accept the shutdown.
-    if result.get().trim() != "null" {
-        return Err(LspError::MalformedResponse);
-    }
+/// Returns the transport failures of the streams.
+pub async fn shutdown(writer: &mut ProtocolWriter<ServerInput>) -> Result<(), LspError> {
+    writer.request("shutdown", Value::Null).await?;
     writer.notify("exit", Value::Null).await
 }
 
@@ -1389,25 +1278,16 @@ fn synchronization_mode(capability: Option<&Value>) -> SynchronizationMode {
 /// client instead of publishing a set on its own. See
 /// `docs/language-services.md`.
 ///
-/// # Errors
-///
-/// Returns [`LspError::Bounds`] for a provider identifier above
-/// [`LSP_RESULT_ID_BYTES_MAX`].
-fn diagnostics_model(provider: Option<&Value>) -> Result<DiagnosticsModel, LspError> {
+/// The identifier of the provider has no bound of its own: the message bound
+/// covers it (D-022).
+fn diagnostics_model(provider: Option<&Value>) -> DiagnosticsModel {
     let Some(provider) = provider.filter(|provider| !provider.is_null()) else {
-        return Ok(DiagnosticsModel::Push);
+        return DiagnosticsModel::Push;
     };
     let identifier = provider.get("identifier").and_then(Value::as_str);
-    if let Some(identifier) = identifier {
-        enforce(
-            identifier.len(),
-            LSP_RESULT_ID_BYTES_MAX,
-            LspBound::ResultIdBytes,
-        )?;
-    }
-    Ok(DiagnosticsModel::Pull {
+    DiagnosticsModel::Pull {
         identifier: identifier.map(str::to_owned),
-    })
+    }
 }
 
 /// Reads frames until the stream ends or one bound stops the session.
@@ -1480,19 +1360,17 @@ async fn write_frames(
     }
 }
 
-/// Drains the standard error of one server and records a bounded part of it.
+/// Drains the standard error of one server and records every line of it.
 ///
 /// The task drains the stream until the stream ends. A child that writes to a
 /// pipe that nobody reads blocks when the pipe fills. Several servers write to
-/// their standard error while they run correctly.
-///
-/// Draining and recording carry two different bounds. The task records at most
-/// [`LSP_STDERR_BYTES_MAX`] bytes of one attempt, and it drains every further
-/// byte without recording it. See `docs/language-services.md`.
+/// their standard error while they run correctly. Each line is one entry of
+/// the log of the caller, and that log drops its oldest entry (D-022). See
+/// `docs/language-services.md`.
 async fn record_errors<R, F>(mut stream: R, report: F)
 where
     R: AsyncRead + Unpin,
-    F: Fn(ServerReport),
+    F: ReportSink,
 {
     let mut chunk = [0_u8; STDERR_CHUNK_BYTES];
     let mut recorder = ErrorRecorder::new(report);
@@ -1502,84 +1380,60 @@ where
             Ok(count) => count,
         };
         debug_assert!(read <= chunk.len(), "one read fills at most the chunk");
-        recorder.take(&chunk[..read]);
+        recorder.take(&chunk[..read]).await;
     }
-    recorder.finish();
+    recorder.finish().await;
 }
 
-/// The bounded recorder of the standard error of one server attempt.
+/// The recorder of the standard error of one server attempt.
 ///
-/// The recorder holds one partial line and two counters. It never waits, so the
-/// task that owns it always returns to the stream and the pipe never fills.
+/// The recorder holds one partial line. It waits only for room in its sink.
 struct ErrorRecorder<F> {
-    /// The sink of every recorded fact, which never waits.
+    /// The sink of every recorded fact.
     report: F,
     /// The bytes of the line that no line break ended yet.
     line: Vec<u8>,
-    /// The bytes that the recorder already recorded.
-    recorded: usize,
-    /// Whether the recorded bytes passed [`LSP_STDERR_BYTES_MAX`].
-    stopped: bool,
 }
 
 impl<F> ErrorRecorder<F>
 where
-    F: Fn(ServerReport),
+    F: ReportSink,
 {
     /// Creates the recorder of one attempt.
     fn new(report: F) -> Self {
         Self {
             report,
             line: Vec::new(),
-            recorded: 0,
-            stopped: false,
         }
     }
 
     /// Records the complete lines of one chunk and keeps the rest.
-    ///
-    /// The call returns at once after the recorder stopped, so the caller
-    /// drains the stream at full speed.
-    fn take(&mut self, chunk: &[u8]) {
+    async fn take(&mut self, chunk: &[u8]) {
         for &byte in chunk {
-            if self.stopped {
-                return;
-            }
             if byte == b'\n' {
-                self.end_line();
-            } else if self.line.len() < LSP_STDERR_LINE_BYTES_MAX {
-                // A longer line loses its tail. The recorded start names the
-                // state that the server reports.
+                self.end_line().await;
+            } else {
                 self.line.push(byte);
+                // A longer line continues in the next entry.
+                if self.line.len() >= LSP_STDERR_LINE_BYTES_MAX {
+                    self.end_line().await;
+                }
             }
         }
     }
 
     /// Records the line that the stream ended without a line break.
-    fn finish(&mut self) {
-        if !self.stopped {
-            self.end_line();
-        }
+    async fn finish(&mut self) {
+        self.end_line().await;
     }
 
-    /// Records one complete line and starts the next one.
-    fn end_line(&mut self) {
-        debug_assert!(
-            self.line.len() <= LSP_STDERR_LINE_BYTES_MAX,
-            "every earlier byte left the line inside its bound"
-        );
+    /// Records one line and starts the next one.
+    async fn end_line(&mut self) {
         let text = String::from_utf8_lossy(&self.line);
         let text = text.trim_end().to_owned();
-        // The line break counts as one byte, so an empty line still moves the
-        // recorder towards its bound.
-        self.recorded = self.recorded.saturating_add(self.line.len() + 1);
         self.line.clear();
         if !text.is_empty() {
-            (self.report)(ServerReport::Output(text));
-        }
-        if self.recorded >= LSP_STDERR_BYTES_MAX {
-            self.stopped = true;
-            (self.report)(ServerReport::OutputBound);
+            self.report.report(ServerReport::Output(text)).await;
         }
     }
 }

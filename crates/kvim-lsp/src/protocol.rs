@@ -48,6 +48,14 @@ pub const LSP_MESSAGE_BYTES_MAX: usize = 2_147_483_647;
 /// identifier after this one starts at 1 again and skips a pending request.
 pub const LSP_REQUESTS_MAX: usize = 2_147_483_647;
 
+/// The recursion budget of the JSON parser, in levels of arrays and objects.
+/// A value nests at most one level less.
+///
+/// Anchor: a fact of `serde_json`, which refuses to build a deeper value. A
+/// message that a session reads into a value and that nests deeper is
+/// malformed, and the session says so (D-022).
+pub const JSON_DEPTH_MAX: usize = 128;
+
 /// The JSON-RPC error code that reports an unknown method.
 const RPC_METHOD_NOT_FOUND: i64 = -32601;
 
@@ -69,38 +77,12 @@ pub enum LspBound {
     OpenDocuments,
     /// The content changes of one document synchronization.
     ContentChanges,
-    /// The related information entries of one diagnostic.
-    RelatedInformation,
-    /// The size of one declared diagnostic source name, in bytes.
-    SourceBytes,
-    /// The size of one diagnostic message, in bytes.
-    DiagnosticMessageBytes,
     /// The size of the exact text of one changed document, in bytes.
     DocumentBytes,
-    /// The protocol bytes that one server spends on one request.
-    RequestBytes,
-    /// The languages that one server declares.
-    Languages,
     /// The edits of one formatting answer.
     FormatEdits,
-    /// The size of one pulled result identifier, in bytes.
-    ResultIdBytes,
     /// The size of a declared server executable, in bytes.
     ServerProgramBytes,
-    /// The arguments in one server launch request.
-    ServerArguments,
-    /// The size of one server argument, in bytes.
-    ServerArgumentBytes,
-    /// The executable and all arguments of one launch request, in bytes.
-    ServerCommandBytes,
-    /// The language-server sessions that one project runs together.
-    Sessions,
-    /// The projects that one manager holds open together.
-    Projects,
-    /// The server processes of every open project of one manager.
-    Processes,
-    /// The result queue slots of one project, or of one complete manager.
-    QueueCapacity,
 }
 
 /// A typed language-server transport, protocol, containment, or bounds failure.
@@ -137,6 +119,9 @@ pub enum LspError {
     /// The server declaration contains an empty executable name.
     #[error("the language server executable is empty")]
     EmptyProgram,
+    /// A language identifier or a server declaration names no language.
+    #[error("a language identifier is empty")]
+    EmptyLanguage,
     /// The declared server is not installed on this system.
     #[error("the language server executable is not installed")]
     NotInstalled,

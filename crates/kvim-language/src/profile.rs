@@ -4,10 +4,7 @@ use std::{ffi::OsStr, path::Path};
 
 use thiserror::Error;
 
-use kvim_lsp::{
-    LSP_LANGUAGE_BYTES_MAX, LSP_MESSAGE_BYTES_MAX, LSP_SERVER_ARGUMENT_BYTES_MAX,
-    LSP_SERVER_ARGUMENTS_MAX, LSP_SERVER_COMMAND_BYTES_MAX, LSP_SERVER_PROGRAM_BYTES_MAX,
-};
+use kvim_lsp::{LSP_MESSAGE_BYTES_MAX, LSP_SERVER_PROGRAM_BYTES_MAX};
 use kvim_settings::{CheckDepth, LanguageSettings};
 
 use crate::server::marker_is_valid;
@@ -261,12 +258,6 @@ pub enum DiagnosticsRegistryMeasure {
     ServerIdAndSource,
     /// Server program bytes.
     Program,
-    /// Number of server arguments.
-    Arguments,
-    /// Bytes in one server argument.
-    Argument,
-    /// Aggregate program and argument bytes.
-    Command,
     /// Protocol language identifier bytes.
     LanguageId,
     /// Number of root markers.
@@ -559,37 +550,14 @@ fn validate_servers(
             server.program,
             LSP_SERVER_PROGRAM_BYTES_MAX,
         )?;
-        bound(
-            profile.id,
-            Some(index),
-            DiagnosticsRegistryMeasure::Arguments,
-            server.args.len(),
-            LSP_SERVER_ARGUMENTS_MAX,
-        )?;
-        for arg in server.args {
-            bound(
-                profile.id,
-                Some(index),
-                DiagnosticsRegistryMeasure::Argument,
-                arg.len(),
-                LSP_SERVER_ARGUMENT_BYTES_MAX,
-            )?;
-        }
-        let command_bytes =
-            server.program.len() + server.args.iter().map(|arg| arg.len()).sum::<usize>();
-        bound(
-            profile.id,
-            Some(index),
-            DiagnosticsRegistryMeasure::Command,
-            command_bytes,
-            LSP_SERVER_COMMAND_BYTES_MAX,
-        )?;
         required_ascii(
             profile.id,
             Some(index),
             DiagnosticsRegistryMeasure::LanguageId,
             server.language_id,
-            LSP_LANGUAGE_BYTES_MAX,
+            // The declared table holds the identifier, so no length bound
+            // applies (D-022).
+            usize::MAX,
         )?;
         bound(
             profile.id,

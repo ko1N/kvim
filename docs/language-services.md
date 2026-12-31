@@ -357,9 +357,8 @@ the path is down after a failure.
 `kvim_lsp::file_path_uri` is new. A session with `DefinitionTargets::AnyFile`
 now opens a document outside its root, where it refused the path before.
 
-An editor session no longer refuses a document above `LSP_OPEN_DOCUMENTS_MAX`.
-A host that opens documents through `LanguageServerHandle::open` bounds them
-itself. A received line behind the document now means the end of the document
+An editor session refuses no document for its count. A host that opens
+documents through `LanguageServerHandle::open` bounds them itself. A received line behind the document now means the end of the document
 in `DocumentMapping::to_document` and `buffer_position`, where it was
 `LspError::InvalidPosition` and `LspError::MalformedResponse` before.
 
@@ -751,10 +750,12 @@ so a closed project, a cancelled project, and a forgotten project all release it
 
 The handle reads the results of its own project and owns its cancellation.
 `ProjectHandle::close` consumes the handle, cancels that project alone, and waits
-`LSP_PROJECT_CLOSE_DEADLINE` for its driver to end. Dropping the handle instead
-requests best-effort cancellation: it starts the shutdown and waits for nothing.
-Every server of a dropped or cancelled project still ends through its own process
-drop, so no untracked child survives.
+for its driver to end while it reads the results that the driver still records.
+The driver sends `shutdown` and `exit` to each server, ends the process group,
+and hands the child to a task without a deadline (D-023). Dropping the handle
+instead requests best-effort cancellation: it starts the shutdown and waits for
+nothing. Every server of a dropped or cancelled project still ends through its
+own process drop, so no untracked child survives.
 
 `ServerSupervisor` owns the attempts of one server. It starts the process, runs
 the handshake, hands the live streams to one `ServerConversation`, runs
@@ -1377,18 +1378,17 @@ background task reads that pipe. The task is not optional. A child that writes
 to a pipe that nobody reads blocks when the pipe fills. Several servers write to
 their standard error while they run correctly.
 
-The task separates draining from recording. It drains the stream until the
-stream ends, so the pipe never fills and the server never blocks. It records at
-most `LSP_STDERR_BYTES_MAX` bytes of one attempt. It records one further line
-that names the bound, and it then drains the rest of that attempt without
-recording it.
+The task drains the stream until the stream ends, so the pipe never fills and
+the server never blocks, and it records every line (D-022). The log of the
+editor drops its oldest entry.
 
-The task splits the stream into lines and clips one line at
-`LSP_STDERR_LINE_BYTES_MAX` bytes. It drops an empty line, and it replaces every
-byte sequence that is not valid UTF-8.
+The task splits the stream into lines. One read gives one entry, so a line
+longer than `LSP_STDERR_LINE_BYTES_MAX` bytes continues in the next entry. It
+drops an empty line, and it replaces every byte sequence that is not valid
+UTF-8.
 
-Each recorded line reaches the host through a typed, nonblocking bounded report
-sink. The report path can expose a bounded process report, but raw standard
+Each recorded line reaches the host through a typed report sink that waits for
+room in the queue of the host, so no line disappears. The report path can expose a bounded process report, but raw standard
 error never enters `DiagnosticsOutcome`, `ChangedFileReport`, or
 `ServerOutcome`. The `language` module holds no editor log, and it depends on no
 module above it. The editor can record a report. See [`windows.md`](windows.md).
@@ -1456,9 +1456,8 @@ document. The answer is one of two reports.
 An `unchanged` report means that the previous set still describes the document,
 and the held set is current again. The result
 identifier therefore saves one transfer of an unchanged document.
-`LSP_RESULT_ID_BYTES_MAX` bounds one identifier, because the session holds one
-identifier for each open document. The same bound measures the provider
-identifier of the capability, which every request repeats.
+A result identifier has no bound of its own: the message bound covers it
+(D-022).
 
 A report may also carry a `relatedDocuments` member, which describes other
 documents. The session ignores that member and never parses it. kvim pulls each
@@ -1828,9 +1827,8 @@ marker, as the existing gate does. Every server gated only by unreadable or
 absent markers then stays off. Its visible gate outcome names the unsatisfied
 marker requirement. Every server without a marker still starts.
 
-A gated server starts no child process, enters no session map, and reserves no
-process capacity. It therefore does not count against `LSP_SESSIONS_MAX` or the
-manager process budget. The realized metadata retains the declaration and its
+A gated server starts no child process, enters no session map, and starts no
+process. It therefore does not enter the project declaration. The realized metadata retains the declaration and its
 gate outcome, even though the project declaration and diagnostics hub omit that
 server.
 
@@ -1910,36 +1908,20 @@ row below must always agree.
 
 | Bound | Constant | Value | Rationale |
 |---|---|---|---|
-| Projects of one manager | `LSP_PROJECTS_MAX` | 8 projects | A host edits few worktrees at once, and every project owns child processes of its own. Eight exceeds normal practice and still bounds the processes, the queues, and the documents that one manager can reach. |
-| Processes of one manager | `LSP_MANAGER_PROCESSES_MAX` | 64 processes | The server processes of every open project together. The value is smaller than eight projects of sixteen sessions, because no host runs every language of every project at once, and one project must not spend the budget of every other project. |
-| Documents of one manager | `LSP_MANAGER_DOCUMENTS_MAX` | 256 documents | The open documents of every project together. The value is four times `LSP_OPEN_DOCUMENTS_MAX`, so four projects may each reserve their complete document budget and a fifth project must ask for less. |
-| Queue capacity of one manager | `LSP_MANAGER_QUEUE_CAPACITY_MAX` | 2,048 results | The result queue slots of every project together. The value is `LSP_PROJECTS_MAX` times `LSP_EVENT_QUEUE_CAPACITY`, so every project may reserve the complete result queue and no further project can. |
 | Registered language adapters | `LANGUAGE_ADAPTERS_MAX` | 64 adapters | Registry construction rejects a larger table before it performs pairwise identity and alias validation. |
 | Servers of one adapter | `LANGUAGE_SERVERS_MAX` | 4 servers | One language splits its work over a type checker, a linter, and few other tools. Four declarations cover that practice and still bound the merge of one buffer. |
 | Root markers of one server | `LANGUAGE_ROOT_MARKERS_MAX` | 16 markers | One linter names every file name that can hold its configuration. The reference `eslint` configuration names twelve of them, so sixteen covers that practice and still bounds the probe of one workspace. |
-| Sessions of one project | `LSP_SESSIONS_MAX` | 16 sessions | One project mixes few languages, and a session starts only when a caller opens a document of its language. Sixteen exceeds normal practice and still bounds one project's child processes. |
 | Frame header | `LSP_HEADER_BYTES_MAX` | 87 B (derived) | The two header fields that the protocol defines: `Content-Length` with at most ten digits, and `Content-Type` with its one defined value. A header that never ends stops early. The session ends with a message. |
 | Frame body | `LSP_MESSAGE_BYTES_MAX` | 2,147,483,647 B | The protocol counts the body length in a signed 32-bit integer (D-022). The reader allocates as the bytes arrive, so a header that names more bytes than the server sends costs nothing, and a complete document that needs JSON escapes fits. A larger body of the server ends the session with a message that names the size. A larger body of kvim is not written and fails alone. |
 | Request identity | `LSP_REQUESTS_MAX` | 2,147,483,647 | The protocol names an integer identifier in 32 bits (D-022). The identity after the last starts at 1 again and skips a pending request. |
-| Open documents of one headless project | `LSP_OPEN_DOCUMENTS_MAX` | 64 documents | The documents that one project reserves from its manager. An editor session has no such count: it holds one document for each loaded buffer of its language, as Neovim does, and the buffer list of the editor bounds them. |
 | Request queue | `LSP_REQUEST_QUEUE_CAPACITY` | 64 requests | The queue absorbs one burst of editor requests. A full queue returns a saturated result instead of waiting on the event loop. |
-| Result queue | `LSP_EVENT_QUEUE_CAPACITY` | 256 results | The queue matches the runtime result queue of [`responsiveness.md`](responsiveness.md), so one slow frame does not stall a session. |
+| Result queue | one slot (not a constant) | 1 result | Every send waits for the host to take the result (back-pressure, D-022), so no result is dropped. |
 | Content changes | `LSP_CONTENT_CHANGES_MAX` | 4,096 changes | The transaction bound of [`text-model.md`](text-model.md). Every transaction that the buffer accepts can therefore synchronize. |
-| Related information | `LSP_RELATED_INFORMATION_MAX` | 64 entries | The entries that one diagnostic keeps. One diagnostic names few other places of the same document, so a longer list means a wrong or hostile answer. |
-| Diagnostic message | `LSP_DIAGNOSTIC_MESSAGE_BYTES_MAX` | 8 KiB | The bytes of one diagnostic message and of one related information message. One message names one problem, and the bound applies to every entry of the merge. |
 | Changed document text | `LSP_DOCUMENT_BYTES_MAX` | 4 MiB | The exact text that one changed-file request supplies. The value matches the file bound of [`text-model.md`](text-model.md), so every buffer that the editor holds also reaches a language server. |
-| Request traffic | `LSP_REQUEST_BYTES_MAX` | 16 MiB | The protocol bytes that one server spends on one changed-file request. The bound counts the parameters and the results of every message of that server, so a server that never completes cannot allocate without limit. |
-| Languages of one server | `LSP_SERVER_LANGUAGES_MAX` | 16 languages | The languages that one server declares, which select it for a changed-file request. One server serves one language family, and sixteen covers a server that reads several dialects. |
-| Language identifier | `LSP_LANGUAGE_BYTES_MAX` | 64 B | The bytes of one language identifier of the protocol, such as `rust` or `typescriptreact`. |
-| Diagnostic source name | `LSP_SERVER_SOURCE_BYTES_MAX` | 64 B | The declared name that every diagnostic of one server carries when the server sends no `source` field. A short name keeps the merged report readable. |
-| Result identifier | `LSP_RESULT_ID_BYTES_MAX` | 256 B | The bound measures the result identifier of each open document of a pull session, and the provider identifier of that session. A server writes a counter or a hash there, so 256 bytes covers that practice and bounds what the session keeps. |
 | Formatting edits | `LSP_FORMAT_EDITS_MAX` | 4,096 edits | The transaction bound of [`text-model.md`](text-model.md), so every accepted formatter answer becomes exactly one undoable transaction. |
 | Progress string | `LSP_PROGRESS_CHARS_MAX` | 128 characters | One progress token, title, or message names one operation. A longer string cannot fit on the overlay row, so the session clips it and drops a token above it. |
-| Recorded standard error | `LSP_STDERR_BYTES_MAX` | 64 KiB | The bytes of the standard error of one server attempt that the editor records. A server that fails names its cause in its first lines, so this value holds that cause and bounds a server that writes without limit. The task drains every further byte and records none. |
-| Standard error line | `LSP_STDERR_LINE_BYTES_MAX` | 1 KiB | One line of a server log names one state. The editor log clips an entry further, so this value bounds a stream that carries no line break. |
+| Standard error line | `LSP_STDERR_LINE_BYTES_MAX` | 4 KiB | The size of one read of the standard error. A longer line continues in the next entry, and the editor log bounds the entries (D-022). |
 | Diagnostic pull delay | `LSP_DIAGNOSTIC_PULL_DELAY` | 150 ms | The delay after which a change settles and the session pulls again. The value is `debounce_text_changes` of Neovim 0.12, so one burst of edits starts one pull. |
-| Project close deadline | `LSP_PROJECT_CLOSE_DEADLINE` | 2 s | Every server of one project ends inside its own shutdown deadline, and the servers of one project end together, so two seconds covers the scheduling of a full project. A driver that never ends cannot hold the caller past this value. |
-| Shutdown deadline | `LSP_SHUTDOWN_DEADLINE` | 250 ms | Editor exit must stay immediate. A server that does not answer `shutdown` in 250 ms is killed instead. |
 
 A received list that passes its bound produces a typed failure. kvim publishes
 no partial result. Nested lists of one answer share one element budget, so a
@@ -1977,8 +1959,8 @@ itself when kvim is gone. An injected launcher owns the same duty for its own
 processes.
 
 A language-server session owns a long-lived child process through the supplied
-process spawner. `LSP_SESSIONS_MAX` bounds those children per project, and the
-manager's process limit bounds them in aggregate. The process permits of
+process spawner. One session serves each declared server in use, and the system refuses a
+process that it cannot start (D-022). The process permits of
 [`responsiveness.md`](responsiveness.md) keeps its whole capacity for the short
 external commands of the editor.
 

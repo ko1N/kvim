@@ -14,8 +14,8 @@ use tokio::time;
 
 use kvim_core::{BufferVersion, CharRange, EditTransaction, TextBuffer, TextChange};
 use kvim_lsp::{
-    ContentChange, DocumentPosition, LSP_STDERR_BYTES_MAX, LSP_STDERR_LINE_BYTES_MAX, LspBound,
-    LspError, ServerReport, SourceSpan,
+    ContentChange, DocumentPosition, LSP_STDERR_LINE_BYTES_MAX, LspBound, LspError, ServerReport,
+    SourceSpan,
 };
 use kvim_settings::EditorSettings;
 
@@ -32,10 +32,9 @@ use crate::mock::{
 };
 use crate::{
     CommentStyle, CompletionPolicy, DiagnosticSeverity, Grammar, IndentRule, IndentScope,
-    LSP_CONTENT_CHANGES_MAX, LSP_OPEN_DOCUMENTS_MAX, LanguageAdapter, LanguageCatalogEntry,
-    LanguageRegistry, LanguageServerDeclaration, LanguageServerId, LanguageServiceProfile,
-    LanguageServices, RustAdapter, ServerFormatting, ServerLoad, SessionGeneration,
-    SyntaxHighlighter,
+    LSP_CONTENT_CHANGES_MAX, LanguageAdapter, LanguageCatalogEntry, LanguageRegistry,
+    LanguageServerDeclaration, LanguageServerId, LanguageServiceProfile, LanguageServices,
+    RustAdapter, ServerFormatting, ServerLoad, SessionGeneration, SyntaxHighlighter,
 };
 
 /// The node kind that a test adapter indents.
@@ -92,9 +91,10 @@ async fn initializes_and_shuts_down_in_protocol_order() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
 
+    // The session sends `shutdown` and `exit` and waits for no answer, then it
+    // ends the process group (D-023).
     harness.stop();
-    let shutdown = server.expect("shutdown").await;
-    server.respond(&shutdown["id"], Value::Null).await;
+    server.expect("shutdown").await;
     server.expect("exit").await;
 
     assert!(matches!(harness.next().await, LanguageOutcome::Stopped));
@@ -1421,9 +1421,9 @@ async fn rejects_a_document_outside_the_workspace_root() {
 async fn every_buffer_of_a_language_has_its_document_at_the_server() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
-    // The former bound was 64 documents, and the editor holds up to 128
-    // buffers.
-    let documents = 2 * LSP_OPEN_DOCUMENTS_MAX + 1;
+    // The former bound was 64 documents, and the editor holds more buffers
+    // than that.
+    let documents = 129;
     for index in 0..documents {
         let path = PathBuf::from(format!("{ROOT}/src/file{index}.rs"));
         harness
@@ -2681,20 +2681,25 @@ const SHIM_LINE: &str = "info: `rust-analyzer` is unavailable for the active too
 
 /// Collects every server report of one session until the session stops.
 ///
-/// The result holds the recorded lines and the number of bound reports.
-async fn recorded_output(harness: &mut Harness) -> (Vec<String>, usize) {
+/// The result holds the recorded lines. The queue closes after the last line,
+/// because the task that collects the server ends with its standard error.
+async fn recorded_output(harness: &mut Harness) -> Vec<String> {
     let mut lines = Vec::new();
-    let mut bounds = 0;
     loop {
         match harness.next_any().await.outcome {
             LanguageOutcome::Reported(ServerReport::Output(text)) => lines.push(text),
-            LanguageOutcome::Reported(ServerReport::OutputBound) => bounds += 1,
             // The server stays down after its failure, so the test ends it.
             LanguageOutcome::Failed { request: None, .. } => harness.stop(),
-            LanguageOutcome::Stopped => return (lines, bounds),
+            LanguageOutcome::Stopped => break,
             _ => {}
         }
     }
+    for event in harness.rest().await {
+        if let LanguageOutcome::Reported(ServerReport::Output(text)) = event.outcome {
+            lines.push(text);
+        }
+    }
+    lines
 }
 
 #[tokio::test]
@@ -2721,22 +2726,21 @@ async fn records_the_standard_error_of_a_server_that_exits_at_once() {
         PathBuf::from("/"),
     );
 
-    let (lines, bounds) = recorded_output(&mut harness).await;
+    let lines = recorded_output(&mut harness).await;
     assert!(
         lines.iter().any(|line| line == SHIM_LINE),
         "the recorded output names the cause, not {lines:?}"
     );
-    assert_eq!(bounds, 0, "a short output passes no bound");
     harness.task.await.expect("the session task ends cleanly");
 }
 
 #[tokio::test]
-async fn drains_a_server_that_writes_more_than_its_bound() {
-    // Every line passes the line bound, and the child writes several times the
-    // recording bound. A reader that stopped draining would fill the pipe, and
-    // the child would never exit, so this test would never reach the stop.
+async fn drains_and_records_a_server_that_writes_a_great_deal() {
+    // Every line passes the line bound, and the child writes many lines. A
+    // reader that stopped draining would fill the pipe, and the child would
+    // never exit, so this test would never reach the stop.
     let line = "x".repeat(LSP_STDERR_LINE_BYTES_MAX * 2);
-    let writes = LSP_STDERR_BYTES_MAX / LSP_STDERR_LINE_BYTES_MAX * 4;
+    let writes = 200;
     let script = format!(
         "count=0; while [ $count -lt {writes} ]; \
          do printf '%s\\n' \"$1\" >&2; count=$((count + 1)); done; exit 1"
@@ -2744,21 +2748,15 @@ async fn drains_a_server_that_writes_more_than_its_bound() {
     let mut harness =
         mock::process_session(SHELL, &["-c", &script, "flood", &line], PathBuf::from("/"));
 
-    let (lines, bounds) = recorded_output(&mut harness).await;
-    assert!(bounds >= 1, "the session reports the bound that it passed");
-    // One attempt records at most the bound.
-    let lines_max = LSP_STDERR_BYTES_MAX / LSP_STDERR_LINE_BYTES_MAX + 1;
-    assert!(
-        lines.len() <= lines_max,
-        "the session records at most {lines_max} lines, not {}",
-        lines.len()
-    );
+    let lines = recorded_output(&mut harness).await;
     assert!(
         lines
             .iter()
             .all(|line| line.len() <= LSP_STDERR_LINE_BYTES_MAX),
         "every recorded line stays inside the line bound"
     );
+    let recorded: usize = lines.iter().map(String::len).sum();
+    assert_eq!(recorded, line.len() * writes, "no byte is dropped");
     harness.task.await.expect("the session task ends cleanly");
 }
 
@@ -2955,30 +2953,29 @@ async fn an_unusable_notification_is_no_failure_of_the_session() {
 }
 
 #[tokio::test]
-async fn a_document_that_escapes_above_the_message_bound_keeps_the_session() {
+async fn a_document_that_escapes_above_the_former_message_bound_is_sent() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
     // Each control character takes six bytes in JSON, so this text is below the
-    // file bound and above the message bound.
+    // file bound and above the former message bound of 8 MiB. The message bound
+    // is the protocol limit now, so the document reaches the server.
     let huge = "\u{1}".repeat(2 * 1024 * 1024);
     let other = Path::new("/workspace/src/huge.rs");
     harness
         .handle()
         .open(other, buffer("x\n").version(), Arc::from(huge.as_str()))
         .expect("the queue is empty");
-    let refused = harness.next().await;
-    assert!(
-        !matches!(
-            refused,
-            LanguageOutcome::Restarted | LanguageOutcome::Stopped
-        ),
-        "{refused:?}"
+    let opened_huge = server.expect("textDocument/didOpen").await;
+    assert_eq!(
+        opened_huge["params"]["textDocument"]["uri"],
+        "file:///workspace/src/huge.rs"
     );
-    // A later change of the refused document reports nothing further.
-    harness
-        .handle()
-        .change(other, buffer("x\n").version(), Vec::new())
-        .expect("the queue is empty");
+    assert_eq!(
+        opened_huge["params"]["textDocument"]["text"]
+            .as_str()
+            .map(str::len),
+        Some(huge.len())
+    );
 
     let text = opened(&harness, &mut server, "fn main() {}\n").await;
     let (asked, sent) = asked_hover(&harness, &mut server, &text).await;

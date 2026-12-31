@@ -301,3 +301,13 @@ fn a_response_error_shows_the_clipped_server_message() {
     };
     assert!(long.to_string().chars().count() < 300, "the display clips");
 }
+
+#[test]
+fn a_value_deeper_than_the_parser_depth_is_refused() {
+    use super::JSON_DEPTH_MAX;
+
+    // The constant names a fact of the parser, which this test checks.
+    let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    assert!(serde_json::from_str::<serde_json::Value>(&nested(JSON_DEPTH_MAX - 1)).is_ok());
+    assert!(serde_json::from_str::<serde_json::Value>(&nested(JSON_DEPTH_MAX)).is_err());
+}

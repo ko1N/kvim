@@ -31,8 +31,7 @@ use super::session::{
 };
 use crate::server::{LanguageServerId, ServerFormatting};
 use kvim_lsp::{
-    LSP_EVENT_QUEUE_CAPACITY, ProjectId, ServerId, ServerLaunchRequest, TransportFactory,
-    WorkspaceRoot, read_frame,
+    ProjectId, ServerId, ServerLaunchRequest, TransportFactory, WorkspaceRoot, read_frame,
 };
 
 /// The prepared byte streams that [`pipe`] hands to one session.
@@ -43,6 +42,9 @@ pub use kvim_lsp::Transport;
 
 /// The capacity of one test pipe, in bytes.
 pub const PIPE_BYTES: usize = 1024 * 1024;
+
+/// The result queue of every mock session.
+pub const TEST_EVENT_QUEUE_CAPACITY: usize = 256;
 
 /// The guard that stops a broken test instead of hanging the suite.
 pub const TEST_DEADLINE: Duration = Duration::from_secs(30);
@@ -224,6 +226,22 @@ impl Harness {
             .expect("the session queue stays open")
     }
 
+    /// Reads every event until the queue closes.
+    ///
+    /// The queue closes when the session and the task that collects its server
+    /// have both ended, and the second task has no deadline (D-023), so the
+    /// last facts of the server can arrive after the session stopped.
+    pub async fn rest(&mut self) -> Vec<LanguageEvent> {
+        let mut events = Vec::new();
+        while let Some(event) = time::timeout(TEST_DEADLINE, self.events.recv())
+            .await
+            .expect("the queue closes before the test deadline")
+        {
+            events.push(event);
+        }
+        events
+    }
+
     /// Drops the handle, so the session shuts the server down.
     pub fn stop(&mut self) {
         self.handle = None;
@@ -263,7 +281,7 @@ pub fn connected_with_settings(settings: Value) -> (Harness, MockServer) {
     let (transport, server) = pipe();
     let mut config = config(SERVER, PathBuf::from(ROOT), true);
     config.workspace_settings = Some(settings);
-    let (events, receiver) = mpsc::channel(LSP_EVENT_QUEUE_CAPACITY);
+    let (events, receiver) = mpsc::channel(TEST_EVENT_QUEUE_CAPACITY);
     let (handle, task) = start(
         TransportFactory::Prepared(vec![transport]),
         config,
@@ -287,7 +305,7 @@ pub fn connected_with_indent_columns(columns: NonZeroU8) -> (Harness, MockServer
     let (transport, server) = pipe();
     let mut config = config(SERVER, PathBuf::from(ROOT), true);
     config.indent = FormatIndent::for_language(&IndentSettings::default(), Some(columns));
-    let (events, receiver) = mpsc::channel(LSP_EVENT_QUEUE_CAPACITY);
+    let (events, receiver) = mpsc::channel(TEST_EVENT_QUEUE_CAPACITY);
     let (handle, task) = start(
         TransportFactory::Prepared(vec![transport]),
         config,
@@ -365,7 +383,7 @@ pub fn session_at(root: PathBuf, transports: Vec<Transport>, diagnostics_enabled
 pub fn reaching_session_at(root: PathBuf, transport: Transport) -> Harness {
     let mut config = config(SERVER, root, true);
     config.definition_targets = DefinitionTargets::AnyFile;
-    let (events, receiver) = mpsc::channel(LSP_EVENT_QUEUE_CAPACITY);
+    let (events, receiver) = mpsc::channel(TEST_EVENT_QUEUE_CAPACITY);
     let (handle, task) = start(
         TransportFactory::Prepared(vec![transport]),
         config,
@@ -389,7 +407,7 @@ pub fn named_session_at(
     transports: Vec<Transport>,
     diagnostics_enabled: bool,
 ) -> Harness {
-    let (events, receiver) = mpsc::channel(LSP_EVENT_QUEUE_CAPACITY);
+    let (events, receiver) = mpsc::channel(TEST_EVENT_QUEUE_CAPACITY);
     let (handle, task) = start(
         TransportFactory::Prepared(transports),
         config(server, root, diagnostics_enabled),
@@ -410,7 +428,7 @@ pub fn named_session_at(
 /// module cannot give them, so every other test uses the mock server. See
 /// `docs/language-services.md`.
 pub fn process_session(program: &str, args: &[&str], root: PathBuf) -> Harness {
-    let (events, receiver) = mpsc::channel(LSP_EVENT_QUEUE_CAPACITY);
+    let (events, receiver) = mpsc::channel(TEST_EVENT_QUEUE_CAPACITY);
     let (handle, task) = start(
         TransportFactory::process(
             ServerLaunchRequest::new(

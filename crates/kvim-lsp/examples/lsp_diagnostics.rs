@@ -23,9 +23,9 @@ use std::time::Duration;
 
 use kvim_lsp::{
     ChangedFile, CompletionPolicy, DiagnosticsHub, DiagnosticsOutcome, DiagnosticsServer,
-    DocumentRevision, LanguageId, ManagerLimits, ProjectDeclaration, ProjectId, ProjectManager,
-    ServerDeclaration, ServerId, ServerLaunchRequest, ServerOutcome, TransportFactory, WaitPolicy,
-    WorkspaceRoot, read_frame,
+    DocumentRevision, LanguageId, ProjectDeclaration, ProjectId, ProjectManager, ServerDeclaration,
+    ServerId, ServerLaunchRequest, ServerOutcome, TransportFactory, WaitPolicy, WorkspaceRoot,
+    read_frame,
 };
 use kvim_path::WorktreeRelativePath;
 use serde_json::{Value, json};
@@ -80,7 +80,7 @@ async fn request_diagnostics() -> Result<(), Box<dyn Error>> {
         completion: CompletionPolicy::Pull,
     })?;
 
-    let manager = ProjectManager::new(ManagerLimits::default());
+    let manager = ProjectManager::new();
     let declaration = ProjectDeclaration::new(ProjectId::FIRST, root.clone()).server(
         ServerDeclaration {
             id: ServerId::new(0),

@@ -46,14 +46,14 @@ use tokio_util::sync::CancellationToken;
 use kvim_core::BufferRevision;
 use kvim_lsp::{
     ArrayBudget, Attempt, AttemptEnd, ContentChange, Diagnostic, DiagnosticsModel, DocumentMapping,
-    DocumentPosition, Envelopes, Handshake, LSP_CONTENT_MODIFIED, LSP_RESULT_ID_BYTES_MAX,
-    LSP_SERVER_CANCELLED, LspBound, LspError, PositionEncoding, ProjectEvent, ProjectEvents,
-    ProjectId, ProtocolSpan, ProtocolWriter, PublishedDiagnostics, PulledReport, RawDiagnostic,
-    RawTextEdit, RpcEnvelope, RpcId, SERVER_STATUS_METHOD, SaveNotification, ServerConversation,
-    ServerEvent, ServerId, ServerInput, ServerReport, ServerRequest, ServerSupervisor,
-    SessionGeneration, SourceLocation, SynchronizationMode, TextEdit, TransportFactory,
-    UNCHANGED_REPORT, WorkspaceRoot, answer_server, deserialize_bounded_array, enforce,
-    file_path_uri, file_uri_path, server_is_ready,
+    DocumentPosition, Envelopes, Handshake, LSP_CONTENT_MODIFIED, LSP_SERVER_CANCELLED, LspBound,
+    LspError, PositionEncoding, ProjectEvent, ProjectEvents, ProjectId, ProtocolSpan,
+    ProtocolWriter, PublishedDiagnostics, PulledReport, RawDiagnostic, RawTextEdit, ReportSink,
+    RpcEnvelope, RpcId, SERVER_STATUS_METHOD, SaveNotification, ServerConversation, ServerEvent,
+    ServerId, ServerInput, ServerReport, ServerRequest, ServerSupervisor, SessionGeneration,
+    SourceLocation, SynchronizationMode, TextEdit, TransportFactory, UNCHANGED_REPORT,
+    WorkspaceRoot, answer_server, deserialize_bounded_array, enforce, file_path_uri,
+    file_uri_path, server_is_ready,
 };
 use kvim_settings::IndentSettings;
 use kvim_syntax::SyntaxHighlighter;
@@ -689,14 +689,9 @@ async fn supervise(
             events: events.clone(),
             cancellation: cancellation.clone(),
         },
-        report: move |report| {
-            // A full result queue drops the report. The capture is a report,
-            // never a failure path, and a wait here would stop the drain and
-            // fill the pipe of the child.
-            let _ = reports.try_send(LanguageEvent {
-                server,
-                outcome: LanguageOutcome::Reported(report),
-            });
+        report: LanguageReports {
+            server,
+            events: reports,
         },
     };
     supervisor.run(&cancellation).await;
@@ -707,6 +702,27 @@ async fn supervise(
         if let SessionRequest::Query { id, .. } = request {
             end_stopped(&events, server, id, &cancellation).await;
         }
+    }
+}
+
+/// The sink that forwards the facts of one server process to the result queue.
+///
+/// The sink waits for room, so no fact is dropped (D-022).
+#[derive(Clone)]
+struct LanguageReports {
+    server: LanguageServerId,
+    events: mpsc::Sender<LanguageEvent>,
+}
+
+impl ReportSink for LanguageReports {
+    async fn report(&self, report: ServerReport) {
+        let _ = self
+            .events
+            .send(LanguageEvent {
+                server: self.server,
+                outcome: LanguageOutcome::Reported(report),
+            })
+            .await;
     }
 }
 
@@ -1542,13 +1558,6 @@ impl Session<'_> {
         result: &RawValue,
     ) -> Result<Option<LanguageOutcome>, LspError> {
         let report: PulledReport = serde_json::from_str(result.get()).map_err(LspError::Json)?;
-        if let Some(result_id) = report.result_id.as_deref() {
-            enforce(
-                result_id.len(),
-                LSP_RESULT_ID_BYTES_MAX,
-                LspBound::ResultIdBytes,
-            )?;
-        }
         let loading = self.load == Some(ServerLoad::Loading);
         let asks = self.asks_for_reports();
         let outcome = {

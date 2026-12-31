@@ -191,7 +191,7 @@ fn rejects_server_count_identity_and_formatter_dimensions() {
 }
 
 #[test]
-fn rejects_program_argument_command_and_language_id_dimensions() {
+fn rejects_program_and_language_id_dimensions_and_accepts_any_arguments() {
     let cases = [
         (DiagnosticsRegistryMeasure::Program, "", &[][..], "demo"),
         (
@@ -200,32 +200,13 @@ fn rejects_program_argument_command_and_language_id_dimensions() {
             &[][..],
             "demo",
         ),
-        (
-            DiagnosticsRegistryMeasure::Arguments,
-            "s",
-            strings(vec!["x"; LSP_SERVER_ARGUMENTS_MAX + 1]),
-            "demo",
-        ),
-        (
-            DiagnosticsRegistryMeasure::Argument,
-            "s",
-            strings(vec![leaked("x".repeat(LSP_SERVER_ARGUMENT_BYTES_MAX + 1))]),
-            "demo",
-        ),
-        (
-            DiagnosticsRegistryMeasure::Command,
-            leaked("x".repeat(LSP_SERVER_PROGRAM_BYTES_MAX)),
-            strings(vec![leaked("x".repeat(LSP_SERVER_ARGUMENT_BYTES_MAX)); 4]),
-            "demo",
-        ),
         (DiagnosticsRegistryMeasure::LanguageId, "s", &[][..], ""),
-        (
-            DiagnosticsRegistryMeasure::LanguageId,
-            "s",
-            &[][..],
-            leaked("x".repeat(LSP_LANGUAGE_BYTES_MAX + 1)),
-        ),
     ];
+    // The operating system refuses an argument list that is too long, so the
+    // declaration holds any number of arguments of any length (D-022).
+    let mut many = server();
+    many.args = strings(vec!["x"; 1_000]);
+    assert!(registry(profile("demo", &["demo"], &[], &[], servers(vec![many]))).is_ok());
     for (measure, program, args, language_id) in cases {
         let mut value = server();
         value.program = program;

@@ -14,15 +14,14 @@ use kvim_path::WorktreeRelativePath;
 
 use crate::process::{ServerLaunchRequest, Transport, TransportFactory};
 use crate::project::{
-    ManagerLimits, ProjectDeclaration, ProjectHandle, ProjectId, ProjectManager, ServerDeclaration,
-    ServerId,
+    ProjectDeclaration, ProjectHandle, ProjectId, ProjectManager, ServerDeclaration, ServerId,
 };
 use crate::protocol::{LspBound, LspError, WorkspaceRoot, read_frame};
 
 use super::{
     ChangedFile, CompletionPolicy, DiagnosticsHub, DiagnosticsLimits, DiagnosticsOutcome,
-    DiagnosticsServer, DocumentRevision, LSP_SERVER_LANGUAGES_MAX, LanguageId, RevisionPolicy,
-    ServerDiagnostics, ServerOutcome, Truncation, WaitPolicy,
+    DiagnosticsServer, DocumentRevision, LanguageId, RevisionPolicy, ServerDiagnostics,
+    ServerOutcome, Truncation, WaitPolicy,
 };
 
 /// The capacity of one test pipe, in bytes.
@@ -302,7 +301,10 @@ fn request(revision: i32) -> ChangedFile {
 /// One open project, its hub, and its running driver.
 struct Session {
     hub: DiagnosticsHub,
-    handle: ProjectHandle,
+    /// Ends the task that reads the results of the project.
+    stop: tokio_util::sync::CancellationToken,
+    /// The task that reads the results and gives the handle back.
+    reader: JoinHandle<ProjectHandle>,
     driver: JoinHandle<()>,
 }
 
@@ -330,7 +332,7 @@ impl Session {
     ) -> Self {
         assert_eq!(servers.len(), transports.len(), "one transport per server");
         let hub = DiagnosticsHub::new();
-        let manager = ProjectManager::new(ManagerLimits::default());
+        let manager = ProjectManager::new();
         let root = WorkspaceRoot::new(root).expect("the root is absolute");
         let mut declaration = ProjectDeclaration::new(ProjectId::FIRST, root);
         for (server, transport) in servers.into_iter().zip(transports) {
@@ -346,10 +348,29 @@ impl Session {
                 conversation,
             );
         }
-        let (handle, driver) = manager.open(declaration).expect("the budget holds it");
+        let (mut handle, driver) = manager.open(declaration).expect("the manager opens it");
+        // The result queue has one slot and every send waits, so a task reads
+        // the results while the test asks. The host of a real project does the
+        // same.
+        let stop = tokio_util::sync::CancellationToken::new();
+        let reading = stop.clone();
+        let reader = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = reading.cancelled() => break,
+                    event = handle.recv() => {
+                        if event.is_none() {
+                            break;
+                        }
+                    }
+                }
+            }
+            handle
+        });
         Self {
             hub,
-            handle,
+            stop,
+            reader,
             driver: tokio::spawn(driver.run()),
         }
     }
@@ -364,7 +385,9 @@ impl Session {
 
     /// Ends the project and waits for its driver.
     async fn close(self) {
-        self.handle.close().await;
+        self.stop.cancel();
+        let handle = self.reader.await.expect("the reader task ends");
+        handle.close().await;
         let _ = time::timeout(TEST_DEADLINE, self.driver).await;
     }
 }
@@ -505,7 +528,11 @@ async fn a_ready_refresh_aware_server_accepts_a_warm_empty_report() {
 }
 
 #[tokio::test]
-async fn a_refresh_aware_pull_bounds_refresh_cancellation_turnover() {
+async fn a_refresh_aware_pull_follows_every_refresh_until_the_server_answers() {
+    // The pull has no count bound (D-022): the host cancels a request that a
+    // server keeps refreshing, and a server that answers in the end completes
+    // the request however many refreshes came before.
+    let refreshes = 20;
     let (transport, mut mock) = pipe();
     let session = Session::open(
         vec![declared(0, CompletionPolicy::PullAfterRefresh)],
@@ -514,7 +541,7 @@ async fn a_refresh_aware_pull_bounds_refresh_cancellation_turnover() {
     let server = tokio::spawn(async move {
         mock.handshake(pull_capabilities()).await;
         let mut pull = mock.expect("textDocument/diagnostic").await;
-        for pull_index in 0..=super::LSP_DIAGNOSTIC_REFRESH_PULLS_MAX {
+        for pull_index in 0..refreshes {
             mock.send(&json!({
                 "jsonrpc": "2.0",
                 "id": 902 + pull_index,
@@ -530,19 +557,20 @@ async fn a_refresh_aware_pull_bounds_refresh_cancellation_turnover() {
                 "error": { "code": -32802, "message": "cancelled" },
             }))
             .await;
-            if pull_index < super::LSP_DIAGNOSTIC_REFRESH_PULLS_MAX {
-                pull = mock.expect("textDocument/diagnostic").await;
-            }
+            pull = mock.expect("textDocument/diagnostic").await;
         }
+        mock.send(&json!({
+            "jsonrpc": "2.0",
+            "id": pull["id"],
+            "result": { "kind": "full", "items": [item(0, 0, 2, 1, "found at last")] },
+        }))
+        .await;
+        mock
     });
 
     let report = ready(session.ask(request(10)).await);
 
-    assert!(matches!(
-        failure(&report),
-        LspError::Response { code: -32802, .. }
-    ));
-    assert!(report.diagnostics().is_empty());
+    assert_eq!(report.diagnostics().len(), 1);
     session.close().await;
     server.await.expect("the mock server completes");
 }
@@ -802,7 +830,7 @@ async fn mixed_servers_merge_in_declaration_order_and_drop_one_duplicate() {
 }
 
 #[tokio::test]
-async fn the_related_information_bound_refuses_a_longer_list() {
+async fn a_long_message_and_a_long_related_list_pass_unchanged() {
     let (transport, mock) = pipe();
     let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
     let related = json!({
@@ -815,74 +843,17 @@ async fn the_related_information_bound_refuses_a_longer_list() {
         },
         "message": "also here",
     });
-    let mut diagnostic = item(0, 0, 2, 1, "one error");
-    diagnostic["relatedInformation"] = json!([related, related]);
+    // The message bound of the protocol covers both (D-022).
+    let message = "m".repeat(20_000);
+    let mut diagnostic = item(0, 0, 2, 1, &message);
+    diagnostic["relatedInformation"] = json!(vec![related; 200]);
     let server = pull_server(mock, json!([diagnostic]));
 
-    let report = ready(
-        session
-            .ask(request(1).limits(DiagnosticsLimits::default().related_information(1)))
-            .await,
-    );
+    let report = ready(session.ask(request(1)).await);
 
-    assert!(matches!(
-        failure(&report),
-        LspError::Bounds {
-            measure: LspBound::RelatedInformation,
-            ..
-        }
-    ));
-    session.close().await;
-    server.abort();
-}
-
-#[tokio::test]
-async fn the_message_bound_refuses_a_longer_message() {
-    let (transport, mock) = pipe();
-    let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
-    let server = pull_server(mock, json!([item(0, 0, 2, 1, "a message above the bound")]));
-
-    let report = ready(
-        session
-            .ask(request(1).limits(DiagnosticsLimits::default().message_bytes(4)))
-            .await,
-    );
-
-    assert!(matches!(
-        failure(&report),
-        LspError::Bounds {
-            measure: LspBound::DiagnosticMessageBytes,
-            limit: 4,
-            ..
-        }
-    ));
-    session.close().await;
-    server.abort();
-}
-
-#[tokio::test]
-async fn the_traffic_bound_refuses_a_server_that_answers_too_much() {
-    let (transport, mock) = pipe();
-    let session = Session::open(vec![declared(0, CompletionPolicy::Pull)], vec![transport]);
-    let items: Vec<Value> = (0..64)
-        .map(|index| item(0, 0, 2, 1, &format!("diagnostic number {index}")))
-        .collect();
-    let server = pull_server(mock, json!(items));
-
-    let report = ready(
-        session
-            .ask(request(1).limits(DiagnosticsLimits::default().protocol_bytes(128)))
-            .await,
-    );
-
-    assert!(matches!(
-        failure(&report),
-        LspError::Bounds {
-            measure: LspBound::RequestBytes,
-            limit: 128,
-            ..
-        }
-    ));
+    let reported = &report.diagnostics()[0];
+    assert_eq!(reported.diagnostic.message.len(), message.len());
+    assert_eq!(reported.related.len(), 200);
     session.close().await;
     server.abort();
 }
@@ -1298,7 +1269,7 @@ async fn a_queued_revision_waits_behind_the_running_one() {
 }
 
 #[test]
-fn one_hub_refuses_a_server_declaration_that_passes_its_bounds() {
+fn one_hub_refuses_a_server_declaration_without_a_language_or_a_second_identity() {
     let hub = DiagnosticsHub::new();
     assert!(hub.server(declared(0, CompletionPolicy::Pull)).is_ok());
     assert!(matches!(
@@ -1308,36 +1279,19 @@ fn one_hub_refuses_a_server_declaration_that_passes_its_bounds() {
 
     let mut without = declared(1, CompletionPolicy::Pull);
     without.languages = Vec::new();
-    assert!(matches!(
-        hub.server(without),
-        Err(LspError::Bounds {
-            measure: LspBound::Languages,
-            actual: 0,
-            ..
-        })
-    ));
+    assert!(matches!(hub.server(without), Err(LspError::EmptyLanguage)));
 
+    // The declared tables have no count or length bound (D-022).
     let mut many = declared(2, CompletionPolicy::Pull);
-    many.languages = (0..=LSP_SERVER_LANGUAGES_MAX)
-        .map(|index| LanguageId::new(&format!("language{index}")).expect("it is short"))
+    many.languages = (0..100)
+        .map(|index| LanguageId::new(&format!("language{index}")).expect("it is not empty"))
         .collect();
-    assert!(matches!(
-        hub.server(many),
-        Err(LspError::Bounds {
-            measure: LspBound::Languages,
-            ..
-        })
-    ));
+    assert!(hub.server(many).is_ok());
 
     let mut named = declared(3, CompletionPolicy::Pull);
-    named.source = "x".repeat(super::LSP_SERVER_SOURCE_BYTES_MAX + 1);
-    assert!(matches!(
-        hub.server(named),
-        Err(LspError::Bounds {
-            measure: LspBound::SourceBytes,
-            ..
-        })
-    ));
+    named.source = "x".repeat(1_000);
+    assert!(hub.server(named).is_ok());
+    assert!(matches!(LanguageId::new(""), Err(LspError::EmptyLanguage)));
 }
 
 #[tokio::test]
@@ -1633,7 +1587,7 @@ async fn an_idle_session_answers_its_server_and_drains_its_notifications() {
         "method": "$/progress",
         "params": { "token": "index", "value": { "kind": "report", "message": "x".repeat(1024) } },
     });
-    for _ in 0..(PIPE_BYTES / 1024 + crate::LSP_ENVELOPE_QUEUE_CAPACITY + 64) {
+    for _ in 0..(PIPE_BYTES / 1024 + 1 + 64) {
         mock.send(&note).await;
     }
     mock.send(&json!({
@@ -1658,8 +1612,7 @@ async fn an_idle_session_answers_its_server_and_drains_its_notifications() {
         .await;
         mock
     });
-    let limits = super::DiagnosticsLimits::default().protocol_bytes(64 * 1024);
-    let report = ready(session.ask(request(1).limits(limits)).await);
+    let report = ready(session.ask(request(1)).await);
     assert!(report.diagnostics().is_empty());
     assert!(matches!(
         report.servers()[0].outcome,

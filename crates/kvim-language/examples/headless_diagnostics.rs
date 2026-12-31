@@ -18,9 +18,9 @@ use std::time::Duration;
 
 use kvim_language::{DiagnosticsRegistry, HeadlessDiagnosticsProject};
 use kvim_lsp::{
-    ChangedFile, DiagnosticsOutcome, DocumentRevision, LaunchedServer, ManagerLimits, ProjectId,
-    ProjectManager, ServerLaunchError, ServerLaunchRequest, ServerLauncher, ServerProcessHandle,
-    ServerTerminate, ServerWait, WaitPolicy, read_frame,
+    ChangedFile, DiagnosticsOutcome, DocumentRevision, LaunchedServer, ProjectId, ProjectManager,
+    ServerLaunchError, ServerLaunchRequest, ServerLauncher, ServerProcessHandle, ServerTerminate,
+    ServerWait, WaitPolicy, read_frame,
 };
 use kvim_path::WorktreeRelativePath;
 use kvim_settings::LanguageSettings;
@@ -138,7 +138,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         selection.declarations()[0].id().server()
     );
 
-    let manager = ProjectManager::new(ManagerLimits::default());
+    let manager = ProjectManager::new();
     let (opened, driver) = project.open(&manager, &path)?;
     let driver = tokio::spawn(driver.run());
 

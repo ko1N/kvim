@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::error::Error;
 use std::ffi::OsString;
 use std::io;
@@ -19,12 +18,10 @@ use tokio::sync::mpsc;
 use tokio::time;
 
 use super::{
-    DefaultServerLauncher, ErrorRecorder, LSP_RESULT_ID_BYTES_MAX, LSP_SERVER_ARGUMENT_BYTES_MAX,
-    LSP_SERVER_ARGUMENTS_MAX, LSP_SERVER_COMMAND_BYTES_MAX, LSP_SERVER_PROGRAM_BYTES_MAX,
-    LSP_STDERR_BYTES_MAX, LSP_STDERR_LINE_BYTES_MAX, LaunchedServer, ServerLaunchError,
-    ServerLaunchRequest, ServerLauncher, ServerProcess, ServerProcessHandle, ServerReport,
-    ServerTerminate, ServerWait, SynchronizationMode, Transport, TransportFactory, WorkspaceRoot,
-    diagnostics_model, synchronization_mode,
+    DefaultServerLauncher, ErrorRecorder, LSP_SERVER_PROGRAM_BYTES_MAX, LSP_STDERR_LINE_BYTES_MAX,
+    LaunchedServer, ServerLaunchError, ServerLaunchRequest, ServerLauncher, ServerProcess,
+    ServerProcessHandle, ServerReport, ServerTerminate, ServerWait, SynchronizationMode, Transport,
+    TransportFactory, WorkspaceRoot, synchronization_mode,
 };
 
 /// The shell that runs every child of these tests.
@@ -132,29 +129,16 @@ fn launch_request_preserves_valid_values_and_rejects_every_bound() {
         request(OsString::new(), vec![]),
         Err(super::LspError::EmptyProgram)
     ));
-    let cases = [
+    assert!(matches!(
         request(
             OsString::from("x".repeat(LSP_SERVER_PROGRAM_BYTES_MAX + 1)),
             vec![],
         ),
-        request(
-            OsString::from("x"),
-            vec![OsString::new(); LSP_SERVER_ARGUMENTS_MAX + 1],
-        ),
-        request(
-            OsString::from("x"),
-            vec![OsString::from(
-                "x".repeat(LSP_SERVER_ARGUMENT_BYTES_MAX + 1),
-            )],
-        ),
-        request(
-            OsString::from("x"),
-            vec![OsString::from("x".repeat(LSP_SERVER_COMMAND_BYTES_MAX))],
-        ),
-    ];
-    for case in cases {
-        assert!(matches!(case, Err(super::LspError::Bounds { .. })));
-    }
+        Err(super::LspError::Bounds { .. })
+    ));
+    // The system refuses an argument list that is too long when the server
+    // starts, so the request holds every argument that the caller names.
+    assert!(request(OsString::from("x"), vec![OsString::from("y"); 1_000]).is_ok());
 }
 
 #[test]
@@ -417,10 +401,9 @@ async fn graceful_cleanup_reaps_without_termination_and_finishes_stderr() {
         .expect("wait owner remains");
     fixture
         .process
-        .close(super::ServerCloseIntent::Graceful {
-            deadline: time::Instant::now() + Duration::from_secs(1),
-        })
-        .await;
+        .close()
+        .await
+        .expect("the cleanup task ends");
 
     assert_eq!(fixture.terminated.load(Ordering::Relaxed), 0);
     assert_eq!(fixture.waited.load(Ordering::Relaxed), 1);
@@ -430,13 +413,13 @@ async fn graceful_cleanup_reaps_without_termination_and_finishes_stderr() {
 
 #[tokio::test]
 async fn hung_graceful_cleanup_terminates_once_and_reaps_once() {
-    let fixture = controlled_process(None, true);
+    let mut fixture = controlled_process(None, true);
+    fixture.stderr.take();
     fixture
         .process
-        .close(super::ServerCloseIntent::Graceful {
-            deadline: time::Instant::now(),
-        })
-        .await;
+        .close()
+        .await
+        .expect("the cleanup task ends");
     assert_eq!(fixture.terminated.load(Ordering::Relaxed), 1);
     assert_eq!(fixture.waited.load(Ordering::Relaxed), 1);
     assert!(fixture.dropped.load(Ordering::Relaxed));
@@ -444,11 +427,9 @@ async fn hung_graceful_cleanup_terminates_once_and_reaps_once() {
 
 #[tokio::test]
 async fn immediate_cleanup_terminates_before_its_single_reap() {
-    let fixture = controlled_process(None, true);
-    fixture
-        .process
-        .close(super::ServerCloseIntent::Immediate)
-        .await;
+    let mut fixture = controlled_process(None, true);
+    fixture.stderr.take();
+    fixture.process.kill().await.expect("the cleanup task ends");
     assert_eq!(fixture.terminated.load(Ordering::Relaxed), 1);
     assert_eq!(fixture.waited.load(Ordering::Relaxed), 1);
 }
@@ -464,10 +445,7 @@ async fn immediate_cleanup_of_exited_lifecycle_reports_no_termination_failure() 
         .send(Ok(ExitStatus::from_raw(0)))
         .expect("wait owner remains");
 
-    fixture
-        .process
-        .close(super::ServerCloseIntent::Immediate)
-        .await;
+    fixture.process.kill().await.expect("the cleanup task ends");
 
     assert_eq!(fixture.terminated.load(Ordering::Relaxed), 1);
     assert_eq!(fixture.waited.load(Ordering::Relaxed), 1);
@@ -478,6 +456,7 @@ async fn immediate_cleanup_of_exited_lifecycle_reports_no_termination_failure() 
 #[tokio::test]
 async fn cleanup_reports_typed_wait_and_terminate_sources_once() {
     let mut fixture = controlled_process(Some(io::ErrorKind::PermissionDenied), false);
+    fixture.stderr.take();
     fixture
         .exit
         .take()
@@ -487,10 +466,7 @@ async fn cleanup_reports_typed_wait_and_terminate_sources_once() {
             "fixture wait failure",
         )))
         .expect("wait owner remains");
-    fixture
-        .process
-        .close(super::ServerCloseIntent::Immediate)
-        .await;
+    fixture.process.kill().await.expect("the cleanup task ends");
 
     let mut terminate = 0;
     let mut wait = 0;
@@ -511,20 +487,25 @@ async fn cleanup_reports_typed_wait_and_terminate_sources_once() {
 }
 
 #[tokio::test]
-async fn forced_cleanup_timeout_is_bounded_and_drop_still_fires() {
+async fn a_child_that_never_exits_keeps_its_cleanup_task_without_a_deadline() {
     let fixture = controlled_process(None, false);
     let dropped = fixture.dropped.clone();
-    time::timeout(
-        super::LSP_FORCED_CLEANUP_DEADLINE + Duration::from_secs(1),
-        fixture.process.close(super::ServerCloseIntent::Immediate),
-    )
-    .await
-    .expect("forced cleanup stays bounded");
+    let terminated = fixture.terminated.clone();
+    let task = fixture.process.kill();
+    while terminated.load(Ordering::Relaxed) == 0 {
+        tokio::task::yield_now().await;
+    }
+    // The child never reports its exit, so the task still waits for it. It has
+    // no deadline (D-023), and dropping it drops the lifecycle.
+    assert!(!task.is_finished());
+    assert!(!dropped.load(Ordering::Relaxed));
+    task.abort();
+    let _ = task.await;
     assert!(dropped.load(Ordering::Relaxed));
 }
 
 #[tokio::test]
-async fn stream_only_cleanup_is_bounded_when_the_remote_keeps_output_open() {
+async fn stream_only_cleanup_ends_at_once_when_the_remote_keeps_output_open() {
     let (input, _) = duplex(64);
     let (output, _remote_output) = duplex(64);
     let mut streams = Some((input, output));
@@ -534,12 +515,10 @@ async fn stream_only_cleanup_is_bounded_when_the_remote_keeps_output_open() {
     }));
     let (process, streams) = ServerProcess::open(&mut factory, |_| {}).expect("streams open");
     drop(streams);
-    time::timeout(
-        super::LSP_FORCED_CLEANUP_DEADLINE + Duration::from_secs(1),
-        process.close(super::ServerCloseIntent::Immediate),
-    )
-    .await
-    .expect("stream close stays bounded");
+    time::timeout(TEST_DEADLINE, process.kill())
+        .await
+        .expect("the cleanup of a stream pair holds no process")
+        .expect("the cleanup task ends");
 }
 
 /// Returns the mode of one `textDocumentSync` capability value.
@@ -570,23 +549,6 @@ fn shell(script: &str, args: &[&str]) -> (ServerProcess, mpsc::UnboundedReceiver
     .expect("every supported platform holds the shell");
     drop(streams);
     (process, reports)
-}
-
-/// Collects every report until the standard error of the child ends.
-async fn recorded(reports: &mut mpsc::UnboundedReceiver<ServerReport>) -> (Vec<String>, usize) {
-    let mut lines = Vec::new();
-    let mut bounds = 0;
-    while let Some(report) = time::timeout(TEST_DEADLINE, reports.recv())
-        .await
-        .expect("the child ends before the test deadline")
-    {
-        match report {
-            ServerReport::Output(text) => lines.push(text),
-            ServerReport::OutputBound => bounds += 1,
-            ServerReport::Started | ServerReport::CleanupFailed(_) => {}
-        }
-    }
-    (lines, bounds)
 }
 
 /// Reports whether the system still holds one process identifier.
@@ -630,7 +592,7 @@ async fn server_process_opens_a_fresh_custom_transport_for_each_attempt() {
             .await
             .expect("write request frame");
         drop(streams);
-        process.close(super::ServerCloseIntent::Immediate).await;
+        process.kill().await.expect("the cleanup task ends");
     }
     assert_eq!(attempts.load(std::sync::atomic::Ordering::Relaxed), 2);
 }
@@ -719,52 +681,55 @@ fn every_capability_that_names_no_mode_sends_no_change() {
     );
 }
 
-#[test]
-fn one_provider_identifier_above_its_bound_refuses_the_capability() {
-    // Every pull repeats the identifier, so an unbounded one would enter
-    // every later request of the session.
-    let identifier = "x".repeat(LSP_RESULT_ID_BYTES_MAX + 1);
-    assert!(diagnostics_model(Some(&json!({ "identifier": identifier }))).is_err());
-}
-
-#[test]
-fn the_recorder_holds_both_of_its_bounds() {
-    let lines: RefCell<Vec<String>> = RefCell::new(Vec::new());
-    let bounds = RefCell::new(0_usize);
-    let long = "x".repeat(LSP_STDERR_LINE_BYTES_MAX * 2);
-    let writes = LSP_STDERR_BYTES_MAX / LSP_STDERR_LINE_BYTES_MAX * 4;
+#[tokio::test]
+async fn the_recorder_splits_a_long_line_and_keeps_every_byte() {
+    let lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let long = "x".repeat(LSP_STDERR_LINE_BYTES_MAX * 2 + 5);
+    let writes = 100;
     {
-        let mut recorder = ErrorRecorder::new(|report| match report {
-            ServerReport::Output(text) => lines.borrow_mut().push(text),
-            ServerReport::OutputBound => *bounds.borrow_mut() += 1,
+        let sink = lines.clone();
+        let mut recorder = ErrorRecorder::new(move |report| match report {
+            ServerReport::Output(text) => sink.lock().expect("the sink lock").push(text),
             ServerReport::Started | ServerReport::CleanupFailed(_) => {}
         });
         for _ in 0..writes {
-            recorder.take(long.as_bytes());
-            recorder.take(b"\n");
+            recorder.take(long.as_bytes()).await;
+            recorder.take(b"\n").await;
         }
-        recorder.finish();
+        recorder.finish().await;
     }
 
-    let lines = lines.into_inner();
+    let lines = lines.lock().expect("the sink lock");
     assert!(
         lines
             .iter()
             .all(|line| line.len() <= LSP_STDERR_LINE_BYTES_MAX),
-        "every recorded line stays inside the line bound"
+        "every entry stays inside the line bound"
     );
-    assert_eq!(
-        bounds.into_inner(),
-        1,
-        "one attempt reports its byte bound exactly once"
-    );
-    // The recorder measures one line break for each line, and it stops at
-    // the first line that reaches the bound.
-    let recorded: usize = lines.iter().map(|line| line.len() + 1).sum();
-    assert!(
-        recorded <= LSP_STDERR_BYTES_MAX + LSP_STDERR_LINE_BYTES_MAX + 1,
-        "the recorder stops within one line of its byte bound, not at {recorded}"
-    );
+    // A longer line continues in the next entry, and the recorder stops at no
+    // total (D-022): every byte of every write reaches an entry.
+    let recorded: usize = lines.iter().map(String::len).sum();
+    assert_eq!(recorded, long.len() * writes);
+}
+
+/// Collects the recorded lines until their bytes reach one total.
+async fn recorded_bytes(
+    reports: &mut mpsc::UnboundedReceiver<ServerReport>,
+    total: usize,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut bytes = 0;
+    while bytes < total {
+        let report = time::timeout(TEST_DEADLINE, reports.recv())
+            .await
+            .expect("the child writes before the test deadline")
+            .expect("the sink stays open while the process lives");
+        if let ServerReport::Output(text) = report {
+            bytes += text.len();
+            lines.push(text);
+        }
+    }
+    lines
 }
 
 #[tokio::test]
@@ -773,46 +738,37 @@ async fn records_the_standard_error_of_a_server_that_exits_at_once() {
     // program names its cause on the standard error and exits at once.
     let (process, mut reports) = shell("printf '%s\\n' \"$1\" >&2; exit 1", &["shim", SHIM_LINE]);
 
-    process
-        .close(super::ServerCloseIntent::Graceful {
-            deadline: time::Instant::now() + TEST_DEADLINE,
-        })
-        .await;
-    let (lines, bounds) = recorded(&mut reports).await;
+    let lines = recorded_bytes(&mut reports, SHIM_LINE.len()).await;
+    process.close().await.expect("the cleanup task ends");
     assert!(
         lines.iter().any(|line| line == SHIM_LINE),
         "the recorded output names the cause, not {lines:?}"
     );
-    assert_eq!(bounds, 0, "a short output passes no bound");
 }
 
 #[tokio::test]
-async fn drains_a_server_that_writes_more_than_its_bound() {
-    // Every line passes the line bound, and the child writes several times
-    // the recording bound. A reader that stopped draining would fill the
-    // pipe, and the child would never exit, so this test would never reach
-    // the end of the stream.
+async fn drains_and_records_a_server_that_writes_a_great_deal() {
+    // Every line passes the line bound, and the child writes many lines. A
+    // reader that stopped draining would fill the pipe, and the child would
+    // never exit, so this test would never reach the end of the stream.
     let line = "x".repeat(LSP_STDERR_LINE_BYTES_MAX * 2);
-    let writes = LSP_STDERR_BYTES_MAX / LSP_STDERR_LINE_BYTES_MAX * 4;
+    let writes = 200;
     let script = format!(
         "count=0; while [ $count -lt {writes} ]; \
              do printf '%s\\n' \"$1\" >&2; count=$((count + 1)); done; exit 1"
     );
     let (process, mut reports) = shell(&script, &["flood", &line]);
 
-    process
-        .close(super::ServerCloseIntent::Graceful {
-            deadline: time::Instant::now() + TEST_DEADLINE,
-        })
-        .await;
-    let (lines, bounds) = recorded(&mut reports).await;
-    assert_eq!(bounds, 1, "the attempt reports the bound that it passed");
+    let lines = recorded_bytes(&mut reports, line.len() * writes).await;
+    process.close().await.expect("the cleanup task ends");
     assert!(
         lines
             .iter()
             .all(|line| line.len() <= LSP_STDERR_LINE_BYTES_MAX),
         "every recorded line stays inside the line bound"
     );
+    let recorded: usize = lines.iter().map(String::len).sum();
+    assert_eq!(recorded, line.len() * writes, "no byte is dropped");
 }
 
 #[tokio::test]
@@ -891,12 +847,10 @@ async fn a_server_that_stops_reading_never_holds_a_write() {
         "a server that only waits reports no failure"
     );
     drop(streams);
-    time::timeout(
-        TEST_DEADLINE,
-        process.close(super::ServerCloseIntent::Immediate),
-    )
-    .await
-    .expect("the close ends the writer task");
+    time::timeout(TEST_DEADLINE, process.kill())
+        .await
+        .expect("the close ends the writer task")
+        .expect("the cleanup task ends");
 }
 
 #[tokio::test]
@@ -971,7 +925,7 @@ async fn the_end_of_a_server_ends_the_programs_that_it_started() {
         assert!(is_running(started).await, "the program runs before the end");
 
         if close {
-            process.close(super::ServerCloseIntent::Immediate).await;
+            process.kill().await.expect("the cleanup task ends");
         } else {
             drop(process);
         }

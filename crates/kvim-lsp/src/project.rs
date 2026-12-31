@@ -21,75 +21,23 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use futures_util::future::join_all;
 use serde_json::Value;
 use tokio::sync::mpsc;
-use tokio::time;
 use tokio_util::sync::CancellationToken;
 
 use crate::process::{
-    Envelopes, Handshake, HandshakeOutcome, LSP_SHUTDOWN_DEADLINE, ServerCapabilities,
-    ServerCloseIntent, ServerInput, ServerProcess, ServerReport, ServerStreams, TransportFactory,
-    initialize, shutdown_until,
+    Envelopes, Handshake, HandshakeOutcome, ReportSink, ServerCapabilities, ServerInput,
+    ServerProcess, ServerReport, ServerStreams, TransportFactory, initialize, shutdown,
 };
-use crate::protocol::{LspBound, LspError, ProtocolWriter, WorkspaceRoot, enforce};
-
-/// The projects that one manager holds open at the same time.
-///
-/// A host edits few worktrees at once, and every project owns child processes
-/// of its own. Eight exceeds normal practice and still bounds the processes,
-/// the queues, and the documents that one manager can reach.
-pub const LSP_PROJECTS_MAX: usize = 8;
-
-/// The language-server sessions that one project runs at the same time.
-///
-/// One project mixes few languages, and a session starts only when a caller
-/// opens a document of its language. Sixteen exceeds normal practice and still
-/// bounds one project's child processes. A session owns a long-lived child that
-/// no bounded process service starts, so this constant bounds those children on
-/// its own. See `docs/language-services.md`.
-pub const LSP_SESSIONS_MAX: usize = 16;
-
-/// The documents that one project holds open at the same time.
-///
-/// One caller opens one document for each visible or recently used buffer.
-/// Sixty-four exceeds normal practice and still bounds the server memory.
-pub const LSP_OPEN_DOCUMENTS_MAX: usize = 64;
+use crate::protocol::{LspError, ProtocolWriter, WorkspaceRoot};
 
 /// The results that one project queue holds for its host.
 ///
-/// The value matches the result queue of `docs/responsiveness.md`, so one slow
-/// frame of the host does not stall a session.
-pub const LSP_EVENT_QUEUE_CAPACITY: usize = 256;
-
-/// The server processes that every project of one manager runs together.
-///
-/// The value is smaller than [`LSP_PROJECTS_MAX`] times [`LSP_SESSIONS_MAX`],
-/// because no host runs every language of every project at once. It bounds the
-/// children of the complete manager, so one project cannot spend the budget of
-/// every other project.
-pub const LSP_MANAGER_PROCESSES_MAX: usize = 64;
-
-/// The documents that every project of one manager holds open together.
-///
-/// The value is four times [`LSP_OPEN_DOCUMENTS_MAX`], so four projects may each
-/// reserve their complete document budget and a fifth project must ask for less.
-pub const LSP_MANAGER_DOCUMENTS_MAX: usize = 256;
-
-/// The queue slots that every project of one manager reserves together.
-///
-/// The value is [`LSP_PROJECTS_MAX`] times [`LSP_EVENT_QUEUE_CAPACITY`], so every
-/// project may reserve the complete result queue and no further project can.
-pub const LSP_MANAGER_QUEUE_CAPACITY_MAX: usize = LSP_PROJECTS_MAX * LSP_EVENT_QUEUE_CAPACITY;
-
-/// The deadline of one bounded project shutdown.
-///
-/// Every server of the project ends inside its own shutdown deadline, and the
-/// servers end together, so two seconds covers the scheduling of a full project.
-/// A driver that never ends cannot hold the caller past this value.
-pub const LSP_PROJECT_CLOSE_DEADLINE: Duration = Duration::from_secs(2);
+/// The queue has one slot, and every send waits for the host to take the result
+/// before it records the next one (back-pressure, D-022). No result is dropped.
+const EVENT_QUEUE_CAPACITY: usize = 1;
 
 /// The caller-supplied identity of one project.
 ///
@@ -452,7 +400,7 @@ pub struct ServerSupervisor<'a, C, E, R> {
     pub conversation: C,
     /// The sink of every recorded step.
     pub events: E,
-    /// The sink of every recorded process fact, which never waits.
+    /// The sink of every recorded process fact.
     pub report: R,
 }
 
@@ -460,7 +408,7 @@ impl<C, E, R> ServerSupervisor<'_, C, E, R>
 where
     C: ServerConversation,
     E: ProjectEvents,
-    R: Fn(ServerReport) + Clone + Send + 'static,
+    R: ReportSink,
 {
     /// Runs one server until its caller ends it.
     ///
@@ -583,22 +531,17 @@ where
             cancellation,
         )
         .await;
-        let close_intent = if matches!(outcome, AttemptOutcome::Stopped) {
-            // Protocol shutdown and graceful process exit share one absolute
-            // deadline. Only a completed exchange permits graceful waiting.
-            let deadline = time::Instant::now() + LSP_SHUTDOWN_DEADLINE;
-            if shutdown_until(&mut writer, &mut envelopes, deadline)
-                .await
-                .is_ok()
-            {
-                ServerCloseIntent::Graceful { deadline }
-            } else {
-                ServerCloseIntent::Immediate
-            }
+        if matches!(outcome, AttemptOutcome::Stopped) {
+            // The session ends: kvim sends `shutdown` and `exit`, waits for no
+            // answer, and ends the process group once the frames reached the
+            // server. A task without a deadline collects the child (D-023).
+            let _ = shutdown(&mut writer).await;
+            drop(writer);
+            drop(process.close());
         } else {
-            ServerCloseIntent::Immediate
-        };
-        process.close(close_intent).await;
+            // A failed attempt has no server worth a polite end.
+            drop(process.kill());
+        }
         outcome
     }
 
@@ -692,11 +635,9 @@ pub struct ProjectServer<C> {
     pub conversation: C,
 }
 
-/// What one project reserves from its manager.
+/// One project that a manager opens.
 ///
-/// Build the value with [`ProjectDeclaration::new`] and the setters. The
-/// defaults reserve the complete budget of one project, so a host that opens one
-/// project names no setter.
+/// Build the value with [`ProjectDeclaration::new`] and [`ProjectDeclaration::server`].
 ///
 /// # Examples
 ///
@@ -706,9 +647,7 @@ pub struct ProjectServer<C> {
 /// use kvim_lsp::{LspError, ProjectDeclaration, ProjectId, WorkspaceRoot};
 ///
 /// let root = WorkspaceRoot::new(PathBuf::from("/work/project"))?;
-/// let declaration = ProjectDeclaration::<()>::new(ProjectId::FIRST, root)
-///     .open_documents(8)
-///     .queue_capacity(32);
+/// let declaration = ProjectDeclaration::<()>::new(ProjectId::FIRST, root);
 /// assert_eq!(declaration.id, ProjectId::FIRST);
 /// # Ok::<(), LspError>(())
 /// ```
@@ -719,22 +658,16 @@ pub struct ProjectDeclaration<C> {
     pub root: WorkspaceRoot,
     /// The servers of this project, in declaration order.
     pub servers: Vec<ProjectServer<C>>,
-    /// The documents that this project may hold open.
-    pub open_documents: usize,
-    /// The result queue slots that this project reserves.
-    pub queue_capacity: usize,
 }
 
 impl<C> ProjectDeclaration<C> {
-    /// Declares one project that reserves the complete budget of one project.
+    /// Declares one project without a server.
     #[must_use]
     pub fn new(id: ProjectId, root: WorkspaceRoot) -> Self {
         Self {
             id,
             root,
             servers: Vec::new(),
-            open_documents: LSP_OPEN_DOCUMENTS_MAX,
-            queue_capacity: LSP_EVENT_QUEUE_CAPACITY,
         }
     }
 
@@ -747,149 +680,36 @@ impl<C> ProjectDeclaration<C> {
         });
         self
     }
-
-    /// Reserves the documents that this project may hold open.
-    #[must_use]
-    pub const fn open_documents(mut self, documents: usize) -> Self {
-        self.open_documents = documents;
-        self
-    }
-
-    /// Reserves the result queue slots of this project.
-    #[must_use]
-    pub const fn queue_capacity(mut self, capacity: usize) -> Self {
-        self.queue_capacity = capacity;
-        self
-    }
 }
 
-/// The limits that one manager applies to every project together.
-///
-/// [`ManagerLimits::default`] names the constants of this module. A host that
-/// runs beside other work lowers them.
-///
-/// # Examples
-///
-/// ```
-/// use kvim_lsp::{LSP_PROJECTS_MAX, ManagerLimits};
-///
-/// let limits = ManagerLimits::default();
-/// assert_eq!(limits.projects, LSP_PROJECTS_MAX);
-/// ```
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ManagerLimits {
-    /// The projects that the manager holds open at the same time.
-    pub projects: usize,
-    /// The server processes of every open project together.
-    pub processes: usize,
-    /// The open documents of every open project together.
-    pub open_documents: usize,
-    /// The result queue slots of every open project together.
-    pub queue_capacity: usize,
-}
-
-impl Default for ManagerLimits {
-    fn default() -> Self {
-        Self {
-            projects: LSP_PROJECTS_MAX,
-            processes: LSP_MANAGER_PROCESSES_MAX,
-            open_documents: LSP_MANAGER_DOCUMENTS_MAX,
-            queue_capacity: LSP_MANAGER_QUEUE_CAPACITY_MAX,
-        }
-    }
-}
-
-/// What every open project of one manager spends together.
+/// What every open project of one manager shares.
 struct ManagerState {
-    limits: ManagerLimits,
     /// The identities that are open, so no second project takes one of them.
     open: HashSet<ProjectId>,
-    processes: usize,
-    open_documents: usize,
-    queue_capacity: usize,
 }
 
-impl ManagerState {
-    /// Reserves the budget of one project, or refuses the complete project.
-    ///
-    /// The reservation is atomic: it validates every quantity before it changes
-    /// one of them, so a refused project leaves no partial reservation behind.
-    fn reserve(
-        &mut self,
-        id: ProjectId,
-        processes: usize,
-        open_documents: usize,
-        queue_capacity: usize,
-    ) -> Result<(), LspError> {
-        if self.open.contains(&id) {
-            return Err(LspError::ProjectOpen);
-        }
-        enforce(processes, LSP_SESSIONS_MAX, LspBound::Sessions)?;
-        enforce(
-            open_documents,
-            LSP_OPEN_DOCUMENTS_MAX,
-            LspBound::OpenDocuments,
-        )?;
-        enforce(
-            queue_capacity,
-            LSP_EVENT_QUEUE_CAPACITY,
-            LspBound::QueueCapacity,
-        )?;
-        enforce(
-            self.open.len().saturating_add(1),
-            self.limits.projects,
-            LspBound::Projects,
-        )?;
-        enforce(
-            self.processes.saturating_add(processes),
-            self.limits.processes,
-            LspBound::Processes,
-        )?;
-        enforce(
-            self.open_documents.saturating_add(open_documents),
-            self.limits.open_documents,
-            LspBound::OpenDocuments,
-        )?;
-        enforce(
-            self.queue_capacity.saturating_add(queue_capacity),
-            self.limits.queue_capacity,
-            LspBound::QueueCapacity,
-        )?;
-        self.open.insert(id);
-        self.processes += processes;
-        self.open_documents += open_documents;
-        self.queue_capacity += queue_capacity;
-        Ok(())
-    }
-}
-
-/// The reservation that one open project holds in its manager.
+/// The reservation of one identity that one open project holds in its manager.
 ///
-/// The value releases the reservation when it is dropped, so a closed project, a
-/// cancelled project, and a project whose host forgot it all return their budget.
+/// The value releases the identity when it is dropped, so a closed project, a
+/// cancelled project, and a project whose host forgot it all return it.
 struct ProjectLease {
     state: Arc<Mutex<ManagerState>>,
     id: ProjectId,
-    processes: usize,
-    open_documents: usize,
-    queue_capacity: usize,
 }
 
 impl Drop for ProjectLease {
     fn drop(&mut self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.open.remove(&self.id);
-        state.processes = state.processes.saturating_sub(self.processes);
-        state.open_documents = state.open_documents.saturating_sub(self.open_documents);
-        state.queue_capacity = state.queue_capacity.saturating_sub(self.queue_capacity);
     }
 }
 
 /// The manager of every open project of one host.
 ///
-/// The manager starts nothing and owns no task. It owns the shared budget alone,
-/// so [`ProjectManager::open`] refuses a project that the budget cannot hold and
-/// changes no other project.
+/// The manager starts nothing and owns no task. It holds the identities of the
+/// open projects, so [`ProjectManager::open`] refuses a second project of one
+/// identity. It has no count limit of any kind (D-022): the system refuses a
+/// process that it cannot start, and kvim shows that cause.
 ///
 /// # Examples
 ///
@@ -897,7 +717,7 @@ impl Drop for ProjectLease {
 /// use std::path::PathBuf;
 ///
 /// use kvim_lsp::{
-///     Attempt, AttemptEnd, LspError, ManagerLimits, ProjectDeclaration, ProjectId, ProjectManager,
+///     Attempt, AttemptEnd, LspError, ProjectDeclaration, ProjectId, ProjectManager,
 ///     ServerConversation, WorkspaceRoot,
 /// };
 ///
@@ -910,7 +730,7 @@ impl Drop for ProjectLease {
 ///     }
 /// }
 ///
-/// let manager = ProjectManager::new(ManagerLimits::default());
+/// let manager = ProjectManager::new();
 /// let root = WorkspaceRoot::new(PathBuf::from("/work/project"))?;
 /// let (handle, driver) =
 ///     manager.open(ProjectDeclaration::<Idle>::new(ProjectId::FIRST, root))?;
@@ -923,17 +743,19 @@ pub struct ProjectManager {
     state: Arc<Mutex<ManagerState>>,
 }
 
+impl Default for ProjectManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ProjectManager {
-    /// Creates one manager over the supplied limits.
+    /// Creates one manager.
     #[must_use]
-    pub fn new(limits: ManagerLimits) -> Self {
+    pub fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(ManagerState {
-                limits,
                 open: HashSet::new(),
-                processes: 0,
-                open_documents: 0,
-                queue_capacity: 0,
             })),
         }
     }
@@ -956,9 +778,8 @@ impl ProjectManager {
     /// # Errors
     ///
     /// Returns [`LspError::ProjectOpen`] when one project of that identity is
-    /// already open, [`LspError::DuplicateServer`] when two servers of the
-    /// project take one identity, and [`LspError::Bounds`] when the declaration
-    /// passes one project limit or the shared budget of the manager.
+    /// already open, and [`LspError::DuplicateServer`] when two servers of the
+    /// project take one identity.
     pub fn open<C>(
         &self,
         declaration: ProjectDeclaration<C>,
@@ -966,13 +787,7 @@ impl ProjectManager {
     where
         C: ServerConversation,
     {
-        let ProjectDeclaration {
-            id,
-            root,
-            servers,
-            open_documents,
-            queue_capacity,
-        } = declaration;
+        let ProjectDeclaration { id, root, servers } = declaration;
         // Every request correlation reads the server identity, so two servers of
         // one identity would route the answer of one server to the other.
         let mut declared = HashSet::with_capacity(servers.len());
@@ -981,23 +796,21 @@ impl ProjectManager {
                 return Err(LspError::DuplicateServer);
             }
         }
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .reserve(id, servers.len(), open_documents, queue_capacity)?;
+        {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if !state.open.insert(id) {
+                return Err(LspError::ProjectOpen);
+            }
+        }
         let lease = ProjectLease {
             state: Arc::clone(&self.state),
             id,
-            processes: servers.len(),
-            open_documents,
-            queue_capacity,
         };
-        let (events, results) = mpsc::channel(queue_capacity.max(1));
+        let (events, results) = mpsc::channel(EVENT_QUEUE_CAPACITY);
         let cancellation = CancellationToken::new();
         let finished = CancellationToken::new();
         let handle = ProjectHandle {
             id,
-            open_documents,
             results,
             cancellation: cancellation.clone(),
             finished: finished.clone(),
@@ -1026,7 +839,6 @@ impl ProjectManager {
 /// shutdown and waits for nothing.
 pub struct ProjectHandle {
     id: ProjectId,
-    open_documents: usize,
     results: mpsc::Receiver<ProjectEvent>,
     cancellation: CancellationToken,
     finished: CancellationToken,
@@ -1044,12 +856,6 @@ impl ProjectHandle {
     #[must_use]
     pub const fn id(&self) -> ProjectId {
         self.id
-    }
-
-    /// Returns the documents that this project may hold open.
-    #[must_use]
-    pub const fn open_documents(&self) -> usize {
-        self.open_documents
     }
 
     /// Returns the cancellation owner of this project.
@@ -1071,15 +877,26 @@ impl ProjectHandle {
         self.results.recv().await
     }
 
-    /// Cancels this project and waits a bounded time for its driver to end.
+    /// Cancels this project and waits for its driver to end.
     ///
-    /// The call consumes the handle, so no caller reads the project after it. It
-    /// carries [`LSP_PROJECT_CLOSE_DEADLINE`], so one server that refuses to end
-    /// cannot hold the caller. It cancels this project alone, so every other
-    /// project of the manager keeps running.
-    pub async fn close(self) {
+    /// The call consumes the handle, so no caller reads the project after it.
+    /// The driver sends `shutdown` and `exit` to every server, ends the process
+    /// groups, and returns without a wait for the children (D-023). It cancels
+    /// this project alone, so every other project of the manager keeps running.
+    pub async fn close(mut self) {
         self.cancellation.cancel();
-        let _ = time::timeout(LSP_PROJECT_CLOSE_DEADLINE, self.finished.cancelled()).await;
+        // The queue has one slot and every send waits, so the close reads the
+        // results that the driver still records while it ends.
+        loop {
+            tokio::select! {
+                () = self.finished.cancelled() => break,
+                event = self.results.recv() => {
+                    if event.is_none() {
+                        break;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1148,6 +965,27 @@ impl Drop for FinishGuard {
     }
 }
 
+/// The sink that forwards the facts of one server process to the project queue.
+///
+/// The sink waits for room, so no fact is dropped (D-022).
+#[derive(Clone)]
+struct ProjectReports {
+    address: ServerAddress,
+    events: mpsc::Sender<ProjectEvent>,
+}
+
+impl ReportSink for ProjectReports {
+    async fn report(&self, report: ServerReport) {
+        let _ = self
+            .events
+            .send(ProjectEvent::new(
+                self.address,
+                ServerEvent::Reported(report),
+            ))
+            .await;
+    }
+}
+
 /// Supervises one declared server of one project.
 async fn drive_server<C>(
     project: ProjectId,
@@ -1180,10 +1018,9 @@ async fn drive_server<C>(
         },
         conversation,
         events,
-        report: move |report| {
-            // A recorder of the standard error must never wait, because a wait
-            // here would stop the drain and fill the pipe of the child.
-            let _ = reports.try_send(ProjectEvent::new(address, ServerEvent::Reported(report)));
+        report: ProjectReports {
+            address,
+            events: reports,
         },
     };
     supervisor.run(&cancellation).await;

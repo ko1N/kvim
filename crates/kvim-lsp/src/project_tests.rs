@@ -21,13 +21,12 @@ use crate::process::{
     LaunchedServer, ServerLaunchError, ServerLaunchRequest, ServerLauncher, ServerProcessHandle,
     ServerTerminate, ServerWait, Transport, TransportFactory,
 };
-use crate::protocol::{LspBound, LspError, RpcId, read_frame};
+use crate::protocol::{LspError, RpcId, read_frame};
 
 use super::{
-    Attempt, AttemptEnd, LSP_EVENT_QUEUE_CAPACITY, LSP_OPEN_DOCUMENTS_MAX, ManagerLimits,
-    ProjectDeclaration, ProjectDriver, ProjectEvent, ProjectHandle, ProjectId, ProjectManager,
-    RequestKey, ServerConversation, ServerDeclaration, ServerEvent, ServerId, ServerSupervisor,
-    WorkspaceRoot,
+    Attempt, AttemptEnd, ProjectDeclaration, ProjectDriver, ProjectEvent, ProjectHandle, ProjectId,
+    ProjectManager, RequestKey, ServerConversation, ServerDeclaration, ServerEvent, ServerId,
+    ServerSupervisor, WorkspaceRoot,
 };
 
 /// The capacity of one test pipe, in bytes.
@@ -401,6 +400,20 @@ fn wanting_supervisor(
     }
 }
 
+/// Waits until every collected child of the launcher is gone.
+///
+/// A supervisor hands the end of a process to a task without a deadline
+/// (D-023), so the count falls shortly after the run returns.
+async fn settled(active: &AtomicUsize) {
+    time::timeout(Duration::from_secs(30), async {
+        while active.load(Ordering::Relaxed) != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the cleanup tasks end");
+}
+
 #[tokio::test]
 async fn a_failed_server_starts_again_only_when_its_conversation_asks() {
     let expected = launch_request();
@@ -457,7 +470,7 @@ async fn a_failed_server_starts_again_only_when_its_conversation_asks() {
         "an attempt that never answers its handshake reports no restart: {recorded:?}"
     );
     assert!(matches!(recorded.last(), Some(ServerEvent::Stopped)));
-    assert_eq!(active.load(Ordering::Relaxed), 0);
+    settled(&active).await;
     assert_eq!(terminated.load(Ordering::Relaxed), WANTED + 2);
     assert_eq!(waited.load(Ordering::Relaxed), WANTED + 2);
 }
@@ -595,7 +608,7 @@ async fn cancellation_during_launch_cleans_up_without_a_restart() {
     running.await.expect("the supervisor ends");
 
     assert_eq!(requests.lock().expect("request record lock").len(), 1);
-    assert_eq!(active.load(Ordering::Relaxed), 0);
+    settled(&active).await;
     assert_eq!(terminated.load(Ordering::Relaxed), 1);
     assert_eq!(waited.load(Ordering::Relaxed), 1);
     assert!(matches!(
@@ -608,7 +621,7 @@ async fn cancellation_during_launch_cleans_up_without_a_restart() {
 #[tokio::test]
 async fn two_roots_run_two_independent_projects() {
     let answers: Answers = Arc::new(Mutex::new(Vec::new()));
-    let manager = ProjectManager::new(ManagerLimits::default());
+    let manager = ProjectManager::new();
     let first = ProjectId::new(1);
     let second = ProjectId::new(2);
     let (one, server_one) = declaration(first, FIRST_ROOT, &answers);
@@ -636,7 +649,7 @@ async fn two_roots_run_two_independent_projects() {
 #[tokio::test]
 async fn two_projects_of_one_root_stay_separate() {
     let answers: Answers = Arc::new(Mutex::new(Vec::new()));
-    let manager = ProjectManager::new(ManagerLimits::default());
+    let manager = ProjectManager::new();
     let first = ProjectId::new(1);
     let second = ProjectId::new(2);
     let (one, server_one) = declaration(first, FIRST_ROOT, &answers);
@@ -662,7 +675,7 @@ async fn two_projects_of_one_root_stay_separate() {
 #[tokio::test]
 async fn one_request_number_of_two_projects_correlates_apart() {
     let answers: Answers = Arc::new(Mutex::new(Vec::new()));
-    let manager = ProjectManager::new(ManagerLimits::default());
+    let manager = ProjectManager::new();
     let first = ProjectId::new(1);
     let second = ProjectId::new(2);
     let (one, server_one) = declaration(first, FIRST_ROOT, &answers);
@@ -707,7 +720,7 @@ async fn one_request_number_of_two_projects_correlates_apart() {
 #[tokio::test]
 async fn closing_one_project_leaves_the_other_serving() {
     let answers: Answers = Arc::new(Mutex::new(Vec::new()));
-    let manager = ProjectManager::new(ManagerLimits::default());
+    let manager = ProjectManager::new();
     let first = ProjectId::new(1);
     let second = ProjectId::new(2);
     let (one, server_one) = declaration(first, FIRST_ROOT, &answers);
@@ -744,7 +757,7 @@ async fn closing_one_project_leaves_the_other_serving() {
 #[tokio::test]
 async fn dropping_the_handle_cancels_the_project() {
     let answers: Answers = Arc::new(Mutex::new(Vec::new()));
-    let manager = ProjectManager::new(ManagerLimits::default());
+    let manager = ProjectManager::new();
     let project = ProjectId::new(1);
     let (declared, server) = declaration(project, FIRST_ROOT, &answers);
     let (handle, driver) = manager
@@ -773,7 +786,7 @@ async fn dropping_the_handle_cancels_the_project() {
 #[test]
 fn one_identity_opens_exactly_one_project() {
     let answers: Answers = Arc::new(Mutex::new(Vec::new()));
-    let manager = ProjectManager::new(ManagerLimits::default());
+    let manager = ProjectManager::new();
     let project = ProjectId::new(1);
     let (first, _server_one) = declaration(project, FIRST_ROOT, &answers);
     let (second, _server_two) = declaration(project, SECOND_ROOT, &answers);
@@ -791,7 +804,7 @@ fn one_identity_opens_exactly_one_project() {
 #[test]
 fn two_servers_of_one_project_never_take_one_identity() {
     let answers: Answers = Arc::new(Mutex::new(Vec::new()));
-    let manager = ProjectManager::new(ManagerLimits::default());
+    let manager = ProjectManager::new();
     let (declared, _server) = declaration(ProjectId::new(1), FIRST_ROOT, &answers);
     let (transport, _second) = pipe();
     let declared = declared.server(
@@ -814,74 +827,22 @@ fn two_servers_of_one_project_never_take_one_identity() {
 }
 
 #[test]
-fn the_shared_budget_refuses_the_project_that_passes_it() {
+fn a_manager_has_no_count_limit_and_a_dropped_handle_returns_its_identity() {
     let answers: Answers = Arc::new(Mutex::new(Vec::new()));
-    let limits = ManagerLimits {
-        projects: 2,
-        processes: 1,
-        open_documents: LSP_OPEN_DOCUMENTS_MAX,
-        queue_capacity: LSP_EVENT_QUEUE_CAPACITY,
-    };
-    let manager = ProjectManager::new(limits);
-    let (first, _server_one) = declaration(ProjectId::new(1), FIRST_ROOT, &answers);
-    let (second, _server_two) = declaration(ProjectId::new(2), SECOND_ROOT, &answers);
-    let (_handle, _driver) = manager
-        .open(first.open_documents(1))
-        .expect("the first process fits");
+    let manager = ProjectManager::new();
+    let mut open = Vec::new();
+    for index in 0..20 {
+        let (declared, _server) = declaration(ProjectId::new(index), FIRST_ROOT, &answers);
+        open.push(
+            manager
+                .open(declared)
+                .expect("the manager holds every project"),
+        );
+    }
+    assert_eq!(manager.projects(), 20);
 
-    // The second project needs one further process, and the manager holds
-    // one process in total.
-    let refused = refusal(manager.open(second.open_documents(1)));
-    assert!(matches!(
-        refused,
-        LspError::Bounds {
-            measure: LspBound::Processes,
-            limit: 1,
-            actual: 2,
-        }
-    ));
-}
-
-#[test]
-fn the_shared_queue_capacity_refuses_the_project_that_passes_it() {
-    let answers: Answers = Arc::new(Mutex::new(Vec::new()));
-    let limits = ManagerLimits {
-        projects: 4,
-        processes: 4,
-        open_documents: LSP_OPEN_DOCUMENTS_MAX,
-        queue_capacity: 8,
-    };
-    let manager = ProjectManager::new(limits);
-    let (first, _server_one) = declaration(ProjectId::new(1), FIRST_ROOT, &answers);
-    let (second, _server_two) = declaration(ProjectId::new(2), SECOND_ROOT, &answers);
-    let (_handle, _driver) = manager
-        .open(first.open_documents(1).queue_capacity(8))
-        .expect("the first reservation fits");
-
-    let refused = refusal(manager.open(second.open_documents(1).queue_capacity(1)));
-    assert!(matches!(
-        refused,
-        LspError::Bounds {
-            measure: LspBound::QueueCapacity,
-            limit: 8,
-            actual: 9,
-        }
-    ));
-}
-
-#[test]
-fn one_project_never_reserves_more_than_its_own_limits() {
-    let answers: Answers = Arc::new(Mutex::new(Vec::new()));
-    let manager = ProjectManager::new(ManagerLimits::default());
-    let (declared, _server) = declaration(ProjectId::new(1), FIRST_ROOT, &answers);
-    let refused = refusal(manager.open(declared.open_documents(LSP_OPEN_DOCUMENTS_MAX + 1)));
-    assert!(matches!(
-        refused,
-        LspError::Bounds {
-            measure: LspBound::OpenDocuments,
-            limit: LSP_OPEN_DOCUMENTS_MAX,
-            ..
-        }
-    ));
-    assert_eq!(manager.projects(), 0, "a refused project reserves nothing");
+    drop(open.pop());
+    assert_eq!(manager.projects(), 19);
+    let (again, _server) = declaration(ProjectId::new(19), FIRST_ROOT, &answers);
+    assert!(manager.open(again).is_ok(), "the identity returned");
 }

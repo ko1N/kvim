@@ -380,7 +380,7 @@ async fn one_open_project_serves_two_requests_through_one_warm_launch() {
         },
     )
     .unwrap();
-    let manager = ProjectManager::new(kvim_lsp::ManagerLimits::default());
+    let manager = ProjectManager::new();
     let path = WorktreeRelativePath::new("main.demo").unwrap();
     let (opened, driver) = project.open(&manager, &path).unwrap();
     let language = opened.declarations()[1].language_id().clone();
@@ -452,7 +452,7 @@ async fn first_release_rust_profile_waits_through_cold_start_and_reports_clean()
         },
     )
     .unwrap();
-    let manager = ProjectManager::new(kvim_lsp::ManagerLimits::default());
+    let manager = ProjectManager::new();
     let path = WorktreeRelativePath::new("src/main.rs").unwrap();
     let (opened, driver) = project.open(&manager, &path).unwrap();
     let declaration = &opened.declarations()[0];
@@ -568,7 +568,7 @@ async fn versioned_push_ignores_stale_publications_and_completes_exact_revision(
         },
     )
     .unwrap();
-    let manager = ProjectManager::new(kvim_lsp::ManagerLimits::default());
+    let manager = ProjectManager::new();
     let path = WorktreeRelativePath::new("main.demo").unwrap();
     let (opened, driver) = project.open(&manager, &path).unwrap();
     let language = opened.declarations()[0].language_id().clone();
@@ -631,7 +631,7 @@ async fn launcher_backed_timeout_and_cancellation_cleanup_the_warm_lifecycle() {
             },
         )
         .unwrap();
-        let manager = ProjectManager::new(kvim_lsp::ManagerLimits::default());
+        let manager = ProjectManager::new();
         let path = WorktreeRelativePath::new("main.demo").unwrap();
         let (opened, driver) = project.open(&manager, &path).unwrap();
         let language = opened.declarations()[1].language_id().clone();
@@ -688,7 +688,7 @@ async fn unavailable_launcher_reaches_the_public_typed_outcome_without_source_te
         },
     )
     .unwrap();
-    let manager = ProjectManager::new(kvim_lsp::ManagerLimits::default());
+    let manager = ProjectManager::new();
     let path = WorktreeRelativePath::new("main.demo").unwrap();
     let (opened, driver) = project.open(&manager, &path).unwrap();
     let language = opened.declarations()[1].language_id().clone();
@@ -751,7 +751,7 @@ async fn stderr_of_a_failed_attempt_is_an_operator_report_only() {
         },
     )
     .unwrap();
-    let manager = ProjectManager::new(kvim_lsp::ManagerLimits::default());
+    let manager = ProjectManager::new();
     let path = WorktreeRelativePath::new("main.demo").unwrap();
     let (opened, driver) = project.open(&manager, &path).unwrap();
     let language = opened.declarations()[1].language_id().clone();
@@ -827,7 +827,7 @@ fn launcher_factory_is_delayed_and_selected_by_profile() {
     .unwrap();
     assert!(factories.lock().unwrap().is_empty());
 
-    let manager = ProjectManager::new(kvim_lsp::ManagerLimits::default());
+    let manager = ProjectManager::new();
     let path = WorktreeRelativePath::new("src/main.rs").unwrap();
     let (opened, driver) = project.open(&manager, &path).unwrap();
     assert_eq!(
@@ -858,7 +858,7 @@ fn gated_selected_declaration_never_invokes_launcher_factory() {
         },
     )
     .unwrap();
-    let manager = ProjectManager::new(kvim_lsp::ManagerLimits::default());
+    let manager = ProjectManager::new();
     let (opened, driver) = project
         .open(&manager, &WorktreeRelativePath::new("main.demo").unwrap())
         .unwrap();
@@ -900,7 +900,7 @@ fn first_release_typescript_activates_both_servers_with_marker() {
         ProjectId::FIRST,
     )
     .unwrap();
-    let manager = ProjectManager::new(kvim_lsp::ManagerLimits::default());
+    let manager = ProjectManager::new();
     let path = WorktreeRelativePath::new("main.ts").unwrap();
     let (opened, driver) = project.open(&manager, &path).unwrap();
     assert_eq!(
@@ -1084,16 +1084,13 @@ fn reports_ambiguous_explicit_registry_selection() {
 }
 
 #[test]
-fn gated_servers_do_not_reserve_manager_capacity() {
+fn gated_servers_declare_no_server_of_their_own() {
     let project = project(root());
-    let manager = ProjectManager::new(kvim_lsp::ManagerLimits {
-        processes: 1,
-        ..kvim_lsp::ManagerLimits::default()
-    });
+    let manager = ProjectManager::new();
     let path = WorktreeRelativePath::new("main.demo").unwrap();
     let (opened, driver) = project
         .open(&manager, &path)
-        .expect("only ungated server reserves capacity");
+        .expect("the ungated server opens the project");
     assert_eq!(manager.projects(), 1);
     assert_eq!(opened.declarations().len(), 2);
     assert_eq!(opened.declarations()[0].neutral_id(), None);

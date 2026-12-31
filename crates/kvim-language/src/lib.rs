@@ -24,7 +24,7 @@ pub use headless::{
     RealizedDiagnosticsServer,
 };
 
-pub use kvim_lsp::{CompletionPolicy, LSP_LANGUAGE_BYTES_MAX};
+pub use kvim_lsp::CompletionPolicy;
 pub use kvim_path::WorktreeRelativePath;
 pub use profile::{
     DiagnosticsRegistry, DiagnosticsRegistryError, DiagnosticsRegistryMeasure,

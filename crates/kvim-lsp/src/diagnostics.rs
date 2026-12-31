@@ -47,15 +47,10 @@ use kvim_path::WorktreeRelativePath;
 
 use crate::document::{Diagnostic, RawDiagnostic};
 use crate::encoding::{DocumentMapping, TextMirroring};
-use crate::process::{
-    DiagnosticsModel, LSP_RESULT_ID_BYTES_MAX, SERVER_STATUS_METHOD, server_is_ready,
-};
-use crate::project::{
-    Attempt, AttemptEnd, LSP_SESSIONS_MAX, ServerConversation, ServerEvent, ServerId,
-};
+use crate::process::{DiagnosticsModel, SERVER_STATUS_METHOD, server_is_ready};
+use crate::project::{Attempt, AttemptEnd, ServerConversation, ServerEvent, ServerId};
 use crate::protocol::{
-    ArrayBudget, LSP_SERVER_CANCELLED, LspBound, LspError, ProtocolSpan, RpcEnvelope, RpcId,
-    SourceSpan, deserialize_bounded_array, enforce,
+    LSP_SERVER_CANCELLED, LspBound, LspError, ProtocolSpan, RpcEnvelope, RpcId, SourceSpan, enforce,
 };
 
 /// The bytes of the exact text of one changed document.
@@ -63,43 +58,6 @@ use crate::protocol::{
 /// The value matches the file bound of `docs/text-model.md`, so every buffer
 /// that the editor holds also reaches a language server.
 pub const LSP_DOCUMENT_BYTES_MAX: usize = 4 * 1024 * 1024;
-
-/// The related information entries that one diagnostic keeps.
-///
-/// One diagnostic names few other places of the same document. A longer list
-/// means a wrong or hostile answer.
-pub const LSP_RELATED_INFORMATION_MAX: usize = 64;
-
-/// The bytes that one diagnostic message keeps.
-///
-/// One message names one problem. A longer text cannot fit on a terminal row,
-/// and it costs memory for every diagnostic of the merge.
-pub const LSP_DIAGNOSTIC_MESSAGE_BYTES_MAX: usize = 8 * 1024;
-
-/// The protocol bytes that one server spends on one changed-file request.
-///
-/// The bound counts the parameters and the results of every message that one
-/// server sends while it answers one request. A server that never completes
-/// therefore cannot allocate without limit before its deadline passes.
-pub const LSP_REQUEST_BYTES_MAX: usize = 16 * 1024 * 1024;
-
-/// The languages that one server declares.
-///
-/// One server serves one language family. Sixteen covers a server that reads
-/// several dialects and still bounds the selection of one request.
-pub const LSP_SERVER_LANGUAGES_MAX: usize = 16;
-
-/// The bytes of one language identifier.
-///
-/// The protocol carries short identifiers such as `rust` or `typescriptreact`.
-pub const LSP_LANGUAGE_BYTES_MAX: usize = 64;
-
-/// The refresh-driven pulls allowed for one changed-file operation.
-///
-/// Refresh requests prove that analysis progressed, but cannot be assumed to
-/// stop after one cycle. Eight permits bounded startup progress while the job's
-/// absolute deadline and traffic budget remain authoritative.
-pub const LSP_DIAGNOSTIC_REFRESH_PULLS_MAX: usize = 8;
 
 /// The method that carries one pulled diagnostic report.
 const PULL_METHOD: &str = "textDocument/diagnostic";
@@ -150,7 +108,7 @@ impl DocumentRevision {
     }
 }
 
-/// One bounded language identifier of the protocol.
+/// One language identifier of the protocol.
 ///
 /// The value is caller data. This crate names no language, so a caller supplies
 /// the identifier that its servers declare.
@@ -158,11 +116,10 @@ impl DocumentRevision {
 /// # Examples
 ///
 /// ```
-/// use kvim_lsp::{LSP_LANGUAGE_BYTES_MAX, LanguageId, LspError};
+/// use kvim_lsp::{LanguageId, LspError};
 ///
 /// let rust = LanguageId::new("rust")?;
 /// assert_eq!(rust.as_str(), "rust");
-/// assert!(LanguageId::new(&"x".repeat(LSP_LANGUAGE_BYTES_MAX + 1)).is_err());
 /// assert!(LanguageId::new("").is_err());
 /// # Ok::<(), LspError>(())
 /// ```
@@ -174,17 +131,12 @@ impl LanguageId {
     ///
     /// # Errors
     ///
-    /// Returns [`LspError::Bounds`] for an empty identifier and for one above
-    /// [`LSP_LANGUAGE_BYTES_MAX`].
+    /// Returns [`LspError::EmptyLanguage`] for an empty identifier. A declared
+    /// table holds the identifiers, so no length bound applies (D-022).
     pub fn new(value: &str) -> Result<Self, LspError> {
         if value.is_empty() {
-            return Err(LspError::Bounds {
-                measure: LspBound::Languages,
-                limit: LSP_LANGUAGE_BYTES_MAX,
-                actual: 0,
-            });
+            return Err(LspError::EmptyLanguage);
         }
-        enforce(value.len(), LSP_LANGUAGE_BYTES_MAX, LspBound::Languages)?;
         Ok(Self(value.to_owned()))
     }
 
@@ -225,9 +177,7 @@ pub enum CompletionPolicy {
     /// A non-empty initial report proves that analysis is ready. Any full
     /// response to the first refresh-driven pull also proves readiness,
     /// including an empty report. Later revisions complete on their first full
-    /// report. Each operation permits at most
-    /// [`LSP_DIAGNOSTIC_REFRESH_PULLS_MAX`] refresh-driven pulls. The bound
-    /// limits cancellation and refresh turnover.
+    /// report. The host cancels a request that a server keeps refreshing.
     PullAfterRefresh,
     /// Complete on a `textDocument/publishDiagnostics` notification that names
     /// the exact requested revision.
@@ -310,23 +260,22 @@ pub enum Truncation {
 
 /// The result limits of one changed-file request.
 ///
-/// [`DiagnosticsLimits::default`] keeps every diagnostic, and names the
-/// constants of this module for the other fields. One answer is one protocol
-/// message, so [`LSP_MESSAGE_BYTES_MAX`](crate::LSP_MESSAGE_BYTES_MAX) bounds
-/// the diagnostics of one server. A caller that renders few rows names a lower
-/// count. Every other field is validated against its constant, so no request can
-/// raise a bound of this crate.
+/// [`DiagnosticsLimits::default`] keeps every diagnostic. One answer is one
+/// protocol message, so [`LSP_MESSAGE_BYTES_MAX`](crate::LSP_MESSAGE_BYTES_MAX)
+/// bounds the diagnostics of one server. A caller that renders few rows names a
+/// lower count. The text bound is validated against its constant, so no request
+/// can raise a bound of this crate.
 ///
 /// # Examples
 ///
 /// ```
-/// use kvim_lsp::{LSP_RELATED_INFORMATION_MAX, DiagnosticsLimits};
+/// use kvim_lsp::{DiagnosticsLimits, LSP_DOCUMENT_BYTES_MAX};
 ///
 /// let limits = DiagnosticsLimits::default().per_server(16);
 /// assert_eq!(limits.per_server, Some(16));
 /// assert!(
 ///     DiagnosticsLimits::default()
-///         .related_information(LSP_RELATED_INFORMATION_MAX + 1)
+///         .text_bytes(LSP_DOCUMENT_BYTES_MAX + 1)
 ///         .validate()
 ///         .is_err()
 /// );
@@ -338,14 +287,8 @@ pub struct DiagnosticsLimits {
     pub per_server: Option<usize>,
     /// The diagnostics that the merged report holds, or `None` for every one.
     pub merged: Option<usize>,
-    /// The related information entries that one diagnostic keeps.
-    pub related_information: usize,
-    /// The bytes that one diagnostic message keeps.
-    pub message_bytes: usize,
     /// The bytes of the exact document text of one request.
     pub text_bytes: usize,
-    /// The protocol bytes that one server spends on one request.
-    pub protocol_bytes: usize,
 }
 
 impl Default for DiagnosticsLimits {
@@ -353,10 +296,7 @@ impl Default for DiagnosticsLimits {
         Self {
             per_server: None,
             merged: None,
-            related_information: LSP_RELATED_INFORMATION_MAX,
-            message_bytes: LSP_DIAGNOSTIC_MESSAGE_BYTES_MAX,
             text_bytes: LSP_DOCUMENT_BYTES_MAX,
-            protocol_bytes: LSP_REQUEST_BYTES_MAX,
         }
     }
 }
@@ -376,20 +316,6 @@ impl DiagnosticsLimits {
         self
     }
 
-    /// Bounds the related information entries of one diagnostic.
-    #[must_use]
-    pub const fn related_information(mut self, limit: usize) -> Self {
-        self.related_information = limit;
-        self
-    }
-
-    /// Bounds the bytes of one diagnostic message.
-    #[must_use]
-    pub const fn message_bytes(mut self, limit: usize) -> Self {
-        self.message_bytes = limit;
-        self
-    }
-
     /// Bounds the bytes of the exact document text.
     #[must_use]
     pub const fn text_bytes(mut self, limit: usize) -> Self {
@@ -397,38 +323,16 @@ impl DiagnosticsLimits {
         self
     }
 
-    /// Bounds the protocol bytes of one server and one request.
-    #[must_use]
-    pub const fn protocol_bytes(mut self, limit: usize) -> Self {
-        self.protocol_bytes = limit;
-        self
-    }
-
     /// Rejects a limit above the bound of this crate.
     ///
     /// # Errors
     ///
-    /// Returns [`LspError::Bounds`] for the first field above its constant.
+    /// Returns [`LspError::Bounds`] for a text bound above its constant.
     pub fn validate(&self) -> Result<(), LspError> {
-        enforce(
-            self.related_information,
-            LSP_RELATED_INFORMATION_MAX,
-            LspBound::RelatedInformation,
-        )?;
-        enforce(
-            self.message_bytes,
-            LSP_DIAGNOSTIC_MESSAGE_BYTES_MAX,
-            LspBound::DiagnosticMessageBytes,
-        )?;
         enforce(
             self.text_bytes,
             LSP_DOCUMENT_BYTES_MAX,
             LspBound::DocumentBytes,
-        )?;
-        enforce(
-            self.protocol_bytes,
-            LSP_REQUEST_BYTES_MAX,
-            LspBound::RequestBytes,
         )
     }
 }
@@ -1028,12 +932,6 @@ fn truncate(diagnostics: &mut Vec<ReportedDiagnostic>, limit: Option<usize>) -> 
     Truncation::Truncated { dropped }
 }
 
-/// The bytes of one declared diagnostic source name.
-///
-/// The name reaches every diagnostic that its server sends without a `source`
-/// field, so a short name keeps the merged report readable.
-pub const LSP_SERVER_SOURCE_BYTES_MAX: usize = 64;
-
 /// What one supervised server reached, as its conversation observed it.
 ///
 /// A server that is not installed never serves one attempt. The liveness of the
@@ -1276,10 +1174,9 @@ impl DiagnosticsHub {
     /// # Errors
     ///
     /// Returns [`LspError::DuplicateServer`] when two servers take one
-    /// identity, and [`LspError::Bounds`] for a server without a language, for
-    /// more than [`LSP_SERVER_LANGUAGES_MAX`] languages, for a source name
-    /// above [`LSP_SERVER_SOURCE_BYTES_MAX`], and for more servers than one
-    /// project may run.
+    /// identity, and [`LspError::EmptyLanguage`] for a server without a
+    /// language. The tables of languages and servers have no count bound
+    /// (D-022).
     pub fn server(
         &self,
         declaration: DiagnosticsServer,
@@ -1293,22 +1190,8 @@ impl DiagnosticsHub {
         if languages.is_empty() {
             // A server without a language is never selected, so the request
             // would wait for an outcome that no dispatch can produce.
-            return Err(LspError::Bounds {
-                measure: LspBound::Languages,
-                limit: LSP_SERVER_LANGUAGES_MAX,
-                actual: 0,
-            });
+            return Err(LspError::EmptyLanguage);
         }
-        enforce(
-            languages.len(),
-            LSP_SERVER_LANGUAGES_MAX,
-            LspBound::Languages,
-        )?;
-        enforce(
-            source.len(),
-            LSP_SERVER_SOURCE_BYTES_MAX,
-            LspBound::SourceBytes,
-        )?;
         let mut servers = self
             .shared
             .servers
@@ -1317,11 +1200,6 @@ impl DiagnosticsHub {
         if servers.iter().any(|server| server.id == id) {
             return Err(LspError::DuplicateServer);
         }
-        enforce(
-            servers.len().saturating_add(1),
-            LSP_SESSIONS_MAX,
-            LspBound::Sessions,
-        )?;
         let index = servers.len();
         servers.push(RegisteredServer {
             index,
@@ -1750,14 +1628,12 @@ impl DiagnosticsConversation {
     ) -> Result<Option<SlotOutcome>, LspError> {
         let refresh_aware = matches!(self.completion, CompletionPolicy::PullAfterRefresh);
         let mut target = target;
-        let mut refresh_pulls = 0_usize;
         let mut refresh_pending = mem::take(&mut self.refresh_noted) && refresh_aware;
         // No pull runs, and the next refresh or ready status asks again.
         let mut awaiting = false;
         // The server became ready after it received the running pull, so an
         // empty answer of that pull can describe the loading server.
         let mut outdated = false;
-        let mut traffic = 0_usize;
         loop {
             let envelope = tokio::select! {
                 biased;
@@ -1783,8 +1659,6 @@ impl DiagnosticsConversation {
                 return Ok(None);
             };
             let envelope = envelope.ok_or(LspError::Stopped)??;
-            traffic = traffic.saturating_add(payload_bytes(&envelope));
-            enforce(traffic, job.limits.protocol_bytes, LspBound::RequestBytes)?;
             if let Some(method) = envelope.method.as_deref() {
                 if method == PUBLISH_METHOD {
                     // A pull is the one completion of a refresh-aware server. A
@@ -1818,12 +1692,8 @@ impl DiagnosticsConversation {
                 }
                 // A loading server answers nothing of value, so the request
                 // waits for its next report.
-                if ask_again
-                    && self.status_ready != Some(false)
-                    && refresh_pulls < LSP_DIAGNOSTIC_REFRESH_PULLS_MAX
-                {
+                if ask_again && self.status_ready != Some(false) {
                     (awaiting, outdated, refresh_pending) = (false, false, false);
-                    refresh_pulls += 1;
                     target = self.request_refresh_pull(attempt, uri).await?;
                 }
                 continue;
@@ -1841,10 +1711,7 @@ impl DiagnosticsConversation {
             }
             attempt.writer.settle(id);
             if let Some(error) = envelope.error {
-                if !refresh_aware
-                    || error.code != LSP_SERVER_CANCELLED
-                    || refresh_pulls >= LSP_DIAGNOSTIC_REFRESH_PULLS_MAX
-                {
+                if !refresh_aware || error.code != LSP_SERVER_CANCELLED {
                     return Err(error.to_error());
                 }
             } else {
@@ -1865,12 +1732,8 @@ impl DiagnosticsConversation {
                     return Ok(Some(outcome));
                 }
             }
-            if (refresh_pending || outdated)
-                && self.status_ready != Some(false)
-                && refresh_pulls < LSP_DIAGNOSTIC_REFRESH_PULLS_MAX
-            {
+            if (refresh_pending || outdated) && self.status_ready != Some(false) {
                 (outdated, refresh_pending) = (false, false);
-                refresh_pulls += 1;
                 target = self.request_refresh_pull(attempt, uri).await?;
             } else {
                 awaiting = true;
@@ -1934,13 +1797,6 @@ impl DiagnosticsConversation {
         result: &RawValue,
     ) -> Result<SlotOutcome, LspError> {
         let report: PulledReport = serde_json::from_str(result.get()).map_err(LspError::Json)?;
-        if let Some(result_id) = report.result_id.as_deref() {
-            enforce(
-                result_id.len(),
-                LSP_RESULT_ID_BYTES_MAX,
-                LspBound::ResultIdBytes,
-            )?;
-        }
         if report.kind == UNCHANGED_REPORT {
             return Err(LspError::MalformedResponse);
         }
@@ -2004,11 +1860,6 @@ fn convert(
         None => Vec::new(),
     };
     let diagnostic = raw.into_diagnostic(source, mapping)?;
-    enforce(
-        diagnostic.message.len(),
-        job.limits.message_bytes,
-        LspBound::DiagnosticMessageBytes,
-    )?;
     diagnostic.span.validate(&job.text)?;
     Ok(ReportedDiagnostic {
         diagnostic,
@@ -2016,7 +1867,7 @@ fn convert(
     })
 }
 
-/// Reads the bounded related information of one diagnostic.
+/// Reads the related information of one diagnostic.
 ///
 /// The crate holds the exact text of the changed document only, so an entry of
 /// another document has no text to validate its range against. Such an entry
@@ -2027,20 +1878,13 @@ fn read_related(
     mapping: &DocumentMapping,
     uri: &str,
 ) -> Result<Vec<RelatedInformation>, LspError> {
-    let limit = job.limits.related_information;
-    let mut budget = ArrayBudget::new(limit, limit);
     let entries: Vec<RawRelatedInformation> =
-        deserialize_bounded_array(raw, limit, LspBound::RelatedInformation, &mut budget)?;
+        serde_json::from_str(raw.get()).map_err(|_| LspError::MalformedResponse)?;
     let mut related = Vec::with_capacity(entries.len());
     for entry in entries {
         if entry.location.uri != uri {
             continue;
         }
-        enforce(
-            entry.message.len(),
-            job.limits.message_bytes,
-            LspBound::DiagnosticMessageBytes,
-        )?;
         let span = mapping.span_to_document(entry.location.range)?;
         span.validate(&job.text)?;
         related.push(RelatedInformation {
@@ -2049,13 +1893,6 @@ fn read_related(
         });
     }
     Ok(related)
-}
-
-/// Returns the bytes that one message spends of the request traffic budget.
-fn payload_bytes(envelope: &RpcEnvelope) -> usize {
-    let params = envelope.params.as_deref().map_or(0, |raw| raw.get().len());
-    let result = envelope.result.as_deref().map_or(0, |raw| raw.get().len());
-    params.saturating_add(result)
 }
 
 /// The wire shape of one pulled diagnostic report.

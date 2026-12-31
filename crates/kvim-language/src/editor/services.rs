@@ -41,9 +41,14 @@ use crate::server::{
     LanguageServerDeclaration, LanguageServerId, RootMarkers, ServerGate, declarations_are_valid,
 };
 use kvim_lsp::{
-    LSP_EVENT_QUEUE_CAPACITY, LSP_SESSIONS_MAX, LspBound, LspError, ProjectId, ServerId,
-    ServerLaunchRequest, TransportFactory, WorkspaceRoot,
+    LspError, ProjectId, ServerId, ServerLaunchRequest, TransportFactory, WorkspaceRoot,
 };
+
+/// The results that one workspace queue holds for its host.
+///
+/// The queue has one slot, and every send waits for the host to take the result
+/// before it records the next one (back-pressure, D-022).
+pub(super) const EVENT_QUEUE_CAPACITY: usize = 1;
 
 /// The state of one declared server in this workspace.
 enum LanguageService {
@@ -133,7 +138,7 @@ impl LanguageServices {
         root: std::path::PathBuf,
         settings: EditorSettings,
     ) -> Result<Self, LspError> {
-        let (events, results) = mpsc::channel(LSP_EVENT_QUEUE_CAPACITY);
+        let (events, results) = mpsc::channel(EVENT_QUEUE_CAPACITY);
         let root = WorkspaceRoot::new(root)?;
         let markers = RootMarkers::probe(
             root.path(),
@@ -177,8 +182,7 @@ impl LanguageServices {
 
     /// Returns the number of sessions that this workspace holds.
     ///
-    /// The count is the quantity that [`LSP_SESSIONS_MAX`] bounds. A gated
-    /// server enters no session, so it never raises this count. The accessor
+    /// A gated server enters no session, so it never raises this count. The accessor
     /// exists for the tests that prove that rule.
     #[cfg(all(test, feature = "all-grammars"))]
     #[must_use]
@@ -194,11 +198,8 @@ impl LanguageServices {
     /// that stopped leaves the answer, and the remaining servers keep serving
     /// the path.
     ///
-    /// The sessions of one adapter start together, so a workspace that reaches
-    /// [`LSP_SESSIONS_MAX`] starts no session at all for a further language.
-    ///
     /// A server whose root markers the workspace does not hold never starts, so
-    /// it never appears in the answer and never holds a session budget slot.
+    /// it never appears in the answer.
     ///
     /// # Errors
     ///
@@ -247,7 +248,7 @@ impl LanguageServices {
         // resolved once here.
         let indent =
             FormatIndent::for_language(&self.settings.indent, Some(adapter.indent_rule().width));
-        self.start_missing(&used, indent)?;
+        self.start_missing(&used, indent);
         let states = || {
             used.iter()
                 .filter_map(|(id, _)| match self.services.get(id) {
@@ -273,27 +274,15 @@ impl LanguageServices {
 
     /// Starts every session of one adapter that does not run yet.
     ///
-    /// The step is atomic: it checks the session budget for the complete table
-    /// before it starts the first server, so a refused language leaves no half
-    /// of its sessions behind. The caller passes the servers that this
-    /// workspace uses, so a gated server never counts against that budget.
+    /// The caller passes the servers that this workspace uses, so a gated
+    /// server never starts. The count of sessions has no bound (D-022): one
+    /// session serves each declared server in use, and the system refuses a
+    /// process that it cannot start.
     fn start_missing(
         &mut self,
         used: &[(LanguageServerId, &LanguageServerDeclaration)],
         indent: FormatIndent,
-    ) -> Result<(), LspError> {
-        let missing = used
-            .iter()
-            .filter(|(id, _)| !self.services.contains_key(id))
-            .count();
-        let wanted = self.services.len() + missing;
-        if wanted > LSP_SESSIONS_MAX {
-            return Err(LspError::Bounds {
-                measure: LspBound::Sessions,
-                limit: LSP_SESSIONS_MAX,
-                actual: wanted,
-            });
-        }
+    ) {
         for (id, declaration) in used {
             if self.services.contains_key(id) {
                 continue;
@@ -303,7 +292,6 @@ impl LanguageServices {
             let service = self.start_session(*id, server_id, declaration, indent);
             self.services.insert(*id, service);
         }
-        Ok(())
     }
 
     /// Starts one session over the declared child process.

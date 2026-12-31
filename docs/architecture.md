@@ -838,6 +838,28 @@ patch release must not intentionally break a documented public facade.
     `LSP_MESSAGE_BYTES_MAX` is 2,147,483,647, `LSP_REQUESTS_MAX` is
     2,147,483,647 and wraps to 1, and `LSP_HEADER_BYTES_MAX` is 87.
     `ProtocolWriter::settle` ends the pending state of one request identity.
+  - `kvim_lsp` (process and project): `LSP_SHUTDOWN_DEADLINE`, `LSP_FORCED_CLEANUP_DEADLINE`,
+    `LSP_PROJECT_CLOSE_DEADLINE`, `LSP_RESULT_ID_BYTES_MAX`, `LSP_SERVER_ARGUMENTS_MAX`,
+    `LSP_SERVER_ARGUMENT_BYTES_MAX`, `LSP_SERVER_COMMAND_BYTES_MAX`, `LSP_STDERR_BYTES_MAX`,
+    `LSP_ENVELOPE_QUEUE_CAPACITY`, `LSP_EVENT_QUEUE_CAPACITY`, `LSP_PROJECTS_MAX`,
+    `LSP_SESSIONS_MAX`, `LSP_OPEN_DOCUMENTS_MAX`, `LSP_MANAGER_PROCESSES_MAX`,
+    `LSP_MANAGER_DOCUMENTS_MAX`, `LSP_MANAGER_QUEUE_CAPACITY_MAX`,
+    `LSP_RELATED_INFORMATION_MAX`, `LSP_DIAGNOSTIC_MESSAGE_BYTES_MAX`, `LSP_REQUEST_BYTES_MAX`,
+    `LSP_SERVER_LANGUAGES_MAX`, `LSP_LANGUAGE_BYTES_MAX`, `LSP_SERVER_SOURCE_BYTES_MAX`,
+    `LSP_DIAGNOSTIC_REFRESH_PULLS_MAX`, `ManagerLimits`, `ServerCloseIntent`,
+    `ServerCleanupError::ForcedTimeout`, `ServerReport::OutputBound`,
+    `DiagnosticsLimits::{related_information, message_bytes, protocol_bytes}`,
+    `ProjectDeclaration::{open_documents, queue_capacity}`, `ProjectHandle::open_documents`,
+    `LspBound::{InputBytes, OutputBytes, Messages, RelatedInformation, SourceBytes,
+    DiagnosticMessageBytes, RequestBytes, Languages, ResultIdBytes, ServerArguments,
+    ServerArgumentBytes, ServerCommandBytes, Sessions, Projects, Processes, QueueCapacity}`.
+    `ProjectManager::new` takes no argument. `ServerProcess::close` takes no intent and
+    returns the collecting task, `ServerProcess::kill` ends the group at once, and
+    `shutdown` takes the writer alone and waits for no answer. `ServerProcess::open` and
+    `ServerSupervisor` take a `ReportSink`, which waits for room, instead of a closure that
+    never waits. `LspError::EmptyLanguage` replaces the bound error of an empty language.
+    The result queue of a project holds one result, and `ProjectHandle::close` reads the
+    results that the driver still records.
   - `kvim_language`: `ANALYSIS_HIGHLIGHT_SPANS_MAX`,
     `BoundMeasure::HighlightSpans`, and the re-exports of the removed
     `kvim_syntax` items.

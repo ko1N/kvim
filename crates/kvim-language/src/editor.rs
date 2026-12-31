@@ -198,11 +198,10 @@ pub use javascript::JavascriptAdapter;
 #[cfg(feature = "grammar-json")]
 pub use json::JsonAdapter;
 pub use kvim_lsp::{
-    ContentChange, Diagnostic, DiagnosticSeverity, DocumentPosition, LSP_EVENT_QUEUE_CAPACITY,
-    LSP_HEADER_BYTES_MAX, LSP_MESSAGE_BYTES_MAX, LSP_OPEN_DOCUMENTS_MAX, LSP_REQUESTS_MAX,
-    LSP_RESULT_ID_BYTES_MAX, LSP_SESSIONS_MAX, LSP_SHUTDOWN_DEADLINE, LSP_STDERR_BYTES_MAX,
-    LSP_STDERR_LINE_BYTES_MAX, LspBound, LspError, ProjectId, ServerId, ServerReport,
-    SessionGeneration, SourceLocation, SourceSpan, TextEdit, WorkspaceRoot,
+    ContentChange, Diagnostic, DiagnosticSeverity, DocumentPosition, LSP_HEADER_BYTES_MAX,
+    LSP_MESSAGE_BYTES_MAX, LSP_REQUESTS_MAX, LSP_STDERR_LINE_BYTES_MAX, LspBound, LspError,
+    ProjectId, ServerId, ServerReport, SessionGeneration, SourceLocation, SourceSpan, TextEdit,
+    WorkspaceRoot,
 };
 pub use kvim_syntax::{
     Grammar, HighlightSpan, Highlighted, LanguageCatalogEntry, SyntaxHighlighter, SyntaxRole,

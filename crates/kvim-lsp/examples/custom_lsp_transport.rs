@@ -23,6 +23,6 @@ async fn main() -> Result<(), LspError> {
     })?;
     println!("connected with caller-supplied transport");
     drop(streams);
-    process.close(kvim_lsp::ServerCloseIntent::Immediate).await;
+    process.kill().await.expect("the cleanup task ends");
     Ok(())
 }

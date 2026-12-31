@@ -57,7 +57,7 @@
 //!     "file:///work/project/src/main.rs"
 //! );
 //! assert!(root.uri(Path::new("/etc/passwd")).is_err());
-//! assert!(enforce(9, 8, LspBound::Sessions).is_err());
+//! assert!(enforce(9, 8, LspBound::Requests).is_err());
 //! # Ok::<(), LspError>(())
 //! ```
 
@@ -76,11 +76,9 @@ mod server_request;
 pub use diagnostics::{
     ChangedFile, ChangedFileReport, CompletionPolicy, DiagnosticsConversation, DiagnosticsHub,
     DiagnosticsLimits, DiagnosticsOutcome, DiagnosticsServer, DocumentRevision,
-    LSP_DIAGNOSTIC_MESSAGE_BYTES_MAX, LSP_DIAGNOSTIC_REFRESH_PULLS_MAX, LSP_DOCUMENT_BYTES_MAX,
-    LSP_LANGUAGE_BYTES_MAX, LSP_RELATED_INFORMATION_MAX, LSP_REQUEST_BYTES_MAX,
-    LSP_SERVER_LANGUAGES_MAX, LSP_SERVER_SOURCE_BYTES_MAX, LanguageId, PublishedDiagnostics,
-    PulledReport, RelatedInformation, ReportedDiagnostic, RevisionPolicy, ServerDiagnostics,
-    ServerOutcome, Truncation, UNCHANGED_REPORT, WaitPolicy,
+    LSP_DOCUMENT_BYTES_MAX, LanguageId, PublishedDiagnostics, PulledReport, RelatedInformation,
+    ReportedDiagnostic, RevisionPolicy, ServerDiagnostics, ServerOutcome, Truncation,
+    UNCHANGED_REPORT, WaitPolicy,
 };
 pub use document::{
     ContentChange, Diagnostic, DiagnosticSeverity, RawDiagnostic, RawTextEdit, SourceLocation,
@@ -89,25 +87,21 @@ pub use document::{
 pub use encoding::{DocumentMapping, DocumentMirror, PositionEncoding, TextMirroring};
 pub use process::{
     DefaultServerLauncher, DiagnosticsModel, Envelopes, Handshake, HandshakeOutcome,
-    LSP_ENVELOPE_QUEUE_CAPACITY, LSP_FORCED_CLEANUP_DEADLINE, LSP_RESULT_ID_BYTES_MAX,
-    LSP_SERVER_ARGUMENT_BYTES_MAX, LSP_SERVER_ARGUMENTS_MAX, LSP_SERVER_COMMAND_BYTES_MAX,
-    LSP_SERVER_PROGRAM_BYTES_MAX, LSP_SHUTDOWN_DEADLINE, LSP_STDERR_BYTES_MAX,
-    LSP_STDERR_LINE_BYTES_MAX, LaunchedServer, SERVER_STATUS_METHOD, SaveNotification,
-    ServerCapabilities, ServerCleanupError, ServerCloseIntent, ServerInput, ServerLaunchError,
-    ServerLaunchRequest, ServerLauncher, ServerProcess, ServerProcessHandle, ServerReport,
-    ServerStreams, ServerTerminate, ServerTerminateError, ServerWait, ServerWaitError,
-    SynchronizationMode, Transport, TransportFactory, initialize, server_is_ready, shutdown,
+    LSP_SERVER_PROGRAM_BYTES_MAX, LSP_STDERR_LINE_BYTES_MAX, LaunchedServer, ReportSink,
+    SERVER_STATUS_METHOD, SaveNotification, ServerCapabilities, ServerCleanupError, ServerInput,
+    ServerLaunchError, ServerLaunchRequest, ServerLauncher, ServerProcess, ServerProcessHandle,
+    ServerReport, ServerStreams, ServerTerminate, ServerTerminateError, ServerWait,
+    ServerWaitError, SynchronizationMode, Transport, TransportFactory, initialize, server_is_ready,
+    shutdown,
 };
 pub use project::{
-    Attempt, AttemptEnd, LSP_EVENT_QUEUE_CAPACITY, LSP_MANAGER_DOCUMENTS_MAX,
-    LSP_MANAGER_PROCESSES_MAX, LSP_MANAGER_QUEUE_CAPACITY_MAX, LSP_OPEN_DOCUMENTS_MAX,
-    LSP_PROJECT_CLOSE_DEADLINE, LSP_PROJECTS_MAX, LSP_SESSIONS_MAX, ManagerLimits,
-    ProjectDeclaration, ProjectDriver, ProjectEvent, ProjectEvents, ProjectHandle, ProjectId,
-    ProjectManager, ProjectServer, RequestKey, ServerAddress, ServerConversation,
-    ServerDeclaration, ServerEvent, ServerId, ServerSupervisor, SessionGeneration,
+    Attempt, AttemptEnd, ProjectDeclaration, ProjectDriver, ProjectEvent, ProjectEvents,
+    ProjectHandle, ProjectId, ProjectManager, ProjectServer, RequestKey, ServerAddress,
+    ServerConversation, ServerDeclaration, ServerEvent, ServerId, ServerSupervisor,
+    SessionGeneration,
 };
 pub use protocol::{
-    ArrayBudget, DocumentPosition, LSP_CONTENT_MODIFIED, LSP_HEADER_BYTES_MAX,
+    ArrayBudget, DocumentPosition, JSON_DEPTH_MAX, LSP_CONTENT_MODIFIED, LSP_HEADER_BYTES_MAX,
     LSP_MESSAGE_BYTES_MAX, LSP_REQUESTS_MAX, LSP_SERVER_CANCELLED, LspBound, LspError,
     ProtocolPosition, ProtocolSpan, ProtocolWriter, RpcEnvelope, RpcId, RpcResponseError,
     SourceSpan, WorkspaceRoot, deserialize_bounded_array, enforce, file_path_uri, file_uri_path,
