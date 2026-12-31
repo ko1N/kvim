@@ -73,21 +73,27 @@ enum MatchCase {
 /// ```
 /// use kvim_core::TextBuffer;
 /// use kvim_editor::{SearchDirection, SearchQuery};
-/// use kvim_settings::{FileSettings, SearchSettings};
+/// use kvim_settings::{CaseSensitivity, SearchSettings};
 ///
 /// let buffer = TextBuffer::from_text("foo\nFoo\n", kvim_core::BufferBytesMax::default())
 ///     .expect("the text is small");
-/// let settings = SearchSettings::default();
 ///
-/// // The default smart-case rule ignores the case of a lowercase query.
+/// // The default rule compares the case, as `/` does in Neovim.
 /// let query = SearchQuery::new("foo", SearchDirection::Forward)
 ///     .expect("the query holds one short line");
-/// assert_eq!(query.matches(&buffer, &settings).len(), 2);
+/// assert_eq!(query.matches(&buffer, &SearchSettings::default()).len(), 1);
 ///
-/// // One uppercase character makes the same query compare the case.
+/// // The smart-case rule ignores the case of a lowercase query.
+/// let smart = SearchSettings {
+///     case_sensitivity: CaseSensitivity::SmartCase,
+///     ..SearchSettings::default()
+/// };
+/// assert_eq!(query.matches(&buffer, &smart).len(), 2);
+///
+/// // One uppercase character makes a smart-case query compare the case.
 /// let exact = SearchQuery::new("Foo", SearchDirection::Forward)
 ///     .expect("the query holds one short line");
-/// assert_eq!(exact.matches(&buffer, &settings).len(), 1);
+/// assert_eq!(exact.matches(&buffer, &smart).len(), 1);
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SearchQuery {

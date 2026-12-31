@@ -70,7 +70,8 @@ fn viewport_wheel_scrolls_within_buffer_bounds_and_keeps_scrolloff() {
     assert_eq!(down.viewport().first_line(), 3);
     assert_eq!(down.cursor().line().get(), 5);
 
-    let bottom = down.scrolled_down(&buffer, 100, ColumnLimit::LastCharacter, &display);
+    let bottom =
+        down.scrolled_down_to_last_page(&buffer, 100, ColumnLimit::LastCharacter, &display);
     assert_eq!(bottom.viewport().first_line(), 4);
     assert_eq!(bottom.cursor().line().get(), 6);
 
@@ -1039,9 +1040,21 @@ fn the_case_rule_selects_the_matches() {
 }
 
 #[test]
+fn the_default_search_compares_the_case() {
+    // Neovim without `ignorecase`: `/foo` finds no `Foo`.
+    let text = buffer("foo bar\nFoo baz\nfoo qux\n");
+    let query = SearchQuery::new("foo", SearchDirection::Forward)
+        .expect("the test query holds one short line");
+    assert_eq!(query.matches(&text, &SearchSettings::default()).len(), 2);
+}
+
+#[test]
 fn search_moves_forward_and_backward_and_wraps() {
     let mut text = buffer("foo bar\nFoo baz\nfoo qux\n");
-    let settings = SearchSettings::default();
+    let settings = SearchSettings {
+        case_sensitivity: CaseSensitivity::SmartCase,
+        ..SearchSettings::default()
+    };
     let query = SearchQuery::new("foo", SearchDirection::Forward)
         .expect("the test query holds one short line");
 
@@ -1193,7 +1206,10 @@ fn an_accepted_query_moves_the_cursor_and_the_viewport() {
 #[test]
 fn search_matches_characters_and_not_bytes() {
     let text = buffer("héllo wörld\n");
-    let settings = SearchSettings::default();
+    let settings = SearchSettings {
+        case_sensitivity: CaseSensitivity::SmartCase,
+        ..SearchSettings::default()
+    };
     let query = SearchQuery::new("wörld", SearchDirection::Forward)
         .expect("the test query holds one short line");
 
@@ -1267,7 +1283,9 @@ fn the_horizontal_offset_follows_the_cursor_column() {
 }
 
 #[test]
-fn an_alignment_command_overrides_the_scroll_margin() {
+fn an_alignment_command_keeps_the_scroll_margin() {
+    // Neovim with `scrolloff=2` and ten rows: `51G` then `zt`, `zz`, `zb`
+    // show the lines 49, 47, and 44 first.
     let mut text = buffer(&"line\n".repeat(100));
     let mut state = EditingState::new();
     let mut view = window(10, 80);
@@ -1286,49 +1304,121 @@ fn an_alignment_command_overrides_the_scroll_margin() {
         "the margin rule places the cursor near the bottom"
     );
 
-    apply(
-        &mut text,
-        &mut state,
-        &mut view,
-        Command::AlignCursorLineTop,
-        None,
-    );
-    assert_eq!(view.first_line(), 50);
-
-    apply(
-        &mut text,
-        &mut state,
-        &mut view,
-        Command::CenterCursorLine,
-        None,
-    );
-    assert_eq!(view.first_line(), 45);
-
-    apply(
-        &mut text,
-        &mut state,
-        &mut view,
-        Command::AlignCursorLineBottom,
-        None,
-    );
-    assert_eq!(view.first_line(), 41);
+    let expected = [
+        (Command::AlignCursorLineTop, 48),
+        (Command::CenterCursorLine, 46),
+        (Command::AlignCursorLineBottom, 43),
+    ];
+    for (command, first_line) in expected {
+        apply(&mut text, &mut state, &mut view, command, None);
+        assert_eq!(view.first_line(), first_line, "{command:?}");
+        assert_eq!(view.cursor().line().get(), 50, "{command:?}");
+    }
 }
 
 #[test]
-fn an_alignment_near_the_buffer_start_stops_at_the_first_line() {
-    let text = buffer(&"line\n".repeat(100));
-    let cursor = Cursor::clamped(&text, 2, 0, ColumnLimit::LastCharacter);
+fn an_alignment_stops_at_both_buffer_ends() {
+    let text = buffer(&"line\n".repeat(99));
+    let last = text.line_count() - 1;
     let view = viewport(10, 80);
+    let first = |line: usize, alignment| {
+        let cursor = Cursor::clamped(&text, line, 0, ColumnLimit::LastCharacter);
+        view.aligned(cursor, alignment, last, 2).first_line()
+    };
 
-    assert_eq!(view.aligned(cursor, ViewportAlignment::Top).first_line(), 2);
-    assert_eq!(
-        view.aligned(cursor, ViewportAlignment::Center).first_line(),
-        0
+    assert_eq!(first(2, ViewportAlignment::Top), 0);
+    assert_eq!(first(1, ViewportAlignment::Top), 0);
+    assert_eq!(first(2, ViewportAlignment::Center), 0);
+    assert_eq!(first(2, ViewportAlignment::Bottom), 0);
+    // Neovim: `Gzt` shows line 98 of 100 first, and `Gzb` shows line 91.
+    assert_eq!(first(last, ViewportAlignment::Top), last - 2);
+    assert_eq!(first(last, ViewportAlignment::Bottom), last - 9);
+    assert_eq!(first(last - 1, ViewportAlignment::Bottom), last - 9);
+}
+
+#[test]
+fn a_wheel_down_never_moves_the_view_up() {
+    // Neovim: 100 lines, `G`, `zt` shows line 98 first. One wheel step shows
+    // line 100 first, and a second one changes nothing.
+    let mut text = buffer(&"line\n".repeat(99));
+    let last = text.line_count() - 1;
+    let limit = ColumnLimit::LastCharacter;
+    for scrolloff_rows in [0, 2, 4] {
+        let display = DisplaySettings {
+            scrolloff_rows,
+            ..DisplaySettings::default()
+        };
+        let mut state = EditingState::new();
+        let mut view = window(10, 80);
+        apply(
+            &mut text,
+            &mut state,
+            &mut view,
+            Command::MoveLastLine,
+            None,
+        );
+        // The alignment without a margin is the state of the audit report.
+        let cursor = view.cursor();
+        let aligned = view
+            .viewport()
+            .aligned(cursor, ViewportAlignment::Top, last, 0);
+        assert_eq!(aligned.first_line(), last);
+        assert_eq!(aligned.scrolled_down(last, 1).first_line(), last);
+        assert_eq!(
+            aligned.scrolled_down_to_last_page(last, 1).first_line(),
+            last
+        );
+
+        let mut view = view.reconciled(&text, &display);
+        let mut before = view.first_line();
+        for _ in 0..4 {
+            view = view.scrolled_down(&text, 3, limit, &display);
+            assert!(view.first_line() >= before, "scrolloff {scrolloff_rows}");
+            before = view.first_line();
+            // The settle step of a host changes nothing after a wheel step.
+            assert_eq!(view.reconciled(&text, &display), view);
+        }
+        assert_eq!(view.first_line(), last, "the last line reaches the top row");
+        assert_eq!(view.cursor().line().get(), last);
+
+        // A wheel up shows the lines above again.
+        let up = view.scrolled_up(&text, 3, limit, &display);
+        assert_eq!(up.first_line(), last - 3);
+        assert_eq!(up.cursor().line().get(), last);
+    }
+}
+
+#[test]
+fn a_cursor_move_restores_the_margin_after_a_wheel_to_the_end() {
+    let mut text = buffer(&"line\n".repeat(99));
+    let last = text.line_count() - 1;
+    let display = DisplaySettings::default();
+    let mut state = EditingState::new();
+    let mut view = window(10, 80);
+    apply(
+        &mut text,
+        &mut state,
+        &mut view,
+        Command::MoveLastLine,
+        None,
     );
-    assert_eq!(
-        view.aligned(cursor, ViewportAlignment::Bottom).first_line(),
-        0
-    );
+    view = view.scrolled_down(&text, 100, ColumnLimit::LastCharacter, &display);
+    assert_eq!(view.first_line(), last);
+
+    // Neovim: `k` shows line 97 of 100 first, with the cursor on line 99.
+    apply(&mut text, &mut state, &mut view, Command::MoveUp, None);
+    assert_eq!(view.cursor().line().get(), last - 1);
+    assert_eq!(view.first_line(), last - 3);
+}
+
+#[test]
+fn a_drag_scroll_stops_at_the_last_page() {
+    let text = buffer(&"line\n".repeat(99));
+    let last = text.line_count() - 1;
+    let display = DisplaySettings::default();
+    let limit = ColumnLimit::LastCharacter;
+    let view = window(10, 80).scrolled_down_to_last_page(&text, 1000, limit, &display);
+    assert_eq!(view.first_line(), last - 9);
 }
 
 #[test]

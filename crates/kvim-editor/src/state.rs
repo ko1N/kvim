@@ -631,23 +631,33 @@ impl EditingState {
                 return self.open_line(context, window, command, count, OpenDirection::Above, auto);
             }
 
-            // Viewport alignment. An alignment changes no cursor position.
+            // Viewport alignment. An alignment changes no cursor position and
+            // keeps the scroll margin.
             Command::CenterCursorLine => {
-                window.viewport = window
-                    .viewport
-                    .aligned(window.cursor, ViewportAlignment::Center);
+                window.viewport = window.viewport.aligned(
+                    window.cursor,
+                    ViewportAlignment::Center,
+                    context.buffer.line_count() - 1,
+                    usize::from(context.settings.display.scrolloff_rows),
+                );
                 return CommandOutcome::Applied;
             }
             Command::AlignCursorLineTop => {
-                window.viewport = window
-                    .viewport
-                    .aligned(window.cursor, ViewportAlignment::Top);
+                window.viewport = window.viewport.aligned(
+                    window.cursor,
+                    ViewportAlignment::Top,
+                    context.buffer.line_count() - 1,
+                    usize::from(context.settings.display.scrolloff_rows),
+                );
                 return CommandOutcome::Applied;
             }
             Command::AlignCursorLineBottom => {
-                window.viewport = window
-                    .viewport
-                    .aligned(window.cursor, ViewportAlignment::Bottom);
+                window.viewport = window.viewport.aligned(
+                    window.cursor,
+                    ViewportAlignment::Bottom,
+                    context.buffer.line_count() - 1,
+                    usize::from(context.settings.display.scrolloff_rows),
+                );
                 return CommandOutcome::Applied;
             }
 
@@ -910,7 +920,7 @@ impl EditingState {
             return CommandOutcome::SearchMissed;
         };
         window.cursor = found;
-        *window = window.reconciled(context.buffer, &context.settings.display);
+        *window = window.with_margin(context.buffer, &context.settings.display);
         CommandOutcome::Applied
     }
 
@@ -1854,7 +1864,7 @@ impl EditingState {
     }
 
     fn reconcile(&self, context: &EditContext<'_>, window: &mut WindowState) {
-        *window = window.reconciled(context.buffer, &context.settings.display);
+        *window = window.with_margin(context.buffer, &context.settings.display);
     }
 
     /// Moves the selection anchor of one window to a line and a column.

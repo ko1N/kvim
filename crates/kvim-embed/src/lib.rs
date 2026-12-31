@@ -609,7 +609,7 @@ impl MemoryEditor {
                         &self.settings.display,
                     );
                 } else if position.row() >= self.area.bottom() {
-                    self.window = self.window.scrolled_down(
+                    self.window = self.window.scrolled_down_to_last_page(
                         &self.buffer,
                         rows,
                         self.editing.column_limit(),

@@ -69,13 +69,15 @@ all step by it.
 
 | Field | Default |
 |---|---|
-| Case sensitivity | Smart case |
+| Case sensitivity | Sensitive |
 | Highlight matches | Enabled |
 
 Case sensitivity is one mode with three values: sensitive, insensitive, and
 smart case. Smart case ignores the case until the query contains an uppercase
 character. One mode replaces the reference pair of ignore-case and smart-case
-flags, because that pair can express a state that has no meaning.
+flags, because that pair can express a state that has no meaning. The default
+compares the case, as `/` does in Neovim. The pickers match with their own
+smart-case rule and do not read this field.
 
 ## Windows
 

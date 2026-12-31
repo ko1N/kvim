@@ -521,7 +521,7 @@ impl Session {
             };
             let rows = usize::from(self.settings.mouse.scroll_rows);
             *state = if scroll_down {
-                state.scrolled_down(file.text(), rows, limit, &self.settings.display)
+                state.scrolled_down_to_last_page(file.text(), rows, limit, &self.settings.display)
             } else {
                 state.scrolled_up(file.text(), rows, limit, &self.settings.display)
             };

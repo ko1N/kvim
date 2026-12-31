@@ -19,7 +19,7 @@ pub const FULL_PAGE_OVERLAP_ROWS: usize = 2;
 
 /// The explicit alignment commands `zz`, `zt`, and `zb`.
 ///
-/// An explicit alignment overrides the scroll margin for that command.
+/// An alignment keeps the scroll margin, as it does in Neovim.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ViewportAlignment {
     /// Center the cursor line in the window.
@@ -195,8 +195,11 @@ impl Viewport {
     /// both margins leaves the viewport unchanged. A window that is smaller than
     /// twice the margin reduces the margin, so the cursor line always stays
     /// visible.
+    ///
+    /// A cursor move and a text change call this rule. Neovim restores the
+    /// margin at the same two moments.
     #[must_use]
-    pub fn reconciled(
+    pub fn with_margin(
         self,
         buffer: &TextBuffer,
         cursor: Cursor,
@@ -209,6 +212,40 @@ impl Viewport {
             last_line,
             usize::from(display.scrolloff_rows),
         );
+        self.with_first_line(first_line)
+            .with_reconciled_columns(buffer, cursor, display)
+    }
+
+    /// Keeps the cursor inside the viewport after a change that moved no
+    /// cursor, such as a resize, a redraw, or a wheel step.
+    ///
+    /// The rule is the rule of [`Viewport::with_margin`] with one exception. A
+    /// wheel can bring the last line to the top row, where no line can keep
+    /// the margin above the cursor. A visible cursor on the last line
+    /// therefore leaves the first line unchanged, so a scroll down never
+    /// moves the viewport back up. The next cursor move restores the margin.
+    #[must_use]
+    pub fn reconciled(
+        self,
+        buffer: &TextBuffer,
+        cursor: Cursor,
+        display: &DisplaySettings,
+    ) -> Self {
+        let last_line = buffer.line_count() - 1;
+        let line = cursor.line().get();
+        let visible = self.first_line <= line && line - self.first_line < self.rows();
+        if line == last_line && visible {
+            return self.with_reconciled_columns(buffer, cursor, display);
+        }
+        self.with_margin(buffer, cursor, display)
+    }
+
+    fn with_reconciled_columns(
+        self,
+        buffer: &TextBuffer,
+        cursor: Cursor,
+        display: &DisplaySettings,
+    ) -> Self {
         let last_column = buffer.line_len_chars(cursor.line());
         let left_column = reconcile_axis(
             self.left_column,
@@ -218,7 +255,6 @@ impl Viewport {
             usize::from(display.sidescrolloff_cells),
         );
         Self {
-            first_line,
             left_column,
             ..self
         }
@@ -268,14 +304,38 @@ impl Viewport {
         reconcile_axis(first_row, row, last_row, self.rows(), margin_rows)
     }
 
-    /// Scrolls the viewport down by at most `rows`, without passing the last line.
+    /// Scrolls the viewport down by at most `rows`, as a wheel does.
+    ///
+    /// The last line can reach the top row, as it can in Neovim. The viewport
+    /// stops there, so the window always shows one line of the buffer.
     #[must_use]
     pub fn scrolled_down(self, last_line: usize, rows: usize) -> Self {
+        self.scrolled_down_until(last_line, rows)
+    }
+
+    /// Scrolls the viewport down by at most `rows`, and stops when the last
+    /// line reaches the bottom row.
+    ///
+    /// A drag below the window scrolls this way, because a drag follows text
+    /// and the rows behind the last line hold none.
+    #[must_use]
+    pub fn scrolled_down_to_last_page(self, last_line: usize, rows: usize) -> Self {
         let last_start = last_line.saturating_add(1).saturating_sub(self.rows());
-        Self {
-            first_line: self.first_line.saturating_add(rows).min(last_start),
-            ..self
-        }
+        self.scrolled_down_until(last_start, rows)
+    }
+
+    /// Scrolls down and stops at `stop_line`.
+    ///
+    /// An alignment or an earlier wheel step can leave the first line behind
+    /// the stop. The first line then stays: a scroll down never moves the
+    /// viewport up.
+    fn scrolled_down_until(self, stop_line: usize, rows: usize) -> Self {
+        let first_line = self
+            .first_line
+            .saturating_add(rows)
+            .min(stop_line)
+            .max(self.first_line);
+        Self { first_line, ..self }
     }
 
     /// Scrolls the viewport up by at most `rows`, without passing the first line.
@@ -287,15 +347,32 @@ impl Viewport {
         }
     }
 
-    /// Aligns the cursor line in the window and ignores the scroll margin.
+    /// Aligns the cursor line in the window and keeps the scroll margin.
+    ///
+    /// The top alignment leaves `margin_rows` rows above the cursor line, and
+    /// the bottom alignment leaves that many below it, as `zt` and `zb` do in
+    /// Neovim with `scrolloff`. A window that is shorter than twice the margin
+    /// reduces the margin, and the margin below stops at `last_line`. The
+    /// center alignment puts the cursor line on the middle row, and on the
+    /// upper one of the two middle rows of an even height.
     #[must_use]
-    pub fn aligned(self, cursor: Cursor, alignment: ViewportAlignment) -> Self {
+    pub fn aligned(
+        self,
+        cursor: Cursor,
+        alignment: ViewportAlignment,
+        last_line: usize,
+        margin_rows: usize,
+    ) -> Self {
         let rows = self.rows();
+        let margin = margin_rows.min((rows - 1) / 2);
         let line = cursor.line().get();
         let first_line = match alignment {
-            ViewportAlignment::Top => line,
-            ViewportAlignment::Center => line.saturating_sub(rows / 2),
-            ViewportAlignment::Bottom => line.saturating_sub(rows - 1),
+            ViewportAlignment::Top => line.saturating_sub(margin),
+            ViewportAlignment::Center => line.saturating_sub((rows - 1) / 2),
+            ViewportAlignment::Bottom => line
+                .saturating_add(margin)
+                .min(last_line.max(line))
+                .saturating_sub(rows - 1),
         };
         Self { first_line, ..self }
     }

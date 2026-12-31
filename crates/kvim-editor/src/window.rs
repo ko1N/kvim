@@ -224,7 +224,22 @@ impl WindowState {
         }
     }
 
-    /// Scrolls this window down and keeps its cursor inside the scroll margin.
+    /// Moves the viewport after a cursor move or a text change.
+    ///
+    /// See [`Viewport::with_margin`]. It restores the margin that a wheel step
+    /// to the buffer end can leave open.
+    #[must_use]
+    pub fn with_margin(self, buffer: &TextBuffer, display: &DisplaySettings) -> Self {
+        Self {
+            viewport: self.viewport.with_margin(buffer, self.cursor, display),
+            ..self
+        }
+    }
+
+    /// Scrolls this window down, as a wheel does, and keeps its cursor inside
+    /// the scroll margin.
+    ///
+    /// The last line can reach the top row. The window never scrolls up.
     #[must_use]
     pub fn scrolled_down(
         self,
@@ -237,6 +252,25 @@ impl WindowState {
             buffer,
             self.viewport
                 .scrolled_down(buffer.line_count().saturating_sub(1), rows),
+            limit,
+            display,
+        )
+    }
+
+    /// Scrolls this window down, as a drag below the window does, and stops
+    /// when the last line reaches the bottom row.
+    #[must_use]
+    pub fn scrolled_down_to_last_page(
+        self,
+        buffer: &TextBuffer,
+        rows: usize,
+        limit: ColumnLimit,
+        display: &DisplaySettings,
+    ) -> Self {
+        self.with_scrolled_viewport(
+            buffer,
+            self.viewport
+                .scrolled_down_to_last_page(buffer.line_count().saturating_sub(1), rows),
             limit,
             display,
         )
@@ -268,10 +302,12 @@ impl WindowState {
             .saturating_add(height.saturating_sub(1))
             .min(buffer_last);
         let margin = usize::from(display.scrolloff_rows).min((height - 1) / 2);
+        // The last line can be the top row, so the margin above the cursor
+        // stops at the last line.
         let first_cursor = if first == 0 {
             0
         } else {
-            first.saturating_add(margin)
+            first.saturating_add(margin).min(buffer_last)
         };
         let last_cursor = if last == buffer_last {
             buffer_last

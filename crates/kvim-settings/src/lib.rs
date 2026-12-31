@@ -192,12 +192,12 @@ impl ShiftWidth {
 /// The rule that compares a search query with the buffer text.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum CaseSensitivity {
-    /// Compare the case of every character.
+    /// Compare the case of every character, as `/` does in Neovim.
+    #[default]
     Sensitive,
     /// Ignore the case of every character.
     Insensitive,
     /// Ignore the case until the query contains an uppercase character.
-    #[default]
     SmartCase,
 }
 
@@ -397,7 +397,7 @@ pub struct SearchSettings {
 impl Default for SearchSettings {
     fn default() -> Self {
         Self {
-            case_sensitivity: CaseSensitivity::SmartCase,
+            case_sensitivity: CaseSensitivity::Sensitive,
             highlight_matches: true,
         }
     }

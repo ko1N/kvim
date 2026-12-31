@@ -34,7 +34,11 @@ Decorative overlays pass through. Chrome with no action ignores the pointer.
 A wheel acts on the region under the pointer and never changes focus. A buffer
 wheel moves the viewport and clamps the cursor only when visibility requires it.
 A list wheel moves its viewport without selecting or activating a row. One wheel
-tick maps to three configured rows.
+tick maps to three configured rows. A buffer wheel down never moves the view up,
+and it can bring the last line to the top row. A drag below the window stops
+when the last line reaches the bottom row. Every list motion key brings the
+selection back into view, also when the motion resolves to the row that is
+already selected.
 
 A left click focuses its target. It positions a buffer cursor or selects a list
 row. A sidebar double click activates the selected entry. A buffer drag begins a
@@ -1543,7 +1547,7 @@ transaction, so one undo reverses it and `.` replays it.
 | `Esc` | End the active search | Normal |
 | `Ctrl-C` | End the active search | Normal |
 
-Search uses smart-case matching. See [`settings.md`](settings.md). Ending the
+Search compares the case by default. See [`settings.md`](settings.md). Ending the
 search removes the match highlight. Both end keys reach the file-tree search as
 well.
 

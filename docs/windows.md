@@ -1503,7 +1503,9 @@ Both settings belong to `EditorSettings`.
 The vertical scroll margin is two rows. Movement starts scrolling before the
 cursor reaches the top or bottom edge of the window. A small window reduces the
 margin so the cursor line always stays visible. An explicit alignment command
-overrides the margin for that command.
+keeps the margin: `zt` leaves two rows above the cursor line and `zb` leaves two
+below it. A wheel can bring the last line to the top row, where no row can keep
+the margin. The next cursor move or text change restores it.
 
 The horizontal scroll margin is four columns and follows the same rule. Both
 margins belong to `EditorSettings`. See [`settings.md`](settings.md).
