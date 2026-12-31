@@ -688,12 +688,12 @@ fn clipped_row_text_fades_before_the_fixed_git_mark() {
         FileRowKind::File,
         RowState::File,
     )
-    .with_git(Some(FileRowGit::Modified));
+    .with_git(Some(GitStatus::Modified));
     let buffer = paint_row(&row, 12);
     let theme = Theme::new();
     let normal = theme
         .style(ThemeRole::Text)
-        .patch(theme.style(ThemeRole::TreeGit(FileRowGit::Modified)));
+        .patch(theme.style(ThemeRole::TreeGit(GitStatus::Modified)));
 
     assert_eq!(buffer.cell((11, 0)).map(|cell| cell.symbol()), Some("●"));
     assert_eq!(buffer.cell((11, 0)).map(|cell| cell.fg), normal.fg);
@@ -721,7 +721,7 @@ fn clipped_wide_text_fades_both_cells_without_moving_the_git_mark() {
         FileRowKind::File,
         RowState::File,
     )
-    .with_git(Some(FileRowGit::Staged));
+    .with_git(Some(GitStatus::Staged));
     let buffer = paint_row(&row, 11);
 
     assert_eq!(buffer.cell((7, 0)).map(|cell| cell.symbol()), Some("漢"));
@@ -882,29 +882,23 @@ fn a_row_names_every_recorded_git_state() {
     read_directories(&mut session);
     publish_git(&mut session, &git_state_output());
 
-    assert_eq!(
-        row_of(&session, "staged.rs").git(),
-        Some(FileRowGit::Staged)
-    );
+    assert_eq!(row_of(&session, "staged.rs").git(), Some(GitStatus::Staged));
     assert_eq!(
         row_of(&session, "modified.rs").git(),
-        Some(FileRowGit::Modified)
+        Some(GitStatus::Modified)
     );
     assert_eq!(
         row_of(&session, "staged-and-modified.rs").git(),
-        Some(FileRowGit::StagedAndModified)
+        Some(GitStatus::StagedAndModified)
     );
-    assert_eq!(
-        row_of(&session, "new.rs").git(),
-        Some(FileRowGit::Untracked)
-    );
+    assert_eq!(row_of(&session, "new.rs").git(), Some(GitStatus::Untracked));
     assert_eq!(
         row_of(&session, "notes.log").git(),
-        Some(FileRowGit::Ignored)
+        Some(GitStatus::Ignored)
     );
     assert_eq!(
         row_of(&session, "conflict.rs").git(),
-        Some(FileRowGit::Conflicted)
+        Some(GitStatus::Conflicted)
     );
 }
 

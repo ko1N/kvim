@@ -924,6 +924,10 @@ patch release must not intentionally break a documented public facade.
     `LspError::Saturated` is removed with the request queue bound.
   - `kvim_tui`: `LANGUAGE_OUTBOX_MAX` and `HOST_PROGRAMS_MAX`. The language outbox has no
     fixed size, and a host report probes every declared program.
+- Slice 34 simplifies the embedding interface:
+  - `kvim_tui::FileRowGit` and `kvim_embed::FileSidebarGitState` are gone. Both crates
+    re-export `GitStatus`, and `FileSidebarRow::git` returns `Option<GitStatus>`. A host
+    renames the type; the variants keep their names.
 
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays

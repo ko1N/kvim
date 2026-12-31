@@ -34,7 +34,7 @@ use kvim_tui::__private::{
     EditorAccess as TuiEditorAccess, EditorCapacity as TuiEditorCapacity,
     EditorEvent as TuiEditorEvent, EditorFormatterStatus as TuiFormatterStatus,
     EditorShutdown as TuiEditorShutdown, EmbeddedEditor, FileReach as TuiFileReach,
-    FileRow as TuiFileRow, FileRowDimming as TuiFileRowDimming, FileRowGit as TuiFileRowGit,
+    FileRow as TuiFileRow, FileRowDimming as TuiFileRowDimming,
     FileRowIdentity as TuiFileRowIdentity, FileRowKind as TuiFileRowKind,
     FileRowNoticeKind as TuiFileRowNoticeKind,
     FileSidebarClipboardOperation as TuiFileSidebarClipboardOperation,
@@ -57,6 +57,7 @@ use kvim_tui::__private::{
     UnconfirmedWrite as TuiUnconfirmedWrite,
 };
 use kvim_ui::Direction;
+pub use kvim_workspace::GitStatus;
 use kvim_workspace::{EntryKind, FileOperation, TransferMode};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -550,25 +551,6 @@ pub enum FileSidebarRowKind {
     Notice(FileSidebarNoticeKind),
 }
 
-/// Recorded Git state of one file-sidebar row.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FileSidebarGitState {
-    /// Ignored by Git.
-    Ignored,
-    /// Not checked: the file uses a filter, or kvim cannot check the submodule.
-    NotChecked,
-    /// Not tracked by Git.
-    Untracked,
-    /// Changed in the index.
-    Staged,
-    /// Changed in the working tree.
-    Modified,
-    /// Changed in both the index and working tree.
-    StagedAndModified,
-    /// Contains an unresolved conflict.
-    Conflicted,
-}
-
 /// Symbolic-link state of one file-sidebar row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileSidebarSymlinkState {
@@ -649,7 +631,7 @@ pub struct FileSidebarRow {
     depth: u16,
     kind: FileSidebarRowKind,
     selected: bool,
-    git: Option<FileSidebarGitState>,
+    git: Option<GitStatus>,
     symlink: FileSidebarSymlinkState,
     dimming: Option<FileSidebarDimming>,
     matched: Option<FileSidebarLabelMatch>,
@@ -690,7 +672,7 @@ impl FileSidebarRow {
     }
     /// Returns the last recorded Git state.
     #[must_use]
-    pub const fn git(&self) -> Option<FileSidebarGitState> {
+    pub const fn git(&self) -> Option<GitStatus> {
         self.git
     }
     /// Returns the symbolic-link state.
@@ -4514,15 +4496,7 @@ fn convert_file_sidebar_row(row: TuiFileRow) -> FileSidebarRow {
             },
         ),
     };
-    let git = row.git().map(|git| match git {
-        TuiFileRowGit::Ignored => FileSidebarGitState::Ignored,
-        TuiFileRowGit::NotChecked => FileSidebarGitState::NotChecked,
-        TuiFileRowGit::Untracked => FileSidebarGitState::Untracked,
-        TuiFileRowGit::Staged => FileSidebarGitState::Staged,
-        TuiFileRowGit::Modified => FileSidebarGitState::Modified,
-        TuiFileRowGit::StagedAndModified => FileSidebarGitState::StagedAndModified,
-        TuiFileRowGit::Conflicted => FileSidebarGitState::Conflicted,
-    });
+    let git = row.git();
     let icon = row.icon_role().map(|icon| match icon {
         TuiIconRole::Directory => FileSidebarIconRole::Directory,
         TuiIconRole::Code => FileSidebarIconRole::Code,

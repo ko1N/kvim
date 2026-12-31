@@ -79,7 +79,7 @@ pub const FILE_SIDEBAR_MARK_CELLS: usize = MARK_CELLS;
 /// [`FILE_SIDEBAR_MARK_CELLS`] reserves the column that this glyph fills. A
 /// host that reproduces the look of kvim draws this glyph in that column; a
 /// host that draws its own mark reads the width alone and chooses its own
-/// glyph, exactly as it chooses its own glyph for [`FileRowGit::glyph`].
+/// glyph, exactly as it chooses its own glyph for [`GitStatus::glyph`].
 ///
 /// kvim draws this mark only while its sidebar reports
 /// [`RegionFocus::Focused`](super::buffer_view::RegionFocus::Focused). A host
@@ -149,21 +149,7 @@ impl FileRowKind {
     }
 }
 
-/// The recorded Git state of one file-sidebar row.
-///
-/// This is [`kvim_workspace::GitStatus`], the one owner of the vocabulary. A
-/// row that carries no state, and a row of a workspace that no read has
-/// covered yet, publish `None` from [`FileRow::git`] instead of a variant.
-///
-/// # Examples
-///
-/// ```
-/// use kvim_tui::FileRowGit;
-///
-/// assert!(FileRowGit::Conflicted > FileRowGit::Modified);
-/// assert_eq!(FileRowGit::Staged.glyph(), "■");
-/// ```
-pub type FileRowGit = kvim_workspace::GitStatus;
+pub use kvim_workspace::GitStatus;
 
 /// Why one file-sidebar entry uses kvim's dimmed row style.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -240,7 +226,7 @@ pub struct FileRow {
     kind: FileRowKind,
     state: RowState,
     selected: bool,
-    git: Option<FileRowGit>,
+    git: Option<GitStatus>,
     is_symlink: bool,
     icon: Option<Icon>,
     matched: Option<LabelMatch>,
@@ -292,7 +278,7 @@ impl FileRow {
 
     /// Sets the recorded Git state of the row.
     #[must_use]
-    pub(super) const fn with_git(mut self, git: Option<FileRowGit>) -> Self {
+    pub(super) const fn with_git(mut self, git: Option<GitStatus>) -> Self {
         self.git = git;
         self
     }
@@ -392,11 +378,11 @@ impl FileRow {
     /// carries no state.
     ///
     /// A [`FileRowKind::Note`] row and a row of a workspace that no read has
-    /// covered yet both publish `None`. [`FileRowGit::glyph`] returns kvim's
+    /// covered yet both publish `None`. [`GitStatus::glyph`] returns kvim's
     /// own mark for a state that this method reports.
     #[inline]
     #[must_use]
-    pub const fn git(&self) -> Option<FileRowGit> {
+    pub const fn git(&self) -> Option<GitStatus> {
         self.git
     }
 
@@ -821,7 +807,7 @@ fn draw_row_icon(
 /// The mark reports the state of the entry, and of every entry below a
 /// directory. A sidebar that holds no cell for the mark paints none, so a very
 /// narrow sidebar still shows its labels. See `docs/git.md`.
-fn draw_git_mark(canvas: &mut SidebarCanvas<'_>, git: FileRowGit, theme: Theme, style: Style) {
+fn draw_git_mark(canvas: &mut SidebarCanvas<'_>, git: GitStatus, theme: Theme, style: Style) {
     let Some(offset) = canvas.width_cells().checked_sub(GIT_MARK_CELLS) else {
         return;
     };

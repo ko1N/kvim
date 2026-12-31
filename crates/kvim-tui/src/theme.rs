@@ -12,7 +12,7 @@ use std::num::NonZeroU16;
 use kvim_ui::fade_foreground;
 use ratatui::style::{Color, Modifier, Style};
 
-pub(crate) use super::file_sidebar::FileRowGit;
+pub(crate) use super::file_sidebar::GitStatus;
 use kvim_language::{MarkupRole, SyntaxRole};
 
 /// The editor background.
@@ -251,10 +251,10 @@ pub enum ThemeRole {
     TreeSelectionMark,
     /// One recorded Git state of a file-tree entry.
     ///
-    /// The role names the published [`FileRowGit`], so a host colors a file
+    /// The role names the published [`GitStatus`], so a host colors a file
     /// sidebar row of its own without a package that `docs/architecture.md`
     /// keeps out of the supported set.
-    TreeGit(FileRowGit),
+    TreeGit(GitStatus),
     /// An error message.
     Error,
     /// A warning message.
@@ -454,15 +454,15 @@ impl Theme {
             // configuration paints, and the index takes the calm color of a
             // recorded state. An ignored entry dims like a generated one, so
             // one rule decides the color of every quiet row.
-            ThemeRole::TreeGit(FileRowGit::Modified | FileRowGit::StagedAndModified) => {
+            ThemeRole::TreeGit(GitStatus::Modified | GitStatus::StagedAndModified) => {
                 Style::new().fg(ACCENT_WARM)
             }
-            ThemeRole::TreeGit(FileRowGit::Staged) => Style::new().fg(HINT),
-            ThemeRole::TreeGit(FileRowGit::Untracked) => Style::new().fg(INFO),
-            ThemeRole::TreeGit(FileRowGit::Ignored | FileRowGit::NotChecked) => {
+            ThemeRole::TreeGit(GitStatus::Staged) => Style::new().fg(HINT),
+            ThemeRole::TreeGit(GitStatus::Untracked) => Style::new().fg(INFO),
+            ThemeRole::TreeGit(GitStatus::Ignored | GitStatus::NotChecked) => {
                 Style::new().fg(TEXT_MUTED)
             }
-            ThemeRole::TreeGit(FileRowGit::Conflicted) => Style::new().fg(ERROR),
+            ThemeRole::TreeGit(GitStatus::Conflicted) => Style::new().fg(ERROR),
             // An icon decorates the row below it, so it carries a foreground
             // color only and keeps the row background and the selection.
             ThemeRole::Icon(role) => Style::new().fg(icon_color(role)),

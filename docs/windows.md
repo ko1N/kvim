@@ -1301,10 +1301,9 @@ A constant names a color of the palette, for example `BASE`, `TEXT`, or
 `WARNING`. A role names what the editor marks with it, for example
 `ThemeRole::SearchMatch`. Every role names a published type, so a host colors
 its own surfaces with the same palette. `ThemeRole::TreeGit` names
-`kvim_tui::FileRowGit`, not the recorded state of `kvim-workspace`, because
-[`architecture.md`](architecture.md) keeps that package out of the supported
-set. `crates/kvim-tui/src/tree.rs` converts the recorded state once, and every
-mark, row color, and published row names the facade state after that. Change a constant to recolor every role that uses it,
+`GitStatus`, the recorded state of `kvim-workspace`. `kvim_tui` and `kvim_embed`
+re-export it, because [`architecture.md`](architecture.md) keeps that package out
+of the supported set. Every mark, row color, and published row names that one type. Change a constant to recolor every role that uses it,
 and change a role arm in `Theme::style` to move one part of the interface onto
 another color. Neither change reaches a call site, because a call site names a
 role and never a color.

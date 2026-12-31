@@ -372,7 +372,7 @@ fn host_owned_sidebar_publishes_stable_bounded_rows_and_semantic_commands() {
         .find(|row| row.label() == "target")
         .unwrap();
     assert_eq!(generated.dimming(), Some(FileSidebarDimming::Generated));
-    assert_ne!(generated.git(), Some(FileSidebarGitState::Ignored));
+    assert_ne!(generated.git(), Some(GitStatus::Ignored));
     let hidden_notice = first
         .rows()
         .iter()

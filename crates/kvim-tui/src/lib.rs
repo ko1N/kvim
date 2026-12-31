@@ -110,9 +110,10 @@ pub mod __private {
         InputRequest, PublishedEvent, Reduction, ReductionOutcome, Refusal,
     };
     pub use crate::file_sidebar::{
-        FileRow, FileRowDimming, FileRowGit, FileRowIdentity, FileRowKind, FileRowNoticeKind,
+        FileRow, FileRowDimming, FileRowIdentity, FileRowKind, FileRowNoticeKind,
         FileSidebarClipboardOperation, FileSidebarClipboardOutcome, FileSidebarClipboardRefusal,
         FileSidebarInput, FileSidebarOperation, FileSidebarOperationOutcome, FileSidebarOutcome,
+        GitStatus,
     };
     pub use crate::session::{
         EditorDiagnosticSummary, EditorFormatterStatus, EditorStatus, FileReach, RecoveryDecision,
@@ -147,8 +148,8 @@ pub use diagnostics::{HostReportRequest, HostWorkspace};
 #[cfg(feature = "editor")]
 pub use file_sidebar::{
     FILE_SIDEBAR_ICON_CELLS, FILE_SIDEBAR_LINK_SUFFIX, FILE_SIDEBAR_MARK_CELLS,
-    FILE_SIDEBAR_SELECTION_MARK, FileRow, FileRowGit, FileRowKind, FileSidebarInput,
-    FileSidebarOutcome, draw_file_row,
+    FILE_SIDEBAR_SELECTION_MARK, FileRow, FileRowKind, FileSidebarInput, FileSidebarOutcome,
+    GitStatus, draw_file_row,
 };
 #[cfg(feature = "editor")]
 pub use kvim_ui::{

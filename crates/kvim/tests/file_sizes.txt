@@ -2,7 +2,7 @@
 crates/kvim-core/src/buffer.rs 1333
 crates/kvim-editor/src/edit.rs 1363
 crates/kvim-editor/src/state.rs 1967
-crates/kvim-embed/src/worktree.rs 4780
+crates/kvim-embed/src/worktree.rs 4754
 crates/kvim-keymap/src/resolver.rs 1325
 crates/kvim-language/src/editor.rs 1343
 crates/kvim-language/src/editor/session.rs 2060
