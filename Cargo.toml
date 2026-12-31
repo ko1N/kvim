@@ -128,6 +128,9 @@ debug = "line-tables-only"
 # A dependency changes rarely, and its debug information is never read while
 # the editor itself is under development.
 debug = false
+# A light optimization of the dependencies makes the tests faster, and a
+# dependency compiles once for the build cache.
+opt-level = 1
 
 [profile.release]
 codegen-units = 1
