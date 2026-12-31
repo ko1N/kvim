@@ -1425,7 +1425,9 @@ fn a_superseded_search_never_reaches_the_screen() {
 
 #[test]
 fn accepting_one_search_row_opens_the_file_at_the_matched_line() {
-    let (_dir, mut session) = workspace();
+    // The statusline names the full path, so a wide terminal keeps the cursor
+    // position visible however long the temporary directory path is.
+    let (_dir, mut session) = workspace_sized(400, HEIGHT);
     open_picker(&mut session, "f/");
     type_keys(&mut session, "needle");
     let request = session
