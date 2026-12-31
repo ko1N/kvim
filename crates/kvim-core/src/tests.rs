@@ -871,3 +871,29 @@ fn the_oldest_state_follows_the_steps_that_leave_the_history() {
     let last = text.history_move().expect("the text changed");
     assert_eq!(last.oldest, first.reached);
 }
+
+#[test]
+fn a_copy_of_a_buffer_shares_its_history_and_changes_alone() {
+    let mut original = buffer("one\n");
+    let insert = |buffer: &TextBuffer, text: &str| {
+        let at = buffer.char_position(0).expect("the position exists");
+        EditTransaction::single(at, TextChange::insert(at, text))
+    };
+    let step = original
+        .apply_step(insert(&original, "a"), None)
+        .expect("the position fits the buffer");
+
+    // The copy joins the open step, which both histories share until then.
+    let mut copy = original.clone();
+    copy.apply_step(insert(&copy, "b"), Some(step))
+        .expect("the position fits the buffer");
+    assert_eq!(copy.to_string(), "baone\n");
+    assert_eq!(original.to_string(), "aone\n");
+
+    copy.undo();
+    assert_eq!(copy.to_string(), "one\n");
+    original.undo();
+    assert_eq!(original.to_string(), "one\n");
+    original.redo();
+    assert_eq!(original.to_string(), "aone\n");
+}

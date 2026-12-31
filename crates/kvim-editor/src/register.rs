@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::error;
 use std::fmt;
+use std::sync::Arc;
 
 use kvim_core::{COPIED_TEXT_BYTES_MAX, LineEnding};
 
@@ -87,7 +88,8 @@ impl error::Error for RegisterValueError {}
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RegisterValue {
-    text: String,
+    /// The text is shared, so a copy of the registers costs no text memory.
+    text: Arc<str>,
     shape: RegisterShape,
 }
 
@@ -112,7 +114,10 @@ impl RegisterValue {
         if shape == RegisterShape::Linewise && !text.ends_with('\n') {
             return Err(RegisterValueError::MalformedLinewise);
         }
-        Ok(Self { text, shape })
+        Ok(Self {
+            text: text.into(),
+            shape,
+        })
     }
 
     fn from_validated(text: String, shape: RegisterShape) -> Self {
@@ -124,7 +129,10 @@ impl RegisterValue {
             shape != RegisterShape::Linewise || text.ends_with('\n'),
             "the caller normalized linewise register text"
         );
-        Self { text, shape }
+        Self {
+            text: text.into(),
+            shape,
+        }
     }
 
     /// Creates a characterwise value.
@@ -250,7 +258,7 @@ impl RegisterValue {
         if self.text.len().saturating_add(other.text.len()) > REGISTER_BYTES_MAX {
             return self.clone();
         }
-        let mut text = self.text.clone();
+        let mut text = String::from(&*self.text);
         text.push_str(&other.text);
         match self.shape {
             RegisterShape::Linewise => Self::linewise(text).unwrap_or_else(|_| self.clone()),

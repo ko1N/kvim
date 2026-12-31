@@ -8,6 +8,7 @@
 
 use std::collections::VecDeque;
 use std::mem;
+use std::sync::Arc;
 
 use super::buffer::{BufferGeneration, BufferLines};
 use super::coordinates::CharPosition;
@@ -130,7 +131,8 @@ pub(super) struct AppliedTransaction {
 
 #[derive(Clone, Debug)]
 pub(super) struct UndoHistory {
-    entries: VecDeque<AppliedTransaction>,
+    /// The steps are shared, so a copy of the history costs no text memory.
+    entries: VecDeque<Arc<AppliedTransaction>>,
     position: usize,
     /// The position of the last save, while that position stays in the history.
     saved_position: Option<usize>,
@@ -198,7 +200,7 @@ impl UndoHistory {
                 .expect("the loop runs once for each entry above the position");
         }
 
-        self.entries.push_back(entry);
+        self.entries.push_back(Arc::new(entry));
         self.position = self.entries.len();
         self.enforce_bounds();
         self.cross(above, below);
@@ -229,10 +231,13 @@ impl UndoHistory {
             self.saved_position = None;
         }
         let above = self.next_state();
-        let entry = self
-            .entries
-            .back_mut()
-            .expect("an open step is the newest entry");
+        // A copy of the history can share the open step, so the step is copied
+        // before it changes.
+        let entry = Arc::make_mut(
+            self.entries
+                .back_mut()
+                .expect("an open step is the newest entry"),
+        );
         entry.above = above;
         let below = entry.below;
         compose(&mut entry.changes, next.changes);
@@ -244,7 +249,7 @@ impl UndoHistory {
     /// Returns every applied step as one combined change, in order.
     pub(super) fn combined(&self) -> Option<AppliedTransaction> {
         let mut applied = self.entries.iter().take(self.position);
-        let mut combined = applied.next()?.clone();
+        let mut combined = AppliedTransaction::clone(applied.next()?);
         for entry in applied {
             compose(&mut combined.changes, entry.changes.clone());
             combined.lines_after = entry.lines_after;
