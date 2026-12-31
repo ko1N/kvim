@@ -25,6 +25,7 @@ trap 'rm -rf "$work" "$source_copy"' EXIT
 usage() {
     cat <<'USAGE'
 Usage: check-external-consumer.sh [--local-source] [--checked-out-repository]
+                                  [--newest-dependencies]
                                   [--repository-url URL] [revision]
 
 Build each supported package from an independent Cargo workspace. Remote mode
@@ -36,6 +37,10 @@ Use --checked-out-repository to test the selected revision through a file URL
 to this checkout. Use --local-source to include uncommitted Cargo.toml,
 Cargo.lock, crates/, and fixture changes in a temporary local Git repository.
 Local source mode needs no remote access.
+
+Each consumer starts from the Cargo.lock of this repository, so it compiles the
+crate releases that the dependency policy approved. Use --newest-dependencies
+to resolve the newest compatible releases instead, as a new consumer does.
 USAGE
 }
 
@@ -238,11 +243,13 @@ main() {
     local mode="remote"
     local revision="HEAD"
     local repository_url=""
+    local dependencies="locked"
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --local-source) mode="local"; shift ;;
             --checked-out-repository) mode="checkout"; shift ;;
+            --newest-dependencies) dependencies="newest"; shift ;;
             --repository-url)
                 [[ $# -ge 2 ]] || { printf '%s requires a value\n' "$1" >&2; exit 2; }
                 repository_url="$2"
@@ -289,6 +296,11 @@ main() {
             fi
             cp "$source_file" "$work/$consumer/$fixture_file"
         done
+        # Cargo keeps each matching entry, adds the consumer and the kvim Git
+        # packages, and removes the entries that the consumer does not use.
+        if [[ "$dependencies" == "locked" ]]; then
+            cp "$REPO_ROOT/Cargo.lock" "$work/$consumer/Cargo.lock"
+        fi
     done
 
     for consumer in "${CONSUMERS[@]}"; do
