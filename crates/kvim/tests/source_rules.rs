@@ -796,3 +796,112 @@ fn every_external_dependency_is_recorded_in_a_document() {
         &offenders,
     );
 }
+
+/// The longest descriptive sentence of a document, in words.
+///
+/// The global writing rule limits a descriptive sentence to 25 words.
+const SENTENCE_WORDS_MAX: usize = 25;
+
+/// The file that holds the number of long sentences of each document.
+const LONG_SENTENCES_BASELINE: &str = "crates/kvim/tests/long_sentences.txt";
+
+/// Counts the sentences of one document that exceed [`SENTENCE_WORDS_MAX`].
+///
+/// A code block, a table row, and a heading hold no sentence. A list marker is
+/// not part of a sentence. A sentence ends at a full stop, a question mark, or
+/// an exclamation mark that a space and then a capital letter or a code span follow.
+fn long_sentences(text: &str) -> usize {
+    let mut paragraphs: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut in_code = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        let skipped = in_code || trimmed.starts_with('|') || trimmed.starts_with('#');
+        if trimmed.is_empty() || skipped {
+            if !current.is_empty() {
+                paragraphs.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        let item = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .unwrap_or(trimmed);
+        if trimmed.starts_with("- ") && !current.is_empty() {
+            paragraphs.push(std::mem::take(&mut current));
+        }
+        current.push_str(item);
+        current.push(' ');
+    }
+    if !current.is_empty() {
+        paragraphs.push(current);
+    }
+    let mut long = 0;
+    for paragraph in paragraphs {
+        let characters: Vec<char> = paragraph.chars().collect();
+        let mut words = 0;
+        let mut in_word = false;
+        for (index, character) in characters.iter().enumerate() {
+            if character.is_whitespace() {
+                in_word = false;
+            } else if !in_word {
+                in_word = true;
+                words += 1;
+            }
+            let ends = matches!(character, '.' | '!' | '?')
+                && characters
+                    .get(index + 1)
+                    .is_some_and(|next| next.is_whitespace())
+                && characters
+                    .get(index + 2)
+                    .is_none_or(|next| next.is_uppercase() || *next == '`');
+            if ends {
+                long += usize::from(words > SENTENCE_WORDS_MAX);
+                words = 0;
+                in_word = false;
+            }
+        }
+        long += usize::from(words > SENTENCE_WORDS_MAX);
+    }
+    long
+}
+
+#[test]
+fn the_long_sentences_of_each_document_only_shrink() {
+    // The rewrite of the existing long sentences is a separate pass. Until it
+    // ends, no document gains a long sentence, and a document that loses one
+    // lowers its number in the baseline file.
+    let baseline: BTreeMap<String, usize> = read(&root().join(LONG_SENTENCES_BASELINE))
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .map(|line| {
+            let (name, count) = line
+                .rsplit_once(' ')
+                .expect("a baseline line holds a name and a count");
+            (
+                name.to_owned(),
+                count.parse().expect("the count is a number"),
+            )
+        })
+        .collect();
+    let mut offenders = Vec::new();
+    for document in documents() {
+        let name = shown(&document);
+        let count = long_sentences(&read(&document));
+        match baseline.get(&name) {
+            Some(allowed) if count == *allowed => {}
+            Some(allowed) if count < *allowed => offenders.push(format!(
+                "{name}: {count} long sentences, the baseline holds {allowed}; lower the baseline"
+            )),
+            other => offenders.push(format!(
+                "{name}: {count} sentences of more than {SENTENCE_WORDS_MAX} words, the baseline allows {}",
+                other.copied().unwrap_or(0)
+            )),
+        }
+    }
+    assert_none("the long sentences of a document changed", &offenders);
+}

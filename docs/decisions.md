@@ -582,9 +582,14 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   `crates/kvim/tests/source_rules.rs` check the rules that no lint can: no plan or
   slice in a document outside the migration notes, every cited decision and owning
   section exists, the placement of unit tests, a version only in
-  `[workspace.dependencies]`, the inherited lints of every crate, and one example for
-  each supported package. A check that fails on current code reports its offenders and
-  is not weakened.
+  `[workspace.dependencies]`, the inherited lints of every crate, one example for
+  each supported package, no blocking API in the loop and the presentation crates, no
+  clock, environment, file, or process in the pure crates, a documented constant value
+  that equals its constant, a named path that exists, and a ledger entry for each
+  dependency. The long sentences of each document may only shrink: a baseline file
+  holds the count of sentences above 25 words, and the rewrite of the existing ones is a
+  separate pass. A check that fails on current code reports its offenders and is not
+  weakened.
 - Alternatives considered: Keep the rules in `AGENTS.md` alone. Gate with a script in CI.
 - Rationale: The audit found that the rules held only where a person remembered them.
   `cargo clippy` and `cargo test` already run on every push, so no new CI step is needed.
