@@ -277,6 +277,9 @@ impl Session {
         file.text_mut()
             .apply(transaction)
             .expect("the worker listed only text inside this buffer's bound");
+        // The record may start from another file state, so the buffer merges
+        // nothing until its next save or reload (D-020).
+        file.forget_base();
         self.language.mark_resync(buffer);
         self.language.forget_diagnostics(buffer);
         if let Some(entry) = self.analysis.buffers.get_mut(&buffer) {

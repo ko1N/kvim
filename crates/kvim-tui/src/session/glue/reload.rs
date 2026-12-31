@@ -11,7 +11,7 @@ use kvim_editor::ColumnLimit;
 use kvim_ui::WindowId;
 use kvim_workspace::{
     BufferId, ExternalChange, FileBuffer, FileIdentity, FileRequest, OpenError, OpenedFile,
-    OutsideChange, ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger, ReloadedBuffer,
+    MergedChange, OutsideChange, ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger, ReloadedBuffer,
 };
 
 use crate::session::Session;
@@ -154,7 +154,13 @@ impl Session {
                 buffer: id,
                 target: target.clone(),
                 bytes_max: file.text().bytes_max(),
-                trigger: if file.is_modified() {
+                trigger: if let Some(base) = file.base().filter(|_| file.is_modified()) {
+                    ReloadTrigger::Merge {
+                        recorded: identity,
+                        base: base.snapshot(),
+                        text: file.text().snapshot(),
+                    }
+                } else if file.is_modified() {
                     ReloadTrigger::Compare(identity)
                 } else {
                     ReloadTrigger::Refresh {
@@ -216,6 +222,9 @@ impl Session {
                 Ok(ReloadOutcome::Followed(change)) => {
                     self.publish_outside_change(result.buffer, change, origin)
                 }
+                Ok(ReloadOutcome::Merged(change)) => {
+                    self.publish_merged_change(result.buffer, change, origin)
+                }
                 Ok(ReloadOutcome::Conflict) => {
                     self.report_external(result.buffer, ExternalChange::Changed, origin)
                 }
@@ -274,6 +283,52 @@ impl Session {
         self.move_findings(buffer, &before);
         self.forget_source_emphasis(buffer, origin);
         self.text_changed(buffer, None);
+        Redraw::Needed
+    }
+
+    /// Merges one outside change into a buffer with unsaved changes as one
+    /// undo step.
+    ///
+    /// The publication gate passed, so the merge starts from the text that
+    /// the buffer holds. The buffer keeps the lines of the user where both
+    /// changed the same lines, and the message names the count. See
+    /// `docs/changes.md` (D-020).
+    fn publish_merged_change(
+        &mut self,
+        buffer: BufferId,
+        change: MergedChange,
+        origin: ReloadOrigin,
+    ) -> Redraw {
+        let Some(loaded) = self.buffers.get_mut(buffer) else {
+            debug_assert!(false, "the publication gate found the buffer");
+            return Redraw::Skipped;
+        };
+        let before = loaded.text().snapshot();
+        if loaded
+            .merge_file(&change.merge, change.file, change.identity)
+            .is_err()
+        {
+            debug_assert!(false, "the merge starts from the gated revision");
+            return Redraw::Skipped;
+        }
+        let after = loaded.text().revision();
+        let name = loaded.name().to_owned();
+        let conflicts = change.merge.conflicts().len();
+        if after != before.revision() {
+            let transaction = change.merge.transaction();
+            self.advance_syntax(buffer, &before, after, transaction);
+            self.synchronize_language(buffer, &before, after, transaction);
+            self.move_findings(buffer, &before);
+            self.forget_source_emphasis(buffer, origin);
+            self.text_changed(buffer, None);
+        }
+        if conflicts > 0 {
+            let lines = if conflicts == 1 { "change" } else { "changes" };
+            self.set_message(
+                format!("\"{name}\" changed on disk; {conflicts} {lines} kept your lines"),
+                MessageLevel::Warning,
+            );
+        }
         Redraw::Needed
     }
 

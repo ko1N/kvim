@@ -153,6 +153,33 @@ fn a_changed_file_of_a_clean_buffer_gives_the_hunks_and_one_transaction() {
 }
 
 #[test]
+fn a_changed_file_of_a_dirty_buffer_merges_into_its_snapshot() {
+    let directory = TempDir::new("reload-merge");
+    directory.file("a.rs", "one\ntwo\nthree\n");
+    let loaded = load_name(&directory, "a.rs");
+    let limit = BufferBytesMax::default();
+    let base = TextBuffer::from_text(&loaded.text, limit).expect("small");
+    let mut buffer = TextBuffer::from_text("ONE\ntwo\nthree\n", limit).expect("small");
+    directory.file("a.rs", "1\ntwo\nthree\nfour\n");
+
+    let trigger = ReloadTrigger::Merge {
+        recorded: loaded.identity,
+        base,
+        text: buffer.snapshot(),
+    };
+    let ReloadOutcome::Merged(change) = checked(&loaded, trigger) else {
+        panic!("the dirty buffer merges the file");
+    };
+    assert_eq!(change.merge.conflicts().len(), 1, "both changed the first line");
+    assert_eq!(change.merge.incoming().len(), 1, "the added last line applies");
+    assert_eq!(change.identity, loaded.target.identity().expect("readable"));
+    let transaction = change.merge.transaction().expect("the file added a line").clone();
+    buffer.apply(transaction).expect("the transaction fits its snapshot");
+    assert_eq!(buffer.to_string(), "ONE\ntwo\nthree\nfour\n");
+    assert_eq!(change.file.to_string(), "1\ntwo\nthree\nfour\n");
+}
+
+#[test]
 fn a_file_whose_identity_differs_from_the_check_gives_no_result() {
     let directory = TempDir::new("reload-unsettled");
     directory.file("a.rs", "one\n");
@@ -164,15 +191,12 @@ fn a_file_whose_identity_differs_from_the_check_gives_no_result() {
         bytes_max: BufferBytesMax::default(),
         trigger: refresh(&loaded, loaded.identity),
     };
-    let ReloadTrigger::Refresh { text, .. } = &target.trigger else {
-        panic!("the trigger refreshes");
-    };
 
     // The identity before the read names the old file, as when a writer
     // changed the file between the comparison and the read.
-    let outcome = target
-        .follow(text, loaded.identity, &FileSettings::default())
+    let read = target
+        .read_settled(loaded.identity, &FileSettings::default())
         .expect("the file reads");
 
-    assert!(matches!(outcome, ReloadOutcome::Unsettled));
+    assert!(read.is_none());
 }

@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kvim_core::{
-    BufferBytesMax, BufferRevision, LineDifference, LoadError, TextBuffer, line_difference,
+    BufferBytesMax, BufferRevision, LineDifference, LoadError, TextBuffer, ThreeWayMerge,
+    line_difference, merge_three_way,
 };
 use kvim_path::{WorktreeConfinementError, WorktreeRelativePath, WorktreeRoot};
 use kvim_settings::FileSettings;
@@ -171,10 +172,25 @@ pub enum ReloadTrigger {
         /// The snapshot of the buffer text that the difference starts from.
         text: TextBuffer,
     },
+    /// Read the file only when it differs from this recorded identity, and
+    /// merge it into the unsaved lines of the buffer.
+    ///
+    /// The worker merges the change from `base`, the text of the last load or
+    /// save, to the file into `text`, a snapshot of the buffer. The event loop
+    /// applies the outside part as one undo step (D-020). See
+    /// `docs/changes.md`.
+    Merge {
+        /// The file state that the buffer recorded.
+        recorded: Option<FileIdentity>,
+        /// The text of the last load or save of the buffer.
+        base: TextBuffer,
+        /// The snapshot of the buffer text that the merge applies to.
+        text: TextBuffer,
+    },
     /// Compare the file with this recorded identity and read no content.
     ///
-    /// The buffer holds unsaved changes, which no reload may replace, so the
-    /// editor reports the external change instead.
+    /// The buffer holds unsaved changes and no base text, so no merge can
+    /// keep them, and the editor reports the external change instead.
     Compare(Option<FileIdentity>),
     /// Read the file whatever its identity holds, because the user asked.
     Read,
@@ -249,6 +265,9 @@ pub enum ReloadOutcome {
     Loaded(OpenedFile),
     /// The file of a clean buffer changed, and the worker computed the change.
     Followed(OutsideChange),
+    /// The file of a buffer with unsaved changes changed, and the worker merged
+    /// it into them.
+    Merged(MergedChange),
     /// The file changed during the read, so the read gives no result.
     ///
     /// The write that changed it sends another watch burst.
@@ -267,6 +286,17 @@ pub struct OutsideChange {
     /// The hunks and the transaction from the snapshot to the file text.
     pub difference: LineDifference,
     /// The text of the file, whose load state the buffer takes.
+    pub file: TextBuffer,
+    /// The file state that the read observed.
+    pub identity: Option<FileIdentity>,
+}
+
+/// The outside change of one buffer with unsaved changes, merged into them.
+#[derive(Debug)]
+pub struct MergedChange {
+    /// The applied hunks, the conflicts, and the transaction for the snapshot.
+    pub merge: ThreeWayMerge,
+    /// The text of the file, which becomes the base text of the buffer.
     pub file: TextBuffer,
     /// The file state that the read observed.
     pub identity: Option<FileIdentity>,
@@ -446,16 +476,33 @@ impl ReloadTarget {
             ReloadTrigger::Read => FileChange::Changed,
             // The comparison also answers for a path without a file. A buffer of a
             // new file that is not saved yet recorded no file, so it is unchanged.
-            ReloadTrigger::Refresh { recorded, .. } | ReloadTrigger::Compare(recorded) => {
-                FileIdentity::compare(recorded, current)
-            }
+            ReloadTrigger::Refresh { recorded, .. }
+            | ReloadTrigger::Merge { recorded, .. }
+            | ReloadTrigger::Compare(recorded) => FileIdentity::compare(recorded, current),
         };
         match (change, &self.trigger) {
             (FileChange::Unchanged, _) => Ok(ReloadOutcome::Unchanged),
             (FileChange::Missing, _) => Ok(ReloadOutcome::Missing),
             (FileChange::Changed, ReloadTrigger::Compare(_)) => Ok(ReloadOutcome::Conflict),
             (FileChange::Changed, ReloadTrigger::Refresh { text, .. }) => {
-                self.follow(text, current, files)
+                Ok(match self.read_settled(current, files)? {
+                    Some((file, identity)) => ReloadOutcome::Followed(OutsideChange {
+                        difference: line_difference(text, &file),
+                        file,
+                        identity,
+                    }),
+                    None => ReloadOutcome::Unsettled,
+                })
+            }
+            (FileChange::Changed, ReloadTrigger::Merge { base, text, .. }) => {
+                Ok(match self.read_settled(current, files)? {
+                    Some((file, identity)) => ReloadOutcome::Merged(MergedChange {
+                        merge: merge_three_way(base, text, &file),
+                        file,
+                        identity,
+                    }),
+                    None => ReloadOutcome::Unsettled,
+                })
             }
             (FileChange::Changed, ReloadTrigger::Read) => {
                 let loaded = self.target.load_target(files)?;
@@ -474,24 +521,23 @@ impl ReloadTarget {
         }
     }
 
-    /// Reads the changed file of a clean buffer and computes the outside change.
+    /// Reads the changed file of a buffer and returns its text and identity.
     ///
     /// The file identity before the read, during it, and after it must agree.
     /// A difference means that a writer still works on the file, so the read
-    /// gives no result, and the next burst checks the file again.
-    fn follow(
+    /// gives `None`, and the next burst checks the file again.
+    fn read_settled(
         &self,
-        text: &TextBuffer,
         before: Option<FileIdentity>,
         files: &FileSettings,
-    ) -> Result<ReloadOutcome, OpenError> {
+    ) -> Result<Option<(TextBuffer, Option<FileIdentity>)>, OpenError> {
         let loaded = self.target.load_target(files)?;
         if loaded.target != self.target {
             return Err(OpenError::Confinement(WorktreeConfinementError::Replaced));
         }
         let after = self.target.identity()?;
         if before != loaded.identity || after != loaded.identity {
-            return Ok(ReloadOutcome::Unsettled);
+            return Ok(None);
         }
         let file =
             TextBuffer::from_text(&loaded.text, self.bytes_max).map_err(|error| match error {
@@ -499,11 +545,7 @@ impl ReloadTarget {
                     OpenError::TooLarge { bytes, max_bytes }
                 }
             })?;
-        Ok(ReloadOutcome::Followed(OutsideChange {
-            difference: line_difference(text, &file),
-            file,
-            identity: loaded.identity,
-        }))
+        Ok(Some((file, loaded.identity)))
     }
 }
 

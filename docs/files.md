@@ -584,7 +584,10 @@ A save writes a missing file again, because that file holds no content to lose.
 
 [`changes.md`](changes.md) owns the target rule for an outside change (D-020, D-045).
 An outside change applies to a clean buffer as one undo step. A buffer with unsaved
-lines keeps the rule of this section until its merge lands.
+lines and a base text merges the change on a worker, and the outside part applies
+as one undo step. A conflict keeps the lines of the user, and `:w` asks only while
+a conflict stays open (D-009). A restored buffer holds no base text, so it keeps the
+rule of this section until its next save or reload.
 
 kvim keeps every open buffer current with its file. The workspace watch above
 publishes one coalesced burst for each window of change. Every burst starts one
@@ -601,14 +604,15 @@ without a question, but the buffer can show old text until one of these events.
 The check reads a file only when it must:
 
 - a buffer without unsaved changes whose file changed follows it,
-- a buffer with unsaved changes is compared and never read,
+- a buffer with unsaved changes and a base text merges the file,
+- a buffer with unsaved changes and no base text is compared and never read,
 - a file that still holds the recorded identity is not read at all.
 
 A buffer that no window shows reloads with every other buffer, so a background
 buffer is current when the user reaches it.
 
-**A background check never reloads a buffer that holds an unsaved change.** That
-buffer is marked instead, and the editor reports the external change once. The
+**A background check never reloads a buffer that holds an unsaved change.** A
+merge keeps every unsaved line. A buffer without a base text is marked instead, and the editor reports the external change once. The
 mark is one of two states, and the winbar shows `[!]` for both:
 
 - *changed*: the file changed, and the buffer keeps its unsaved changes,

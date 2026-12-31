@@ -7,7 +7,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use kvim_core::{BufferRevision, EditError, EditTransaction, TextBuffer};
+use kvim_core::{
+    BufferRevision, EditError, EditTransaction, LineSpan, TextBuffer, ThreeWayMerge,
+};
 use kvim_path::WorktreeRoot;
 use kvim_settings::FileSettings;
 
@@ -96,6 +98,14 @@ pub struct FileBuffer {
     recovery_baseline: RecoveryBaseline,
     /// What another program did to the file that kvim could not follow.
     external: Option<ExternalChange>,
+    /// The text of the last load or save, which a merge starts from.
+    ///
+    /// The rope shares its storage with the buffer text. A buffer without a
+    /// file and a restored buffer hold none (D-020).
+    base: Option<TextBuffer>,
+    /// The lines of the buffer where a merge kept the lines of the user
+    /// against a change of the file, in ascending order.
+    conflicts: Vec<LineSpan>,
 }
 
 impl FileBuffer {
@@ -145,6 +155,8 @@ impl FileBuffer {
             history_baseline: HistoryBaseline::Current,
             recovery_baseline: RecoveryBaseline::Missing,
             external: None,
+            base: None,
+            conflicts: Vec::new(),
         }
     }
 
@@ -159,6 +171,7 @@ impl FileBuffer {
         let recovery_baseline = identity.map_or(RecoveryBaseline::Missing, |_| {
             RecoveryBaseline::saved(&loaded_content(&text))
         });
+        let base = Some(text.snapshot());
         Self {
             text,
             path: Some(path),
@@ -168,6 +181,8 @@ impl FileBuffer {
             history_baseline: HistoryBaseline::Current,
             recovery_baseline,
             external: None,
+            base,
+            conflicts: Vec::new(),
         }
     }
 
@@ -210,6 +225,46 @@ impl FileBuffer {
     #[must_use]
     pub const fn identity(&self) -> Option<FileIdentity> {
         self.identity
+    }
+
+    /// Returns the file identity that a checked save expects.
+    ///
+    /// An open merge conflict expects no file, so a checked save asks before
+    /// it replaces the lines of the file that the merge did not take (D-009).
+    #[must_use]
+    pub fn save_expectation(&self) -> Option<FileIdentity> {
+        if self.conflicts.is_empty() {
+            self.identity
+        } else {
+            None
+        }
+    }
+
+    /// Returns the text of the last load or save, which a merge starts from.
+    ///
+    /// The value is `None` for a buffer without a file and for a restored
+    /// buffer until its next save or reload. See `docs/changes.md`.
+    #[must_use]
+    pub const fn base(&self) -> Option<&TextBuffer> {
+        self.base.as_ref()
+    }
+
+    /// Forgets the base text, because the text no longer starts from it.
+    ///
+    /// A restored buffer holds the text of a recovery record, which may start
+    /// from another file state, so it merges nothing (D-020).
+    pub fn forget_base(&mut self) {
+        self.base = None;
+    }
+
+    /// Returns the open merge conflicts as lines of the buffer, in ascending
+    /// order.
+    ///
+    /// The lines of a conflict hold the text of the user. A save or a reload
+    /// ends every conflict.
+    #[must_use]
+    pub fn conflicts(&self) -> &[LineSpan] {
+        &self.conflicts
     }
 
     /// Reports whether the buffer differs from the last saved state.
@@ -276,8 +331,12 @@ impl FileBuffer {
         self.identity = Some(identity);
         self.recovery_baseline = RecoveryBaseline::saved(saved_content);
         self.external = None;
+        self.conflicts.clear();
         if self.text.revision() != saved_revision {
             self.history_baseline = HistoryBaseline::Invalidated;
+            // The file holds an older text. A text above the limit cannot
+            // occur, because the buffer held it, and it merges nothing.
+            self.base = TextBuffer::from_text(saved_content, self.text.bytes_max()).ok();
             return SaveApplyOutcome::Stale;
         }
         debug_assert_eq!(
@@ -287,6 +346,7 @@ impl FileBuffer {
         );
         self.history_baseline = HistoryBaseline::Current;
         self.text.mark_saved();
+        self.base = Some(self.text.snapshot());
         SaveApplyOutcome::Current
     }
 
@@ -305,6 +365,8 @@ impl FileBuffer {
             RecoveryBaseline::saved(&loaded_content(&self.text))
         });
         self.external = None;
+        self.base = Some(self.text.snapshot());
+        self.conflicts.clear();
     }
 
     /// Applies one outside change of the file to this clean buffer.
@@ -335,8 +397,66 @@ impl FileBuffer {
             RecoveryBaseline::saved(&loaded_content(&self.text))
         });
         self.external = None;
+        self.base = Some(self.text.snapshot());
+        self.conflicts.clear();
         Ok(())
     }
+
+    /// Applies the outside part of one merge to this buffer with unsaved
+    /// changes.
+    ///
+    /// The transaction is one undo step, and the buffer stays modified. `file`
+    /// becomes the base text and `identity` the recorded file state, so a save
+    /// asks only while a conflict stays open (D-009, D-020). The conflicts of
+    /// the merge join the open ones. See `docs/changes.md`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditError`] when the transaction does not fit the text. The
+    /// buffer then stays unchanged.
+    pub fn merge_file(
+        &mut self,
+        merge: &ThreeWayMerge,
+        file: TextBuffer,
+        identity: Option<FileIdentity>,
+    ) -> Result<(), EditError> {
+        if let Some(transaction) = merge.transaction() {
+            self.text.apply(transaction.clone())?;
+        }
+        // An open conflict holds lines that differ from the base, so no
+        // applied change of the file overlaps it, and each moves by the size
+        // change of the hunks in front of it.
+        let mut conflicts: Vec<LineSpan> = self
+            .conflicts
+            .iter()
+            .map(|span| shifted(*span, merge))
+            .chain(merge.conflicts().iter().map(|conflict| conflict.buffer))
+            .collect();
+        conflicts.sort_by_key(|span| (span.start, span.end));
+        conflicts.dedup();
+        self.conflicts = conflicts;
+        self.recovery_baseline = identity.map_or(RecoveryBaseline::Missing, |_| {
+            RecoveryBaseline::saved(&loaded_content(&file))
+        });
+        self.identity = identity;
+        self.base = Some(file);
+        // The saved position of the history names the old file, so no
+        // position of the history holds the file now.
+        self.history_baseline = HistoryBaseline::Invalidated;
+        self.external = None;
+        Ok(())
+    }
+}
+
+/// Moves one span of the buffer past the applied hunks of one merge.
+fn shifted(span: LineSpan, merge: &ThreeWayMerge) -> LineSpan {
+    let start = merge
+        .incoming()
+        .iter()
+        .take_while(|hunk| hunk.old.end <= span.start)
+        .last()
+        .map_or(span.start, |hunk| span.start - hunk.old.end + hunk.new.end);
+    LineSpan::new(start, start + span.len())
 }
 
 /// Returns the bytes that the file of a freshly loaded buffer holds.
@@ -494,3 +614,7 @@ impl Buffers {
         self.entries.is_empty()
     }
 }
+
+#[cfg(test)]
+#[path = "buffer_tests.rs"]
+mod tests;

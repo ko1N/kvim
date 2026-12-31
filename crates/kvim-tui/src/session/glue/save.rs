@@ -561,7 +561,7 @@ impl Session {
         let files = self.env.settings.files;
         let state_directory = self.recovery.state_directory.clone();
         let (expected, intent) = match goal {
-            SaveGoal::Own(intent) => (file.identity(), *intent),
+            SaveGoal::Own(intent) => (file.save_expectation(), *intent),
             SaveGoal::Approved(found) => (Some(*found), SaveIntent::Checked),
             SaveGoal::Path {
                 path,

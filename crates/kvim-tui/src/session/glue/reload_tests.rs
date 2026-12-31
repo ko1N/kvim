@@ -3,7 +3,7 @@
 use ratatui::layout::Rect;
 use tokio_util::sync::CancellationToken;
 
-use kvim_core::{EditTransaction, TextChange};
+use kvim_core::{EditTransaction, LineSpan, TextChange};
 use kvim_input::Mode;
 use kvim_path::WorktreeRelativePath;
 use kvim_settings::EditorSettings;
@@ -21,13 +21,15 @@ use super::*;
 use crate::session::test_support::*;
 
 #[test]
-fn a_dirty_buffer_never_reloads_and_reports_the_external_change_once() {
+fn a_dirty_buffer_without_a_base_reports_the_external_change_once() {
     let (directory, path, mut session) = opened_file("session-reload-dirty", "main.rs", "one\n");
 
     press(&mut session, 'i');
     type_keys(&mut session, "edited ");
     press_code(&mut session, KeyCode::Esc);
     assert!(session.buffer().is_modified());
+    // A restored buffer holds no base text, so the present rule holds.
+    forget_base(&mut session);
 
     std::fs::write(&path, "another program wrote a much longer line\n")
         .expect("the file is writable");
@@ -624,4 +626,178 @@ fn a_gained_focus_checks_the_loaded_files() {
     let _ = session.apply_file_result(request.run());
 
     assert_eq!(session.buffer().to_string(), "one\ntwo\n");
+}
+
+/// Forgets the base text of the active buffer, as a restore does.
+fn forget_base(session: &mut Session) {
+    let buffer = session.active();
+    session
+        .buffers
+        .get_mut(buffer)
+        .expect("the buffer is loaded")
+        .forget_base();
+}
+
+/// Opens one file and types `x` in front of its first line.
+fn edited_file(label: &str) -> (TempDir, std::path::PathBuf, Session) {
+    let (directory, path, mut session) = opened_file(label, "main.rs", "one\ntwo\nthree\n");
+    press(&mut session, 'i');
+    type_keys(&mut session, "x");
+    press_code(&mut session, KeyCode::Esc);
+    assert!(session.buffer().is_modified());
+    (directory, path, session)
+}
+
+/// Writes `:<command>` and runs the file request that it starts.
+fn run_command(session: &mut Session, command: &str) {
+    press(session, ':');
+    type_keys(session, command);
+    press_code(session, KeyCode::Enter);
+    run_file_request(session);
+}
+
+#[test]
+fn an_outside_change_beside_the_unsaved_lines_merges_as_one_undo_step() {
+    let (directory, path, mut session) = edited_file("session-merge-beside");
+    let generation = session.buffer().revision().generation();
+
+    std::fs::write(&path, "one\ntwo\nthree\nfour\n").expect("the file is writable");
+    run_watch_reload(&mut session, &directory.path);
+    assert_eq!(session.buffer().to_string(), "xone\ntwo\nthree\nfour\n");
+    assert!(session.buffer().is_modified(), "the unsaved line stays unsaved");
+    assert_eq!(session.buffer().revision().generation(), generation);
+    assert_eq!(external(&session), None);
+    assert!(session.active_buffer().conflicts().is_empty());
+
+    press(&mut session, 'u');
+    assert_eq!(session.buffer().to_string(), "xone\ntwo\nthree\n");
+    press(&mut session, 'u');
+    assert_eq!(session.buffer().to_string(), "one\ntwo\nthree\n");
+    assert!(
+        session.active_buffer().is_modified(),
+        "the text of the old file is unsaved"
+    );
+    press_ctrl(&mut session, 'r');
+    press_ctrl(&mut session, 'r');
+    assert_eq!(session.buffer().to_string(), "xone\ntwo\nthree\nfour\n");
+}
+
+#[test]
+fn a_save_after_a_merge_without_a_conflict_asks_nothing() {
+    let (directory, path, mut session) = edited_file("session-merge-save");
+
+    std::fs::write(&path, "one\ntwo\nthree\nfour\n").expect("the file is writable");
+    run_watch_reload(&mut session, &directory.path);
+    run_command(&mut session, "w");
+    assert_eq!(question(&session), "");
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the file exists"),
+        "xone\ntwo\nthree\nfour\n"
+    );
+    assert!(!session.buffer().is_modified());
+
+    // The save gives the next merge its base.
+    press(&mut session, 'i');
+    type_keys(&mut session, "y");
+    press_code(&mut session, KeyCode::Esc);
+    std::fs::write(&path, "xone\ntwo\n3\nfour\n").expect("the file is writable");
+    run_watch_reload(&mut session, &directory.path);
+    assert_eq!(session.buffer().to_string(), "yxone\ntwo\n3\nfour\n");
+}
+
+#[test]
+fn a_conflict_keeps_the_lines_of_the_user_without_markers() {
+    let (directory, path, mut session) = edited_file("session-merge-conflict");
+
+    std::fs::write(&path, "ONE\ntwo\nthree\nfour\n").expect("the file is writable");
+    run_watch_reload(&mut session, &directory.path);
+    assert_eq!(
+        session.buffer().to_string(),
+        "xone\ntwo\nthree\nfour\n",
+        "the change beside the conflict applies, and the user's line stays"
+    );
+    assert!(session.buffer().is_modified());
+    assert_eq!(session.active_buffer().conflicts(), [LineSpan::new(0, 1)]);
+    assert_eq!(external(&session), None);
+    assert_eq!(
+        message(&session),
+        "\"main.rs\" changed on disk; 1 change kept your lines"
+    );
+
+    // A second change below moves nothing in front of the conflict.
+    std::fs::write(&path, "ONE\ntwo\nthree\nfour\nfive\n").expect("the file is writable");
+    run_watch_reload(&mut session, &directory.path);
+    assert_eq!(
+        session.buffer().to_string(),
+        "xone\ntwo\nthree\nfour\nfive\n"
+    );
+    assert_eq!(session.active_buffer().conflicts(), [LineSpan::new(0, 1)]);
+}
+
+#[test]
+fn a_save_with_an_open_conflict_asks_and_the_forced_save_does_not() {
+    let (directory, path, mut session) = edited_file("session-merge-conflict-save");
+
+    std::fs::write(&path, "ONE!\ntwo\nthree\n").expect("the file is writable");
+    run_watch_reload(&mut session, &directory.path);
+    assert_eq!(session.active_buffer().conflicts().len(), 1);
+
+    run_command(&mut session, "w");
+    assert_eq!(
+        question(&session),
+        "main.rs changed on disk. Overwrite it? (y/n)"
+    );
+    press(&mut session, 'n');
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the file exists"),
+        "ONE!\ntwo\nthree\n",
+        "the answer no keeps the file"
+    );
+
+    run_command(&mut session, "w!");
+    assert_eq!(question(&session), "");
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the file exists"),
+        "xone\ntwo\nthree\n"
+    );
+    assert!(session.active_buffer().conflicts().is_empty());
+    assert!(!session.buffer().is_modified());
+}
+
+#[test]
+fn an_obsolete_merge_starts_one_new_check() {
+    let (directory, path, mut session) = edited_file("session-merge-obsolete");
+
+    std::fs::write(&path, "one\ntwo\nthree\nfour\n").expect("the file is writable");
+    let _ = report_watch_change(&mut session, &directory.path);
+    let request = session
+        .take_file_request()
+        .expect("the burst queued one reload check");
+    let result = request.run();
+
+    // Keys wait for the check, so the test edits the buffer directly.
+    let buffer = session.active();
+    let text = session
+        .buffers
+        .get_mut(buffer)
+        .expect("the buffer is loaded")
+        .text_mut();
+    let start = text.char_position(0).expect("the position exists");
+    text.apply(EditTransaction::single(
+        start,
+        TextChange::insert(start, "y"),
+    ))
+    .expect("the edit fits");
+    let _ = session.apply_file_result(result);
+    assert_eq!(
+        session.buffer().to_string(),
+        "yxone\ntwo\nthree\n",
+        "the obsolete merge waits"
+    );
+
+    let again = session
+        .take_file_request()
+        .expect("an obsolete result starts one new check");
+    let _ = session.apply_file_result(again.run());
+    assert_eq!(session.buffer().to_string(), "yxone\ntwo\nthree\nfour\n");
 }
