@@ -27,6 +27,7 @@ mod reload;
 mod save;
 mod search;
 mod sidebar;
+mod source_report;
 mod source_view;
 mod tree_change;
 mod waiting;

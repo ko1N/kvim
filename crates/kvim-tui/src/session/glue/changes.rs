@@ -17,7 +17,9 @@ use crate::changes::{ChangeKind, PreviousText, step};
 use crate::language::{FLOAT_ROWS_MAX, Float};
 use crate::session::Session;
 use crate::session::messages::{MessageLevel, file_counts};
+use crate::session::source_reports::TakenReport;
 use crate::session::types::Redraw;
+use crate::source_report::host_hunks;
 
 /// The message that a step without any change shows.
 pub(in crate::session) const NO_CHANGE_NOTE: &str = "the buffer holds no change";
@@ -61,13 +63,15 @@ impl Session {
     /// Records the hunks of one outside change of a buffer as incoming lines.
     ///
     /// The old lines of the hunks name lines of `before`, the text before the
-    /// change. The setting `changes.incoming_highlights` off records nothing.
+    /// change. A report of a host labels the change, and its ranges replace
+    /// the hunks when they fit the text. The setting `changes.incoming_highlights` off records nothing.
     /// The caller moved the older ranges over the change first.
     pub(in crate::session) fn record_incoming(
         &mut self,
         buffer: BufferId,
         hunks: &[LineHunk],
         before: TextBuffer,
+        report: Option<&TakenReport>,
     ) {
         if !self.env.settings.changes.incoming_highlights || hunks.is_empty() {
             return;
@@ -77,12 +81,17 @@ impl Session {
             return;
         };
         let text = file.text();
+        let lines = file_counts(text).0;
+        let host = report.and_then(|report| host_hunks(&report.ranges, hunks, lines));
         self.incoming.record(
             buffer,
             text.revision().generation(),
-            hunks,
-            file_counts(text).0,
-            &PreviousText::new(Arc::new(before), None),
+            host.as_deref().unwrap_or(hunks),
+            lines,
+            &PreviousText::new(
+                Arc::new(before),
+                report.map(|report| Arc::clone(&report.label)),
+            ),
         );
         self.note_incoming_buffer(buffer);
     }
@@ -98,6 +107,7 @@ impl Session {
         buffer: BufferId,
         conflicts: &[MergeConflict],
         file_text: TextBuffer,
+        report: Option<&TakenReport>,
     ) {
         if conflicts.is_empty() {
             return;
@@ -112,7 +122,10 @@ impl Session {
             text.revision().generation(),
             conflicts,
             file_counts(text).0,
-            &PreviousText::new(Arc::new(file_text), None),
+            &PreviousText::new(
+                Arc::new(file_text),
+                report.map(|report| Arc::clone(&report.label)),
+            ),
         );
     }
 

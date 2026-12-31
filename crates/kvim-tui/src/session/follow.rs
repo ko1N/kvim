@@ -25,6 +25,25 @@ pub(super) enum FollowTarget {
     File(PathBuf),
 }
 
+/// The state of follow mode that a host reads.
+///
+/// The count names the incoming changes that the user did not see yet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FollowState {
+    /// No window follows.
+    Off,
+    /// One window follows the newest change.
+    Following {
+        /// The incoming changes that the user did not see yet.
+        unseen: usize,
+    },
+    /// A move or an edit of the user paused the follow window.
+    Paused {
+        /// The incoming changes that the user did not see yet.
+        unseen: usize,
+    },
+}
+
 /// What one press of `Space gf` did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum FollowToggle {
@@ -215,6 +234,15 @@ impl FollowWindow {
     /// Turns follow off, because its window closed.
     pub(super) fn forget_window(&mut self) {
         *self = Self::default();
+    }
+
+    /// Returns the state for `unseen` changes that the user did not see.
+    pub(super) fn state(&self, unseen: usize) -> FollowState {
+        match (self.window, self.paused) {
+            (None, _) => FollowState::Off,
+            (Some(_), false) => FollowState::Following { unseen },
+            (Some(_), true) => FollowState::Paused { unseen },
+        }
     }
 
     /// Returns the winbar label of the follow window.

@@ -74,13 +74,7 @@ impl Session {
             Some(PendingFile::Save { then, .. }) => Some(*then),
             // A background check, and a file that the host presents, make no
             // input wait.
-            Some(
-                PendingFile::Reload { .. }
-                | PendingFile::SourceChangeOpen { .. }
-                | PendingFile::SourceChangeReload { .. }
-                | PendingFile::SourcePresentation(_),
-            )
-            | None => None,
+            Some(PendingFile::Reload { .. } | PendingFile::SourcePresentation(_)) | None => None,
         };
         // A format can run beside a file operation, so both name their step.
         [save, self.save_behind_format().map(|(_, save)| save.then)]

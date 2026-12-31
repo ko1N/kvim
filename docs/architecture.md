@@ -797,6 +797,14 @@ patch release must not intentionally break a documented public facade.
 - `kvim_input::CommandLineCommand` and `kvim_embed::EditorCommandId` have the
   variant `Recover`, which serves `:rec[over]`. A host that matches either enum
   adds the arm (D-005, D-012).
+- `WorktreeEditor::emphasize_source_change`, `source_change_emphasis`,
+  `clear_source_change_emphasis`, and `take_source_change_emphasis_result` are gone.
+  So are `SourceChangeEmphasis` and its snapshot, outcome, build error, and error types.
+  A host calls `WorktreeEditor::report_source_change` with a `SourceChange` after it wrote a file.
+  `SourceChange::new` takes the path and a `ChangeSource` label, and `with_ranges` adds the lines.
+  `take_source_change_result` replaces the old result call. The incoming highlight replaces the
+  emphasis, and `Space gx` or a cursor visit ends it.
+  The example `report_source_change.rs` shows the call (D-045).
 - `kvim_input::Command` has the commands `YankToLineEnd` and
   `YankSelectionLines`. In the standalone preset `Y` reaches them and no longer
   `YankLine`, and `p` and `P` also work in Visual Block mode. A host that binds

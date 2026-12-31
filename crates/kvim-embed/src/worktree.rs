@@ -51,9 +51,7 @@ use kvim_tui::__private::{
     RecoveryOutcome as TuiRecoveryOutcome, RecoveryRefused as TuiRecoveryRefused,
     RecoveryStatus as TuiRecoveryStatus, Redraw as TuiRedraw, Reduction as TuiReduction,
     ReductionOutcome as TuiReductionOutcome, Refusal as TuiRefusal, RunState as TuiRunState,
-    SourceAnnotation as TuiSourceAnnotation, SourceChangeEmphasis as TuiSourceChangeEmphasis,
-    SourceChangeEmphasisRefusal as TuiSourceChangeEmphasisRefusal,
-    SourceChangeRange as TuiSourceChangeRange, SourcePresentation as TuiSourcePresentation,
+    SourceAnnotation as TuiSourceAnnotation, SourcePresentation as TuiSourcePresentation,
     SourcePresentationRefusal as TuiSourcePresentationRefusal, TerminalEvent as TuiTerminalEvent,
     UnconfirmedWrite as TuiUnconfirmedWrite,
 };
@@ -63,118 +61,6 @@ use kvim_workspace::{EntryKind, FileOperation, TransferMode};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use thiserror::Error;
-
-/// One contained path and nonempty ordered set of settled source changes.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SourceChangeEmphasis {
-    path: WorktreeRelativePath,
-    ranges: Vec<SourceLineRange>,
-}
-
-impl SourceChangeEmphasis {
-    /// Creates one generic source-change emphasis request.
-    ///
-    /// The ranges have no bound of their own: the host holds its own list, and the
-    /// draw checks the ranges against the visible lines alone.
-    pub fn new(
-        path: WorktreeRelativePath,
-        ranges: Vec<SourceLineRange>,
-    ) -> Result<Self, SourceChangeEmphasisBuildError> {
-        if ranges.is_empty() {
-            return Err(SourceChangeEmphasisBuildError::Empty);
-        }
-        Ok(Self { path, ranges })
-    }
-
-    /// Returns the contained path.
-    #[must_use]
-    pub const fn path(&self) -> &WorktreeRelativePath {
-        &self.path
-    }
-
-    /// Returns all inclusive ranges in supplied order.
-    #[must_use]
-    pub fn ranges(&self) -> &[SourceLineRange] {
-        &self.ranges
-    }
-}
-
-/// Why source-change emphasis construction failed.
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
-pub enum SourceChangeEmphasisBuildError {
-    /// The range set is empty.
-    #[error("source-change emphasis requires a range")]
-    Empty,
-}
-
-/// The accepted state of a source-change emphasis request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SourceChangeEmphasisOutcome {
-    /// The target already held current text and emphasis was installed.
-    Presented,
-    /// The target reload or open was queued through the bounded file lane.
-    Queued,
-}
-
-/// Why source-change emphasis changed no state.
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
-pub enum SourceChangeEmphasisError {
-    /// The editor no longer accepts operations.
-    #[error("the editor is closed")]
-    NoEditor,
-    /// The requested buffer contains unsaved text.
-    #[error("the requested file contains unsaved text")]
-    DirtyBuffer,
-    /// Another active file contains unsaved text.
-    #[error("the active file contains unsaved text")]
-    DifferentDirtyBuffer,
-    /// Another file operation occupies the bounded lane.
-    #[error("the file operation lane is busy")]
-    Busy,
-    /// At least one range leaves the post-load buffer.
-    #[error("a source change range is outside the requested buffer")]
-    RangeOutsideBuffer,
-    /// The target could not be opened or reloaded.
-    #[error("the source file could not be opened or reloaded")]
-    OpenFailed,
-    /// The request identity space is exhausted for this editor.
-    #[error("the source change request identity space is exhausted")]
-    Exhausted,
-    /// A newer request or explicit clear superseded this result.
-    #[error("the source change request is obsolete")]
-    Obsolete,
-}
-
-/// A cheap borrowed view of current source-change emphasis.
-#[derive(Clone, Copy, Debug)]
-pub struct SourceChangeEmphasisSnapshot<'a> {
-    inner: &'a TuiSourceChangeEmphasis,
-}
-
-impl<'a> SourceChangeEmphasisSnapshot<'a> {
-    /// Returns the contained path.
-    #[must_use]
-    pub fn path(self) -> &'a WorktreeRelativePath {
-        self.inner.path()
-    }
-
-    /// Returns the number of emphasized ranges.
-    #[must_use]
-    pub fn count(self) -> usize {
-        self.inner.ranges().len()
-    }
-
-    /// Returns one range by its zero-based index.
-    #[must_use]
-    pub fn range(self, index: usize) -> Option<SourceLineRange> {
-        let range = self.inner.ranges().get(index)?;
-        SourceLineRange::new(
-            u32::try_from(range.first_line() + 1).ok()?,
-            u32::try_from(range.last_line() + 1).ok()?,
-        )
-        .ok()
-    }
-}
 
 /// The maximum one-based source line accepted before a buffer is known.
 ///
@@ -2852,75 +2738,6 @@ impl WorktreeEditor {
     pub fn open_initial_file(&mut self, path: WorktreeRelativePath) -> WorktreeUpdate {
         convert_redraw(self.inner_mut().open_initial_file(path))
     }
-    /// Follows one settled source change without replacing source presentation.
-    ///
-    /// A clean current file is reloaded before ranges are validated. Another
-    /// clean file uses the normal asynchronous file lane. Inspect
-    /// [`Self::take_source_change_emphasis_result`] after applying completions.
-    ///
-    /// ```
-    /// use kvim_embed::{SourceChangeEmphasis, SourceLineRange, WorktreeEditor};
-    /// use kvim_path::WorktreeRelativePath;
-    /// use ratatui::layout::Rect;
-    ///
-    /// # let temp = tempfile::tempdir()?;
-    /// # let root = temp.path();
-    /// let mut editor = WorktreeEditor::builder(&root, Rect::new(0, 0, 40, 6)).open()?;
-    /// let request = SourceChangeEmphasis::new(
-    ///     WorktreeRelativePath::new("note.txt")?,
-    ///     vec![SourceLineRange::new(1, 1)?],
-    /// )?;
-    /// let _ = editor.emphasize_source_change(request)?;
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn emphasize_source_change(
-        &mut self,
-        emphasis: SourceChangeEmphasis,
-    ) -> Result<SourceChangeEmphasisOutcome, SourceChangeEmphasisError> {
-        let internal = TuiSourceChangeEmphasis::new(
-            emphasis.path.clone(),
-            emphasis
-                .ranges
-                .iter()
-                .map(|range| {
-                    TuiSourceChangeRange::new(
-                        usize::try_from(range.first() - 1)
-                            .expect("the published line bound fits usize"),
-                        usize::try_from(range.last() - 1)
-                            .expect("the published line bound fits usize"),
-                    )
-                })
-                .collect(),
-        );
-        self.inner_mut()
-            .emphasize_source_change(internal)
-            .map_err(convert_source_change_refusal)?;
-        Ok(SourceChangeEmphasisOutcome::Queued)
-    }
-
-    /// Returns all current settled-change ranges.
-    #[must_use]
-    pub fn source_change_emphasis(&self) -> Option<SourceChangeEmphasisSnapshot<'_>> {
-        self.inner()
-            .source_change_emphasis()
-            .map(|inner| SourceChangeEmphasisSnapshot { inner })
-    }
-
-    /// Removes only settled source-change emphasis.
-    pub fn clear_source_change_emphasis(&mut self) -> WorktreeUpdate {
-        convert_redraw(self.inner_mut().clear_source_change_emphasis())
-    }
-
-    /// Takes the newest asynchronous source-change result.
-    #[must_use]
-    pub fn take_source_change_emphasis_result(
-        &mut self,
-    ) -> Option<Result<(), SourceChangeEmphasisError>> {
-        self.inner_mut()
-            .take_source_change_result()
-            .map(|result| result.map_err(convert_source_change_refusal))
-    }
-
     /// Presents bounded annotations for one contained source file.
     ///
     /// The current in-memory file is never reloaded. A clean different file
@@ -4404,25 +4221,6 @@ impl WorktreeEditor {
     }
 }
 
-fn convert_source_change_refusal(
-    refusal: TuiSourceChangeEmphasisRefusal,
-) -> SourceChangeEmphasisError {
-    match refusal {
-        TuiSourceChangeEmphasisRefusal::NoEditor => SourceChangeEmphasisError::NoEditor,
-        TuiSourceChangeEmphasisRefusal::DirtyBuffer => SourceChangeEmphasisError::DirtyBuffer,
-        TuiSourceChangeEmphasisRefusal::DifferentDirtyBuffer => {
-            SourceChangeEmphasisError::DifferentDirtyBuffer
-        }
-        TuiSourceChangeEmphasisRefusal::Busy => SourceChangeEmphasisError::Busy,
-        TuiSourceChangeEmphasisRefusal::RangeOutsideBuffer => {
-            SourceChangeEmphasisError::RangeOutsideBuffer
-        }
-        TuiSourceChangeEmphasisRefusal::OpenFailed => SourceChangeEmphasisError::OpenFailed,
-        TuiSourceChangeEmphasisRefusal::Obsolete => SourceChangeEmphasisError::Obsolete,
-        TuiSourceChangeEmphasisRefusal::Exhausted => SourceChangeEmphasisError::Exhausted,
-    }
-}
-
 fn convert_source_refusal(refusal: TuiSourcePresentationRefusal) -> SourcePresentationError {
     match refusal {
         TuiSourcePresentationRefusal::NoEditor => SourcePresentationError::NoEditor,
@@ -4738,6 +4536,12 @@ impl From<TuiGeometryError> for WorktreeGeometryError {
 }
 
 mod idle;
+mod source_change;
+
+pub use source_change::{
+    ChangeSource, ChangeSourceError, FollowState, SOURCE_LABEL_BYTES_MAX, SourceChange,
+    SourceChangeError, SourceChangeOutcome, SourceChangeResult,
+};
 
 #[cfg(test)]
 #[path = "worktree_tests.rs"]

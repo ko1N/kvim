@@ -180,6 +180,7 @@ impl Session {
         if targets.is_empty() {
             return;
         }
+        self.source.reports.checks_started();
         self.queue_file_request(
             FileRequest::Reload(ReloadRequest {
                 targets,
@@ -214,6 +215,9 @@ impl Session {
             if !self.accepts_reload(target, &result) {
                 obsolete = true;
                 continue;
+            }
+            if origin == ReloadOrigin::Watch {
+                self.settle_report(result.buffer, result.outcome.as_ref());
             }
             redraw = redraw.or(match result.outcome {
                 // The buffer already holds what the file holds. A file that
@@ -261,6 +265,7 @@ impl Session {
         change: OutsideChange,
         origin: ReloadOrigin,
     ) -> Redraw {
+        let report = self.take_report(buffer);
         let Some(loaded) = self.buffers.get_mut(buffer) else {
             debug_assert!(false, "the publication gate found the buffer");
             return Redraw::Skipped;
@@ -286,8 +291,8 @@ impl Session {
         if let Some(first) = hunks.first() {
             self.follow_change(buffer, first.new.start, origin == ReloadOrigin::Watch);
         }
-        self.record_incoming(buffer, &hunks, before);
-        self.forget_source_emphasis(buffer, origin);
+        self.record_incoming(buffer, &hunks, before, report.as_ref());
+        self.forget_source_presentation(buffer);
         self.text_changed(buffer, None);
         Redraw::Needed
     }
@@ -305,6 +310,7 @@ impl Session {
         change: MergedChange,
         origin: ReloadOrigin,
     ) -> Redraw {
+        let report = self.take_report(buffer);
         let Some(loaded) = self.buffers.get_mut(buffer) else {
             debug_assert!(false, "the publication gate found the buffer");
             return Redraw::Skipped;
@@ -331,11 +337,11 @@ impl Session {
             if let Some(first) = change.merge.incoming().first() {
                 self.follow_change(buffer, first.new.start, origin == ReloadOrigin::Watch);
             }
-            self.record_incoming(buffer, change.merge.incoming(), before);
-            self.forget_source_emphasis(buffer, origin);
+            self.record_incoming(buffer, change.merge.incoming(), before, report.as_ref());
+            self.forget_source_presentation(buffer);
             self.text_changed(buffer, None);
         }
-        self.record_conflicts(buffer, change.merge.conflicts(), file);
+        self.record_conflicts(buffer, change.merge.conflicts(), file, report.as_ref());
         if conflicts > 0 {
             let lines = if conflicts == 1 { "change" } else { "changes" };
             self.set_message(
@@ -430,7 +436,7 @@ impl Session {
         {
             self.analysis.pending = None;
         }
-        self.forget_source_emphasis(buffer, origin);
+        self.forget_source_presentation(buffer);
         self.text_changed(buffer, None);
         if origin == ReloadOrigin::Command {
             self.set_message(
@@ -441,12 +447,8 @@ impl Session {
         Redraw::Needed
     }
 
-    /// Ends the source emphasis and the presentation that a new text outdates.
-    fn forget_source_emphasis(&mut self, buffer: BufferId, origin: ReloadOrigin) {
-        if origin != ReloadOrigin::SourceChange {
-            self.source.change_emphasis = None;
-            self.source.change_generation.invalidate();
-        }
+    /// Ends the presentation that a new text outdates.
+    fn forget_source_presentation(&mut self, buffer: BufferId) {
         let lines = self
             .buffers
             .get(buffer)

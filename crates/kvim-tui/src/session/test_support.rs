@@ -42,17 +42,9 @@ use crate::session::{
     RecoveryDecision, RecoveryIdentity, RecoveryRefused, Redraw, RunState, Session, YesNo,
     test_root,
 };
-use crate::source_change_emphasis::{SourceChangeEmphasis, SourceChangeRange};
 use crate::tree::TREE_TITLE_ROWS;
 
 pub(super) const NOW: Duration = Duration::ZERO;
-
-pub(super) fn source_change(path: &str) -> SourceChangeEmphasis {
-    SourceChangeEmphasis::new(
-        WorktreeRelativePath::new(path).expect("the test path is relative"),
-        vec![SourceChangeRange::new(0, 0)],
-    )
-}
 
 pub(super) fn click(column: u16, row: u16) -> TerminalEvent {
     pointer_button(column, row, PointerButton::Left)

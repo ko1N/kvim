@@ -423,31 +423,15 @@ host tree rows. `FileSidebarCommand::Select` selects a current selectable row
 identity. It returns `FileSidebarOutcome::NotSelected` without moving selection
 for a stale, absent, notice, or inert identity.
 
-The facade also owns one optional source-change emphasis independently from source presentation
-and diagnostics. It names one contained path and a bounded, nonempty ordered list of one-based
-inclusive ranges. Construction rejects zero, reversed, over-bound, empty, and oversized input.
-Kvim never clamps a range. Emphasis is visible only while its exact path is active.
+A host names an outside change with `WorktreeEditor::report_source_change`. A `SourceChange`
+holds a contained path, a `ChangeSource` label of at most 255 bytes, and optional one-based ranges.
+The call checks the file at once, and a buffer with unsaved changes merges the change.
+The next outside change of the file takes the label, which `Space gp` and the change list show.
+Ranges that fit the text after the check replace the computed hunks. Otherwise the computed hunks stay.
+`take_source_change_result` reports whether a change took the label. `follow_state` reports follow mode.
+[`changes.md`](changes.md#the-facade-and-the-hook-for-a-host) owns the behavior (D-045).
 
-[`changes.md`](changes.md#the-facade-and-the-hook-for-a-host) names the call
-`report_source_change`, which takes the place of this emphasis (D-045).
-
-`WorktreeEditor::emphasize_source_change` refuses a dirty current target and a different dirty
-active file. For a clean current target, it queues a safe reload and validates ranges against the
-post-reload text. For another clean target, it queues normal bounded open work. The method returns
-a typed queued outcome, and `take_source_change_emphasis_result` reports completion. A newer
-request or explicit clear makes an older completion obsolete. Failed work preserves the previous
-emphasis. Request identities never wrap or repeat. After the identity space is exhausted, the
-editor returns `SourceChangeEmphasisError::Exhausted` for every later request. Clear, edits,
-reloads, and file switches still invalidate queued completion identities while exhausted.
-
-Successful completion replaces only the old emphasis, places the cursor at the first range, and
-makes that line visible. Kvim paints all ranges with the `Incoming` semantic theme
-role. It reserves no panel row and changes no source text, offset, or line mapping. Cursor movement
-leaves emphasis visible. A later emphasis replaces it. A source edit, external reload outside this
-operation, file switch, or `clear_source_change_emphasis` clears it. No timer affects it.
-
-`crates/kvim-embed/examples/source_change_emphasis.rs` demonstrates the bounded asynchronous
-follow lifecycle and paints the settled source ranges.
+`crates/kvim-embed/examples/report_source_change.rs` names one change and waits for its label.
 
 The facade also owns one optional generic source presentation. A presentation names one
 contained path and a bounded, nonempty, ordered annotation list. Each annotation holds a
@@ -1262,7 +1246,7 @@ The required examples are:
 - `crates/kvim-embed/examples/host_sidebar.rs`
 - `crates/kvim-embed/examples/in_memory_editor.rs`
 - `crates/kvim-embed/examples/merged_leader.rs`
-- `crates/kvim-embed/examples/source_change_emphasis.rs`
+- `crates/kvim-embed/examples/report_source_change.rs`
 - `crates/kvim-embed/examples/source_presentation.rs`
 - `crates/kvim-embed/examples/unified_command_line.rs`
 - `crates/kvim-embed/examples/worktree_editor.rs`

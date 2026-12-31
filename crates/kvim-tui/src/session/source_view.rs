@@ -1,40 +1,32 @@
-//! The source presentation and the source change emphasis of the session.
+//! The source presentation and the source reports of the session.
 //!
-//! A host presents ranges of one file with annotations, or marks the lines
-//! that a change touched. See `docs/embedding.md`.
+//! A host presents ranges of one file with annotations, or names the source
+//! of a change. See `docs/embedding.md` and `docs/changes.md`.
 
 use kvim_path::WorktreeRelativePath;
 
 use super::out::Sinks;
+use super::source_reports::SourceReports;
 use super::types::Redraw;
-use crate::source_change_emphasis::{
-    SourceChangeEmphasis, SourceChangeEmphasisRefusal, SourceChangeGeneration,
-};
 use crate::source_presentation::{SourcePresentation, SourcePresentationRefusal};
 
-/// The source presentation and the change emphasis that a host installed.
+/// The source presentation and the reports that a host installed.
 pub(super) struct SourceView {
-    /// Optional settled-change emphasis over the active file.
-    pub(super) change_emphasis: Option<SourceChangeEmphasis>,
-    /// Non-reusing identity of the newest emphasis request or invalidation.
-    pub(super) change_generation: SourceChangeGeneration,
-    /// The newest completed asynchronous emphasis outcome.
-    pub(super) change_result: Option<Result<(), SourceChangeEmphasisRefusal>>,
     /// The optional generic source presentation over the active file.
     pub(super) presentation: Option<SourcePresentation>,
     /// The newest completed asynchronous presentation outcome.
     pub(super) presentation_result: Option<Result<(), SourcePresentationRefusal>>,
+    /// The reports of a host that wait for the check of their file.
+    pub(super) reports: SourceReports,
 }
 
 impl SourceView {
     /// Creates the view of an editor that shows no host source state.
     pub(super) fn new() -> Self {
         Self {
-            change_emphasis: None,
-            change_generation: SourceChangeGeneration::new(),
-            change_result: None,
             presentation: None,
             presentation_result: None,
+            reports: SourceReports::default(),
         }
     }
 
@@ -45,40 +37,11 @@ impl SourceView {
             .is_some_and(|presentation| active == Some(presentation.path()))
     }
 
-    /// Allocates the identity of one emphasis request.
-    pub(super) fn allocate_generation(&mut self) -> Result<u64, SourceChangeEmphasisRefusal> {
-        self.change_generation.allocate()
-    }
-
-    /// Takes the newest completed emphasis outcome.
-    pub(super) fn take_change_result(&mut self) -> Option<Result<(), SourceChangeEmphasisRefusal>> {
-        self.change_result.take()
-    }
-
     /// Takes the newest completed presentation outcome.
     pub(super) fn take_presentation_result(
         &mut self,
     ) -> Option<Result<(), SourcePresentationRefusal>> {
         self.presentation_result.take()
-    }
-
-    /// Drops the emphasis and invalidates every pending request.
-    pub(super) fn clear_emphasis(&mut self, out: &mut Sinks) -> Redraw {
-        self.change_generation.invalidate();
-        let redraw = if self.change_emphasis.take().is_some() {
-            Redraw::Needed
-        } else {
-            Redraw::Skipped
-        };
-        out.redraw(redraw);
-        redraw
-    }
-
-    /// Installs the emphasis and returns the line that the cursor reveals.
-    pub(super) fn install_emphasis(&mut self, emphasis: SourceChangeEmphasis) -> usize {
-        let first = emphasis.ranges()[0].first_line();
-        self.change_emphasis = Some(emphasis);
-        first
     }
 
     /// Drops the presentation.

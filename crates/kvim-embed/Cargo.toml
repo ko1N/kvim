@@ -22,7 +22,7 @@ name = "merged_leader"
 required-features = ["worktree"]
 
 [[example]]
-name = "source_change_emphasis"
+name = "report_source_change"
 required-features = ["worktree"]
 
 [[example]]

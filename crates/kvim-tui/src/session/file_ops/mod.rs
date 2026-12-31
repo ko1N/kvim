@@ -22,7 +22,6 @@ use crate::session::file_ops::save::{FormatBeforeSave, SaveAllRun, SaveGoal, Sav
 use crate::session::types::file_name_of;
 use crate::session::waiting::{SaveWait, UnconfirmedWrite};
 use crate::session::{RunEnd, UnsavedChanges, tree_change};
-use crate::source_change_emphasis::SourceChangeEmphasis;
 use crate::source_presentation::SourcePresentation;
 use crate::tree::TreeChange;
 
@@ -87,17 +86,6 @@ pub(super) enum PendingFile {
     InitialOpen {
         scratch: BufferId,
         revision: BufferRevision,
-    },
-    /// One file is loading for atomic source-change emphasis.
-    SourceChangeOpen {
-        emphasis: SourceChangeEmphasis,
-        generation: u64,
-    },
-    /// One loaded clean file is refreshing for atomic source-change emphasis.
-    SourceChangeReload {
-        target: PendingReload,
-        emphasis: SourceChangeEmphasis,
-        generation: u64,
     },
     /// One file is loading for an atomic source presentation.
     SourcePresentation(SourcePresentation),

@@ -7,15 +7,11 @@ use ratatui::layout::Rect;
 
 use kvim_editor::ColumnLimit;
 use kvim_ui::WindowId;
-use kvim_workspace::{
-    FilePath, FileRequest, OpenRequest, ReloadRequest, ReloadTarget, ReloadTrigger,
-};
+use kvim_workspace::{FilePath, FileRequest, OpenRequest};
 
 use crate::session::Session;
 use crate::session::file_ops::PendingFile;
-use crate::session::file_ops::reload::{PendingReload, UnsavedText};
 use crate::session::types::{Redraw, RunState};
-use crate::source_change_emphasis::{SourceChangeEmphasis, SourceChangeEmphasisRefusal};
 use crate::source_presentation::{
     SourcePresentation, SourcePresentationRefusal, source_area, source_viewport_first_row,
 };
@@ -38,105 +34,6 @@ impl Session {
                 .target()
                 .and_then(|target| target.relative_path()),
         )
-    }
-
-    pub(crate) fn emphasize_source_change(
-        &mut self,
-        emphasis: SourceChangeEmphasis,
-    ) -> Result<Redraw, SourceChangeEmphasisRefusal> {
-        if self.run != RunState::Running {
-            return Err(SourceChangeEmphasisRefusal::NoEditor);
-        }
-        let generation = self.source.allocate_generation()?;
-        if self.files.activity.is_busy() {
-            return Err(SourceChangeEmphasisRefusal::Busy);
-        }
-        let requested = self.env.root.as_path().join(emphasis.path().as_path());
-        let active = self.active_buffer();
-        if active.path() == Some(requested.as_path()) {
-            if active.is_modified() {
-                return Err(SourceChangeEmphasisRefusal::DirtyBuffer);
-            }
-            let Some(target) = active.target().cloned() else {
-                return Err(SourceChangeEmphasisRefusal::OpenFailed);
-            };
-            let buffer = self.active();
-            let revision = active.text().revision();
-            let bytes_max = active.text().bytes_max();
-            let identity = active.identity();
-            return Ok(self.start_file_request(
-                FileRequest::Reload(ReloadRequest {
-                    targets: vec![ReloadTarget {
-                        buffer,
-                        target: target.clone(),
-                        bytes_max,
-                        trigger: ReloadTrigger::Refresh {
-                            recorded: identity,
-                            text: active.text().snapshot(),
-                        },
-                    }],
-                    files: self.env.settings.files,
-                    state_directory: self.recovery.state_directory.clone(),
-                }),
-                PendingFile::SourceChangeReload {
-                    target: PendingReload {
-                        buffer,
-                        target,
-                        revision,
-                        unsaved: UnsavedText::Keep,
-                    },
-                    emphasis,
-                    generation,
-                },
-            ));
-        }
-        if active.is_modified() {
-            return Err(SourceChangeEmphasisRefusal::DifferentDirtyBuffer);
-        }
-        let path = emphasis.path().clone();
-        let files = self.env.settings.files;
-        Ok(self.start_file_request(
-            FileRequest::Open(OpenRequest {
-                root: Arc::clone(&self.env.root),
-                path: FilePath::Contained(path),
-                files,
-                state_directory: self.recovery.state_directory.clone(),
-                recovery: self.recovery_lookup(),
-            }),
-            PendingFile::SourceChangeOpen {
-                emphasis,
-                generation,
-            },
-        ))
-    }
-
-    #[cfg(test)]
-    pub(in crate::session) fn set_source_change_generation_for_test(&mut self, generation: u64) {
-        self.source.change_generation.set_for_test(generation);
-    }
-
-    pub(crate) fn source_change_emphasis(&self) -> Option<&SourceChangeEmphasis> {
-        self.source.change_emphasis.as_ref()
-    }
-
-    pub(crate) fn take_source_change_result(
-        &mut self,
-    ) -> Option<Result<(), SourceChangeEmphasisRefusal>> {
-        self.source.take_change_result()
-    }
-
-    pub(crate) fn clear_source_change_emphasis(&mut self) -> Redraw {
-        self.source.clear_emphasis(&mut self.out)
-    }
-
-    pub(in crate::session) fn install_source_change_emphasis(
-        &mut self,
-        emphasis: SourceChangeEmphasis,
-    ) {
-        let first = self.source.install_emphasis(emphasis);
-        self.place_cursor(first, 0);
-        self.reconcile_viewports(None);
-        self.note_redraw(Redraw::Needed);
     }
 
     pub(crate) fn present_source(

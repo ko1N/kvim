@@ -136,12 +136,14 @@ Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
 
 ### Host and closeout
 
-- [ ] Slice 11: Give a host the call that names a change
+- [x] Slice 11: Give a host the call that names a change
   Goal: `WorktreeEditor::report_source_change` takes a path, a source label, and optional ranges. `kvim-embed` exposes the follow state and the actions. `emphasize_source_change` and its clear call end.
   Acceptance: The call checks the file at once and labels the incoming change. Ranges that do not fit the text leave the computed hunks. The example `source_change_emphasis.rs` becomes an example of the new call. The external consumers build.
   Verification: Embed tests, the doctest, the example, and `scripts/check-external-consumer.sh --local-source`.
   Depends on: 10
   Parallel: no - the public interface
+  Done. `report_source_change` acts as a burst that names one file, and the next outside change takes the label.
+  The emphasis state of `kvim-tui` is gone. The example is `report_source_change.rs` now.
 
 - [x] Slice 12: Bring back the previous text of one change
   Goal: `Space gu` replaces the lines of the change under the cursor with their previous text, as one undo step. On a conflict it takes the lines of the file.

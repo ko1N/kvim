@@ -2286,87 +2286,38 @@ async fn the_sidebar_header_shortens_the_home_directory_of_the_host() {
 }
 
 #[test]
-fn source_change_constructors_take_any_number_of_ranges() {
+fn change_source_bounds_its_label() {
+    assert_eq!(ChangeSource::new(""), Err(ChangeSourceError::Empty));
+    let longest = "a".repeat(SOURCE_LABEL_BYTES_MAX);
     assert_eq!(
-        SourceChangeEmphasis::new(WorktreeRelativePath::new("a.rs").unwrap(), vec![]),
-        Err(SourceChangeEmphasisBuildError::Empty)
+        ChangeSource::new(longest.clone()).unwrap().as_str(),
+        longest
     );
-    let ranges = vec![SourceLineRange::new(1, 1).unwrap(); 1_000];
-    assert!(SourceChangeEmphasis::new(WorktreeRelativePath::new("a.rs").unwrap(), ranges).is_ok());
+    assert_eq!(
+        ChangeSource::new(format!("{longest}a")),
+        Err(ChangeSourceError::TooLong {
+            bytes: SOURCE_LABEL_BYTES_MAX + 1
+        })
+    );
 }
 
-fn source_change_request(path: &str, ranges: &[(u32, u32)]) -> SourceChangeEmphasis {
-    SourceChangeEmphasis::new(
-        WorktreeRelativePath::new(path).unwrap(),
-        ranges
-            .iter()
-            .map(|(first, last)| SourceLineRange::new(*first, *last).unwrap())
-            .collect(),
-    )
-    .unwrap()
-}
-
-async fn finish_source_change(
-    editor: &mut WorktreeEditor,
-) -> Result<(), SourceChangeEmphasisError> {
+async fn finish_source_change(editor: &mut WorktreeEditor) -> SourceChangeResult {
     for _ in 0..TEST_STEPS_MAX {
         let _ = editor.dispatch();
-        if let Some(result) = editor.take_source_change_emphasis_result() {
+        if let Some(result) = editor.take_source_change_result() {
             return result;
         }
-        eprintln!("step: wait for the source-change emphasis completion");
+        eprintln!("step: wait for the check of the reported change");
         let completion = editor.ready().await;
         editor.apply(completion, Duration::ZERO).unwrap();
     }
-    panic!("bounded lifecycle did not finish source-change emphasis");
+    panic!("bounded lifecycle did not finish the reported change");
 }
 
 #[tokio::test]
-async fn source_change_reloads_current_text_and_preserves_independent_presentation() {
-    let root = TestRoot::new("source-change-reload");
-    fs::write(root.0.join("first.rs"), "one\n").unwrap();
-    let mut editor = WorktreeEditor::builder(&root.0, Rect::new(0, 0, 30, 6))
-        .open()
-        .unwrap();
-    editor
-        .present_source(source_request("first.rs", &[(1, 1, "note")]))
-        .unwrap();
-    finish_source_presentation(&mut editor).await.unwrap();
+async fn a_reported_change_labels_the_incoming_lines_of_a_dirty_buffer() {
+    let root = TestRoot::new("source-change-report");
     fs::write(root.0.join("first.rs"), "one\ntwo\nthree\n").unwrap();
-
-    assert_eq!(
-        editor
-            .emphasize_source_change(source_change_request("first.rs", &[(2, 2), (3, 3)]))
-            .unwrap(),
-        SourceChangeEmphasisOutcome::Queued
-    );
-    finish_source_change(&mut editor).await.unwrap();
-    let emphasis = editor.source_change_emphasis().unwrap();
-    assert_eq!(emphasis.count(), 2);
-    assert_eq!(
-        emphasis.range(0).unwrap(),
-        SourceLineRange::new(2, 2).unwrap()
-    );
-    assert_eq!(editor.status().cursor().line(), 2);
-    assert_eq!(editor.source_presentation().unwrap().message(), "note");
-    let mut cells = Buffer::empty(Rect::new(0, 0, 30, 6));
-    editor.render(&mut cells).unwrap();
-    assert_eq!(
-        cells[(5, 1)].style().bg,
-        Theme::new().style(ThemeRole::SourcePresentation).bg,
-        "same-file presentation paints above settled-change emphasis"
-    );
-    editor.clear_source_presentation();
-    assert!(editor.source_change_emphasis().is_some());
-    editor.clear_source_change_emphasis();
-    assert!(editor.source_change_emphasis().is_none());
-}
-
-#[tokio::test]
-async fn source_change_refuses_dirty_current_and_different_buffers() {
-    let root = TestRoot::new("source-change-dirty");
-    fs::write(root.0.join("first.rs"), "one\n").unwrap();
-    fs::write(root.0.join("second.rs"), "two\n").unwrap();
     let mut editor = WorktreeEditor::builder(&root.0, Rect::new(0, 0, 30, 6))
         .open()
         .unwrap();
@@ -2379,15 +2330,34 @@ async fn source_change_refuses_dirty_current_and_different_buffers() {
         .command(Command::InsertBeforeCursor, None, None, Duration::ZERO)
         .unwrap();
     editor.literal("dirty ", Duration::ZERO);
+    editor
+        .command(Command::ReturnToNormal, None, None, Duration::ZERO)
+        .unwrap();
+    fs::write(root.0.join("first.rs"), "one\ntwo\nTHREE\n").unwrap();
+
+    let change = SourceChange::new(
+        WorktreeRelativePath::new("first.rs").unwrap(),
+        ChangeSource::new("agent").unwrap(),
+    )
+    .with_ranges(vec![SourceLineRange::new(3, 3).unwrap()]);
     assert_eq!(
-        editor.emphasize_source_change(source_change_request("first.rs", &[(1, 1)])),
-        Err(SourceChangeEmphasisError::DirtyBuffer)
+        editor.report_source_change(change),
+        Ok(SourceChangeOutcome::Checking)
     );
     assert_eq!(
-        editor.emphasize_source_change(source_change_request("second.rs", &[(1, 1)])),
-        Err(SourceChangeEmphasisError::DifferentDirtyBuffer)
+        finish_source_change(&mut editor).await,
+        SourceChangeResult::Labelled
     );
-    assert!(editor.status().is_modified());
+    assert!(
+        editor.status().is_modified(),
+        "the merge keeps the unsaved text"
+    );
+
+    assert_eq!(editor.follow_state(), FollowState::Off);
+    editor
+        .command(Command::ToggleFollow, None, None, Duration::ZERO)
+        .unwrap();
+    assert_eq!(editor.follow_state(), FollowState::Following { unseen: 1 });
 }
 
 #[tokio::test]
@@ -2405,10 +2375,15 @@ async fn source_change_to_another_file_makes_retained_presentation_dormant() {
         .unwrap();
     finish_source_presentation(&mut editor).await.unwrap();
 
-    editor
-        .emphasize_source_change(source_change_request("second.rs", &[(1, 1)]))
-        .unwrap();
-    finish_source_change(&mut editor).await.unwrap();
+    editor.open_file(WorktreeRelativePath::new("second.rs").unwrap());
+    drive_until(&mut editor, |event| {
+        matches!(
+            event,
+            WorktreeEvent::ActiveFileChanged { path: Some(path) }
+                if path.as_path().ends_with("second.rs")
+        )
+    })
+    .await;
     // The open report names the temporary path, so it continues over the rows
     // of the body (D-016). The next command removes it.
     let _ = editor.command(Command::MoveDown, None, None, Duration::ZERO);
@@ -2432,10 +2407,6 @@ async fn source_change_to_another_file_makes_retained_presentation_dormant() {
         })
         .collect::<String>();
     assert!(!dormant_text.contains("first note"));
-    assert_eq!(
-        dormant[(5, 1)].style().bg,
-        Theme::new().style(ThemeRole::Incoming).bg
-    );
     assert_ne!(
         dormant[(5, 1)].style().bg,
         Theme::new().style(ThemeRole::SourcePresentation).bg

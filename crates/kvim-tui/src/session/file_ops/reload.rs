@@ -13,8 +13,6 @@ use kvim_workspace::{BufferId, FileTarget};
 /// changes often never fills the message line.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::session) enum ReloadOrigin {
-    /// A source-change request requires current on-disk text.
-    SourceChange,
     /// The user typed `:e` or `:e!`.
     Command,
     /// `:q!` discards the changes of a buffer, so its file is read again.

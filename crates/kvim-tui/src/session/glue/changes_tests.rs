@@ -82,7 +82,7 @@ fn a_conflict_paints_with_its_role_in_a_focused_and_an_unfocused_window() {
         buffer: LineSpan::new(1, 2),
         file: LineSpan::new(1, 2),
     };
-    session.record_conflicts(buffer, &[conflict], file);
+    session.record_conflicts(buffer, &[conflict], file, None);
 
     let conflict = role_background(ThemeRole::Conflict);
     assert_ne!(conflict, role_background(ThemeRole::Incoming));
@@ -354,7 +354,7 @@ fn the_float_names_the_source_and_a_conflict_shows_the_file() {
         buffer: LineSpan::new(2, 3),
         file: LineSpan::new(1, 2),
     };
-    session.record_conflicts(buffer, &[conflict], session.buffer().snapshot());
+    session.record_conflicts(buffer, &[conflict], session.buffer().snapshot(), None);
     type_keys(&mut session, "G");
     leader_keys(&mut session, "gp");
     assert_eq!(
@@ -373,7 +373,7 @@ fn space_gx_marks_every_incoming_change_seen_and_keeps_a_conflict() {
         buffer: LineSpan::new(0, 1),
         file: LineSpan::new(0, 1),
     };
-    session.record_conflicts(buffer, &[conflict], session.buffer().snapshot());
+    session.record_conflicts(buffer, &[conflict], session.buffer().snapshot(), None);
     type_keys(&mut session, "G");
     leader_keys(&mut session, "gx");
     assert_eq!(runs(&session), [(0, 1, ChangeKind::Conflict)]);

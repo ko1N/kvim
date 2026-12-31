@@ -79,7 +79,15 @@ impl Session {
         let mut listed = Vec::new();
         for file in self.change_list.files(&self.sidebar.committed) {
             let buffer = self.buffers.find_path(&file.path);
-            let (line, source) = self.first_change(buffer, file.incoming);
+            let (line, mut source) = self.first_change(buffer, file.incoming);
+            if source.is_empty()
+                && file.incoming
+                && let Some(label) = self.source.reports.label(&file.path)
+            {
+                // A report waits for its check or names a file that no
+                // buffer holds.
+                label.clone_into(&mut source);
+            }
             if file.incoming && buffer.is_some() && line.is_none() {
                 seen.push(file.path);
                 continue;

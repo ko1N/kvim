@@ -13,7 +13,6 @@ use kvim_settings::EditorSettings;
 use kvim_workspace::ExternalChange;
 
 use super::super::cells::text_cells;
-use super::super::source_change_emphasis::SourceChangeRange;
 use super::super::theme::{Theme, ThemeRole};
 use super::{
     BracketHighlight, END_OF_BUFFER_GLYPH, RegionFocus, WindowView, render_window, scrollbar_thumb,
@@ -48,7 +47,6 @@ fn draw(text: &str, highlights: &[HighlightSpan]) -> CellBuffer {
         highlights,
         diagnostics: &[],
         removed: &[],
-        source_change_emphasis: &[],
         changes: &[],
         source_presentation: None,
         commit_marks: None,
@@ -61,44 +59,6 @@ fn draw(text: &str, highlights: &[HighlightSpan]) -> CellBuffer {
     let mut target = CellBuffer::empty(AREA);
     render_window(&mut target, AREA, Theme::new(), &view);
     target
-}
-
-#[test]
-fn source_change_emphasis_paints_background_without_hiding_source_foreground() {
-    let buffer = TextBuffer::from_text("let item = 1;\n", kvim_core::BufferBytesMax::default())
-        .expect("the test text is small");
-    let settings = EditorSettings::default();
-    let ranges = [SourceChangeRange::new(0, 0)];
-    let view = WindowView {
-        buffer: &buffer,
-        name: "test.rs",
-        path: None,
-        external: None,
-        root: Path::new("/workspace"),
-        home: None,
-        first_line: 0,
-        left_column: 0,
-        cursor: Cursor::ORIGIN,
-        selection: None,
-        search: None,
-        highlights: &[],
-        diagnostics: &[],
-        removed: &[],
-        source_change_emphasis: &ranges,
-        changes: &[],
-        source_presentation: None,
-        commit_marks: None,
-        follow: None,
-        focus: RegionFocus::Unfocused,
-        brackets: BracketHighlight::Hidden,
-        display: &settings.display,
-        tab_width: usize::from(settings.indent.tab_width.get()),
-    };
-    let mut target = CellBuffer::empty(AREA);
-    render_window(&mut target, AREA, Theme::new(), &view);
-    let text_style = target[(5, 1)].style();
-    assert_eq!(text_style.bg, Theme::new().style(ThemeRole::Incoming).bg);
-    assert_eq!(text_style.fg, Theme::new().style(ThemeRole::Text).fg);
 }
 
 /// The workspace root of every winbar test.
@@ -164,7 +124,6 @@ fn winbar_of(
         highlights: &[],
         diagnostics: &[],
         removed: &[],
-        source_change_emphasis: &[],
         changes: &[],
         source_presentation: None,
         commit_marks: None,
@@ -243,7 +202,6 @@ fn scrollbar_renders_only_the_track_when_the_buffer_fully_fits() {
         highlights: &[],
         diagnostics: &[],
         removed: &[],
-        source_change_emphasis: &[],
         changes: &[],
         source_presentation: None,
         commit_marks: None,
@@ -282,7 +240,6 @@ fn scrollbar_renders_track_and_overflow_thumb_without_changing_the_winbar_width(
         highlights: &[],
         diagnostics: &[],
         removed: &[],
-        source_change_emphasis: &[],
         changes: &[],
         source_presentation: None,
         commit_marks: None,
@@ -506,7 +463,6 @@ fn draw_marked(text: &str, diagnostics: &[Diagnostic], width: u16) -> CellBuffer
         highlights: &[],
         diagnostics: &diagnostics,
         removed: &[],
-        source_change_emphasis: &[],
         changes: &[],
         source_presentation: None,
         commit_marks: None,
@@ -722,7 +678,6 @@ fn a_selection_ends_at_the_last_character_of_every_line() {
         highlights: &[],
         diagnostics: &[],
         removed: &[],
-        source_change_emphasis: &[],
         changes: &[],
         source_presentation: None,
         commit_marks: None,
@@ -819,7 +774,6 @@ fn each_commit_mark_colors_the_number_of_its_line() {
             highlights: &[],
             diagnostics: &[],
             removed: &[],
-            source_change_emphasis: &[],
             changes: &[],
             source_presentation: None,
             commit_marks: marks,

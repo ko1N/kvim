@@ -59,11 +59,13 @@ use super::file_sidebar::{
     FileSidebarOperation, FileSidebarOperationOutcome, FileSidebarOutcome,
 };
 use super::session::{
-    RecoveryDecision, RecoveryDecisionError, RecoveryIdentity, RecoveryOutcome, RecoveryRefused,
-    RecoveryStatus, Redraw, RunState, Session, UnconfirmedWrite,
+    FollowState, RecoveryDecision, RecoveryDecisionError, RecoveryIdentity, RecoveryOutcome,
+    RecoveryRefused, RecoveryStatus, Redraw, RunState, Session, UnconfirmedWrite,
 };
-use super::source_change_emphasis::{SourceChangeEmphasis, SourceChangeEmphasisRefusal};
 use super::source_presentation::{SourcePresentation, SourcePresentationRefusal};
+use super::source_report::{
+    SourceReport, SourceReportOutcome, SourceReportRefusal, SourceReportResult,
+};
 
 /// The next instance number that [`EditorInstanceId::allocate`] hands out.
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
@@ -1426,32 +1428,26 @@ impl EmbeddedEditor {
         closed
     }
 
-    /// Returns current settled source-change emphasis.
+    /// Records one validated report of a host and checks its file.
+    #[doc(hidden)]
+    pub fn report_source_change(
+        &mut self,
+        report: SourceReport,
+    ) -> Result<SourceReportOutcome, SourceReportRefusal> {
+        self.editor.report_source_change(report)
+    }
+
+    /// Takes the newest result of a report.
+    #[doc(hidden)]
+    pub fn take_source_report_result(&mut self) -> Option<SourceReportResult> {
+        self.editor.take_source_report_result()
+    }
+
+    /// Returns the state of follow mode.
     #[doc(hidden)]
     #[must_use]
-    pub fn source_change_emphasis(&self) -> Option<&SourceChangeEmphasis> {
-        self.editor.source_change_emphasis()
-    }
-
-    /// Follows one validated source change.
-    #[doc(hidden)]
-    pub fn emphasize_source_change(
-        &mut self,
-        emphasis: SourceChangeEmphasis,
-    ) -> Result<Redraw, SourceChangeEmphasisRefusal> {
-        self.editor.emphasize_source_change(emphasis)
-    }
-
-    /// Takes the newest asynchronous source-change outcome.
-    #[doc(hidden)]
-    pub fn take_source_change_result(&mut self) -> Option<Result<(), SourceChangeEmphasisRefusal>> {
-        self.editor.take_source_change_result()
-    }
-
-    /// Removes only source-change emphasis.
-    #[doc(hidden)]
-    pub fn clear_source_change_emphasis(&mut self) -> Redraw {
-        self.editor.clear_source_change_emphasis()
+    pub fn follow_state(&self) -> FollowState {
+        self.editor.follow_state()
     }
 
     /// Returns the current private source presentation.

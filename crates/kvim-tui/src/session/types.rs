@@ -28,7 +28,6 @@ use crate::language::{Float, FormatOnSave, LanguageState, formatter};
 use crate::notify::NotificationBoard;
 use crate::overlay::WhichKeyView;
 use crate::picker::PickerState;
-use crate::source_change_emphasis::SourceChangeEmphasis;
 use crate::source_presentation::SourcePresentation;
 use crate::theme::Theme;
 use crate::tree::TreeSidebar;
@@ -267,7 +266,6 @@ pub(crate) struct Visible<'a> {
     pub(super) language: &'a LanguageState,
     /// The findings of an older text that the active buffer shows.
     pub(super) older_findings: Option<OlderFindings>,
-    pub(crate) source_change_emphasis: Option<&'a SourceChangeEmphasis>,
     pub(crate) source_presentation: Option<&'a SourcePresentation>,
     /// The commit marks of every buffer.
     pub(crate) commit_marks: &'a CommitMarks,

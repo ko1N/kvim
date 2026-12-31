@@ -85,9 +85,9 @@ mod render;
 #[cfg(feature = "editor")]
 mod session;
 #[cfg(feature = "editor")]
-mod source_change_emphasis;
-#[cfg(feature = "editor")]
 mod source_presentation;
+#[cfg(feature = "editor")]
+mod source_report;
 #[cfg(feature = "editor")]
 mod theme;
 #[cfg(feature = "editor")]
@@ -121,15 +121,17 @@ pub mod __private {
         GitStatus,
     };
     pub use crate::session::{
-        EditorDiagnosticSummary, EditorFormatterStatus, EditorStatus, FileReach, RecoveryDecision,
-        RecoveryDecisionError, RecoveryIdentity, RecoveryOutcome, RecoveryRefused, RecoveryStatus,
-        Redraw, RunState, Session, UnconfirmedWrite, WAIT_NOTICE_DELAY,
-    };
-    pub use crate::source_change_emphasis::{
-        SourceChangeEmphasis, SourceChangeEmphasisRefusal, SourceChangeRange,
+        EditorDiagnosticSummary, EditorFormatterStatus, EditorStatus, FileReach, FollowState,
+        RecoveryDecision, RecoveryDecisionError, RecoveryIdentity, RecoveryOutcome,
+        RecoveryRefused, RecoveryStatus, Redraw, RunState, Session, UnconfirmedWrite,
+        WAIT_NOTICE_DELAY,
     };
     pub use crate::source_presentation::{
         SourceAnnotation, SourcePresentation, SourcePresentationRefusal,
+    };
+    pub use crate::source_report::{
+        SourceChangeRange, SourceReport, SourceReportOutcome, SourceReportRefusal,
+        SourceReportResult,
     };
     pub use crate::theme::{IconRole, Theme};
     pub use crate::tree::{

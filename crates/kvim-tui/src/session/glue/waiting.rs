@@ -534,7 +534,7 @@ impl Session {
                 origin: ReloadOrigin::Watch,
                 ..
             }) => "checking the open files".to_owned(),
-            Some(PendingFile::Reload { .. } | PendingFile::SourceChangeReload { .. }) => {
+            Some(PendingFile::Reload { .. }) => {
                 format!("reading {}", self.files.subject)
             }
             _ => format!("opening {}", self.files.subject),
@@ -651,12 +651,11 @@ impl Session {
                 origin: ReloadOrigin::Watch,
                 ..
             } => "checking the open files".to_owned(),
-            PendingFile::Reload { .. } | PendingFile::SourceChangeReload { .. } => {
+            PendingFile::Reload { .. } => {
                 format!("reading {}", self.files.subject)
             }
             PendingFile::Open { .. }
             | PendingFile::InitialOpen { .. }
-            | PendingFile::SourceChangeOpen { .. }
             | PendingFile::SourcePresentation(_) => format!("opening {}", self.files.subject),
         };
         Some(if stops {

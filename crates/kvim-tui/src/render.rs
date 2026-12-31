@@ -132,12 +132,6 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
                             target.relative_path() == Some(presentation.path())
                         })
                 });
-                let emphasis = view.source_change_emphasis.filter(|emphasis| {
-                    id == view.active
-                        && file
-                            .target()
-                            .is_some_and(|target| target.relative_path() == Some(emphasis.path()))
-                });
                 let (source_region, panel) = source_area(
                     region.area,
                     focus == RegionFocus::Focused && presentation.is_some(),
@@ -192,7 +186,6 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
                     highlights: view.highlights(id),
                     diagnostics: &diagnostics,
                     removed: &removed,
-                    source_change_emphasis: emphasis.map_or(&[][..], |emphasis| emphasis.ranges()),
                     changes: view.incoming.ranges(id, text.revision().generation()),
                     commit_marks: view.commit_marks.marks(id),
                     follow: view

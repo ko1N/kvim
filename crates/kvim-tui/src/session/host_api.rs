@@ -510,7 +510,6 @@ impl Session {
             languages: self.analysis.languages,
             language: &self.language,
             older_findings: self.language_wait.older_findings(),
-            source_change_emphasis: self.source.change_emphasis.as_ref(),
             source_presentation: self.source.presentation.as_ref(),
             commit_marks: &self.commit,
             incoming: &self.incoming,

@@ -194,10 +194,12 @@ A second worker job computes the difference for a buffer revision. The Git refre
 - The call queues the check of that path at once, so the host does not wait for the watcher.
   Ranges of the host replace the computed hunks when they fit the text after the check. Otherwise the computed hunks stay.
 - `follow_state()` and the six actions as commands, so a host can turn follow on and draw its own indicator.
-- A typed outcome and a result to take, as `emphasize_source_change` has today.
+- A typed outcome and a result to take: `SourceChangeOutcome` and `take_source_change_result`.
 
-`emphasize_source_change` and `clear_source_change_emphasis` end when the new call exists. The new call covers their use.
-It also accepts a dirty buffer, which the present call refuses. The change follows the stability policy of `docs/architecture.md`.
+The call replaces the source-change emphasis of the facade, and it accepts a dirty buffer.
+The migration notes of [`architecture.md`](architecture.md#migration-notes) name the removed items.
+A report waits for its file, one for each path. The next outside change of the file takes it.
+A check that started after the report and found no change ends it.
 
 ## Limits And Anchors (D-022)
 

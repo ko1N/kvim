@@ -229,6 +229,7 @@ use self::out::Sinks;
 use self::source_view::SourceView;
 mod search;
 mod sidebar;
+mod source_reports;
 mod source_view;
 #[cfg(test)]
 mod test_support;
@@ -254,6 +255,7 @@ pub use file_ops::open::FileReach;
 use file_ops::save::RunEnd;
 use file_ops::{FileOps, PendingFile, WaitingWrite};
 use focus_follow::FocusFollow;
+pub use follow::FollowState;
 use follow::FollowWindow;
 pub(crate) use held_input::HELD_INPUTS_MAX;
 use held_input::{HeldInput, InputHold};

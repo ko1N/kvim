@@ -4,7 +4,6 @@ use kvim_path::WorktreeRelativePath;
 
 use super::*;
 use crate::session::test_unit::sinks;
-use crate::source_change_emphasis::SourceChangeRange;
 use crate::source_presentation::SourceAnnotation;
 
 fn path(text: &str) -> WorktreeRelativePath {
@@ -71,20 +70,4 @@ fn clearing_the_presentation_asks_for_a_redraw_once() {
     view.presentation = Some(presentation());
     assert_eq!(view.clear_presentation(&mut out), Redraw::Needed);
     assert!(view.presentation.is_none());
-}
-
-#[test]
-fn clearing_the_emphasis_invalidates_the_pending_generation() {
-    let mut view = SourceView::new();
-    let mut out = sinks();
-    let generation = view.allocate_generation().expect("an identity is free");
-    assert!(view.change_generation.is_current(generation));
-    let first = view.install_emphasis(SourceChangeEmphasis::new(
-        path("shown.rs"),
-        vec![SourceChangeRange::new(3, 4)],
-    ));
-    assert_eq!(first, 3);
-    assert_eq!(view.clear_emphasis(&mut out), Redraw::Needed);
-    assert!(!view.change_generation.is_current(generation));
-    assert_eq!(view.clear_emphasis(&mut out), Redraw::Skipped);
 }

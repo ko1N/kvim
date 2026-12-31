@@ -21,7 +21,6 @@ use kvim_workspace::ExternalChange;
 use super::cells::{RowCell, layout_row, terminal_column};
 use super::changes::{ChangeKind, ChangeRange, kind_of};
 use super::commit_marks::LineMarks;
-use super::source_change_emphasis::SourceChangeRange;
 use super::theme::{Theme, ThemeRole};
 
 /// The number of rows that the winbar of one window occupies.
@@ -204,8 +203,6 @@ pub(super) struct WindowView<'a> {
     /// The findings of the visible lines whose text the user removed. Each one
     /// keeps its sign and marks no text, as in Neovim.
     pub(super) removed: &'a [&'a Diagnostic],
-    /// All settled-change ranges, inclusive and zero-based.
-    pub(super) source_change_emphasis: &'a [SourceChangeRange],
     /// The incoming changes and conflicts of the buffer, ascending.
     pub(super) changes: &'a [ChangeRange],
     /// One selected generic source line range, inclusive and zero-based.
@@ -511,13 +508,7 @@ impl RowPainter<'_> {
             selected: self.view.selected_columns(index, line_len),
             roles: line_roles(self.view.highlights, line, &content),
             marked: line_severities(self.view.diagnostics, line, &content),
-            changed: kind_of(self.view.changes, line).or_else(|| {
-                self.view
-                    .source_change_emphasis
-                    .iter()
-                    .any(|range| line >= range.first_line() && line <= range.last_line())
-                    .then_some(ChangeKind::Incoming)
-            }),
+            changed: kind_of(self.view.changes, line),
             presented: self
                 .view
                 .source_presentation

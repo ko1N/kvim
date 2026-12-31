@@ -4,9 +4,7 @@
 //! fan-out of one completed file operation. The queue, the waiting writes, and
 //! the one running operation live in [`FileOps`](super::super::file_ops::FileOps).
 
-use std::slice;
-
-use kvim_workspace::{FileRequest, FileResult, ReloadOutcome, SaveIntent};
+use kvim_workspace::{FileRequest, FileResult, SaveIntent};
 
 use super::super::Session;
 use super::super::file_ops::reload::ReloadOrigin;
@@ -17,7 +15,6 @@ use super::super::file_ops::{
 use super::super::messages::{MessageLevel, failure_text};
 use super::super::types::{FileRequestFailure, Redraw};
 use crate::language::{AfterSave, OwnSave};
-use crate::source_change_emphasis::SourceChangeEmphasisRefusal;
 use crate::source_presentation::SourcePresentationRefusal;
 
 impl Session {
@@ -48,39 +45,6 @@ impl Session {
         let pending = self.files.activity.take_pending();
         match result {
             FileResult::Opened { requested, outcome } => match (pending, outcome) {
-                (
-                    Some(PendingFile::SourceChangeOpen {
-                        emphasis,
-                        generation,
-                    }),
-                    Ok(file),
-                ) => {
-                    if !self.source.change_generation.is_current(generation) {
-                        self.source.change_result =
-                            Some(Err(SourceChangeEmphasisRefusal::Obsolete));
-                        return Redraw::Skipped;
-                    }
-                    if !emphasis.fits(file.text.line_count()) {
-                        self.source.change_result =
-                            Some(Err(SourceChangeEmphasisRefusal::RangeOutsideBuffer));
-                        return Redraw::Skipped;
-                    }
-                    let requested_path = self.env.root.as_path().join(emphasis.path().as_path());
-                    let window = self.windows.focused_window();
-                    let redraw = self.publish_open(file, window, None);
-                    if self.active_buffer().path() != Some(requested_path.as_path()) {
-                        self.source.change_result =
-                            Some(Err(SourceChangeEmphasisRefusal::OpenFailed));
-                        return redraw;
-                    }
-                    self.install_source_change_emphasis(emphasis);
-                    self.source.change_result = Some(Ok(()));
-                    redraw.or(Redraw::Needed)
-                }
-                (Some(PendingFile::SourceChangeOpen { .. }), Err(_)) => {
-                    self.source.change_result = Some(Err(SourceChangeEmphasisRefusal::OpenFailed));
-                    Redraw::Skipped
-                }
                 (Some(PendingFile::SourcePresentation(presentation)), Ok(file)) => {
                     if !presentation.fits(file.text.line_count()) {
                         self.source.presentation_result =
@@ -159,8 +123,6 @@ impl Session {
                         PendingFile::TreeChange { .. }
                         | PendingFile::Open { .. }
                         | PendingFile::InitialOpen { .. }
-                        | PendingFile::SourceChangeOpen { .. }
-                        | PendingFile::SourceChangeReload { .. }
                         | PendingFile::SourcePresentation(_)
                         | PendingFile::Reload { .. },
                     )
@@ -182,51 +144,6 @@ impl Session {
                 )
             }
             FileResult::Reloaded { buffers } => {
-                if let Some(PendingFile::SourceChangeReload {
-                    target,
-                    emphasis,
-                    generation,
-                }) = pending
-                {
-                    if !self.source.change_generation.is_current(generation) {
-                        self.source.change_result =
-                            Some(Err(SourceChangeEmphasisRefusal::Obsolete));
-                        return Redraw::Skipped;
-                    }
-                    let reload_succeeded = buffers.iter().any(|result| {
-                        result.buffer == target.buffer
-                            && matches!(
-                                result.outcome,
-                                Ok(ReloadOutcome::Unchanged
-                                    | ReloadOutcome::Loaded(_)
-                                    | ReloadOutcome::Followed(_))
-                            )
-                    });
-                    let redraw = self.publish_reload(
-                        buffers,
-                        slice::from_ref(&target),
-                        ReloadOrigin::SourceChange,
-                    );
-                    if !reload_succeeded {
-                        self.source.change_result =
-                            Some(Err(SourceChangeEmphasisRefusal::OpenFailed));
-                        return redraw;
-                    }
-                    let requested = self.env.root.as_path().join(emphasis.path().as_path());
-                    if self.active_buffer().path() != Some(requested.as_path()) {
-                        self.source.change_result =
-                            Some(Err(SourceChangeEmphasisRefusal::OpenFailed));
-                        return redraw;
-                    }
-                    if !emphasis.fits(self.active_buffer().text().line_count()) {
-                        self.source.change_result =
-                            Some(Err(SourceChangeEmphasisRefusal::RangeOutsideBuffer));
-                        return redraw;
-                    }
-                    self.install_source_change_emphasis(emphasis);
-                    self.source.change_result = Some(Ok(()));
-                    return redraw.or(Redraw::Needed);
-                }
                 let Some(PendingFile::Reload {
                     targets, origin, ..
                 }) = pending
@@ -259,17 +176,13 @@ impl Session {
                 ..
             })
         );
-        match pending {
-            Some(PendingFile::SourceChangeOpen { .. })
-            | Some(PendingFile::SourceChangeReload { .. }) => {
-                self.source.change_result = Some(Err(SourceChangeEmphasisRefusal::OpenFailed));
-            }
-            Some(PendingFile::Reload {
-                ref targets,
-                origin: ReloadOrigin::Discard,
-                ..
-            }) => self.finish_discards(targets),
-            _ => {}
+        if let Some(PendingFile::Reload {
+            ref targets,
+            origin: ReloadOrigin::Discard,
+            ..
+        }) = pending
+        {
+            self.finish_discards(targets);
         }
         // A write of every modified buffer goes on past a write that could not
         // start, as past a write that failed. A cancellation ends the editor.

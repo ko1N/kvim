@@ -17,7 +17,7 @@ use kvim_workspace::BufferId;
 use crate::language::LanguageRequest;
 use crate::session::Session;
 use crate::session::file_ops::OpenTarget;
-use crate::session::follow::{FollowOpen, FollowTarget};
+use crate::session::follow::{FollowOpen, FollowState, FollowTarget};
 use crate::session::messages::file_counts;
 use crate::session::types::Redraw;
 
@@ -179,8 +179,23 @@ impl Session {
     /// file that no buffer holds counts as one change.
     pub(in crate::session) fn follow_label(&self) -> Option<(WindowId, String)> {
         let window = self.follow_window.window()?;
-        let count = self
-            .change_list
+        Some((window, self.follow_window.label(self.unseen_changes())))
+    }
+
+    /// Returns the state of follow mode for a host.
+    pub(crate) fn follow_state(&self) -> FollowState {
+        let unseen = if self.follow_window.window().is_some() {
+            self.unseen_changes()
+        } else {
+            0
+        };
+        self.follow_window.state(unseen)
+    }
+
+    /// Returns the incoming changes that the user did not see yet. A file
+    /// that no buffer holds counts as one change.
+    fn unseen_changes(&self) -> usize {
+        self.change_list
             .incoming_paths()
             .map(|path| {
                 self.buffers.find_path(path).map_or(1, |buffer| {
@@ -190,8 +205,7 @@ impl Session {
                     })
                 })
             })
-            .sum();
-        Some((window, self.follow_window.label(count)))
+            .sum()
     }
 
     /// Reports whether the keys of the follow window wait for nothing: Normal
