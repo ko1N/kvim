@@ -5,7 +5,7 @@ use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::ExitStatus;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,7 +24,6 @@ use kvim_settings::CheckDepth;
 
 use crate::{LanguageServerDeclaration, ServerFormatting};
 
-static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
 fn options(_: LanguageSettings) -> Value {
     json!({"enabled": true})
@@ -79,9 +78,11 @@ const VERSIONED_PROFILE: LanguageServiceProfile =
 const STDERR_SENTINEL: &str = "KVIM_STDERR_SENTINEL_7";
 
 fn root() -> PathBuf {
-    let suffix = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("kvim-headless-{}-{suffix}", std::process::id()));
-    fs::create_dir(&root).expect("create test root");
+    let root = tempfile::Builder::new()
+        .prefix("kvim-headless-")
+        .tempdir()
+        .expect("create test root")
+        .keep();
     root.canonicalize().expect("canonical test root")
 }
 

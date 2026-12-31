@@ -26,5 +26,7 @@ tokio-util.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+# Unique temporary directories of the tests
+tempfile.workspace = true
 # The paused clock of the tests
 tokio = { workspace = true, features = ["test-util"] }

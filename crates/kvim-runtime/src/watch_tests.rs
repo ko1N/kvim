@@ -1,6 +1,5 @@
 use super::*;
 
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::Mutex;
 
@@ -28,9 +27,6 @@ const IGNORED: [&str; 5] = [".direnv", ".git", "__pycache__", "node_modules", "t
 /// releases it for the next one.
 static PLATFORM_WATCHER: Mutex<()> = Mutex::const_new(());
 
-/// The counter that keeps two temporary trees of one process apart.
-static TREE_COUNTER: AtomicU64 = AtomicU64::new(0);
-
 /// One temporary directory tree that disappears with the test.
 ///
 /// The crate holds its own helper, because a watcher test may not depend on
@@ -48,12 +44,11 @@ impl TempTree {
     /// a link, as macOS does with `/tmp`, would otherwise place every event
     /// outside the watched root.
     fn new(label: &str) -> Self {
-        let counter = TREE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "kvim-watch-{label}-{}-{counter}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path).expect("the temporary directory is writable");
+        let path = tempfile::Builder::new()
+            .prefix(&format!("kvim-watch-{label}-"))
+            .tempdir()
+            .expect("the temporary directory is writable")
+            .keep();
         let path = fs::canonicalize(&path).expect("the new directory exists");
         Self { path }
     }

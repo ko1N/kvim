@@ -31,3 +31,7 @@ ratatui = { workspace = true, features = ["crossterm"] }
 
 # Runtime
 tokio.workspace = true
+
+[dev-dependencies]
+# Unique temporary directories of the tests
+tempfile.workspace = true

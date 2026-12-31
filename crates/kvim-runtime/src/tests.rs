@@ -720,8 +720,11 @@ struct ScratchDirectory(std::path::PathBuf);
 
 impl ScratchDirectory {
     fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("kvim-runtime-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&path).expect("the temporary directory accepts a directory");
+        let path = tempfile::Builder::new()
+            .prefix(&format!("kvim-runtime-{name}-"))
+            .tempdir()
+            .expect("the temporary directory accepts a directory")
+            .keep();
         Self(path)
     }
 }

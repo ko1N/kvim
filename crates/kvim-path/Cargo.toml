@@ -15,3 +15,7 @@ thiserror.workspace = true
 
 # Filesystem confinement
 cap-std.workspace = true
+
+[dev-dependencies]
+# Unique temporary directories of the tests
+tempfile.workspace = true

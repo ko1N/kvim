@@ -2894,15 +2894,14 @@ impl WorktreeEditor {
     /// use kvim_path::WorktreeRelativePath;
     /// use ratatui::layout::Rect;
     ///
-    /// let root = std::env::temp_dir().join("kvim-source-change-doctest");
-    /// std::fs::create_dir_all(&root)?;
+    /// # let temp = tempfile::tempdir()?;
+    /// # let root = temp.path();
     /// let mut editor = WorktreeEditor::builder(&root, Rect::new(0, 0, 40, 6)).open()?;
     /// let request = SourceChangeEmphasis::new(
     ///     WorktreeRelativePath::new("note.txt")?,
     ///     vec![SourceLineRange::new(1, 1)?],
     /// )?;
     /// let _ = editor.emphasize_source_change(request)?;
-    /// # std::fs::remove_dir_all(root)?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn emphasize_source_change(
@@ -2965,13 +2964,12 @@ impl WorktreeEditor {
     /// use kvim_path::WorktreeRelativePath;
     /// use ratatui::layout::Rect;
     ///
-    /// let root = std::env::temp_dir().join("kvim-source-presentation-doctest");
-    /// std::fs::create_dir_all(&root)?;
+    /// # let temp = tempfile::tempdir()?;
+    /// # let root = temp.path();
     /// let mut editor = WorktreeEditor::builder(&root, Rect::new(0, 0, 40, 6)).open()?;
     /// let annotation = SourceAnnotation::new(SourceLineRange::new(1, 1)?, "entry");
     /// let request = SourcePresentation::new(WorktreeRelativePath::new("note.txt")?, vec![annotation])?;
     /// let _ = editor.present_source(request)?;
-    /// # std::fs::remove_dir_all(root)?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn present_source(
@@ -3064,8 +3062,8 @@ impl WorktreeEditor {
     /// use kvim_embed::{SurfaceOwnership, WorktreeEditor, WorktreePresentation};
     /// use ratatui::layout::Rect;
     ///
-    /// let root = std::env::temp_dir().join("kvim-sidebar-snapshot-example");
-    /// std::fs::create_dir_all(&root)?;
+    /// # let temp = tempfile::tempdir()?;
+    /// # let root = temp.path();
     /// let presentation = WorktreePresentation::standalone()
     ///     .file_sidebar(SurfaceOwnership::HostOwned);
     /// let editor = WorktreeEditor::builder(&root, Rect::new(0, 0, 40, 6))
@@ -3073,7 +3071,6 @@ impl WorktreeEditor {
     ///     .open()?;
     /// let snapshot = editor.file_sidebar_snapshot().expect("the host owns the sidebar");
     /// assert_eq!(snapshot.instance(), editor.instance());
-    /// # std::fs::remove_dir_all(root)?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
@@ -3657,13 +3654,12 @@ impl WorktreeEditor {
     /// use kvim_embed::{EditorCommandAvailability, WorktreeEditor};
     /// use ratatui::layout::Rect;
     ///
-    /// let directory = std::env::temp_dir().join("kvim-command-catalog-example");
-    /// std::fs::create_dir_all(&directory)?;
+    /// # let temp = tempfile::tempdir()?;
+    /// # let directory = temp.path();
     /// let editor = WorktreeEditor::builder(&directory, Rect::new(0, 0, 40, 6)).open()?;
     /// let catalog = editor.command_catalog();
     /// assert!(catalog.descriptors().iter().all(|entry| entry.qualified_name().starts_with("editor.")));
     /// assert!(catalog.descriptors().iter().any(|entry| entry.availability() == EditorCommandAvailability::Available));
-    /// # std::fs::remove_dir_all(directory)?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
@@ -3982,14 +3978,13 @@ impl WorktreeEditor {
     /// use kvim_embed::{EditorFormatterState, WorktreeEditor};
     /// use ratatui::layout::Rect;
     ///
-    /// let directory = std::env::temp_dir().join("kvim-status-example");
-    /// std::fs::create_dir_all(&directory)?;
+    /// # let temp = tempfile::tempdir()?;
+    /// # let directory = temp.path();
     /// let editor = WorktreeEditor::builder(&directory, Rect::new(0, 0, 40, 6)).open()?;
     /// let status = editor.status();
     /// assert_eq!(status.instance(), editor.instance());
     /// assert_eq!(status.cursor().line(), 1);
     /// assert_eq!(status.formatter(), EditorFormatterState::Unavailable);
-    /// # std::fs::remove_dir_all(directory)?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]

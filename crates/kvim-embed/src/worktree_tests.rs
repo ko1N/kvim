@@ -15,13 +15,11 @@ struct TestRoot(PathBuf);
 
 impl TestRoot {
     fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "kvim-embed-{name}-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).unwrap();
+        let path = tempfile::Builder::new()
+            .prefix(&format!("kvim-embed-{name}-"))
+            .tempdir()
+            .unwrap()
+            .keep();
         Self(path)
     }
 }

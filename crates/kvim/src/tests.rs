@@ -35,13 +35,11 @@ struct TestDirectory(PathBuf);
 
 impl TestDirectory {
     fn new(name: &str) -> Self {
-        let path = env::temp_dir().join(format!(
-            "kvim-root-{name}-{}-{:?}",
-            process::id(),
-            thread::current().id()
-        ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("the test creates its own directory");
+        let path = tempfile::Builder::new()
+            .prefix(&format!("kvim-root-{name}-"))
+            .tempdir()
+            .expect("the test creates its own directory")
+            .keep();
         Self(path.canonicalize().expect("the new directory resolves"))
     }
 

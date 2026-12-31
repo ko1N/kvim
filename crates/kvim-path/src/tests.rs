@@ -2,7 +2,6 @@ use std::error::Error as _;
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{
     ResolvedTargetState, UnsupportedPathComponent, WORKTREE_PATH_BYTES_MAX,
@@ -10,18 +9,15 @@ use super::{
     WorktreeRelativePath, WorktreeRelativePathError, WorktreeRoot, WorktreeRootError,
 };
 
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
 struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(label: &str) -> Self {
-        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "kvim-path-test-{label}-{}-{counter}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path).expect("the temporary directory is writable");
+        let path = tempfile::Builder::new()
+            .prefix(&format!("kvim-path-test-{label}-"))
+            .tempdir()
+            .expect("the temporary directory is writable")
+            .keep();
         Self(fs::canonicalize(path).expect("the temporary directory exists"))
     }
 

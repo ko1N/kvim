@@ -153,5 +153,7 @@ ratatui = { workspace = true, default-features = false }
 unicode-width.workspace = true
 
 [dev-dependencies]
+# Unique temporary directories of the tests
+tempfile.workspace = true
 # Worktree example executor; this dependency is not part of a public signature.
 tokio.workspace = true
