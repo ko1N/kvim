@@ -76,12 +76,13 @@ Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
   Parallel: no - the reload path
   Done. `ReloadTrigger::Refresh` carries a snapshot, and the worker returns `ReloadOutcome::Followed` or `Unsettled`. `:e` and `:e!` still replace the whole buffer.
 
-- [ ] Slice 5: Merge an outside change into a buffer with unsaved lines
+- [x] Slice 5: Merge an outside change into a buffer with unsaved lines
   Goal: A buffer keeps the text of its last load or save. The check merges on a worker, and the session applies the outside part as one undo step (D-020).
   Acceptance: A change beside the unsaved lines applies, and the buffer stays modified. A conflict keeps the user's lines and is recorded. `:w` asks only with an open conflict (D-009). A restored buffer without a base keeps the present rule.
   Verification: Session tests for each case of the design section "A Dirty Buffer And An Outside Change".
   Depends on: 4
   Parallel: no - the reload path
+  Done. `FileBuffer` keeps the base text, and `ReloadTrigger::Merge` returns `ReloadOutcome::Merged`. `FileBuffer::conflicts` records the conflicts, and slice 6 paints them and moves them with the edits of the user. An open conflict makes the checked save expect no file, so `:w` asks with the present question.
 
 ### Marks
 
