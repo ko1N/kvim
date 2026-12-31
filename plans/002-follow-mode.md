@@ -68,12 +68,13 @@ Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
 
 ### Outside changes
 
-- [ ] Slice 4: Apply an outside change to a clean buffer as one undo step
+- [x] Slice 4: Apply an outside change to a clean buffer as one undo step
   Goal: The reload check returns hunks and a transaction. The session applies them, so the undo history stays and `u` brings back the old text.
   Acceptance: The buffer keeps its generation and its history. Each window keeps its cursor and its first visible row. An obsolete result starts one new check. A file whose identity changed during the read gives no result. The language server gets the change as an ordinary edit.
   Verification: Workspace tests for the check, and session tests for undo, the views, and an obsolete result.
   Depends on: 2
   Parallel: no - the reload path
+  Done. `ReloadTrigger::Refresh` carries a snapshot, and the worker returns `ReloadOutcome::Followed` or `Unsettled`. `:e` and `:e!` still replace the whole buffer.
 
 - [ ] Slice 5: Merge an outside change into a buffer with unsaved lines
   Goal: A buffer keeps the text of its last load or save. The check merges on a worker, and the session applies the outside part as one undo step (D-020).

@@ -583,8 +583,8 @@ A save writes a missing file again, because that file holds no content to lose.
 ## Reload
 
 [`changes.md`](changes.md) owns the target rule for an outside change (D-020, D-045).
-An outside change then applies as one undo step, also to a buffer with unsaved lines.
-This section describes the reload that the code holds until then.
+An outside change applies to a clean buffer as one undo step. A buffer with unsaved
+lines keeps the rule of this section until its merge lands.
 
 kvim keeps every open buffer current with its file. The workspace watch above
 publishes one coalesced burst for each window of change. Every burst starts one
@@ -600,7 +600,7 @@ without a question, but the buffer can show old text until one of these events.
 
 The check reads a file only when it must:
 
-- a buffer without unsaved changes whose file changed reloads,
+- a buffer without unsaved changes whose file changed follows it,
 - a buffer with unsaved changes is compared and never read,
 - a file that still holds the recorded identity is not read at all.
 
@@ -631,8 +631,17 @@ buffer reconciliation.
 `FileWritten` and `WorkspaceChanged` remain definite commit facts. Visible
 state claims agreement only after the reconciliation reads complete.
 
-A reload takes the same path as an ordinary open: the same UTF-8 rule and the
-same restore of the persistent undo file. It also carries the live buffer's
+A clean buffer follows its file without a replacement. The worker reads the file,
+compares the identity before, during, and after the read, and computes the line
+difference against a snapshot of the buffer. A file whose identity changed during
+the read gives no result, and its next burst checks it again. The editor applies
+the difference as one edit transaction and one undo step. The generation and the
+undo history stay, so `u` brings back the text before the outside change. The
+language server receives it as an ordinary change. An obsolete result starts one
+new check.
+
+`:e`, `:e!`, and `:q!` reload. A reload takes the same path as an ordinary open: the
+same UTF-8 rule and the same restore of the persistent undo file. It also carries the live buffer's
 core-owned byte limit into every replacement and restored snapshot. A file that
 grew past that persistent limit therefore reloads no buffer. kvim reports that,
 marks the buffer as changed, and keeps its text.
