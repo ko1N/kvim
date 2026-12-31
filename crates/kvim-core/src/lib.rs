@@ -48,8 +48,6 @@ pub use buffer::{
 pub use coordinates::{
     ByteOffset, CharPosition, CoordinateError, LineIndex, SourceColumn, TerminalColumn,
 };
-pub use history::{
-    HistoryMove, HistoryState, UNDO_HISTORY_BYTES_MAX, UNDO_HISTORY_ENTRIES_MAX, UndoStepId,
-};
+pub use history::{HistoryMove, HistoryState, UNDO_HISTORY_ENTRIES_MAX, UndoStepId};
 pub use indent::{IndentPolicy, LineIndent, ShiftDirection};
 pub use transaction::{CharRange, EditTransaction, TextChange, TransactionError};

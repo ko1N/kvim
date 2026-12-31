@@ -2,8 +2,7 @@
 
 use super::{
     BufferBytesMax, CharRange, CoordinateError, EditError, EditTransaction, LineEnding, LineSplice,
-    LoadError, TextBuffer, TextChange, TextSplice, UNDO_HISTORY_BYTES_MAX,
-    UNDO_HISTORY_ENTRIES_MAX,
+    LoadError, TextBuffer, TextChange, TextSplice, UNDO_HISTORY_ENTRIES_MAX,
 };
 
 fn buffer(text: &str) -> TextBuffer {
@@ -573,15 +572,15 @@ fn the_history_keeps_at_most_the_entry_bound() {
 }
 
 #[test]
-fn the_history_keeps_at_most_the_retained_byte_bound() {
+fn the_history_keeps_every_step_whatever_the_bytes_of_its_text() {
+    // Twenty replacements of 1 MiB hold 40 MiB of text, which a byte bound of
+    // the history would have cut.
     let content_bytes = 1024 * 1024;
-    let entry_bytes = content_bytes * 2;
-    let kept = UNDO_HISTORY_BYTES_MAX / entry_bytes;
     let first = format!("{}\n", "a".repeat(content_bytes - 1));
     let second = "b".repeat(content_bytes - 1);
 
     let mut buffer = buffer(&first);
-    for edit in 0..kept + 1 {
+    for edit in 0..20 {
         let replacement = if edit % 2 == 0 {
             &second
         } else {
@@ -594,7 +593,7 @@ fn the_history_keeps_at_most_the_retained_byte_bound() {
     while buffer.undo().is_some() {
         undone += 1;
     }
-    assert_eq!(undone, kept);
+    assert_eq!(undone, 20);
 }
 
 #[test]

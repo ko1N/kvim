@@ -627,6 +627,9 @@ patch release must not intentionally break a documented public facade.
     itself. The `SequenceTooLong` variants stay, with the limit of 50 keys.
     `EditorCommandSessionError::InvalidCompletion` is no longer raised for a line above 1,024
     characters.
+- Slice 29 removes more limits that no anchor supported:
+  - `kvim_core`: `UNDO_HISTORY_BYTES_MAX`. The undo history keeps up to
+    `UNDO_HISTORY_ENTRIES_MAX` steps, whatever the bytes of their text.
 - `kvim_embed::MemoryEditor::text` returns the text that a save writes, so it
   ends with a line ending also when the host text had none. A host text that
   would pass the byte limit with that ending is refused (D-012).

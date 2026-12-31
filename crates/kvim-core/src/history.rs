@@ -13,14 +13,10 @@ use super::coordinates::CharPosition;
 
 /// The largest number of undo steps that one buffer keeps.
 ///
-/// The value matches the reference Neovim `undolevels` value.
+/// The value matches the reference Neovim `undolevels` value. The text of the
+/// steps has no byte bound of its own: each step holds text that one buffer
+/// held, and the step count bounds the steps.
 pub const UNDO_HISTORY_ENTRIES_MAX: usize = 1_000;
-
-/// The largest amount of replaced and inserted text that one history keeps.
-///
-/// The value is four times the default maximum file size, so a full-file
-/// replacement stays undoable while the history memory stays bounded.
-pub const UNDO_HISTORY_BYTES_MAX: usize = 16 * 1024 * 1024;
 
 /// One applied change with the text on both sides of the change.
 ///
@@ -131,20 +127,10 @@ pub(super) struct AppliedTransaction {
     pub(super) above: HistoryState,
 }
 
-impl AppliedTransaction {
-    fn retained_bytes(&self) -> usize {
-        self.changes
-            .iter()
-            .map(|change| change.removed.len() + change.inserted.len())
-            .sum()
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(super) struct UndoHistory {
     entries: VecDeque<AppliedTransaction>,
     position: usize,
-    retained_bytes: usize,
     /// The position of the last save, while that position stays in the history.
     saved_position: Option<usize>,
     /// The serial of the newest step that can take further changes.
@@ -162,7 +148,6 @@ impl UndoHistory {
         Self {
             entries: VecDeque::new(),
             position: 0,
-            retained_bytes: 0,
             saved_position: Some(0),
             serial: 0,
             states: 0,
@@ -207,14 +192,11 @@ impl UndoHistory {
             self.saved_position = None;
         }
         for _ in self.position..self.entries.len() {
-            let dropped = self
-                .entries
+            self.entries
                 .pop_back()
                 .expect("the loop runs once for each entry above the position");
-            self.retained_bytes -= dropped.retained_bytes();
         }
 
-        self.retained_bytes += entry.retained_bytes();
         self.entries.push_back(entry);
         self.position = self.entries.len();
         self.enforce_bounds();
@@ -252,10 +234,8 @@ impl UndoHistory {
             .expect("an open step is the newest entry");
         entry.above = above;
         let below = entry.below;
-        self.retained_bytes -= entry.retained_bytes();
         compose(&mut entry.changes, next.changes);
         entry.lines_after = next.lines_after;
-        self.retained_bytes += entry.retained_bytes();
         self.enforce_bounds();
         self.cross(above, below);
     }
@@ -299,14 +279,10 @@ impl UndoHistory {
     }
 
     fn enforce_bounds(&mut self) {
-        while self.entries.len() > UNDO_HISTORY_ENTRIES_MAX
-            || (self.retained_bytes > UNDO_HISTORY_BYTES_MAX && self.entries.len() > 1)
-        {
-            let dropped = self
-                .entries
+        while self.entries.len() > UNDO_HISTORY_ENTRIES_MAX {
+            self.entries
                 .pop_front()
-                .expect("both bound checks require at least one entry");
-            self.retained_bytes -= dropped.retained_bytes();
+                .expect("the bound check requires at least one entry");
             self.position -= 1;
             // The oldest state left the history, so a saved state at that
             // position is no longer reachable.
