@@ -49,8 +49,10 @@ pub(crate) enum StoppedWork {
     File,
     /// The external formatter.
     Format,
-    /// The clipboard read of a paste.
+    /// The clipboard read of a paste, or the write of a yank.
     Clipboard,
+    /// The probe of the `:diagnostics` report.
+    HostProbe,
 }
 
 /// Whether something still waits for a running save.
@@ -208,6 +210,20 @@ impl Session {
             self.set_message("the paste was stopped", MessageLevel::Info);
             return Some(Redraw::Needed);
         }
+        if self.copy_writes_the_clipboard() && self.stops_background_work(holds) {
+            // The unnamed register keeps the value, so the stopped write loses
+            // nothing, and the revision shows that no retry is due.
+            let _copy = self.clipboard_activity.finish();
+            self.stopped_work.push(StoppedWork::Clipboard);
+            self.set_message("the clipboard write was stopped", MessageLevel::Info);
+            return Some(Redraw::Needed);
+        }
+        if self.host_probe_waits() && self.stops_background_work(holds) {
+            if self.stop_host_probe() {
+                self.stopped_work.push(StoppedWork::HostProbe);
+            }
+            return Some(Redraw::Needed);
+        }
         match &self.file_pending {
             // A tree change that runs cannot be taken back. `Ctrl-C` drops
             // what follows it (D-023), and a quit ends the editor (D-024).
@@ -264,6 +280,20 @@ impl Session {
                 ..
             } | ClipboardActivity::Running {
                 work: ClipboardWork::Paste(_),
+            }
+        )
+    }
+
+    /// Reports whether a write of the unnamed register waits for the system
+    /// clipboard (D-023: the user ends that wait with `Ctrl-C`).
+    const fn copy_writes_the_clipboard(&self) -> bool {
+        matches!(
+            self.clipboard_activity,
+            ClipboardActivity::Queued {
+                work: ClipboardWork::Copy(_),
+                ..
+            } | ClipboardActivity::Running {
+                work: ClipboardWork::Copy(_),
             }
         )
     }
@@ -758,6 +788,22 @@ impl Session {
         }
         if self.paste_reads_the_clipboard() {
             return Some("reading the clipboard; Ctrl-C stops waiting".to_owned());
+        }
+        if self.copy_writes_the_clipboard() {
+            let text = "writing the clipboard";
+            return Some(if stops {
+                format!("{text}; Ctrl-C stops waiting")
+            } else {
+                text.to_owned()
+            });
+        }
+        if self.host_probe_waits() {
+            let text = "the host report is running";
+            return Some(if stops {
+                format!("{text}; Ctrl-C stops waiting")
+            } else {
+                text.to_owned()
+            });
         }
         self.file_notice(holds, stops)
             .or_else(|| self.question_notice(stops && !holds))

@@ -1013,6 +1013,7 @@ fn stop_work(editor: &mut Session, gate: &PublicationGate) {
             // The cancellation ends the program.
             StoppedWork::Format => gate.cancel_slot(FORMAT_SLOT),
             StoppedWork::Clipboard => gate.cancel_slot(CLIPBOARD_SLOT),
+            StoppedWork::HostProbe => gate.cancel_slot(DIAGNOSTICS_SLOT),
         }
     }
 }

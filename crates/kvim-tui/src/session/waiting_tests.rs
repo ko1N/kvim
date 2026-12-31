@@ -193,6 +193,30 @@ fn ctrl_c_ends_the_clipboard_read_of_a_paste() {
 }
 
 #[test]
+fn ctrl_c_ends_the_wait_for_a_clipboard_write_after_its_notice() {
+    let mut session = clipboard_session(&["alpha"]);
+    type_keys(&mut session, "yy");
+    let _write = session.take_clipboard_request().expect("the yank writes");
+
+    let _ = session.tick(AT_NOTICE / 2);
+    assert_ne!(
+        message(&session),
+        "writing the clipboard; Ctrl-C stops waiting"
+    );
+    let _ = session.tick(AT_NOTICE);
+    assert_eq!(
+        message(&session),
+        "writing the clipboard; Ctrl-C stops waiting"
+    );
+
+    ctrl_c(&mut session);
+
+    assert_eq!(message(&session), "the clipboard write was stopped");
+    assert_eq!(session.take_stopped_work(), [StoppedWork::Clipboard]);
+    assert!(session.take_clipboard_request().is_none());
+}
+
+#[test]
 fn the_notice_of_a_paste_ends_with_the_answer() {
     let mut session = yanked_session(&["alpha"]);
     type_keys(&mut session, "p");

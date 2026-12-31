@@ -414,7 +414,7 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
                         format_request = None;
                         reached.insert(Reached::StoppedFormat);
                     }
-                    StoppedWork::Clipboard => {}
+                    StoppedWork::Clipboard | StoppedWork::HostProbe => {}
                 }
             }
             file_request = file_request.or_else(|| session.take_file_request());

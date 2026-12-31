@@ -208,6 +208,23 @@ impl Session {
             .or(cleared)
     }
 
+    /// Reports whether a host probe waits for its report.
+    pub(super) const fn host_probe_waits(&self) -> bool {
+        !matches!(self.host_probe, HostProbe::Unasked)
+    }
+
+    /// Drops the host probe that `Ctrl-C` stopped. A report that arrives later
+    /// reaches no running probe, so it changes nothing.
+    ///
+    /// Returns whether the event loop already took the request and must cancel
+    /// its job.
+    pub(super) fn stop_host_probe(&mut self) -> bool {
+        let taken = matches!(self.host_probe, HostProbe::Running { .. });
+        self.host_probe = HostProbe::Unasked;
+        self.set_message("the host report was stopped", MessageLevel::Info);
+        taken
+    }
+
     /// Reports that one host probe produced no report.
     ///
     /// The user asked for the report, so the failure reaches the message line

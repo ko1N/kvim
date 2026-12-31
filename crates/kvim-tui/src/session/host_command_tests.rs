@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::session::test_support::*;
+use crate::session::{StoppedWork, WAIT_NOTICE_DELAY};
 
 #[test]
 fn the_diagnostics_command_probes_off_the_event_loop_and_opens_the_report() {
@@ -92,6 +93,28 @@ fn a_failed_host_probe_opens_no_buffer_and_reports_the_outcome() {
     assert_eq!(session.buffers().len(), 1, "the failure opens no buffer");
 
     // The abandoned probe leaves the session ready for a fresh report.
+    run_command(&mut session, "diagnostics");
+    assert!(session.take_host_request().is_some());
+}
+
+#[test]
+fn ctrl_c_stops_a_running_host_probe_after_its_notice() {
+    let mut session = session(60, 12);
+    run_command(&mut session, "diagnostics");
+    let request = session.take_host_request().expect("the command asked");
+
+    let _ = session.tick(WAIT_NOTICE_DELAY);
+    assert_eq!(
+        message(&session),
+        "the host report is running; Ctrl-C stops waiting"
+    );
+    press_ctrl(&mut session, 'c');
+
+    assert_eq!(message(&session), "the host report was stopped");
+    assert_eq!(session.take_stopped_work(), [StoppedWork::HostProbe]);
+    // The late report changes nothing, and a new command probes again.
+    assert_eq!(session.apply_host_report(&request.run()), Redraw::Skipped);
+    assert_eq!(session.buffers().len(), 1);
     run_command(&mut session, "diagnostics");
     assert!(session.take_host_request().is_some());
 }
