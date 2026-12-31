@@ -52,7 +52,7 @@ use super::theme::{Theme, ThemeRole};
 pub(super) const TREE_TITLE_ROWS: u16 = 1;
 
 /// The mark that the header shows while a search still reads directories.
-const SEARCH_PROGRESS_MARK: &str = " …";
+const SEARCH_PROGRESS_MARK: &str = "… ";
 
 /// The largest number of bytes that one entry name accepts.
 ///
@@ -1748,12 +1748,13 @@ fn render_header(
     };
     let mark = " ".repeat(MARK_CELLS);
     // A search that still reads directories marks the header as in progress.
+    // The mark stands before the path, which a narrow sidebar clips.
     let progress = if sidebar.tree().search_reads_waiting() > 0 {
         SEARCH_PROGRESS_MARK
     } else {
         ""
     };
-    let header = format!("{mark}{glyph}{}{progress}", sidebar.root_label());
+    let header = format!("{mark}{glyph}{progress}{}", sidebar.root_label());
     let band = Rect::new(area.x, area.y, area.width, TREE_TITLE_ROWS);
     target.set_style(band, theme.style(ThemeRole::Winbar));
     target.set_stringn(

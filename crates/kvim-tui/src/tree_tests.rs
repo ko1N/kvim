@@ -1599,6 +1599,21 @@ fn rows_during_the_search() -> Vec<String> {
 }
 
 #[test]
+fn the_header_marks_a_search_that_still_reads_directories() {
+    let (_dir, mut session) = search_workspace();
+    assert!(!sidebar_row(&session, 0).contains('…'));
+
+    // The closed directory still waits for its read, so the mark shows.
+    press(&mut session, '/');
+    type_keys(&mut session, "target");
+    press_code(&mut session, KeyCode::Enter);
+    assert!(sidebar_row(&session, 0).contains('…'));
+
+    drain(&mut session);
+    assert!(!sidebar_row(&session, 0).contains('…'));
+}
+
+#[test]
 fn a_search_keeps_every_row_and_marks_every_match() {
     let (_dir, mut session) = search_workspace();
     assert_eq!(sidebar_rows(&session), rows_before_the_search());
