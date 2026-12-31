@@ -113,16 +113,16 @@ fn a_byte_offset_inside_a_character_is_a_typed_error() {
     assert_eq!(buffer.len_chars(), 4);
 
     for boundary in [0, 1, 3, 6, 7] {
-        assert!(buffer.byte_offset(boundary).is_ok());
+        assert!(buffer.byte_offset(boundary).unwrap().is_ok());
     }
     for split in [2, 4, 5] {
         assert_eq!(
-            buffer.byte_offset(split),
+            buffer.byte_offset(split).unwrap(),
             Err(CoordinateError::ByteSplitsCharacter { offset: split })
         );
     }
     assert_eq!(
-        buffer.byte_offset(8),
+        buffer.byte_offset(8).unwrap(),
         Err(CoordinateError::ByteOutOfBounds {
             offset: 8,
             len_bytes: 7,
@@ -139,7 +139,7 @@ fn a_combining_mark_keeps_its_own_character_position() {
 
     assert!(buffer.byte_offset(1).is_ok());
     assert_eq!(
-        buffer.byte_offset(2),
+        buffer.byte_offset(2).unwrap(),
         Err(CoordinateError::ByteSplitsCharacter { offset: 2 })
     );
 
@@ -169,31 +169,37 @@ fn every_coordinate_kind_rejects_its_invalid_value() {
     );
     let line = buffer.line_index(0).expect("the first line exists");
     assert_eq!(
-        buffer.source_column(line, 4),
+        buffer.source_column(line, 4).unwrap(),
         Err(CoordinateError::ColumnOutOfBounds {
             column: 4,
             line_len_chars: 3,
         })
     );
-    assert!(buffer.source_column(line, 3).is_ok());
+    assert!(buffer.source_column(line, 3).unwrap().is_ok());
 }
 
 #[test]
 fn coordinates_convert_across_a_multi_byte_line() {
     let buffer = buffer("héllo\nwörld\n");
     let line = buffer.line_index(1).expect("the second line exists");
-    let start = buffer.line_start(line);
+    let start = buffer.line_start(line).unwrap();
     assert_eq!(start.get(), 6);
-    assert_eq!(buffer.char_to_byte(start).get(), 7);
+    assert_eq!(buffer.char_to_byte(start).unwrap().get(), 7);
 
-    let column = buffer.source_column(line, 3).expect("the column exists");
-    let position = buffer.column_to_char(line, column);
+    let column = buffer
+        .source_column(line, 3)
+        .unwrap()
+        .expect("the column exists");
+    let position = buffer.column_to_char(line, column).unwrap();
     assert_eq!(position.get(), 9);
-    assert_eq!(buffer.char_to_line(position), line);
-    assert_eq!(buffer.char_to_column(position), column);
+    assert_eq!(buffer.char_to_line(position).unwrap(), line);
+    assert_eq!(buffer.char_to_column(position).unwrap(), column);
 
-    let offset = buffer.byte_offset(11).expect("the offset is a boundary");
-    assert_eq!(buffer.byte_to_char(offset).get(), 9);
+    let offset = buffer
+        .byte_offset(11)
+        .unwrap()
+        .expect("the offset is a boundary");
+    assert_eq!(buffer.byte_to_char(offset).unwrap().get(), 9);
 }
 
 #[test]
@@ -227,9 +233,9 @@ fn only_a_line_feed_ends_a_line() {
         let buffer = buffer(&text);
         assert_eq!(buffer.line_count(), 2, "{inner:?}");
         let line = |index| buffer.line_index(index).expect("the line exists");
-        assert_eq!(buffer.line_text(line(0)), format!("a{inner}b"));
-        assert_eq!(buffer.line_text(line(1)), format!("c{inner}d"));
-        assert_eq!(buffer.file_content(), text);
+        assert_eq!(buffer.line_text(line(0)).unwrap(), format!("a{inner}b"));
+        assert_eq!(buffer.line_text(line(1)).unwrap(), format!("c{inner}d"));
+        assert_eq!(buffer.file_content().unwrap(), text);
     }
 }
 
@@ -247,7 +253,7 @@ fn a_save_keeps_each_line_ending_and_ends_the_last_line() {
     ];
     for (loaded, saved) in cases {
         let buffer = buffer(loaded);
-        assert_eq!(buffer.file_content(), saved, "{loaded:?}");
+        assert_eq!(buffer.file_content().unwrap(), saved, "{loaded:?}");
         assert!(!buffer.is_modified(), "{loaded:?}");
     }
 }
@@ -261,20 +267,20 @@ fn a_buffer_without_a_line_differs_from_one_empty_line_through_undo_and_redo() {
         .apply(EditTransaction::removing_every_line(start, content))
         .expect("the range keeps the terminator");
     assert_eq!(buffer.line_count(), 1);
-    assert_eq!(buffer.file_content(), "");
+    assert_eq!(buffer.file_content().unwrap(), "");
 
     replace(&mut buffer, 0, 0, "x");
     replace(&mut buffer, 0, 1, "");
     // The line that held a character stays a line.
-    assert_eq!(buffer.file_content(), "\n");
+    assert_eq!(buffer.file_content().unwrap(), "\n");
 
     buffer.undo();
     buffer.undo();
-    assert_eq!(buffer.file_content(), "");
+    assert_eq!(buffer.file_content().unwrap(), "");
     buffer.undo();
-    assert_eq!(buffer.file_content(), "one\n");
+    assert_eq!(buffer.file_content().unwrap(), "one\n");
     buffer.redo();
-    assert_eq!(buffer.file_content(), "");
+    assert_eq!(buffer.file_content().unwrap(), "");
 }
 
 #[test]
@@ -382,7 +388,8 @@ fn both_line_endings_survive_load_and_line_access() {
     assert_eq!(unix.line_ending(), LineEnding::Lf);
     assert_eq!(unix.line_count(), 2);
     assert_eq!(
-        unix.line_text(unix.line_index(1).expect("the line exists")),
+        unix.line_text(unix.line_index(1).expect("the line exists"))
+            .unwrap(),
         "two"
     );
 
@@ -390,8 +397,8 @@ fn both_line_endings_survive_load_and_line_access() {
     assert_eq!(windows.line_ending(), LineEnding::Crlf);
     assert_eq!(windows.line_count(), 2);
     let line = windows.line_index(0).expect("the line exists");
-    assert_eq!(windows.line_text(line), "one");
-    assert_eq!(windows.line_len_chars(line), 3);
+    assert_eq!(windows.line_text(line).unwrap(), "one");
+    assert_eq!(windows.line_len_chars(line).unwrap(), 3);
     assert_eq!(windows.to_string(), "one\r\ntwo\r\n");
 }
 
@@ -404,7 +411,9 @@ fn a_mixed_file_keeps_its_first_line_ending_for_new_lines() {
     replace(&mut buffer, end, end, &ending);
     assert_eq!(buffer.to_string(), "one\r\ntwo\n\r\n");
     assert_eq!(
-        buffer.line_text(buffer.line_index(1).expect("the line exists")),
+        buffer
+            .line_text(buffer.line_index(1).expect("the line exists"))
+            .unwrap(),
         "two"
     );
 }

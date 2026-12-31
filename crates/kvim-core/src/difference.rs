@@ -139,11 +139,11 @@ impl LineDifference {
 ///
 /// let transaction = difference.transaction().expect("the texts differ").clone();
 /// buffer.apply(transaction).expect("the transaction fits the buffer");
-/// assert_eq!(buffer.file_content(), file.file_content());
+/// assert_eq!(buffer.file_content().unwrap(), file.file_content().unwrap());
 ///
 /// // The whole outside change is one undo step.
 /// buffer.undo();
-/// assert_eq!(buffer.file_content(), "one\ntwo\nthree\n");
+/// assert_eq!(buffer.file_content().unwrap(), "one\ntwo\nthree\n");
 /// ```
 #[must_use]
 pub fn line_difference(old: &TextBuffer, new: &TextBuffer) -> LineDifference {

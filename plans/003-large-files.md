@@ -57,12 +57,14 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   Done. D-046 records the twelve answers, and D-026 names 20 MiB. Nine documents link to `docs/large-files.md`.
   `syntect` 5.3.0 passed the review with one exception for `bincode` 1.3.3. Slice 17 adds the crate, the exception in `deny.toml`, and the ledger row together, because `cargo deny` refuses an exception that matches no crate.
 
-- [ ] Slice 2: Make the text reads of `kvim-core` fallible
+- [x] Slice 2: Make the text reads of `kvim-core` fallible
   Goal: Each read of buffer text returns a result with the typed value `NotResident`. The rope storage gets pinned ranges, and a read outside them fails on the loop side.
   Acceptance: A snapshot with a blocking source never fails. The transaction and history code is unchanged. No behavior changes while every range is pinned.
   Verification: `cargo check -p kvim-core` and the new unit tests of the pinned ranges.
   Depends on: 1
   Parallel: no - the interface of every reader
+  Done. `NotResident` and `TextRead` are the read result. `TextBuffer::pin_lines` pins line ranges with one page on each side.
+  A conversion of the rope never fails, because the rope converts from its tree. `Display` still writes the whole text.
 
 - [ ] Slice 3: Pass the read result through `kvim-editor` and the readers of `kvim-tui` and `kvim-language`
   Goal: Motions, operators, text objects, search, the renderer, and the language glue return `NotResident` instead of reading far text.

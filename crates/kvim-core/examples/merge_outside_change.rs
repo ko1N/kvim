@@ -24,9 +24,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let Some(transaction) = difference.transaction() {
         buffer.apply(transaction.clone())?;
     }
-    assert_eq!(buffer.file_content(), file.file_content());
+    assert_eq!(buffer.file_content().unwrap(), file.file_content().unwrap());
     buffer.undo();
-    assert_eq!(buffer.file_content(), "one\ntwo\nthree\n");
+    assert_eq!(buffer.file_content().unwrap(), "one\ntwo\nthree\n");
 
     // A modified buffer: the outside part merges, and a conflict keeps the
     // lines of the user.
@@ -37,13 +37,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let Some(transaction) = merge.transaction() {
         buffer.apply(transaction.clone())?;
     }
-    assert_eq!(buffer.file_content(), "A\nb\nc\nD\n");
+    assert_eq!(buffer.file_content().unwrap(), "A\nb\nc\nD\n");
     for conflict in merge.conflicts() {
         println!(
             "conflict: buffer {:?}, file {:?}",
             conflict.buffer, conflict.file
         );
     }
-    println!("merged: {:?}", buffer.file_content());
+    println!("merged: {:?}", buffer.file_content().unwrap());
     Ok(())
 }

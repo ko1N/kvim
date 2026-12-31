@@ -1,0 +1,109 @@
+//! The resident text of a buffer and the typed result of a read outside it.
+//!
+//! Resident text is text that the event loop holds in memory at this moment.
+//! A read of other text returns [`NotResident`], and the owner of the buffer
+//! runs the same read on a worker over a snapshot. `docs/large-files.md` owns
+//! the rule.
+
+use std::mem;
+use std::ops::Range;
+
+use thiserror::Error;
+
+use super::buffer::LineSplice;
+
+/// The size of one page of text, in bytes.
+///
+/// A window pins the pages of its visible lines and one page on each side.
+///
+/// Anchor: a buffer size, not a limit. It is a multiple of the 4 KiB and 16 KiB
+/// memory pages of the supported systems (`docs/large-files.md`).
+pub const PAGE_BYTES: usize = 64 * 1024;
+
+/// A read reached text that is not resident.
+///
+/// No text is lost. The owner of the buffer repeats the read on a worker, where
+/// a snapshot holds every line.
+#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
+#[error("the text is not resident")]
+pub struct NotResident;
+
+/// The result of one read of buffer text.
+pub type TextRead<T> = Result<T, NotResident>;
+
+/// The lines of a buffer that a read reaches without a wait.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) enum Resident {
+    /// Every line. A new buffer and a snapshot hold this state.
+    #[default]
+    All,
+    /// The pinned line ranges. They ascend, and no two touch.
+    Lines(Vec<Range<usize>>),
+}
+
+impl Resident {
+    /// Builds the state from line ranges in any order.
+    pub(super) fn pinned(mut ranges: Vec<Range<usize>>) -> Self {
+        ranges.retain(|range| range.start < range.end);
+        ranges.sort_by_key(|range| range.start);
+        let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            match merged.last_mut() {
+                Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+                _ => merged.push(range),
+            }
+        }
+        Self::Lines(merged)
+    }
+
+    /// Reports whether one pinned range holds every line of `lines`.
+    pub(super) fn holds(&self, lines: Range<usize>) -> bool {
+        match self {
+            Self::All => true,
+            Self::Lines(ranges) => {
+                lines.start >= lines.end
+                    || ranges
+                        .iter()
+                        .any(|range| range.start <= lines.start && lines.end <= range.end)
+            }
+        }
+    }
+
+    /// Checks one line range for a read.
+    pub(super) fn check(&self, lines: Range<usize>) -> TextRead<()> {
+        if self.holds(lines) {
+            Ok(())
+        } else {
+            Err(NotResident)
+        }
+    }
+
+    /// Moves the pinned ranges with the lines that one change replaced.
+    ///
+    /// The inserted lines are resident, because the change holds their text.
+    pub(super) fn splice(&mut self, splices: &[LineSplice]) {
+        let Self::Lines(ranges) = self else {
+            return;
+        };
+        for splice in splices {
+            let removed_end = splice.first + splice.removed;
+            for range in ranges.iter_mut() {
+                if range.end < splice.first {
+                    continue;
+                }
+                if range.start > removed_end {
+                    range.start = range.start - splice.removed + splice.inserted;
+                    range.end = range.end - splice.removed + splice.inserted;
+                } else {
+                    range.start = range.start.min(splice.first);
+                    range.end = range.end.max(removed_end) - splice.removed + splice.inserted;
+                }
+            }
+        }
+        *self = Self::pinned(mem::take(ranges));
+    }
+}
+
+#[cfg(test)]
+#[path = "residency_tests.rs"]
+mod tests;

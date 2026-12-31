@@ -14,7 +14,7 @@ fn merged(base: &str, ours: &str, theirs: &str) -> (ThreeWayMerge, String) {
             .apply(transaction.clone())
             .expect("the transaction fits the buffer");
     }
-    (merge, target.file_content())
+    (merge, target.file_content().unwrap())
 }
 
 #[test]
@@ -113,12 +113,16 @@ fn seeded_random_merges_keep_their_invariants() {
         // An unchanged buffer takes the whole file.
         let (merge, text) = merged(&base, &base, &theirs);
         assert!(merge.conflicts().is_empty(), "{base:?} {theirs:?}");
-        assert_eq!(text, buffer(&theirs).file_content(), "{base:?} {theirs:?}");
+        assert_eq!(
+            text,
+            buffer(&theirs).file_content().unwrap(),
+            "{base:?} {theirs:?}"
+        );
 
         // An unchanged file changes nothing.
         let (merge, text) = merged(&base, &ours, &base);
         assert!(merge.transaction().is_none() && merge.conflicts().is_empty());
-        assert_eq!(text, buffer(&ours).file_content());
+        assert_eq!(text, buffer(&ours).file_content().unwrap());
 
         // Each conflict holds the lines of the buffer and the file.
         let (merge, text) = merged(&base, &ours, &theirs);

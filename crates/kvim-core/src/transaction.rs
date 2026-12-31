@@ -209,7 +209,7 @@ impl EditTransaction {
     /// buffer
     ///     .apply(EditTransaction::removing_every_line(start, range))
     ///     .expect("the range fits the buffer");
-    /// assert_eq!(buffer.file_content(), "");
+    /// assert_eq!(buffer.file_content().unwrap(), "");
     /// ```
     #[must_use]
     pub fn removing_every_line(cursor_before: CharPosition, range: CharRange) -> Self {

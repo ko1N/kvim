@@ -23,8 +23,8 @@ fn applied(old: &str, new: &str) -> Vec<LineHunk> {
             .expect("the transaction fits the buffer");
     }
     assert_eq!(
-        target.file_content(),
-        file.file_content(),
+        target.file_content().unwrap(),
+        file.file_content().unwrap(),
         "{old:?} -> {new:?}"
     );
     difference.hunks().to_vec()
@@ -85,7 +85,7 @@ fn the_transaction_is_one_undo_step() {
         target.undo(),
         Some(target.char_position(0).expect("exists"))
     );
-    assert_eq!(target.file_content(), "one\ntwo\nthree\n");
+    assert_eq!(target.file_content().unwrap(), "one\ntwo\nthree\n");
 }
 
 /// A fixed generator, so one seed replays one run.

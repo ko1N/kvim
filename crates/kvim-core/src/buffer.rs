@@ -17,10 +17,11 @@ use std::fmt;
 use ropey::{Rope, RopeSlice};
 use thiserror::Error;
 
-use super::coordinates::{ByteOffset, CharPosition, CoordinateError, LineIndex, SourceColumn};
+use super::coordinates::CharPosition;
 use super::history::{
     AppliedChange, AppliedTransaction, HistoryMove, HistoryState, Replaced, UndoHistory, UndoStepId,
 };
+use super::residency::Resident;
 use super::transaction::{CharRange, EditTransaction, TextChange, TransactionError};
 
 /// The default and largest supported text-buffer size, in bytes.
@@ -380,6 +381,8 @@ pub struct TextBuffer {
     /// The ranges that the last transaction, undo, or redo replaced, with the
     /// same bound.
     text_splices: Vec<TextSplice>,
+    /// The lines that a read reaches without a wait. See [`Resident`].
+    pub(super) resident: Resident,
 }
 
 /// One range of the previous text and the range that replaced it.
@@ -449,7 +452,7 @@ impl TextBuffer {
     ///
     /// let bytes_max = BufferBytesMax::new(5).expect("the limit is valid");
     /// let buffer = TextBuffer::from_text("four", bytes_max).expect("five bytes fit");
-    /// assert_eq!(buffer.file_content(), "four\n");
+    /// assert_eq!(buffer.file_content().unwrap(), "four\n");
     /// assert_eq!(
     ///     TextBuffer::from_text("hello", bytes_max).unwrap_err(),
     ///     LoadError::TooLarge { bytes: 6, max_bytes: 5 },
@@ -491,19 +494,8 @@ impl TextBuffer {
             history: UndoHistory::new(),
             line_splices: Vec::new(),
             text_splices: Vec::new(),
+            resident: Resident::All,
         })
-    }
-
-    /// Returns the text that a save writes.
-    ///
-    /// Each line carries its own ending, and the last line always carries one.
-    /// A buffer that holds no line writes no byte.
-    #[must_use]
-    pub fn file_content(&self) -> String {
-        match self.lines {
-            BufferLines::NoLine => String::new(),
-            BufferLines::Held => self.to_string(),
-        }
     }
 
     /// Returns the line ending that the load added to the last line.
@@ -626,7 +618,8 @@ impl TextBuffer {
     /// Returns a read-only copy of the text of the current version.
     ///
     /// The copy shares the rope storage, so it costs no text memory, and it
-    /// holds no undo history. A caller keeps it to convert positions of the
+    /// holds no undo history. Every line of it is resident, so no read of it
+    /// fails. A worker reads far text through it. A caller keeps it to convert positions of the
     /// version that an edit transaction replaced.
     ///
     /// # Examples
@@ -660,6 +653,7 @@ impl TextBuffer {
             history: UndoHistory::new(),
             line_splices: Vec::new(),
             text_splices: Vec::new(),
+            resident: Resident::All,
         }
     }
 
@@ -672,183 +666,6 @@ impl TextBuffer {
     /// Records the current state as the saved state.
     pub fn mark_saved(&mut self) {
         self.history.mark_saved();
-    }
-
-    /// Validates a byte offset against the buffer.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoordinateError::ByteOutOfBounds`] beyond the buffer and
-    /// [`CoordinateError::ByteSplitsCharacter`] inside a character.
-    pub fn byte_offset(&self, offset: usize) -> Result<ByteOffset, CoordinateError> {
-        let len_bytes = self.rope.len_bytes();
-        if offset > len_bytes {
-            return Err(CoordinateError::ByteOutOfBounds { offset, len_bytes });
-        }
-        // The rope rounds a byte inside a character down to that character, so
-        // the round trip proves the boundary.
-        if self.rope.char_to_byte(self.rope.byte_to_char(offset)) != offset {
-            return Err(CoordinateError::ByteSplitsCharacter { offset });
-        }
-        Ok(ByteOffset::from_validated(offset))
-    }
-
-    /// Validates a character position against the buffer.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoordinateError::CharOutOfBounds`] beyond the buffer.
-    pub fn char_position(&self, position: usize) -> Result<CharPosition, CoordinateError> {
-        let len_chars = self.rope.len_chars();
-        if position > len_chars {
-            return Err(CoordinateError::CharOutOfBounds {
-                position,
-                len_chars,
-            });
-        }
-        Ok(CharPosition::from_validated(position))
-    }
-
-    /// Validates a line index against the buffer.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoordinateError::LineOutOfBounds`] for a line that the buffer
-    /// does not hold.
-    pub fn line_index(&self, index: usize) -> Result<LineIndex, CoordinateError> {
-        let line_count = self.line_count();
-        if index >= line_count {
-            return Err(CoordinateError::LineOutOfBounds { index, line_count });
-        }
-        Ok(LineIndex::from_validated(index))
-    }
-
-    /// Validates a source column against one line.
-    ///
-    /// The column at the line length is the position after the last character.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoordinateError::ColumnOutOfBounds`] beyond the line content.
-    pub fn source_column(
-        &self,
-        line: LineIndex,
-        column: usize,
-    ) -> Result<SourceColumn, CoordinateError> {
-        let line_len_chars = self.line_len_chars(line);
-        if column > line_len_chars {
-            return Err(CoordinateError::ColumnOutOfBounds {
-                column,
-                line_len_chars,
-            });
-        }
-        Ok(SourceColumn::from_validated(column))
-    }
-
-    /// Converts a byte offset into a character position.
-    #[must_use]
-    pub fn byte_to_char(&self, offset: ByteOffset) -> CharPosition {
-        CharPosition::from_validated(self.rope.byte_to_char(offset.get()))
-    }
-
-    /// Converts a character position into a byte offset.
-    #[must_use]
-    pub fn char_to_byte(&self, position: CharPosition) -> ByteOffset {
-        ByteOffset::from_validated(self.rope.char_to_byte(position.get()))
-    }
-
-    /// Returns the line that holds a character position.
-    ///
-    /// The position after the terminator of the last line lies behind every
-    /// line, so it reports the index after the last line. That index is the
-    /// end-of-text position that the language-server protocol expects, and it
-    /// is not a line that [`TextBuffer::line_index`] accepts. Every caller that
-    /// places a cursor clamps the line against [`TextBuffer::line_count`].
-    #[must_use]
-    pub fn char_to_line(&self, position: CharPosition) -> LineIndex {
-        LineIndex::from_validated(self.rope.char_to_line(position.get()))
-    }
-
-    /// Returns the first character position of a line.
-    #[must_use]
-    pub fn line_start(&self, line: LineIndex) -> CharPosition {
-        CharPosition::from_validated(self.rope.line_to_char(line.get()))
-    }
-
-    /// Returns the source column of a character position inside its line.
-    ///
-    /// A position on a line terminator reports the column after the last
-    /// character of the line.
-    #[must_use]
-    pub fn char_to_column(&self, position: CharPosition) -> SourceColumn {
-        let line = self.char_to_line(position);
-        let start = self.line_start(line).get();
-        let column = position.get() - start;
-        SourceColumn::from_validated(column.min(self.line_len_chars(line)))
-    }
-
-    /// Converts a line and a source column into a character position.
-    #[must_use]
-    pub fn column_to_char(&self, line: LineIndex, column: SourceColumn) -> CharPosition {
-        CharPosition::from_validated(self.line_start(line).get() + column.get())
-    }
-
-    /// Returns the text of one line without its terminator.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use kvim_core::{BufferBytesMax, TextBuffer};
-    ///
-    /// let buffer = TextBuffer::from_text("one\r\ntwo\r\n", BufferBytesMax::default())
-    ///     .expect("the text is small");
-    /// let line = buffer.line_index(0).expect("the first line exists");
-    /// assert_eq!(buffer.line_text(line), "one");
-    /// ```
-    #[must_use]
-    pub fn line_text(&self, line: LineIndex) -> String {
-        self.line_slice(line).into()
-    }
-
-    /// Returns the number of characters in one line, without its terminator.
-    #[must_use]
-    pub fn line_len_chars(&self, line: LineIndex) -> usize {
-        self.line_slice(line).len_chars()
-    }
-
-    /// Reports whether one line holds ASCII characters only.
-    ///
-    /// A caller that segments the line into grapheme clusters uses this as a
-    /// fast path, because every ASCII character is its own cluster. The check
-    /// reads the stored chunks and allocates nothing, unlike
-    /// [`TextBuffer::line_text`]. `core` holds no segmentation table, so the
-    /// segmentation itself belongs to the caller. See `docs/text-model.md`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use kvim_core::{BufferBytesMax, TextBuffer};
-    ///
-    /// let buffer = TextBuffer::from_text("one\ntw\u{f6}\n", BufferBytesMax::default())
-    ///     .expect("the text is small");
-    /// let first = buffer.line_index(0).expect("the first line exists");
-    /// let second = buffer.line_index(1).expect("the second line exists");
-    /// assert!(buffer.line_is_ascii(first));
-    /// assert!(!buffer.line_is_ascii(second));
-    /// ```
-    #[must_use]
-    pub fn line_is_ascii(&self, line: LineIndex) -> bool {
-        self.line_slice(line).chunks().all(str::is_ascii)
-    }
-
-    /// Returns the text of one character range, with each line ending in it.
-    ///
-    /// The range must come from this text state.
-    #[must_use]
-    pub fn range_text(&self, range: CharRange) -> String {
-        self.rope
-            .slice(range.start().get()..range.end().get())
-            .into()
     }
 
     /// Returns the position of each carriage return without a line feed.
@@ -1053,6 +870,7 @@ impl TextBuffer {
                 .map(|change| (change.new_start, &*change.removed, &*change.inserted)),
         );
         self.text_splices = text_splices(&entry, false);
+        self.resident.splice(&self.line_splices);
         self.rope = staged_rope;
         self.lines = lines_after;
         self.lone_carriage_returns = lone_carriage_returns_after(
@@ -1077,6 +895,7 @@ impl TextBuffer {
             history,
             line_splices: splices,
             text_splices: replaced,
+            resident,
             ..
         } = self;
         let entry = history.step_back()?;
@@ -1093,6 +912,7 @@ impl TextBuffer {
                 .iter()
                 .map(|change| (change.start, &*change.inserted, &*change.removed)),
         );
+        resident.splice(splices);
         let cursor = entry.cursor_before;
         debug_assert!(
             ends_with_line_ending(rope),
@@ -1121,6 +941,7 @@ impl TextBuffer {
             history,
             line_splices: splices,
             text_splices: replaced,
+            resident,
             ..
         } = self;
         let entry = history.step_forward()?;
@@ -1133,6 +954,7 @@ impl TextBuffer {
                 .iter()
                 .map(|change| (change.new_start, &*change.removed, &*change.inserted)),
         );
+        resident.splice(splices);
         debug_assert!(
             ends_with_line_ending(rope),
             "redo restores a state with a final rope terminator"
@@ -1173,22 +995,13 @@ impl TextBuffer {
     pub const fn history_move(&self) -> Option<HistoryMove> {
         self.history.crossed()
     }
-
-    fn line_slice(&self, line: LineIndex) -> RopeSlice<'_> {
-        let slice = self.rope.line(line.get());
-        let mut end = slice.len_chars();
-        if end > 0 && slice.char(end - 1) == '\n' {
-            end -= 1;
-            if end > 0 && slice.char(end - 1) == '\r' {
-                end -= 1;
-            }
-        }
-        slice.slice(..end)
-    }
 }
 
 impl fmt::Display for TextBuffer {
     /// Writes the complete buffer text, including every line terminator.
+    ///
+    /// The pinned lines do not bound it. Code of the event loop reads through
+    /// [`TextBuffer::text`], which reports text that is not resident.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         for chunk in self.rope.chunks() {
             formatter.write_str(chunk)?;

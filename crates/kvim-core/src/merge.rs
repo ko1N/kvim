@@ -84,7 +84,7 @@ impl ThreeWayMerge {
 /// assert!(merge.conflicts().is_empty());
 /// let transaction = merge.transaction().expect("the file changed a line").clone();
 /// buffer.apply(transaction).expect("the transaction fits the buffer");
-/// assert_eq!(buffer.file_content(), "A\nb\nc\nD\n");
+/// assert_eq!(buffer.file_content().unwrap(), "A\nb\nc\nD\n");
 ///
 /// // Both change the first line, so the buffer keeps its line.
 /// let file = TextBuffer::from_text("1\nb\nc\nD\n", limit).expect("small");

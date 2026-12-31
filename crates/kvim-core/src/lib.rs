@@ -39,6 +39,8 @@ mod difference;
 mod history;
 mod indent;
 mod merge;
+mod read;
+mod residency;
 mod transaction;
 
 #[cfg(test)]
@@ -56,4 +58,5 @@ pub use difference::{HunkKind, LineDifference, LineHunk, LineSpan, line_differen
 pub use history::{HistoryMove, HistoryState, UNDO_HISTORY_ENTRIES_MAX, UndoStepId};
 pub use indent::{IndentPolicy, LineIndent, ShiftDirection};
 pub use merge::{MergeConflict, ThreeWayMerge, merge_three_way};
+pub use residency::{NotResident, PAGE_BYTES, TextRead};
 pub use transaction::{CharRange, EditTransaction, TextChange, TransactionError};

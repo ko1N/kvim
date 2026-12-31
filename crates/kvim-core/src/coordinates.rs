@@ -66,8 +66,8 @@ pub enum CoordinateError {
 ///
 /// let buffer = TextBuffer::from_text("hé", BufferBytesMax::default())
 ///     .expect("the text is small");
-/// assert_eq!(buffer.byte_offset(3).expect("3 ends the text").get(), 3);
-/// assert!(buffer.byte_offset(2).is_err());
+/// assert_eq!(buffer.byte_offset(3).unwrap().expect("3 ends the text").get(), 3);
+/// assert!(buffer.byte_offset(2).unwrap().is_err());
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ByteOffset(usize);
@@ -99,7 +99,7 @@ impl ByteOffset {
 ///     .expect("the text is small");
 /// let position = buffer.char_position(2).expect("2 ends the text");
 /// assert_eq!(position.get(), 2);
-/// assert_eq!(buffer.char_to_byte(position).get(), 3);
+/// assert_eq!(buffer.char_to_byte(position).unwrap().get(), 3);
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct CharPosition(usize);
@@ -168,8 +168,8 @@ impl LineIndex {
 /// let buffer = TextBuffer::from_text("héllo\nworld\n", BufferBytesMax::default())
 ///     .expect("the text is small");
 /// let line = buffer.line_index(0).expect("the first line exists");
-/// assert_eq!(buffer.source_column(line, 5).expect("the line holds 5 characters").get(), 5);
-/// assert!(buffer.source_column(line, 6).is_err());
+/// assert_eq!(buffer.source_column(line, 5).unwrap().expect("the line holds 5 characters").get(), 5);
+/// assert!(buffer.source_column(line, 6).unwrap().is_err());
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SourceColumn(usize);

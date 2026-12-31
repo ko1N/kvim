@@ -1,5 +1,4 @@
 # The production files above 1,200 lines and their line counts (D-044). A count may only fall.
-crates/kvim-core/src/buffer.rs 1333
 crates/kvim-editor/src/edit.rs 1363
 crates/kvim-editor/src/state.rs 1967
 crates/kvim-embed/src/worktree.rs 4548
