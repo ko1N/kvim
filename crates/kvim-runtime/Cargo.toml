@@ -26,6 +26,8 @@ tokio-util.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+# The seeded simulator of the worker service
+rand_chacha.workspace = true
 # Unique temporary directories of the tests
 tempfile.workspace = true
 # The paused clock of the tests

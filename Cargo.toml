@@ -62,6 +62,10 @@ rustix = { version = "1.1.6", features = ["fs", "process"] }
 # Temporary directories of the tests
 tempfile = "3.27"
 
+# The seeded random numbers of the simulators; the algorithm is fixed, so one
+# seed replays one run.
+rand_chacha = "0.9"
+
 # Unicode case mapping
 icu_casemap = "2.3"
 

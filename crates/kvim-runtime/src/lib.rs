@@ -52,6 +52,9 @@ mod watch;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod sim_tests;
+
 pub use watch::{
     FileWatcher, WATCH_BATCH_QUEUE_MAX, WATCH_COALESCE_WINDOW, WatchBatch, WatchCoverage,
     WatchError, WatchEvent, WatchEventError, WatchFidelity, WatchKind, is_ignored,
