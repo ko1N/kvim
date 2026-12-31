@@ -82,7 +82,9 @@ const GAP_CELLS: u16 = 1;
 /// The number of cells between two segments of the key hint row.
 const HINT_SEGMENT_GAP_CELLS: u16 = 4;
 
-/// The smallest query that starts one search. Anchor: structure. An empty query names no search (D-022).
+/// The smallest query that starts one search.
+///
+/// Anchor: structure. An empty query names no search (D-022).
 const SEARCH_CHARS_MIN: usize = 1;
 
 /// The placeholder that the query row shows in place of a bare prefix.

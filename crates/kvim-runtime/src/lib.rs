@@ -1382,7 +1382,9 @@ struct OutputCapture {
     overflowed: CancellationToken,
 }
 
-/// The read buffer for one captured stream. Anchor: a buffer size, not a limit (D-022).
+/// The read buffer for one captured stream.
+///
+/// Anchor: a buffer size, not a limit (D-022).
 const PROCESS_READ_CHUNK_BYTES: usize = 8 * 1024;
 
 /// Reads one stream of a command until the stream ends or the command ends.

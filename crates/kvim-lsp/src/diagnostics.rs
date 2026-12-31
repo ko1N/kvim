@@ -57,7 +57,9 @@ use crate::protocol::{
 /// The bytes of the exact text of one changed document.
 ///
 /// The value matches the file bound of `docs/text-model.md`, so every buffer
-/// that the editor holds also reaches a language server. Anchor: equal to the file bound (D-026), checked by `limit_relations`.
+/// that the editor holds also reaches a language server.
+///
+/// Anchor: equal to the file bound (D-026), checked by `limit_relations`.
 pub const LSP_DOCUMENT_BYTES_MAX: usize = 4 * 1024 * 1024;
 
 /// The method that carries one pulled diagnostic report.

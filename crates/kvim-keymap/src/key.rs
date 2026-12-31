@@ -6,7 +6,9 @@ use std::fmt;
 ///
 /// The longest chord prefix is `C-A-`, and the longest key name is `S-Tab`. A
 /// character key writes at most four bytes after the prefix. The bound therefore
-/// covers every label, and a help layout can reserve one fixed column width. Anchor: structure, the longest label (D-022).
+/// covers every label, and a help layout can reserve one fixed column width.
+///
+/// Anchor: structure, the longest label (D-022).
 pub const KEY_LABEL_BYTES_MAX: usize = 11;
 
 /// The modifier chord that a key carries.

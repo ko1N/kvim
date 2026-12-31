@@ -69,7 +69,9 @@ pub const WHICH_KEY_DELAY_DEFAULT: Duration = Duration::from_millis(500);
 /// The largest number of rows that the notification overlay paints.
 ///
 /// This is a kvim design. The value comes originally from `fidget.nvim`. See
-/// `docs/language-services.md`. Anchor: kvim design (D-022).
+/// `docs/language-services.md`.
+///
+/// Anchor: kvim design (D-022).
 pub const NOTIFICATION_ROWS_MAX: usize = 16;
 
 /// The default time of one complete spinner cycle of the notification overlay.

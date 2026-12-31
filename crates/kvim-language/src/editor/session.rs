@@ -68,7 +68,9 @@ use crate::server::{LanguageServerId, ServerFormatting};
 /// The delay after which a change settles and the session pulls again.
 ///
 /// The value is `debounce_text_changes` of Neovim 0.12, so one burst of edits
-/// starts one pull. See `docs/language-services.md`. Anchor: Neovim 0.12 `debounce_text_changes` (D-022).
+/// starts one pull. See `docs/language-services.md`.
+///
+/// Anchor: Neovim 0.12 `debounce_text_changes` (D-022).
 pub const LSP_DIAGNOSTIC_PULL_DELAY: Duration = Duration::from_millis(150);
 
 /// The notification that publishes the diagnostics of one document.
@@ -2039,7 +2041,9 @@ fn hover_part(object: &Map<String, Value>) -> Option<(String, MarkupKind)> {
 /// the opening one, so a fence around a text that holds backticks must be
 /// longer than the longest run inside that text.
 fn fence_backticks(value: &str) -> usize {
-    /// The backticks of the shortest fence of CommonMark. Anchor: the CommonMark specification (D-022).
+    /// The backticks of the shortest fence of CommonMark.
+    ///
+    /// Anchor: the CommonMark specification (D-022).
     const FENCE_BACKTICKS_MIN: usize = 3;
 
     let mut longest = 0_usize;

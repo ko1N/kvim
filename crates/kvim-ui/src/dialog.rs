@@ -11,13 +11,21 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::cells::text_cells;
 
-/// The largest number of columns that one vertical panel may occupy. Anchor: layout value (D-022).
+/// The largest number of columns that one vertical panel may occupy.
+///
+/// Anchor: layout value (D-022).
 pub const DIALOG_VERTICAL_PANEL_COLUMNS_MAX: u16 = 240;
-/// The largest number of wrapped rows that one vertical choice may occupy. Anchor: layout value (D-022).
+/// The largest number of wrapped rows that one vertical choice may occupy.
+///
+/// Anchor: layout value (D-022).
 pub const DIALOG_VERTICAL_CHOICE_ROWS_MAX: u16 = 8;
-/// The largest number of rows that one popup may occupy. Anchor: layout value (D-022).
+/// The largest number of rows that one popup may occupy.
+///
+/// Anchor: layout value (D-022).
 pub const DIALOG_POPUP_ROWS_MAX: u16 = 24;
-/// The largest number of columns that one popup may occupy. Anchor: layout value (D-022).
+/// The largest number of columns that one popup may occupy.
+///
+/// Anchor: layout value (D-022).
 pub const DIALOG_POPUP_COLUMNS_MAX: u16 = 80;
 
 /// One caller-owned choice of a dialog.
