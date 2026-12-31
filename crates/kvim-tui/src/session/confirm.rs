@@ -26,6 +26,7 @@ use crate::tree::TreeChange;
 
 #[cfg(test)]
 use super::messages::MessageLevel;
+use super::messages::failure_text;
 
 /// Converts one terminal-neutral Kvim key to the dialog vocabulary.
 pub(super) fn dialog_key(key: Key) -> DialogKey {
@@ -446,7 +447,10 @@ impl Session {
         }
         // Another question owns the keys, so kvim keeps the file.
         self.fail_save(
-            format!("cannot save {name}: the file changed on disk; use :w! to overwrite it"),
+            format!(
+                "{}; use :w! to overwrite it",
+                failure_text("save", "the file changed on disk", &name)
+            ),
             run,
         )
     }

@@ -19,6 +19,7 @@ use crate::session::close::LastBuffer;
 use crate::session::file_ops::reload::{PendingReload, ReloadOrigin};
 use crate::session::file_ops::save::{FormatBeforeSave, SaveAllRun, SaveGoal, SaveStep};
 use crate::session::messages::MessageLevel;
+use crate::session::messages::failure_text;
 use crate::session::types::{FileRequestFailure, Redraw, file_name_of};
 use crate::session::waiting::SaveWait;
 use crate::session::{RunEnd, Session, UnsavedChanges, tree_change};
@@ -323,7 +324,7 @@ impl Session {
                         _ => requested.absolute(&self.root),
                     };
                     self.set_message(
-                        format!("cannot open {}: {error}", requested.display()),
+                        failure_text("open", error, &self.shown_path(&requested)),
                         MessageLevel::Error,
                     );
                     Redraw::Needed
@@ -474,7 +475,7 @@ impl Session {
                     .buffers
                     .get(*buffer)
                     .map_or_else(String::new, |file| file.name().to_owned());
-                let text = format!("cannot save {name}: {}", failure.message());
+                let text = failure_text("save", failure.message(), &name);
                 Some(self.fail_save(text, Some(run.clone())))
             }
             _ => None,

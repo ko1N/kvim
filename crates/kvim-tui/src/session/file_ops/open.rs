@@ -16,6 +16,7 @@ use crate::session::command_line::PathSyntax;
 use crate::session::file_ops::{BlockingFile, OpenTarget, PendingFile};
 use crate::session::held_input::HeldInput;
 use crate::session::messages::MessageLevel;
+use crate::session::messages::{failure_text, file_counts};
 use crate::session::types::Redraw;
 
 /// Which files the file commands of one editor reach.
@@ -346,7 +347,7 @@ impl Session {
 
     fn refuse_open(&mut self, shown: &Path, error: &str) -> Redraw {
         self.set_message(
-            format!("cannot open {}: {error}", shown.display()),
+            failure_text("open", error, &self.shown_path(shown)),
             MessageLevel::Error,
         );
         Redraw::Needed
@@ -378,8 +379,7 @@ impl Session {
                 .or(Redraw::Needed);
         }
         let name = target.as_path().display().to_string();
-        let lines = text.line_count();
-        let bytes = text.len_bytes();
+        let (lines, bytes) = file_counts(&text);
         let path = target.as_path().to_path_buf();
         let loaded = FileBuffer::loaded(text, target, identity);
         let Some(id) = self.buffers.insert(loaded) else {

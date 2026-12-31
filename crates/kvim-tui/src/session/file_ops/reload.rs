@@ -21,6 +21,7 @@ use crate::session::confirm::ConfirmedAction;
 use crate::session::file_ops::save::NO_FILE_NAME_NOTE;
 use crate::session::file_ops::{BlockingFile, PendingFile};
 use crate::session::messages::MessageLevel;
+use crate::session::messages::{failure_text, file_counts};
 use crate::session::pointer::PointerDragState;
 use crate::session::types::Redraw;
 
@@ -335,8 +336,7 @@ impl Session {
             debug_assert!(false, "the caller names a loaded buffer");
             return Redraw::Skipped;
         };
-        let lines = text.line_count();
-        let bytes = text.len_bytes();
+        let (lines, bytes) = file_counts(&text);
         loaded.reload(text, identity);
         let name = loaded.name().to_owned();
         if unsaved == UnsavedText::Discard {
@@ -498,7 +498,7 @@ impl Session {
             return Redraw::Skipped;
         }
         self.set_message(
-            format!("cannot reload {}: {error}", path.display()),
+            failure_text("reload", error, &self.shown_path(path)),
             MessageLevel::Error,
         );
         Redraw::Needed

@@ -14,6 +14,7 @@ use super::close::UnsavedChanges;
 use super::file_ops::save::RunEnd;
 use super::held_input::HeldInput;
 use super::messages::MessageLevel;
+use crate::session::messages::failure_text;
 use super::types::Redraw;
 use crate::completion::PathContext;
 use crate::language::AfterSave;
@@ -69,7 +70,7 @@ impl Session {
         )
         .map_err(|error| {
             self.set_message(
-                format!("cannot {verb} {typed}: {error}"),
+                failure_text(verb, error, typed),
                 MessageLevel::Error,
             );
             Redraw::Needed

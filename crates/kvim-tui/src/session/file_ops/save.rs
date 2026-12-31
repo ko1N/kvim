@@ -26,6 +26,7 @@ use crate::session::file_ops::{
     BlockingFile, FILE_OPERATION_RUNNING_NOTE, PendingFile, WaitingWrite,
 };
 use crate::session::messages::MessageLevel;
+use crate::session::messages::failure_text;
 use crate::session::types::{JOB_FORMATTER, JOB_OBSOLETE, Redraw, RunState};
 use crate::session::waiting::SaveWait;
 
@@ -359,7 +360,7 @@ impl Session {
             Ok(path) => path,
             Err(reason) => {
                 self.set_message(
-                    format!("cannot save {}: {reason}", typed.display()),
+                    failure_text("save", reason, &self.shown_path(&typed)),
                     MessageLevel::Error,
                 );
                 return Redraw::Needed;
@@ -730,7 +731,7 @@ impl Session {
             .buffers
             .get(buffer)
             .map_or_else(String::new, |file| file.name().to_owned());
-        self.fail_save(format!("cannot save {name}: {reason}"), Some(run))
+        self.fail_save(failure_text("save", reason, &name), Some(run))
     }
 
     /// Returns the request that writes one buffer, or `None` for a save of the
@@ -936,14 +937,14 @@ impl Session {
                     return self.ask_overwrite_changed(buffer, found, then, format, run);
                 }
                 let shown = match &goal {
-                    SaveGoal::Path { typed, .. } => typed.display(),
-                    SaveGoal::Own(_) | SaveGoal::Approved(_) => requested.display(),
+                    SaveGoal::Path { typed, .. } => self.shown_path(typed),
+                    SaveGoal::Own(_) | SaveGoal::Approved(_) => self.shown_path(&requested),
                 };
                 let text = match error {
                     SaveError::Exists => {
-                        format!("cannot save {shown}: {error}; use :w! {shown} to overwrite it")
+                        format!("cannot save: {error}; use :w! {shown} to overwrite it")
                     }
-                    _ => format!("cannot save {shown}: {error}"),
+                    _ => failure_text("save", error, &shown),
                 };
                 return self.fail_save(text, run);
             }
@@ -958,10 +959,10 @@ impl Session {
                     // The file on disk is damaged, and the text names the way back.
                     SaveError::Partial { backup, .. } => format!(
                         "{} is only partly written; the old text is in {}",
-                        requested.display(),
-                        backup.display()
+                        self.shown_path(&requested),
+                        self.shown_path(backup)
                     ),
-                    _ => format!("cannot prove save of {}: {report}", requested.display()),
+                    _ => failure_text("prove the save", report, &self.shown_path(&requested)),
                 };
                 return self.fail_save(text, run);
             }

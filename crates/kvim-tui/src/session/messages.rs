@@ -3,6 +3,9 @@
 //! Each report reaches the message line and the bounded log. The log also takes
 //! the reports that reach no message line. See `docs/windows.md`.
 
+use std::path::Path;
+
+use kvim_core::TextBuffer;
 use kvim_editor::CommandOutcome;
 use kvim_language::{LanguageServerId, ServerReport};
 
@@ -34,6 +37,24 @@ pub(super) fn clip_message_line(text: impl Into<String>) -> String {
         return text;
     }
     text.chars().take(MESSAGE_CHARS_MAX).collect()
+}
+
+/// Returns the report of one failed file operation.
+///
+/// The reason comes before the path, so a narrow message line shows the reason
+/// even when a long path continues on more rows.
+pub(super) fn failure_text(verb: &str, reason: impl std::fmt::Display, path: &str) -> String {
+    format!("cannot {verb}: {reason} ({path})")
+}
+
+/// Returns the line count and the byte count that a load reports.
+///
+/// An empty file reports `0L, 0B`, as Neovim does (D-007), so the count uses the
+/// logical length, which is zero only for a buffer that holds no line.
+pub(super) fn file_counts(text: &TextBuffer) -> (usize, usize) {
+    let bytes = text.logical_len_bytes();
+    let lines = if bytes == 0 { 0 } else { text.line_count() };
+    (lines, bytes)
 }
 
 /// One message-line entry.
@@ -86,6 +107,20 @@ impl Message {
 }
 
 impl Session {
+    /// Returns a path as a message shows it, with the home directory as `~`
+    /// (D-007).
+    pub(super) fn shown_path(&self, path: &Path) -> String {
+        if let Some(home) = self.home_directory.as_deref()
+            && let Ok(rest) = path.strip_prefix(home)
+        {
+            if rest.as_os_str().is_empty() {
+                return "~".to_owned();
+            }
+            return format!("~/{}", rest.display());
+        }
+        path.display().to_string()
+    }
+
     /// Returns the last message, or `None` while the line is empty.
     #[must_use]
     pub fn message(&self) -> Option<&Message> {
