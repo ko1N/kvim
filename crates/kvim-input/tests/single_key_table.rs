@@ -43,7 +43,13 @@ const DIALOG_ADAPTER: &str = "kvim-tui/src/session/confirm.rs";
 /// The owner of the session, which held the dialog adapter before the split
 /// into files. It compares a key with the stop key and with the step back of
 /// the which-key overlay, and it maps no key to an editor command.
-const SESSION_OWNER: &str = "kvim-tui/src/session.rs";
+/// The session root, its event loop, and its key handling form the session owner. The event loop
+/// owns the Ctrl-C key of the host, and the key handling steps a which-key sequence back with Backspace.
+const SESSION_OWNERS: [&str; 3] = [
+    "kvim-tui/src/session.rs",
+    "kvim-tui/src/session/event_loop.rs",
+    "kvim-tui/src/session/keys.rs",
+];
 
 /// One production source file with its workspace-relative name.
 struct Source {
@@ -316,7 +322,7 @@ fn only_the_kvim_preset_names_a_key_code() {
         if source.name == BINDING_TABLE
             || source.name == SHARED_ADAPTER
             || source.name == DIALOG_ADAPTER
-            || source.name == SESSION_OWNER
+            || SESSION_OWNERS.contains(&source.name.as_str())
         {
             continue;
         }
