@@ -545,7 +545,7 @@ async fn a_refresh_aware_pull_bounds_refresh_cancellation_turnover() {
 
     assert!(matches!(
         failure(&report),
-        LspError::Response { code: -32802 }
+        LspError::Response { code: -32802, .. }
     ));
     assert!(report.diagnostics().is_empty());
     session.close().await;

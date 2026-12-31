@@ -1843,7 +1843,7 @@ impl DiagnosticsConversation {
                     || error.code != LSP_SERVER_CANCELLED
                     || refresh_pulls >= LSP_DIAGNOSTIC_REFRESH_PULLS_MAX
                 {
-                    return Err(LspError::Response { code: error.code });
+                    return Err(error.to_error());
                 }
             } else {
                 let result = envelope.result.ok_or(LspError::MalformedResponse)?;

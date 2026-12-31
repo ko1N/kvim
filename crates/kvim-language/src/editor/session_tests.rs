@@ -1114,7 +1114,7 @@ async fn reports_a_protocol_error_code() {
     assert!(matches!(
         harness.next().await,
         LanguageOutcome::Failed {
-            error: LspError::Response { code: -32603 },
+            error: LspError::Response { code: -32603, .. },
             ..
         }
     ));
@@ -3070,7 +3070,7 @@ async fn a_failed_pull_is_reported_and_no_empty_set() {
     assert!(matches!(
         harness.next().await,
         LanguageOutcome::PullFailed {
-            error: LspError::Response { code: -32603 },
+            error: LspError::Response { code: -32603, .. },
             ..
         }
     ));

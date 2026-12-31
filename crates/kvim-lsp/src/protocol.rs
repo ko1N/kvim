@@ -187,10 +187,18 @@ pub enum LspError {
     #[error("the language server position does not address a character boundary")]
     InvalidPosition,
     /// The server answered with a JSON-RPC error.
-    #[error("the language server returned JSON-RPC error {code}")]
+    ///
+    /// The message lives inside one protocol message, which the message bound
+    /// already limits. The display clips it.
+    #[error(
+        "the language server returned JSON-RPC error {code}: {}",
+        clipped(message)
+    )]
     Response {
         /// The JSON-RPC error code.
         code: i64,
+        /// The message that the server gave, empty when it gave none.
+        message: String,
     },
     /// The document is not open in this session.
     #[error("the document is not open in the language server session")]
@@ -217,6 +225,21 @@ pub enum LspError {
         /// The measured value.
         actual: usize,
     },
+}
+
+/// The number of characters of a server message that one display keeps.
+const RESPONSE_MESSAGE_DISPLAY_CHARS: usize = 200;
+
+/// Clips one server message for display.
+fn clipped(message: &str) -> String {
+    let mut shown: String = message
+        .chars()
+        .take(RESPONSE_MESSAGE_DISPLAY_CHARS)
+        .collect();
+    if shown.len() < message.len() {
+        shown.push('…');
+    }
+    shown
 }
 
 impl LspError {
@@ -848,12 +871,24 @@ pub const LSP_SERVER_CANCELLED: i64 = -32_802;
 pub struct RpcResponseError {
     /// The stable JSON-RPC or LSP error code.
     pub code: i64,
+    /// The message of the server, empty when it gave none.
+    #[serde(default)]
+    pub message: String,
     /// The unparsed details of the error.
     #[serde(default)]
     pub data: Option<Box<RawValue>>,
 }
 
 impl RpcResponseError {
+    /// Returns the failure that this error member reports.
+    #[must_use]
+    pub fn to_error(&self) -> LspError {
+        LspError::Response {
+            code: self.code,
+            message: self.message.clone(),
+        }
+    }
+
     /// Reports whether a server that cancelled a diagnostic request wants it
     /// again.
     ///

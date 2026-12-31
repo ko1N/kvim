@@ -1350,7 +1350,7 @@ async fn await_response(
             continue;
         }
         if let Some(error) = envelope.error {
-            return Err(LspError::Response { code: error.code });
+            return Err(error.to_error());
         }
         return envelope.result.ok_or(LspError::MalformedResponse);
     }

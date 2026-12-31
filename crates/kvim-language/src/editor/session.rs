@@ -971,7 +971,7 @@ impl Session<'_> {
             return Ok(());
         }
         let result = match (envelope.error, envelope.result) {
-            (Some(error), _) => Err(LspError::Response { code: error.code }),
+            (Some(error), _) => Err(error.to_error()),
             (None, Some(value)) => self.answer(&pending, &value),
             (None, None) => Err(LspError::MalformedResponse),
         };

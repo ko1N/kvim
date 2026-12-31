@@ -5,7 +5,7 @@ use tokio::io::{AsyncWriteExt, duplex};
 
 use super::{
     ArrayBudget, LSP_HEADER_BYTES_MAX, LSP_MESSAGE_BYTES_MAX, LSP_OUTPUT_BYTES_MAX, LspBound,
-    LspError, WorkspaceRoot, deserialize_bounded_array, enforce, read_frame,
+    LspError, RpcResponseError, WorkspaceRoot, deserialize_bounded_array, enforce, read_frame,
 };
 
 /// The capacity of the in-memory pipe that stands in for one server stream.
@@ -228,4 +228,19 @@ fn a_contained_path_names_its_worktree_relative_path() {
         root.relative_path(Path::new("/workspace/../etc/passwd")),
         Err(LspError::PathEscape)
     ));
+}
+
+#[test]
+fn a_response_error_shows_the_clipped_server_message() {
+    let error: RpcResponseError =
+        serde_json::from_str(r#"{"code":-32603,"message":"index out of range"}"#)
+            .expect("the error member parses");
+    let shown = error.to_error().to_string();
+    assert!(shown.contains("-32603") && shown.contains("index out of range"));
+
+    let long = LspError::Response {
+        code: 1,
+        message: "x".repeat(1_000),
+    };
+    assert!(long.to_string().chars().count() < 300, "the display clips");
 }
