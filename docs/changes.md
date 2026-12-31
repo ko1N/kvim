@@ -139,7 +139,7 @@ the label. Without a host, the label is empty, and nothing else differs.
 | Change marks of a buffer | `kvim-tui`, the unit `changes.rs` | A pure model: ranges, kinds, source labels, and the move with edits. |
 | Follow state and the jumps | `kvim-tui`, the session unit `session/follow.rs` | The follow window, the pause rule, and the preview buffer. |
 | Change list picker | `kvim-tui`, `session/pickers.rs` | One more source for the present picker. |
-| Theme roles | `kvim-ui` | Added, changed, deleted, incoming, and conflict. `SourceChangeEmphasis` becomes the incoming role. |
+| Theme roles | `kvim-tui`, `theme.rs` | Added, changed, deleted, incoming, and conflict. `SourceChangeEmphasis` becomes the incoming role. |
 | Actions and keys | `kvim-input`, `kvim-keymap` | Six actions in the registry and the key table. |
 | Settings | `kvim-settings` | One `ChangeSettings` group in `EditorSettings`. |
 | Facade | `kvim-embed` | `report_source_change`, the follow state, and the six actions. |
