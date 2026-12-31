@@ -802,6 +802,19 @@ patch release must not intentionally break a documented public facade.
 - `PreviewKey::new` takes the rows of the preview pane as its fourth argument,
   and `read_preview` takes `(line, rows)` and a `CancellationToken`.
   `kvim_workspace::PickerRequest::run` is unchanged.
+- Slice 33 keeps error causes and removes copies:
+  - `kvim_lsp::LspError` adds `Json`, which carries the `serde_json` error that
+    `MalformedResponse` used to hide. `LspError::Response` adds `message`, and
+    `RpcResponseError` adds `message` and `to_error`. `PulledReport`,
+    `PublishedDiagnostics`, and `UNCHANGED_REPORT` are public, and
+    `kvim_language` reads them from `kvim_lsp`.
+  - `kvim_language::DiagnosticsRegistryError::Serialization` adds `category`.
+  - `kvim_workspace::write_record` returns `Result<(), UndoFileError>`, and
+    `SavedBuffer` adds `undo_warning`. `parse_matches` returns `ParsedMatches`.
+    `GitStatus` adds `glyph`, and `kvim_tui::FileRowGit` is an alias of it.
+  - `kvim_keymap::PointerModifiers::new` is gone. Start from
+    `PointerModifiers::NONE` and call `with_control`, `with_alt`, or
+    `with_super_key`.
 
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays
