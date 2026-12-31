@@ -1549,3 +1549,27 @@ fn an_accepted_picker_row_records_the_position_that_it_left() {
         "`Tab` returns to the accepted row"
     );
 }
+
+#[test]
+fn the_preview_rows_follow_a_resize_of_the_terminal() {
+    let (_dir, mut session) = workspace();
+    open_picker(&mut session, "ff");
+    drain(&mut session);
+    type_keys(&mut session, "main");
+    drain(&mut session);
+
+    let _ = session.handle_event(
+        TerminalEvent::Resize {
+            columns: WIDTH,
+            rows: 20,
+        },
+        Duration::ZERO,
+    );
+    let request = session
+        .take_picker_request()
+        .expect("a new pane height asks for a new preview");
+    let kvim_workspace::PickerRequest::Preview(key) = request else {
+        panic!("the request is the preview of the selected row");
+    };
+    assert_eq!(key.rows(), 20, "the preview reads the rows of the new pane");
+}
