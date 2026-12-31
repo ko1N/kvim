@@ -102,8 +102,8 @@ pub use mutation::{
 #[cfg(feature = "services")]
 pub use paged::{
     INDEX_BATCH_PAGES, IndexBatch, IndexEnd, IndexOutcome, IndexRequest, PAGE_CACHE_BYTES,
-    PageReadError, PageRequest, PageResult, PageWant, PagedFile, ResidentPages, WorkerPages,
-    page_checksum,
+    PAGE_INDEX_VERSION, PageReadError, PageRequest, PageResult, PageWant, PagedFile, ResidentPages,
+    WorkerPages, page_checksum, page_index_path, read_page_index, write_page_index,
 };
 #[cfg(feature = "services")]
 pub use picker::{

@@ -14,13 +14,17 @@
 //!   against the checksum of the index.
 //! - [`ResidentPages`] is the page cache of one buffer and the page source of
 //!   the event loop. [`WorkerPages`] is the page source of a worker.
+//! - [`write_page_index`] and [`read_page_index`] keep the index for the next
+//!   open.
 
 mod cache;
 mod file;
 mod index_pass;
 mod service;
+mod stored_index;
 
 pub use cache::{PAGE_CACHE_BYTES, ResidentPages, WorkerPages};
 pub use file::{PageReadError, PagedFile, page_checksum};
 pub use index_pass::{INDEX_BATCH_PAGES, IndexBatch, IndexEnd, IndexOutcome, IndexRequest};
 pub use service::{PageRequest, PageResult, PageWant};
+pub use stored_index::{PAGE_INDEX_VERSION, page_index_path, read_page_index, write_page_index};
