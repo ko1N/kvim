@@ -12,6 +12,7 @@ mod host_command;
 mod pickers;
 mod pointer;
 mod prompt;
+mod recovery;
 mod search;
 mod sidebar;
 mod source_view;
