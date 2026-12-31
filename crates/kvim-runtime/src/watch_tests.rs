@@ -1366,3 +1366,54 @@ async fn a_shutdown_during_the_registration_ends_the_watch() {
         .await
         .expect("the shutdown waits for the registration and then returns");
 }
+
+/// Linux refuses a watch on a directory that the process cannot read. The other
+/// platforms accept that watch, so only Linux can prove this rule.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_directory_keeps_the_watches_after_it_in_the_batch() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let _platform_watcher = PLATFORM_WATCHER.blocking_lock();
+    let tree = TempTree::new("refused-in-the-middle");
+    let (mut registration, _) =
+        Registration::start(pending(tree.root())).expect("the platform watches a readable root");
+
+    let directories: Vec<_> = ["before", "closed-a", "between", "closed-b", "after"]
+        .into_iter()
+        .map(|name| {
+            std::fs::create_dir(tree.root().as_path().join(name)).expect("the fixture exists");
+            WorktreeDirectoryPath::Relative(
+                WorktreeRelativePath::new(name).expect("the fixture path is valid"),
+            )
+        })
+        .collect();
+    let set_mode = |mode| {
+        for name in ["closed-a", "closed-b"] {
+            std::fs::set_permissions(
+                tree.root().as_path().join(name),
+                std::fs::Permissions::from_mode(mode),
+            )
+            .expect("the test owns the fixture");
+        }
+    };
+    set_mode(0o000);
+    let coverage = registration.apply(&BTreeSet::new(), &directories);
+    set_mode(0o700);
+
+    let coverage = coverage.expect("a refused directory below the root keeps the registration");
+    assert_eq!(coverage.refused, 2);
+    assert!(
+        directories
+            .iter()
+            .all(|directory| registration.directories.contains(directory))
+    );
+    let watched = registration
+        .watcher
+        .watched_paths()
+        .expect("the watcher answers");
+    for name in ["before", "between", "after"] {
+        let path = tree.root().as_path().join(name);
+        assert!(watched.iter().any(|watch| watch.path == path), "{name}");
+    }
+}

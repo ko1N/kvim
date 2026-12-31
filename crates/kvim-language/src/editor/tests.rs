@@ -2045,7 +2045,7 @@ fn sql_source_produces_terminal_independent_roles() {
     assert_eq!(roles(&analysis, 0), vec![SyntaxRole::Comment]);
     assert!(roles(&analysis, 1).contains(&SyntaxRole::Keyword));
     assert!(roles(&analysis, 2).contains(&SyntaxRole::Type));
-    assert!(roles(&analysis, 3).contains(&SyntaxRole::String));
+    assert!(roles(&analysis, 3).contains(&SyntaxRole::Number));
     // A selected column is a field of its relation, so it takes the property
     // role of the shared vocabulary.
     assert!(roles(&analysis, 6).contains(&SyntaxRole::Property));

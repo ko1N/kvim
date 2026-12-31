@@ -11,6 +11,8 @@
 //! editor also needs the syntax tree for the indent query and for the reuse
 //! input of the next parse.
 
+use std::ops::ControlFlow;
+
 use tokio_util::sync::CancellationToken;
 use tree_sitter::{Node, ParseOptions, ParseState, Parser, Tree};
 
@@ -132,7 +134,13 @@ fn parse(
         .map_err(|_| AnalysisError::ParserSetup)?;
     // The parser stops as soon as the callback reports cancellation, so a
     // superseded request releases its worker permit early.
-    let mut progress = |_: &ParseState| cancellation.is_cancelled();
+    let mut progress = |_: &ParseState| {
+        if cancellation.is_cancelled() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
     let bytes = source.as_bytes();
     let mut read = |offset: usize, _| bytes.get(offset..).unwrap_or_default();
     parser

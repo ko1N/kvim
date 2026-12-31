@@ -41,7 +41,7 @@ fn reference_spans(entry: &LanguageCatalogEntry, source: &str) -> Vec<HighlightS
     let limits = HighlightLimits::default();
     let mut highlighter = Highlighter::new();
     let events = highlighter
-        .highlight(&configuration, bytes, None, |_| None)
+        .highlight(&configuration, bytes, None, None, |_| None)
         .expect("the reference accepts the grammar");
     let mut spans = Vec::new();
     let mut active: Vec<usize> = Vec::new();

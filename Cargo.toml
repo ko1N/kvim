@@ -27,6 +27,7 @@ resolver = "3"
 [workspace.package]
 edition = "2024"
 license = "MIT"
+publish = false
 rust-version = "1.94.1"
 version = "0.1.0"
 
@@ -56,7 +57,7 @@ thiserror = "2.0"
 
 # Filesystem confinement
 cap-std = "4.0"
-rustix = { version = "1.1", features = ["fs", "process"] }
+rustix = { version = "1.1.6", features = ["fs", "process"] }
 
 # Unicode case mapping
 icu_casemap = "2.3"
@@ -75,13 +76,13 @@ unicode-segmentation = "1.12"
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
-serde_json = { version = "1.0", features = ["raw_value"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 
 # Markup
-pulldown-cmark = { version = "0.13", default-features = false }
+pulldown-cmark = { version = "0.13.6", default-features = false }
 
 # Language analysis
-tree-sitter = "0.25"
+tree-sitter = "0.27"
 tree-sitter-asm = "0.24"
 tree-sitter-bash = "0.25"
 tree-sitter-c = "0.24"
@@ -91,7 +92,7 @@ tree-sitter-fish = "3.6"
 tree-sitter-glsl = "0.2"
 tree-sitter-go = "0.25"
 tree-sitter-hcl = "1.1"
-tree-sitter-highlight = "0.25"
+tree-sitter-highlight = "0.27"
 tree-sitter-html = "0.23"
 tree-sitter-javascript = "0.25"
 tree-sitter-json = "0.24"
@@ -109,14 +110,14 @@ tree-sitter-yaml = "0.7"
 tree-sitter-zig = "1.1"
 
 # Terminal
-crossterm = { version = "0.28", features = ["event-stream"] }
+crossterm = { version = "0.29", features = ["event-stream"] }
 futures-util = "0.3"
-ratatui = { version = "0.29", default-features = false }
+ratatui = { version = "0.30", default-features = false }
 unicode-width = "0.2"
 
 # Runtime
-notify = "8.2"
-tokio = { version = "1.47", features = ["fs", "io-std", "io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
+notify = "9.0"
+tokio = { version = "1.53.3", features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 
 [profile.dev]

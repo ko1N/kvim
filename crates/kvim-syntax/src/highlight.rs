@@ -432,7 +432,11 @@ fn parse(
     let work_max = limits.parser_work_max();
     let mut progress = |_: &ParseState| {
         steps = steps.saturating_add(1);
-        steps > work_max || cancellation.is_cancelled()
+        if steps > work_max || cancellation.is_cancelled() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
     };
     let bytes = source.as_bytes();
     let mut read = |offset: usize, _| bytes.get(offset..).unwrap_or_default();
@@ -541,8 +545,8 @@ struct Captured<'tree> {
 }
 
 /// The captures of one query over one tree, with one capture of lookahead.
-struct CaptureStream<'query, 'tree, 'source> {
-    captures: QueryCaptures<'query, 'tree, &'source [u8], &'source [u8]>,
+struct CaptureStream<'query, 'tree, 'source, 'options> {
+    captures: QueryCaptures<'query, 'tree, 'options, &'source [u8], &'source [u8]>,
     /// The matches that a later pattern replaced. The stream drops each
     /// further capture of such a match. The number of captures of one tree
     /// bounds the set.
@@ -550,7 +554,7 @@ struct CaptureStream<'query, 'tree, 'source> {
     ahead: Option<Option<Captured<'tree>>>,
 }
 
-impl<'tree> CaptureStream<'_, 'tree, '_> {
+impl<'tree> CaptureStream<'_, 'tree, '_, '_> {
     /// Returns the next capture and keeps it in the stream.
     fn peek(&mut self) -> Option<Captured<'tree>> {
         if let Some(ahead) = self.ahead {
@@ -574,7 +578,7 @@ impl<'tree> CaptureStream<'_, 'tree, '_> {
             if self.replaced.contains(&found.id()) {
                 continue;
             }
-            let capture = found.captures.get(*index)?;
+            let capture = found.captures().get(*index)?;
             return Some(Captured {
                 node: capture.node,
                 name: capture.index,

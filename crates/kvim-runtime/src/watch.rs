@@ -43,7 +43,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use notify::event::{EventKind, ModifyKind};
-use notify::{Config, ErrorKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Config, ErrorKind, PathOp, RecommendedWatcher, Watcher};
 use thiserror::Error;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -990,14 +990,21 @@ impl Registration {
         if directories.is_empty() && release.is_empty() {
             return Ok(coverage);
         }
-        let mut paths = self.watcher.paths_mut();
-        for directory in release {
-            // The platform already ended the watch of a removed directory, and
-            // it never held the watch of a refused one. Both report an error
-            // that changes nothing.
-            let _ = paths.remove(&directory.display_path(&self.root));
+        // The platform already ended the watch of a removed directory, and it
+        // never held the watch of a refused one. Both report an error that
+        // changes nothing, so the batch continues with the paths after it.
+        let mut releases: Vec<PathOp> = release
+            .iter()
+            .map(|directory| PathOp::unwatch(directory.display_path(&self.root)))
+            .collect();
+        while let Err(failure) = self.watcher.update_paths(releases) {
+            if failure.origin.is_none() {
+                break;
+            }
+            releases = failure.remaining;
         }
-        let mut recorded = Vec::with_capacity(directories.len());
+        let mut admitted = Vec::with_capacity(directories.len());
+        let mut operations = Vec::with_capacity(directories.len());
         for directory in directories {
             if matches!(directory, WorktreeDirectoryPath::Relative(_)) {
                 match self.root.resolve_directory(directory) {
@@ -1038,24 +1045,44 @@ impl Registration {
                 coverage.truncated = true;
                 continue;
             }
-            let Err(error) = paths.add(&absolute, RecursiveMode::NonRecursive) else {
-                recorded.push(directory.clone());
-                continue;
-            };
-            if matches!(directory, WorktreeDirectoryPath::Root) {
-                return Err(error);
+            operations.push(PathOp::watch_non_recursive(absolute));
+            admitted.push(directory.clone());
+        }
+
+        // The platform stops a batch at the first refused path and returns the
+        // paths that it did not try. Each round therefore removes at least one
+        // path, so the loop ends after at most one round for each path.
+        let mut first = 0;
+        while let Err(failure) = self.watcher.update_paths(operations) {
+            if failure.origin.is_none() {
+                return Err(failure.source);
+            }
+            operations = failure.remaining;
+            let refused = admitted.len() - operations.len() - 1;
+            if matches!(admitted[refused], WorktreeDirectoryPath::Root) {
+                return Err(failure.source);
             }
             // Another program may remove one directory between the walk and
             // this call. The parent of that directory still reports the
             // removal, so that directory names no gap.
-            let gap = refusal(&error);
+            let gap = refusal(&failure.source);
             coverage.merge(gap);
-            if !gap.is_complete() {
-                recorded.push(directory.clone());
+            if gap.at_limit {
+                // The host refuses every later path for the same reason, so
+                // the rest of the batch counts as refused without a new try.
+                coverage.refused = coverage.refused.saturating_add(operations.len());
+                break;
             }
+            let recorded = if gap.is_complete() {
+                refused
+            } else {
+                refused + 1
+            };
+            self.directories
+                .extend(admitted[first..recorded].iter().cloned());
+            first = refused + 1;
         }
-        paths.commit()?;
-        self.directories.extend(recorded);
+        self.directories.extend(admitted.drain(first..));
         Ok(coverage)
     }
 }
