@@ -360,12 +360,12 @@ pub(super) enum BufferLines {
 pub struct TextBuffer {
     /// The buffer text. It always ends with a line ending, so every line of the
     /// buffer, including the last one, carries its own terminator.
-    rope: Rope,
+    pub(super) rope: Rope,
     line_ending: LineEnding,
     /// The ending that the load added to the last line, which the loaded text
     /// held without one.
     added_line_ending: Option<LineEnding>,
-    lines: BufferLines,
+    pub(super) lines: BufferLines,
     /// The position of each carriage return that no line feed follows, in
     /// ascending order. The load reads the complete text for it one time. Each
     /// later change updates it from the changed ranges alone.
