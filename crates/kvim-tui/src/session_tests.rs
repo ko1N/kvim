@@ -580,10 +580,10 @@ fn a_key_that_names_no_target_aborts_the_operator() {
 }
 
 #[test]
-fn a_count_above_the_maximum_aborts_the_operator() {
+fn a_count_above_the_maximum_runs_as_the_maximum() {
     let mut session = operator_session();
-    type_keys(&mut session, "d99999j");
-    assert_eq!(session.buffer().to_string(), OPERATOR_TEXT);
+    type_keys(&mut session, "d99999999999j");
+    assert_eq!(session.buffer().to_string(), "\n");
 }
 
 #[test]

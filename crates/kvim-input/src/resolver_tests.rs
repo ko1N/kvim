@@ -100,11 +100,6 @@ fn a_decimal_count_precedes_the_command() {
             vec![ch('9'), ch('9'), ch('9'), ch('9'), ch('G')],
             counted(Command::MoveLastLine, 9_999),
         ),
-        // One digit above the maximum is a mismatch that resets pending input.
-        (
-            vec![ch('9'), ch('9'), ch('9'), ch('9'), ch('9')],
-            Resolution::NoMatch,
-        ),
         // `0` is the first-column motion until a count is already open.
         (vec![ch('0')], command(Command::MoveFirstColumn)),
     ];
@@ -166,14 +161,15 @@ fn a_count_belongs_to_normal_mode_and_the_visual_modes() {
 }
 
 #[test]
-fn a_count_above_the_maximum_resets_pending_input() {
+fn a_count_above_the_maximum_clamps_and_stays_pending() {
     let mut resolver = resolver();
-    for key in [ch('9'), ch('9'), ch('9'), ch('9')] {
-        assert_eq!(resolver.resolve(key, NOW), Resolution::Pending);
+    for _ in 0..12 {
+        assert_eq!(resolver.resolve(ch('9'), NOW), Resolution::Pending);
     }
-    assert_eq!(resolver.resolve(ch('9'), NOW), Resolution::NoMatch);
-    assert_eq!(resolver.overlay_deadline(), None);
-    assert_eq!(resolver.resolve(ch('j'), NOW), command(Command::MoveDown));
+    assert_eq!(
+        resolver.resolve(ch('j'), NOW),
+        counted(Command::MoveDown, kvim_settings::COUNT_MAX)
+    );
 }
 
 #[test]

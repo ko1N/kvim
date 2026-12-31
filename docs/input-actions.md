@@ -718,8 +718,8 @@ scope declares `UnboundInput::Cancels`, so any input that its text fallback does
 not take ends the selection. A printable key that names no register ends it too,
 because the reducer validates the name that the text fallback delivered.
 
-The count maximum is 9,999. Count composition uses checked arithmetic. A count
-above the maximum is invalid and resets semantic pending state.
+The count maximum is 9,999. Count composition saturates: a count above the
+maximum runs as the maximum, and no digit is dropped, as Neovim clamps its count.
 
 Count digits, register selection, operator start, and text-object start are
 grammar-prefix transitions. They do not complete a semantic operation. A
@@ -732,9 +732,9 @@ digit keys.
 
 The semantic reducer keeps operator state through count and motion commands, so
 `d2w` deletes two words. A count before the operator multiplies with the count
-before the motion, so `2d3w` deletes six words. A count above the maximum also
-drops the operator. Neovim accepts such a count, so `d99999j` deletes there and
-changes nothing in kvim.
+before the motion, so `2d3w` deletes six words. A count above the maximum runs as
+the maximum, so `d99999999999j` deletes to the end of the buffer, as it does in
+Neovim.
 
 The resolver classifies each pending sequence as a complete match, a valid
 prefix, a cancel, or no match. A pending sequence holds at most 50 keys, as one Neovim mapping does.

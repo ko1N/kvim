@@ -85,23 +85,18 @@ fn the_zero_motion_becomes_the_zero_digit_while_a_count_is_open() {
 }
 
 #[test]
-fn a_count_above_the_maximum_resets_every_phase() {
+fn a_count_above_the_maximum_clamps_and_drops_nothing() {
     let mut reducer = reducer();
-    for _ in 0..4 {
+    for _ in 0..12 {
         assert_eq!(
             reducer.reduce(surface(Command::CountDigitNine)).reduction,
-            Reduction::Prefix
+            Reduction::Prefix,
+            "a digit above the maximum is not dropped"
         );
     }
     assert_eq!(
-        reducer.reduce(surface(Command::CountDigitNine)).reduction,
-        Reduction::Unbound,
-        "the count maximum is 9,999, so the fifth digit is invalid input"
-    );
-    assert_eq!(reducer.phases().count, Phase::Empty);
-    assert_eq!(
         reducer.reduce(surface(Command::MoveDown)).reduction,
-        operation(Command::MoveDown, None, None)
+        operation(Command::MoveDown, Some(kvim_settings::COUNT_MAX), None)
     );
 }
 
@@ -461,22 +456,14 @@ fn a_host_command_reaches_a_waiting_operator_once() {
 }
 
 #[test]
-fn an_unbound_key_and_an_overflowing_count_drop_the_operator() {
-    let digits: &[Command] = &[Command::CountDigitNine; 5];
-    for dropping in [&[][..], digits] {
-        let mut reducer = reducer();
-        reducer.reduce(surface(Command::DeleteOverMotion));
-        for digit in dropping {
-            reducer.reduce(surface(*digit));
-        }
-        if dropping.is_empty() {
-            reducer.reduce(Dispatch::Unbound);
-        }
-        assert_eq!(
-            reducer.reduce(surface(Command::MoveDown)).reduction,
-            operation(Command::MoveDown, None, None)
-        );
-    }
+fn an_unbound_key_drops_the_operator() {
+    let mut reducer = reducer();
+    reducer.reduce(surface(Command::DeleteOverMotion));
+    reducer.reduce(Dispatch::Unbound);
+    assert_eq!(
+        reducer.reduce(surface(Command::MoveDown)).reduction,
+        operation(Command::MoveDown, None, None)
+    );
 }
 
 #[test]

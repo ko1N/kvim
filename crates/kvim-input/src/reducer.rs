@@ -469,21 +469,17 @@ impl SemanticReducer {
 
     /// Extends the decimal count with one digit.
     ///
-    /// The composition is checked and bounded. A count above the maximum is
-    /// invalid input, so it resets every phase.
+    /// The composition saturates at the maximum, so a count above it runs as
+    /// the maximum, as Neovim clamps its count, and no digit is dropped.
     fn grow_count(&mut self, digit: u8) -> Reduction {
         let current = match self.count {
             CountPhase::Empty => 0,
             CountPhase::Digits(value) => value,
         };
         let next = current
-            .checked_mul(10)
-            .and_then(|value| value.checked_add(u32::from(digit)))
-            .filter(|value| *value <= self.settings.count_max);
-        let Some(next) = next else {
-            self.reset();
-            return Reduction::Unbound;
-        };
+            .saturating_mul(10)
+            .saturating_add(u32::from(digit))
+            .min(self.settings.count_max);
         self.count = CountPhase::Digits(next);
         self.generation = self.generation.advanced();
         Reduction::Prefix
