@@ -37,7 +37,7 @@ impl Session {
             report.label().clone(),
             report.ranges().to_vec(),
         );
-        self.note_watched_files(vec![path]);
+        self.note_reported_file(path);
         if loaded {
             self.start_watch_reload();
         }

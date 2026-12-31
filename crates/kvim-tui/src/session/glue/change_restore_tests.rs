@@ -121,7 +121,7 @@ fn a_conflict_takes_the_lines_of_the_file() {
         buffer: LineSpan::new(1, 2),
         file: LineSpan::new(1, 2),
     };
-    session.record_conflicts(buffer, &[conflict], file);
+    session.record_conflicts(buffer, &[conflict], file, None);
 
     type_keys(&mut session, "j");
     leader_keys(&mut session, "gu");

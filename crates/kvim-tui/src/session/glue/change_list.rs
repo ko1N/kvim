@@ -5,7 +5,7 @@
 //! that a buffer holds leaves the incoming part when the buffer holds no
 //! incoming change any more. See `docs/changes.md`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use kvim_language::DocumentPosition;
 use kvim_path::WorktreeRelativePath;
@@ -32,6 +32,15 @@ pub(in crate::session) struct ListedChange {
 }
 
 impl Session {
+    /// Records the one file that a host report names, as a burst of that file.
+    pub(in crate::session) fn note_reported_file(&mut self, path: PathBuf) {
+        self.follow_burst(Some(path.clone()));
+        let listed = self.env.settings.changes.incoming_highlights;
+        if listed && self.buffers.find_path(&path).is_none() {
+            self.change_list.note(path);
+        }
+    }
+
     /// Records the changed files of one burst that no buffer holds.
     ///
     /// A loaded buffer enters the list when its check records an incoming
