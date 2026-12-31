@@ -8,6 +8,7 @@
 mod analysis;
 mod clipboard_ops;
 mod confirm;
+mod held_input;
 mod host_command;
 mod pickers;
 mod pointer;

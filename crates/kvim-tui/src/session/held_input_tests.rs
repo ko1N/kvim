@@ -1,207 +1,195 @@
-//! Tests for the input that waits behind a file operation.
+//! Tests for the queue of held input. The tests build only the queue and the
+//! sinks, never a session.
 
-use crate::session::types::FileRequestFailure;
+use kvim_terminal::{Key, KeyCode, PasteText};
 
 use super::*;
-use crate::session::test_support::*;
+use crate::session::test_unit::{message_of, sinks};
 
-#[test]
-fn a_key_after_an_open_changes_the_new_file() {
-    let (_directory, mut session) = hold_session("hold-open");
-    let a = session.active();
-
-    run_command(&mut session, "e b.txt");
-    type_an_edit(&mut session);
-    run_file_request(&mut session);
-    run_held(&mut session);
-
-    assert_eq!(session.buffer().to_string(), "xbeta\n");
-    assert_eq!(text_of(&session, a), "alpha\n");
+fn key(character: char) -> HeldInput {
+    HeldInput::Event(TerminalEvent::Key(Key::plain(KeyCode::Char(character))))
 }
 
-#[test]
-fn an_open_of_a_loaded_file_holds_nothing() {
-    let (_directory, mut session) = hold_session("hold-loaded");
-
-    run_command(&mut session, "e a.txt");
-    type_an_edit(&mut session);
-
-    assert_eq!(session.buffer().to_string(), "xalpha\n");
+fn paste(text: &str) -> HeldInput {
+    HeldInput::Paste(PasteText::new(text).expect("the text is a valid paste"))
 }
 
-#[test]
-fn a_failed_open_releases_the_held_keys() {
-    let (directory, mut session) = hold_session("hold-failed-open");
-    std::fs::write(directory.join("b.txt"), [0xff, 0xfe]).expect("the file is writable");
-
-    run_command(&mut session, "e b.txt");
-    type_an_edit(&mut session);
-    run_file_request(&mut session);
-    run_held(&mut session);
-
-    assert_eq!(session.buffer().to_string(), "xalpha\n");
-}
+/// The limit that no test of this file reaches.
+const FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 #[test]
-fn a_refused_file_submission_releases_the_held_keys() {
-    let (_directory, mut session) = hold_session("hold-refused");
-
-    run_command(&mut session, "e b.txt");
-    type_an_edit(&mut session);
-    let _ = session
-        .take_file_request()
-        .expect("the open needs one read");
-    let _ = session.abandon_file_request(FileRequestFailure::Saturated);
-    run_held(&mut session);
-
-    assert_eq!(session.buffer().to_string(), "xalpha\n");
-}
-
-#[test]
-fn a_key_after_a_reload_changes_the_reloaded_text() {
-    let (directory, mut session) = hold_session("hold-reload");
-    directory.write("a.txt", "newer\n");
-
-    run_command(&mut session, "e");
-    type_an_edit(&mut session);
-    run_file_request(&mut session);
-    run_held(&mut session);
-
-    assert_eq!(session.buffer().to_string(), "xnewer\n");
-}
-
-#[test]
-fn a_key_after_write_quit_does_not_stop_the_close() {
-    let (directory, mut session) = hold_session("hold-write-quit");
-    type_an_edit(&mut session);
-
-    run_command(&mut session, "wq");
-    type_an_edit(&mut session);
-    run_file_request(&mut session);
-    run_held(&mut session);
-
-    assert_eq!(session.run_state(), RunState::Finished);
-    assert_eq!(read(&directory, "a.txt"), "xalpha\n");
-}
-
-#[test]
-fn a_failed_write_quit_runs_the_held_keys_in_the_window() {
-    let (directory, mut session) = hold_session("hold-failed-write-quit");
-    type_an_edit(&mut session);
-    directory.write("a.txt", "changed outside\n");
-
-    // A read-only file is a failure that asks nothing.
-    set_read_only(&directory, "a.txt");
-    run_command(&mut session, "wq");
-    type_keys(&mut session, "dd");
-    run_file_request(&mut session);
-    run_held(&mut session);
-
-    assert_eq!(session.run_state(), RunState::Running);
-    assert_eq!(session.buffer().to_string(), "\n");
-}
-
-#[test]
-fn a_key_waits_for_the_format_before_a_closing_save() {
-    let (directory, _path, mut session) = opened_file("hold-format", "a.json", "{}\n");
-
-    run_command(&mut session, "wq");
-    refuse_language_requests(&mut session);
-    let format = session
-        .take_format_request()
-        .expect("the save formats first");
-    type_an_edit(&mut session);
-    let _ = session.apply_format_result(format.publish(&clipboard_output("{ }\n")));
-    run_file_request(&mut session);
-    run_held(&mut session);
-
-    assert_eq!(session.run_state(), RunState::Finished);
-    assert_eq!(read(&directory, "a.json"), "{ }\n");
-}
-
-#[test]
-fn a_key_waits_for_a_closing_save_behind_a_background_check() {
-    let (directory, mut session) = hold_session("hold-check");
-    type_an_edit(&mut session);
-    let _ = report_watch_change(&mut session, &directory.path);
-    let check = session.take_file_request().expect("one check runs");
-
-    run_command(&mut session, "wq");
-    type_an_edit(&mut session);
-    let _ = session.apply_file_result(check.run());
-    run_file_request(&mut session);
-    run_held(&mut session);
-
-    assert_eq!(session.run_state(), RunState::Finished);
-    assert_eq!(read(&directory, "a.txt"), "xalpha\n");
-}
-
-#[test]
-fn a_key_waits_for_a_discard_behind_a_background_check() {
-    let (directory, mut session, a, b) = two_files("hold-discard");
-    mark(&mut session, "A");
-    let _ = session.switch_to(b);
-    mark(&mut session, "B");
-    let _ = session.switch_to(a);
-    let _ = report_watch_change(&mut session, &directory.path);
-    let check = session.take_file_request().expect("one check runs");
-
-    run_command(&mut session, "q!");
-    run_command(&mut session, "e a.txt");
-    type_an_edit(&mut session);
-    let _ = session.apply_file_result(check.run());
-    run_file_request(&mut session);
-    run_held(&mut session);
-
-    assert_eq!(text_of(&session, a), "xalpha\n");
-}
-
-#[test]
-fn a_plain_write_holds_nothing() {
-    let (_directory, mut session) = hold_session("hold-write");
-
-    run_command(&mut session, "w");
-    type_an_edit(&mut session);
-
-    assert_eq!(session.buffer().to_string(), "xalpha\n");
-}
-
-#[test]
-fn a_background_check_holds_nothing() {
-    let (directory, mut session) = hold_session("hold-watch");
-    let _ = report_watch_change(&mut session, &directory.path);
-
-    type_an_edit(&mut session);
-
-    assert_eq!(session.buffer().to_string(), "xalpha\n");
-}
-
-#[test]
-fn a_full_hold_behind_a_file_operation_names_that_operation() {
-    let (_directory, mut session) = hold_session("hold-full");
-
-    run_command(&mut session, "e b.txt");
-    for _ in 0..=HELD_INPUTS_MAX {
-        press(&mut session, 'l');
+fn input_replays_in_arrival_order() {
+    let mut out = sinks();
+    let mut hold = InputHold::default();
+    for character in ['a', 'b', 'c'] {
+        assert_eq!(
+            hold.push(
+                key(character),
+                Some(InputWait::FileLoad),
+                FILE_BYTES,
+                &mut out
+            ),
+            Redraw::Skipped
+        );
     }
 
-    assert_eq!(message(&session), HELD_FILE_FULL_NOTE);
+    let first = hold.begin_replay().expect("three inputs wait");
+    assert!(matches!(
+        first.input,
+        HeldInput::Event(TerminalEvent::Key(key)) if key.code() == KeyCode::Char('a')
+    ));
+    assert_eq!(first.rest.len(), 2);
+    // The queue left the hold, so an input that arrives meanwhile meets an
+    // empty hold.
+    assert!(hold.is_empty());
+    hold.start_replay();
+    assert!(hold.replaying());
+    hold.finish_replay(first.rest);
+    assert!(!hold.replaying());
+    assert!(!hold.is_empty());
+
+    let second = hold.begin_replay().expect("two inputs wait");
+    assert!(matches!(
+        second.input,
+        HeldInput::Event(TerminalEvent::Key(key)) if key.code() == KeyCode::Char('b')
+    ));
 }
 
 #[test]
-fn held_pastes_never_pass_the_byte_limit_of_one_file() {
-    let (_directory, mut session) = hold_session("hold-paste-sum");
-    session.env.settings.files.max_file_bytes = 10;
+fn an_empty_hold_replays_nothing_and_forgets_its_full_report() {
+    let mut out = sinks();
+    let mut hold = InputHold::default();
+    assert!(hold.begin_replay().is_none());
 
-    run_command(&mut session, "e b.txt");
-    for text in ["123456", "abcdef"] {
-        let paste = PasteText::new(text).expect("the paste is bounded");
-        let _ = session.handle_event(TerminalEvent::Paste(paste), NOW);
+    // One byte of room: the second paste fills the queue, and the report comes
+    // once.
+    assert_eq!(
+        hold.push(paste("a"), Some(InputWait::ClipboardPaste), 1, &mut out),
+        Redraw::Skipped
+    );
+    assert_eq!(
+        hold.push(paste("b"), Some(InputWait::ClipboardPaste), 1, &mut out),
+        Redraw::Needed
+    );
+    let replay = hold.begin_replay().expect("one input waits");
+    assert!(hold.begin_replay().is_none());
+    hold.finish_replay(replay.rest);
+    // The report latch is clear again after the empty queue, so the next full
+    // queue reports anew.
+    assert_eq!(
+        hold.push(paste("a"), Some(InputWait::ClipboardPaste), 1, &mut out),
+        Redraw::Skipped
+    );
+    assert_eq!(
+        hold.push(paste("b"), Some(InputWait::ClipboardPaste), 1, &mut out),
+        Redraw::Needed
+    );
+}
+
+#[test]
+fn a_full_queue_ignores_input_and_reports_once_per_operation() {
+    let mut out = sinks();
+    let mut hold = InputHold::default();
+    for _ in 0..HELD_INPUTS_MAX {
+        assert_eq!(
+            hold.push(
+                key('x'),
+                Some(InputWait::ClipboardPaste),
+                FILE_BYTES,
+                &mut out
+            ),
+            Redraw::Skipped
+        );
     }
 
-    assert_eq!(message(&session), HELD_FILE_FULL_NOTE);
-    assert_eq!(session.hold.paste_bytes, 6, "the second paste was refused");
-    run_file_request(&mut session);
-    run_held(&mut session);
-    assert_eq!(session.hold.paste_bytes, 0);
+    assert_eq!(
+        hold.push(
+            key('y'),
+            Some(InputWait::ClipboardPaste),
+            FILE_BYTES,
+            &mut out
+        ),
+        Redraw::Needed
+    );
+    assert_eq!(
+        message_of(&out).map(|message| message.text()),
+        Some(HELD_INPUT_FULL_NOTE)
+    );
+    // The note appears once, and the ignored input is gone.
+    assert_eq!(
+        hold.push(
+            key('z'),
+            Some(InputWait::ClipboardPaste),
+            FILE_BYTES,
+            &mut out
+        ),
+        Redraw::Skipped
+    );
+}
+
+#[test]
+fn the_full_note_names_the_operation_that_input_waits_for() {
+    for (wait, note) in [
+        (Some(InputWait::FileLoad), HELD_FILE_FULL_NOTE),
+        (Some(InputWait::ClosingSave), HELD_FILE_FULL_NOTE),
+        (Some(InputWait::TreeChange), HELD_FILE_FULL_NOTE),
+        (Some(InputWait::ClipboardPaste), HELD_INPUT_FULL_NOTE),
+        (None, HELD_INPUT_FULL_NOTE),
+    ] {
+        let mut out = sinks();
+        let mut hold = InputHold::default();
+        // No byte of room, so the first paste is the one that the queue refuses.
+        assert_eq!(hold.push(paste("a"), wait, 0, &mut out), Redraw::Needed);
+        assert_eq!(message_of(&out).map(|message| message.text()), Some(note));
+    }
+}
+
+#[test]
+fn the_held_pastes_never_pass_the_byte_limit_of_one_file() {
+    let mut out = sinks();
+    let mut hold = InputHold::default();
+    assert_eq!(
+        hold.push(paste("abcd"), Some(InputWait::FileLoad), 6, &mut out),
+        Redraw::Skipped
+    );
+    // The sum of the bytes would be eight, which no buffer holds.
+    assert_eq!(
+        hold.push(paste("efgh"), Some(InputWait::FileLoad), 6, &mut out),
+        Redraw::Needed
+    );
+    // A replayed paste gives its bytes back.
+    let replay = hold.begin_replay().expect("one paste waits");
+    hold.finish_replay(replay.rest);
+    assert_eq!(
+        hold.push(paste("efgh"), Some(InputWait::FileLoad), 6, &mut out),
+        Redraw::Skipped
+    );
+}
+
+#[test]
+fn dropping_every_input_clears_the_queue_the_bytes_and_the_report() {
+    let mut out = sinks();
+    let mut hold = InputHold::default();
+    assert_eq!(
+        hold.push(paste("abcd"), Some(InputWait::FileLoad), 4, &mut out),
+        Redraw::Skipped
+    );
+    assert_eq!(
+        hold.push(paste("e"), Some(InputWait::FileLoad), 4, &mut out),
+        Redraw::Needed
+    );
+
+    hold.drop_all();
+
+    assert!(hold.is_empty());
+    assert_eq!(
+        hold.push(paste("abcd"), Some(InputWait::FileLoad), 4, &mut out),
+        Redraw::Skipped,
+        "the bytes are free again"
+    );
+    assert_eq!(
+        hold.push(paste("e"), Some(InputWait::FileLoad), 4, &mut out),
+        Redraw::Needed,
+        "the report latch is clear again"
+    );
 }

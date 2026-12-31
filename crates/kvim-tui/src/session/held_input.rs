@@ -4,6 +4,10 @@
 //! later key always acts after that operation. kvim never blocks its event loop,
 //! so it holds the later input in order and runs it after the operation (D-017).
 //! See `docs/input-actions.md`.
+//!
+//! [`InputHold`] owns the queue. Whether an operation makes input wait follows
+//! from the state of the file operations, the clipboard, and the questions, so
+//! the coordinator computes that fact and passes it in as a value.
 
 use std::collections::VecDeque;
 use std::mem;
@@ -13,14 +17,9 @@ use kvim_input::{Command, CommandLineCommand};
 use kvim_terminal::{PasteText, TerminalEvent};
 use kvim_workspace::FilePath;
 
-use super::clipboard_ops::ClipboardActivity;
-use super::file_ops::BlockingFile;
-use super::file_ops::reload::ReloadOrigin;
-use super::file_ops::save::RunEnd;
-use super::{
-    AfterSave, ClipboardWork, MessageLevel, PendingFile, Redraw, ReductionOutcome, RunState,
-    SaveWait, Session,
-};
+use super::messages::MessageLevel;
+use super::out::Sinks;
+use super::types::Redraw;
 
 /// The largest number of held inputs.
 ///
@@ -75,7 +74,7 @@ pub(super) enum HeldInput {
 
 impl HeldInput {
     /// Returns the bytes of the pasted or literal text that the input carries.
-    fn paste_bytes(&self) -> u64 {
+    pub(super) fn paste_bytes(&self) -> u64 {
         match self {
             Self::Event(TerminalEvent::Paste(text)) | Self::Literal(text) | Self::Paste(text) => {
                 text.as_str().len() as u64
@@ -93,221 +92,105 @@ pub(super) struct InputHold {
     ///
     /// The sum never passes the byte limit of one file, because more text than
     /// one buffer holds can never land (D-017).
-    paste_bytes: u64,
+    pub(super) paste_bytes: u64,
     /// Whether the editor already reported the full queue.
     full_reported: bool,
     /// Whether one held input runs now.
     replaying: bool,
 }
 
-impl Session {
+/// The oldest held input and the inputs behind it, while the oldest one runs.
+///
+/// The queue leaves the hold while its input runs, so an input that arrives
+/// meanwhile meets an empty hold and never queues behind the replay.
+#[derive(Debug)]
+pub(super) struct Replay {
+    /// The input that runs now.
+    pub(super) input: HeldInput,
+    /// The inputs that still wait, in arrival order.
+    pub(super) rest: VecDeque<HeldInput>,
+}
+
+impl InputHold {
     /// Reports whether any input waits in the queue.
-    pub(super) fn has_held_input(&self) -> bool {
-        !self.hold.inputs.is_empty()
+    pub(super) fn is_empty(&self) -> bool {
+        self.inputs.is_empty()
     }
 
     /// Forgets every held input, as `Ctrl-C` does (D-023).
-    pub(super) fn drop_held_input(&mut self) {
-        self.hold.inputs.clear();
-        self.hold.paste_bytes = 0;
-        self.hold.full_reported = false;
-    }
-
-    /// Returns the operation that new input waits for.
-    ///
-    /// The value follows from the pending state of each operation, so it cannot
-    /// stay set after that operation ends.
-    pub(super) fn input_wait(&self) -> Option<InputWait> {
-        if matches!(
-            self.clipboard.activity,
-            ClipboardActivity::Queued {
-                work: ClipboardWork::Paste(_),
-                ..
-            } | ClipboardActivity::Running {
-                work: ClipboardWork::Paste(_),
-            }
-        ) {
-            return Some(InputWait::ClipboardPaste);
-        }
-        // The read of a `:q!` discard can wait behind another file operation.
-        if !self.files.discards.is_empty() {
-            return Some(InputWait::FileLoad);
-        }
-        match &self.files.waiting.blocking {
-            Some(BlockingFile::TreeChange { .. }) => return Some(InputWait::TreeChange),
-            Some(BlockingFile::Open { .. } | BlockingFile::Reload { .. }) => {
-                return Some(InputWait::FileLoad);
-            }
-            Some(
-                BlockingFile::CloseSave { .. }
-                | BlockingFile::CloseWindow { .. }
-                | BlockingFile::QuitAll { .. }
-                | BlockingFile::RemoveBuffer { .. },
-            ) => return Some(InputWait::ClosingSave),
-            // A plain write makes no input wait.
-            None if self.files.waiting.write_quits() => return Some(InputWait::ClosingSave),
-            None => {}
-        }
-        let save = match self.files.activity.pending() {
-            Some(PendingFile::TreeChange {
-                wait: SaveWait::Attached,
-                ..
-            }) => return Some(InputWait::TreeChange),
-            Some(PendingFile::TreeChange { .. }) => None,
-            Some(
-                PendingFile::Open { .. }
-                | PendingFile::InitialOpen { .. }
-                | PendingFile::Reload {
-                    origin: ReloadOrigin::Command | ReloadOrigin::Discard,
-                    ..
-                },
-            ) => return Some(InputWait::FileLoad),
-            Some(PendingFile::Save { run: Some(run), .. }) if run.end == RunEnd::Quit => {
-                return Some(InputWait::ClosingSave);
-            }
-            Some(PendingFile::Save { then, .. }) => Some(*then),
-            // A background check, and a file that the host presents, make no
-            // input wait.
-            Some(
-                PendingFile::Reload { .. }
-                | PendingFile::SourceChangeOpen { .. }
-                | PendingFile::SourceChangeReload { .. }
-                | PendingFile::SourcePresentation(_),
-            )
-            | None => None,
-        };
-        // A format can run beside a file operation, so both name their step.
-        [save, self.save_behind_format().map(|(_, save)| save.then)]
-            .into_iter()
-            .any(|then| matches!(then, Some(AfterSave::CloseWindow(_))))
-            .then_some(InputWait::ClosingSave)
-    }
-
-    /// Reports whether new input must wait.
-    ///
-    /// Input also waits while older input still waits, so no input overtakes
-    /// another one. A question that follows a file operation is the one
-    /// exception. It takes the new keys, which the user pressed to answer it,
-    /// and the older input stays behind it.
-    pub(super) fn holds_input(&self) -> bool {
-        !self.asks_about_result() && (self.input_wait().is_some() || !self.hold.inputs.is_empty())
+    pub(super) fn drop_all(&mut self) {
+        self.inputs.clear();
+        self.paste_bytes = 0;
+        self.full_reported = false;
     }
 
     /// Reports whether a held input runs now.
     ///
     /// A replayed input follows the one before it at once, so a pending
     /// clipboard write of the replay had no time to reach the clipboard.
-    pub(super) const fn replays_input(&self) -> bool {
-        self.hold.replaying
+    pub(super) const fn replaying(&self) -> bool {
+        self.replaying
     }
 
     /// Holds one input behind the waiting operation.
     ///
-    /// A full queue ignores the input and reports that once.
-    pub(super) fn hold_input(&mut self, input: HeldInput) -> Redraw {
+    /// `wait` names the operation that the input waits for, and `max_bytes` is
+    /// the byte limit of one file. A full queue ignores the input and reports
+    /// that once on the message line.
+    pub(super) fn push(
+        &mut self,
+        input: HeldInput,
+        wait: Option<InputWait>,
+        max_bytes: u64,
+        out: &mut Sinks,
+    ) -> Redraw {
         let bytes = input.paste_bytes();
-        let sum = self.hold.paste_bytes.saturating_add(bytes);
-        if self.hold.inputs.len() < HELD_INPUTS_MAX && sum <= self.env.settings.files.max_file_bytes
-        {
-            self.hold.paste_bytes = sum;
-            self.hold.inputs.push_back(input);
+        let sum = self.paste_bytes.saturating_add(bytes);
+        if self.inputs.len() < HELD_INPUTS_MAX && sum <= max_bytes {
+            self.paste_bytes = sum;
+            self.inputs.push_back(input);
             return Redraw::Skipped;
         }
-        if mem::replace(&mut self.hold.full_reported, true) {
+        if mem::replace(&mut self.full_reported, true) {
             return Redraw::Skipped;
         }
-        let note = match self.input_wait() {
+        let note = match wait {
             Some(InputWait::FileLoad | InputWait::ClosingSave | InputWait::TreeChange) => {
                 HELD_FILE_FULL_NOTE
             }
             Some(InputWait::ClipboardPaste) | None => HELD_INPUT_FULL_NOTE,
         };
-        self.set_message(note, MessageLevel::Warning);
-        self.note_redraw(Redraw::Needed);
+        out.message(note, MessageLevel::Warning);
+        out.redraw(Redraw::Needed);
         Redraw::Needed
     }
 
-    /// Publishes the request of an input whose caller got no reduction.
+    /// Takes the oldest held input out, with the queue behind it.
     ///
-    /// A reduction takes its outcome with it, so a request that is still here
-    /// reached no caller: the input was a key of the internal resolver, a held
-    /// input that ran later, a parsed command line, or the end of a save that a
-    /// close waited for. The owner of the editor calls this after each such
-    /// input, and the host reads the request as one event. See
-    /// `docs/embedding.md`.
-    pub(crate) fn publish_unreturned_request(&mut self) {
-        if let ReductionOutcome::Request(request) =
-            mem::replace(&mut self.out.reduction.outcome, ReductionOutcome::Applied)
-        {
-            self.out.reduction.events.note_request(request);
-        }
+    /// An empty queue forgets that it reported itself full and returns `None`.
+    pub(super) fn begin_replay(&mut self) -> Option<Replay> {
+        let mut rest = mem::take(&mut self.inputs);
+        let Some(input) = rest.pop_front() else {
+            self.full_reported = false;
+            return None;
+        };
+        self.paste_bytes = self.paste_bytes.saturating_sub(input.paste_bytes());
+        Some(Replay { input, rest })
     }
 
-    /// Runs the oldest held input, and reports whether one ran.
-    ///
-    /// The driver calls this once after each pass that drained the outboxes, so
-    /// a replayed input meets the same empty outboxes as a typed one. The call
-    /// never recurses: the queue leaves the session while its input runs.
-    #[must_use]
-    pub(crate) fn run_held_input(&mut self) -> bool {
-        // Input that was read before the question never answers it.
-        if self.asks_about_result() || self.input_wait().is_some() {
-            return false;
-        }
-        let mut waiting = mem::take(&mut self.hold.inputs);
-        let Some(input) = waiting.pop_front() else {
-            self.hold.full_reported = false;
-            return false;
-        };
-        self.hold.paste_bytes = self.hold.paste_bytes.saturating_sub(input.paste_bytes());
-        if self.run == RunState::Finished {
-            return false;
-        }
-        self.hold.replaying = true;
-        let now = self.out.clock;
-        match input {
-            HeldInput::Event(event) => {
-                let _ = self.handle_event(event, now);
-            }
-            HeldInput::Command {
-                command,
-                count,
-                register,
-            } => {
-                let reduction = self.apply_command(command, count, register, now);
-                self.out.reduction.outcome = reduction.outcome;
-            }
-            HeldInput::Dispatch(dispatch) => {
-                let reduction = self.apply_semantic_dispatch(dispatch, now);
-                self.out.reduction.outcome = reduction.outcome;
-            }
-            HeldInput::Literal(text) => {
-                let reduction = self.insert_literal(text.as_str(), now);
-                self.out.reduction.outcome = reduction.outcome;
-            }
-            HeldInput::Paste(text) => {
-                let reduction = self.paste(&text, now);
-                self.out.reduction.outcome = reduction.outcome;
-            }
-            HeldInput::CommandLine(command) => {
-                let _ = self.run_command_line_command(command);
-                let _ = self.settle(now);
-            }
-            HeldInput::Open(path) => {
-                let _ = self.open_now(path, None);
-                let _ = self.settle(now);
-            }
-        }
-        self.hold.replaying = false;
-        // The caller of a held input got its answer before the input ran.
-        self.publish_unreturned_request();
+    /// Marks that one held input runs now.
+    pub(super) fn start_replay(&mut self) {
+        self.replaying = true;
+    }
+
+    /// Ends the replay of one input and puts the inputs behind it back.
+    pub(super) fn finish_replay(&mut self, rest: VecDeque<HeldInput>) {
+        self.replaying = false;
         debug_assert!(
-            self.hold.inputs.is_empty(),
+            self.inputs.is_empty(),
             "no input arrives while a held input runs"
         );
-        self.hold.inputs = waiting;
-        self.note_redraw(Redraw::Needed);
-        true
+        self.inputs = rest;
     }
 }
 
