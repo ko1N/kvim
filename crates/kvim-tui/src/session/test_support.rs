@@ -195,7 +195,7 @@ pub(super) fn sidebar_session(entries: &[&str]) -> Session {
 
 /// Returns a left click at the first visible file-sidebar entry.
 pub(super) fn sidebar_first_entry_click(session: &Session) -> TerminalEvent {
-    let sidebar = session.tree_region.expect("the sidebar is visible");
+    let sidebar = session.sidebar.region.expect("the sidebar is visible");
     let area = session
         .windows
         .layout()

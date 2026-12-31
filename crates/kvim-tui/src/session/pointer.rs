@@ -49,7 +49,7 @@ impl Session {
             PointerAction::Drag(PointerButton::Left) => self.handle_pointer_drag(pointer),
             PointerAction::Release(PointerButton::Left) => {
                 self.pointer
-                    .release(pointer.position(), self.tree.selected_entry_path());
+                    .release(pointer.position(), self.sidebar.tree.selected_entry_path());
                 Redraw::Skipped
             }
             PointerAction::Press(PointerButton::Right | PointerButton::Middle)
@@ -121,10 +121,10 @@ impl Session {
         match hit_test(&surfaces, &overlays, cell) {
             HitTarget::Overlay(()) | HitTarget::Chrome => Redraw::Skipped,
             HitTarget::Sidebar(sidebar) => {
-                if Some(sidebar) != self.tree_region {
+                if Some(sidebar) != self.sidebar.region {
                     return Redraw::Skipped;
                 }
-                self.tree.scroll(rows, down);
+                self.sidebar.tree.scroll(rows, down);
                 self.pointer.scrolled = Some(PointerScrollTarget::Tree);
                 Redraw::Needed
             }
@@ -233,7 +233,7 @@ impl Session {
         match target {
             HitTarget::Overlay(()) | HitTarget::Chrome => Redraw::Skipped,
             HitTarget::Sidebar(sidebar) => {
-                if Some(sidebar) != self.tree_region {
+                if Some(sidebar) != self.sidebar.region {
                     return Redraw::Skipped;
                 }
                 let Some(area) = self.windows.layout().area(sidebar) else {
@@ -248,13 +248,13 @@ impl Session {
                     return Redraw::Skipped;
                 }
                 let body_row = cell.row().saturating_sub(geometry.content.y);
-                let row = usize::try_from(self.tree.view().first_line())
+                let row = usize::try_from(self.sidebar.tree.view().first_line())
                     .unwrap_or(usize::MAX)
                     .saturating_add(usize::from(body_row));
-                if !self.tree.select_row(row) {
+                if !self.sidebar.tree.select_row(row) {
                     return Redraw::Skipped;
                 }
-                let Some(path) = self.tree.selected_entry_path() else {
+                let Some(path) = self.sidebar.tree.selected_entry_path() else {
                     debug_assert!(false, "a selected tree row names one selectable path");
                     return Redraw::Skipped;
                 };

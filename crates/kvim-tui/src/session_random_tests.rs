@@ -441,7 +441,7 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
             }
         } else {
             assert!(
-                session.tree.pending_mutation().is_none(),
+                session.sidebar.tree.pending_mutation().is_none(),
                 "a change lost its operation"
             );
         }

@@ -231,7 +231,7 @@ impl Session {
     /// state and starts no second probe. See `docs/architecture.md`.
     pub(super) fn open_diagnostics(&mut self) -> Redraw {
         if matches!(self.host.probe, HostProbe::Unasked) {
-            let root = self.tree.tree().root().to_path_buf();
+            let root = self.sidebar.tree.tree().root().to_path_buf();
             self.host.probe = HostProbe::Queued {
                 request: HostReportRequest::new(self.analysis.languages, HostWorkspace::Resolved { root }),
                 window: self.windows.focused_window(),

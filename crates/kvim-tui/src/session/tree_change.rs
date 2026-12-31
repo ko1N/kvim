@@ -134,7 +134,7 @@ impl Session {
             return Err(TreeMutationQueueRefusal::ViewOnly);
         }
         let busy = Err(TreeMutationQueueRefusal::Tree(TreeRefusal::Busy));
-        if self.tree.pending_mutation().is_some()
+        if self.sidebar.tree.pending_mutation().is_some()
             || matches!(self.waiting.blocking, Some(BlockingFile::TreeChange { .. }))
         {
             return busy;
@@ -171,7 +171,7 @@ impl Session {
         let path = self.root.as_path().join(entry);
         let notice = WriteNotice::default();
         if let Err(refusal) = self
-            .tree
+            .sidebar.tree
             .start_mutation(change, overwrite, buffers, notice.clone())
         {
             self.reduction.events.release(slot);
@@ -246,7 +246,7 @@ impl Session {
         let Some(slot) = self.reduction.mutation_slot.take() else {
             return;
         };
-        match self.tree.pending_mutation() {
+        match self.sidebar.tree.pending_mutation() {
             Some(operation) => {
                 self.reduction.events.commit(
                     slot,
@@ -271,7 +271,7 @@ impl Session {
             }) => Some(UnconfirmedWrite::change(
                 path.clone(),
                 kind.participle(),
-                (!self.tree.holds_unsent_mutation()).then(|| notice.clone()),
+                (!self.sidebar.tree.holds_unsent_mutation()).then(|| notice.clone()),
             )),
             _ => None,
         };

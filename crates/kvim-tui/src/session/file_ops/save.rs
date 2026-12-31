@@ -947,7 +947,7 @@ impl Session {
                     Some(written) => self.publish_save_reconciliation(slot, written.location()),
                     None => self.release_slot(slot),
                 }
-                self.tree.refresh_all();
+                self.sidebar.tree.refresh_all();
                 self.reload_due = true;
                 let text = match report.primary() {
                     // The file on disk is damaged, and the text names the way back.
@@ -997,7 +997,7 @@ impl Session {
         self.queue_recovery_checkpoint(buffer);
         // The saved file changed the working tree, so the recorded state of the
         // workspace changed with it.
-        self.tree.request_git_status();
+        self.sidebar.tree.request_git_status();
         let written = format!("\"{name}\" {lines}L, {bytes}B written");
         // The message line clips at the terminal width, and a path is the one
         // unbounded part of the report. The reason therefore leads, so a narrow

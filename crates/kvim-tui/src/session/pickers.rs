@@ -132,7 +132,7 @@ impl Session {
 
     /// Returns one candidate for every loaded buffer.
     fn buffer_candidates(&self) -> Vec<Candidate> {
-        let root = self.tree.tree().root();
+        let root = self.sidebar.tree.tree().root();
         self.buffers
             .ids()
             .into_iter()
@@ -141,7 +141,7 @@ impl Session {
                 // A path outside the root shows as the window bar shows it.
                 let path = file.target().map(|target| match target.contained() {
                     Some(_) => target.as_path().to_path_buf(),
-                    None => PathBuf::from(home_label(target.as_path(), self.tree.home())),
+                    None => PathBuf::from(home_label(target.as_path(), self.sidebar.tree.home())),
                 });
                 Some(Candidate::buffer(root, id, path.as_deref(), file.name()))
             })

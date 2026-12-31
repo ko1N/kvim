@@ -79,7 +79,7 @@ impl Session {
 
     /// Moves the file-tree selection to the next or the previous match.
     pub(super) fn select_tree_match(&mut self, direction: SearchDirection) -> Redraw {
-        if self.tree.select_match(direction) == TreeMatchOutcome::Missed {
+        if self.sidebar.tree.select_match(direction) == TreeMatchOutcome::Missed {
             self.set_message("no match", MessageLevel::Warning);
         }
         Redraw::Needed

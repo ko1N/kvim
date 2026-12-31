@@ -488,7 +488,7 @@ impl Session {
             // The tree stages the removal here, not when the question opened,
             // so a watcher event that dropped the entry meanwhile refuses it.
             ConfirmedAction::DeleteEntries { entries } => {
-                let staged = self.tree.stage_delete(entries);
+                let staged = self.sidebar.tree.stage_delete(entries);
                 self.start_tree_mutation(staged)
             }
             // The worker stages the operation again here, so a destination

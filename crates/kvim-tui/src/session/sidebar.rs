@@ -6,9 +6,11 @@
 
 use std::num::{NonZeroU16, NonZeroU32};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use kvim_editor::{MOTION_COUNT_MAX, SearchDirection, Viewport};
 use kvim_input::{Command, PromptKind, TreePrompt};
+use kvim_path::WorktreeRoot;
 use kvim_runtime::{WatchBatch, WatchCoverage, watch_limit_setting};
 use kvim_ui::{SidebarSide, WindowId};
 use kvim_workspace::{
@@ -31,9 +33,50 @@ use crate::file_sidebar::{
 use crate::language::{AfterSave, LanguageRequest};
 use crate::tree::{
     GitPublication, TREE_TITLE_ROWS, TreeMatchOutcome, TreeMotion, TreeRefusal, delete_question,
-    overwrite_question,
+    TreeSidebar, overwrite_question,
 };
 use crate::window::WindowOutcome;
+
+/// The file-tree sidebar of one session: the tree, its place in the window
+/// tree, and the reports that the editor makes once.
+#[derive(Debug)]
+pub(super) struct SidebarState {
+    /// The file-tree sidebar, its clipboard, and its workspace requests.
+    pub(super) tree: TreeSidebar,
+    /// The sidebar region of the window tree, while the tree ever opened it.
+    pub(super) region: Option<WindowId>,
+    /// The host-owned sidebar viewport, after the host records its geometry.
+    ///
+    /// The value stays separate from `region`, which remains the owner of
+    /// standalone geometry. A host resize replaces this complete value.
+    pub(super) host_viewport: Option<Viewport>,
+    /// Reports whether the editor already named the missing `git` command.
+    ///
+    /// A missing command is a normal state, so the editor reports it once and
+    /// stays usable without the repository state. See `docs/git.md`.
+    pub(super) git_reported: bool,
+    /// Reports whether the editor already named the state of the watcher.
+    ///
+    /// A host that refuses the watch is a normal state, so the editor reports
+    /// it once and stays usable with the manual refresh. The missing watcher
+    /// and the workspace that carries a watch in part share this flag, so one
+    /// session shows one watch report and a later burst adds no noise. See
+    /// `docs/files.md`.
+    pub(super) watch_reported: bool,
+}
+
+impl SidebarState {
+    /// Creates the state of a session whose tree never opened.
+    pub(super) fn new(root: Arc<WorktreeRoot>) -> Self {
+        Self {
+            tree: TreeSidebar::new(root),
+            region: None,
+            host_viewport: None,
+            git_reported: false,
+            watch_reported: false,
+        }
+    }
+}
 
 /// Reports whether one operation can replace the entry of a destination.
 ///
@@ -50,7 +93,7 @@ impl Session {
     /// Returns the workspace file tree that the sidebar shows.
     #[must_use]
     pub const fn file_tree(&self) -> &FileTree {
-        self.tree.tree()
+        self.sidebar.tree.tree()
     }
 
     /// Returns the file-sidebar rows that one embedded host draws.
@@ -58,12 +101,12 @@ impl Session {
     /// The call copies loaded state alone and reads no directory. See
     /// `docs/embedding.md`.
     pub(crate) fn file_rows(&self) -> Vec<FileRow> {
-        self.tree.host_rows()
+        self.sidebar.tree.host_rows()
     }
 
     /// Returns the worktree root as the header of the file sidebar shows it.
     pub(crate) fn file_root_label(&self) -> String {
-        self.tree.root_label()
+        self.sidebar.tree.root_label()
     }
 
     /// Applies one file-sidebar input of an embedded host.
@@ -73,7 +116,7 @@ impl Session {
     /// return value. An expansion queues one directory read, which the next
     /// dispatch hands to the worker service.
     pub(crate) fn reduce_file_sidebar(&mut self, input: FileSidebarInput) -> FileSidebarOutcome {
-        let outcome = self.tree.reduce_host(input);
+        let outcome = self.sidebar.tree.reduce_host(input);
         self.reconcile_tree();
         self.note_redraw(Redraw::Needed);
         outcome
@@ -86,17 +129,17 @@ impl Session {
     ) -> FileSidebarClipboardOutcome {
         let outcome = match operation {
             FileSidebarClipboardOperation::Copy => self
-                .tree
+                .sidebar.tree
                 .hold(TransferMode::Copy)
                 .map(|_| ())
                 .map_err(file_sidebar_hold_refusal),
             FileSidebarClipboardOperation::Cut => self
-                .tree
+                .sidebar.tree
                 .hold(TransferMode::Move)
                 .map(|_| ())
                 .map_err(file_sidebar_hold_refusal),
             FileSidebarClipboardOperation::Paste => self
-                .tree
+                .sidebar.tree
                 .stage_paste()
                 .map_err(file_sidebar_paste_refusal)
                 .and_then(|change| {
@@ -119,25 +162,25 @@ impl Session {
     ) -> FileSidebarOperationOutcome {
         let outcome = match operation {
             FileSidebarOperation::StartSearch(query) => {
-                self.tree.start_search(&query);
+                self.sidebar.tree.start_search(&query);
                 FileSidebarOperationOutcome::Applied
             }
             FileSidebarOperation::EndSearch => {
-                self.tree.end_search();
+                self.sidebar.tree.end_search();
                 FileSidebarOperationOutcome::Applied
             }
             FileSidebarOperation::ReleaseHold => {
-                self.tree.release_hold();
+                self.sidebar.tree.release_hold();
                 FileSidebarOperationOutcome::Applied
             }
             FileSidebarOperation::NextMatch => {
-                match self.tree.select_match(SearchDirection::Forward) {
+                match self.sidebar.tree.select_match(SearchDirection::Forward) {
                     TreeMatchOutcome::Moved => FileSidebarOperationOutcome::Applied,
                     TreeMatchOutcome::Missed => FileSidebarOperationOutcome::SearchMissed,
                 }
             }
             FileSidebarOperation::PreviousMatch => {
-                match self.tree.select_match(SearchDirection::Backward) {
+                match self.sidebar.tree.select_match(SearchDirection::Backward) {
                     TreeMatchOutcome::Moved => FileSidebarOperationOutcome::Applied,
                     TreeMatchOutcome::Missed => FileSidebarOperationOutcome::SearchMissed,
                 }
@@ -146,7 +189,7 @@ impl Session {
                 height_rows,
                 width_cells,
             } => {
-                self.host_file_sidebar_viewport = Some(Viewport::new(height_rows, width_cells));
+                self.sidebar.host_viewport = Some(Viewport::new(height_rows, width_cells));
                 FileSidebarOperationOutcome::Applied
             }
             FileSidebarOperation::HalfPageDown => {
@@ -173,7 +216,7 @@ impl Session {
 
     /// Reports whether the file-tree sidebar owns the keys.
     pub(super) fn sidebar_has_focus(&self) -> bool {
-        self.tree_region
+        self.sidebar.region
             .is_some_and(|id| self.windows.focused_region() == id)
     }
 
@@ -186,7 +229,7 @@ impl Session {
         if !self.presentation.file_sidebar_embedded() {
             return None;
         }
-        match self.tree_region {
+        match self.sidebar.region {
             Some(id) => {
                 self.windows.set_sidebar_visible(SidebarSide::Right, true);
                 Some(id)
@@ -196,7 +239,7 @@ impl Session {
                     SidebarSide::Right,
                     self.settings.windows.file_tree_width_cells,
                 )?;
-                self.tree_region = Some(id);
+                self.sidebar.region = Some(id);
                 Some(id)
             }
         }
@@ -212,7 +255,7 @@ impl Session {
         let path = self.active_buffer().path().map(Path::to_path_buf);
         let region = self.show_sidebar();
         match path {
-            Some(path) => self.tree.reveal(&path),
+            Some(path) => self.sidebar.tree.reveal(&path),
             None => self.set_message(NO_REVEAL_PATH_NOTE, MessageLevel::Info),
         }
         if let Some(region) = region {
@@ -243,54 +286,54 @@ impl Session {
             .map_or(1, |value| value.get() as usize)
             .min(MOTION_COUNT_MAX);
         match command {
-            Command::MoveDown => self.tree.move_selection(TreeMotion::Down(repeat)),
-            Command::MoveUp => self.tree.move_selection(TreeMotion::Up(repeat)),
+            Command::MoveDown => self.sidebar.tree.move_selection(TreeMotion::Down(repeat)),
+            Command::MoveUp => self.sidebar.tree.move_selection(TreeMotion::Up(repeat)),
             Command::MoveHalfPageDown => {
                 let rows = self.tree_viewport().map_or(1, Viewport::half_page_rows);
-                self.tree
+                self.sidebar.tree
                     .move_selection(TreeMotion::Down(rows.saturating_mul(repeat)));
             }
             Command::MoveHalfPageUp => {
                 let rows = self.tree_viewport().map_or(1, Viewport::half_page_rows);
-                self.tree
+                self.sidebar.tree
                     .move_selection(TreeMotion::Up(rows.saturating_mul(repeat)));
             }
             Command::MoveFullPageDown => {
                 let rows = self.tree_viewport().map_or(1, Viewport::full_page_rows);
-                self.tree
+                self.sidebar.tree
                     .move_selection(TreeMotion::Down(rows.saturating_mul(repeat)));
             }
             Command::MoveFullPageUp => {
                 let rows = self.tree_viewport().map_or(1, Viewport::full_page_rows);
-                self.tree
+                self.sidebar.tree
                     .move_selection(TreeMotion::Up(rows.saturating_mul(repeat)));
             }
             // A count before `gg` or `G` names one row, not a number of steps,
             // exactly as it names one line in a buffer window.
             Command::MoveFirstLine => {
                 let row = count.map_or(0, |value| value.get() as usize - 1);
-                self.tree.move_selection(TreeMotion::ToRow(row));
+                self.sidebar.tree.move_selection(TreeMotion::ToRow(row));
             }
             Command::MoveLastLine => {
                 let motion = count.map_or(TreeMotion::LastRow, |value| {
                     TreeMotion::ToRow(value.get() as usize - 1)
                 });
-                self.tree.move_selection(motion);
+                self.sidebar.tree.move_selection(motion);
             }
             Command::SearchNext => return self.select_tree_match(SearchDirection::Forward),
             Command::SearchPrevious => return self.select_tree_match(SearchDirection::Backward),
             // `Esc` and `Ctrl-C` cancel the sidebar work of the user, so
             // they end the search and release the held entry together.
             Command::EndSearch => {
-                self.tree.end_search();
-                self.tree.release_hold();
+                self.sidebar.tree.end_search();
+                self.sidebar.tree.release_hold();
             }
-            Command::TreeSelectParent => self.tree.select_parent(),
-            Command::TreeToggleEntry => self.tree.toggle_selected(),
-            Command::TreeCollapseEntry => self.tree.collapse_selected(),
+            Command::TreeSelectParent => self.sidebar.tree.select_parent(),
+            Command::TreeToggleEntry => self.sidebar.tree.toggle_selected(),
+            Command::TreeCollapseEntry => self.sidebar.tree.collapse_selected(),
             Command::TreeExpandEntry => return self.expand_selected_entry(),
-            Command::TreeRefresh => self.tree.refresh_all(),
-            Command::TreeToggleHidden => self.tree.toggle_hidden(),
+            Command::TreeRefresh => self.sidebar.tree.refresh_all(),
+            Command::TreeToggleHidden => self.sidebar.tree.toggle_hidden(),
             Command::TreeOpenEntry => return self.open_selected_entry(),
             Command::TreeSearch => return self.open_prompt(PromptKind::Tree(TreePrompt::Search)),
             Command::TreeAddFile => {
@@ -304,7 +347,7 @@ impl Session {
             Command::TreeCutEntry => return self.hold_entry(TransferMode::Move),
             Command::TreeDelete => return self.confirm_tree_delete(),
             Command::TreePasteEntries => {
-                let staged = self.tree.stage_paste();
+                let staged = self.sidebar.tree.stage_paste();
                 return self.start_tree_mutation(staged);
             }
             Command::SaveBuffer => {
@@ -358,7 +401,7 @@ impl Session {
     /// A file opens in the editor window that held the focus before the
     /// sidebar, and the focus follows it, so the user types in the new buffer.
     pub(super) fn open_selected_entry(&mut self) -> Redraw {
-        let selected = self.tree.open_selected();
+        let selected = self.sidebar.tree.open_selected();
         self.open_tree_selection(selected)
     }
 
@@ -367,7 +410,7 @@ impl Session {
     /// `l` reaches this entry point. An already expanded directory stays open.
     /// See `docs/input-actions.md`.
     fn expand_selected_entry(&mut self) -> Redraw {
-        let selected = self.tree.expand_selected();
+        let selected = self.sidebar.tree.expand_selected();
         self.open_tree_selection(selected)
     }
 
@@ -391,7 +434,7 @@ impl Session {
 
     /// Holds the selected entry in the file-operation clipboard.
     fn hold_entry(&mut self, mode: TransferMode) -> Redraw {
-        match self.tree.hold(mode) {
+        match self.sidebar.tree.hold(mode) {
             Ok(path) => {
                 let verb = match mode {
                     TransferMode::Copy => "copied",
@@ -414,7 +457,7 @@ impl Session {
     /// the removal, so the entries reach the worker at answer time. See
     /// `docs/files.md`.
     fn confirm_tree_delete(&mut self) -> Redraw {
-        let entries = match self.tree.delete_selection() {
+        let entries = match self.sidebar.tree.delete_selection() {
             Ok(entries) => entries,
             Err(refusal) => {
                 self.set_message(refusal.message(), MessageLevel::Warning);
@@ -437,19 +480,19 @@ impl Session {
     pub(super) fn run_tree_prompt(&mut self, prompt: TreePrompt, text: &str) -> Redraw {
         match prompt {
             TreePrompt::Search => {
-                self.tree.start_search(text);
+                self.sidebar.tree.start_search(text);
                 Redraw::Needed
             }
             TreePrompt::AddFile => {
-                let staged = self.tree.stage_create(text, EntryKind::File);
+                let staged = self.sidebar.tree.stage_create(text, EntryKind::File);
                 self.start_tree_mutation(staged)
             }
             TreePrompt::AddDirectory => {
-                let staged = self.tree.stage_create(text, EntryKind::Directory);
+                let staged = self.sidebar.tree.stage_create(text, EntryKind::Directory);
                 self.start_tree_mutation(staged)
             }
             TreePrompt::Rename => {
-                let staged = self.tree.stage_rename(text);
+                let staged = self.sidebar.tree.stage_rename(text);
                 self.start_tree_mutation(staged)
             }
         }
@@ -461,7 +504,7 @@ impl Session {
     /// the event loop hands the request to the bounded worker service. See
     /// `docs/responsiveness.md`.
     pub fn take_workspace_request(&mut self) -> Option<WorkspaceRequest> {
-        self.tree.take_request()
+        self.sidebar.tree.take_request()
     }
 
     /// Reports whether Git status is enabled for this session.
@@ -470,7 +513,7 @@ impl Session {
     #[doc(hidden)]
     #[must_use]
     pub fn git_status_enabled(&self) -> bool {
-        self.tree.git_status_enabled()
+        self.sidebar.tree.git_status_enabled()
     }
 
     /// Reports whether a Git status request waits for dispatch.
@@ -479,7 +522,7 @@ impl Session {
     #[doc(hidden)]
     #[must_use]
     pub fn git_request_queued(&self) -> bool {
-        self.tree.git_request_queued()
+        self.sidebar.tree.git_request_queued()
     }
 
     /// Takes the Git status read that the bounded process service must run.
@@ -487,7 +530,7 @@ impl Session {
     /// The session never runs `git` itself, so the command leaves the session
     /// as a request and returns as one snapshot. See `docs/git.md`.
     pub fn take_git_request(&mut self) -> Option<GitStatusRequest> {
-        self.tree.take_git_request()
+        self.sidebar.tree.take_git_request()
     }
 
     /// Applies one completed Git status read as one state transition.
@@ -502,7 +545,7 @@ impl Session {
     /// further command returns to the outbox instead of publishing.
     #[must_use]
     pub fn apply_git_result(&mut self, result: Result<GitStatusRead, GitStatusFailure>) -> Redraw {
-        let after_failure = self.tree.take_git_after_failure();
+        let after_failure = self.sidebar.tree.take_git_after_failure();
         // A passed bound of one submodule read leaves only that submodule
         // unchecked, and the read continues.
         let result = match (result, after_failure) {
@@ -511,17 +554,17 @@ impl Session {
         };
         let failure = match result {
             Ok(GitStatusRead::Pending(request)) => {
-                self.tree.resume_git_status(request);
+                self.sidebar.tree.resume_git_status(request);
                 return Redraw::Skipped;
             }
-            Ok(GitStatusRead::Published(snapshot)) => match self.tree.apply_git_status(snapshot) {
+            Ok(GitStatusRead::Published(snapshot)) => match self.sidebar.tree.apply_git_status(snapshot) {
                 GitPublication::Applied => return Redraw::Needed,
                 GitPublication::Obsolete => return Redraw::Skipped,
             },
             Err(failure) => failure,
         };
-        if failure == GitStatusFailure::CommandMissing && !self.git_reported {
-            self.git_reported = true;
+        if failure == GitStatusFailure::CommandMissing && !self.sidebar.git_reported {
+            self.sidebar.git_reported = true;
             self.set_message(GIT_MISSING_NOTE, MessageLevel::Warning);
             return Redraw::Needed;
         }
@@ -547,7 +590,7 @@ impl Session {
         if batch.root().is_some_and(|root| root != self.root.as_ref()) {
             return Redraw::Skipped;
         }
-        self.tree.apply_watch(batch);
+        self.sidebar.tree.apply_watch(batch);
         self.reconcile_tree();
         self.start_watch_reload();
         self.report_watch_coverage(batch.coverage())
@@ -559,10 +602,10 @@ impl Session {
     /// again by hand. See `docs/files.md`.
     #[must_use]
     pub fn report_watch_unavailable(&mut self) -> Redraw {
-        if self.watch_reported {
+        if self.sidebar.watch_reported {
             return Redraw::Skipped;
         }
-        self.watch_reported = true;
+        self.sidebar.watch_reported = true;
         self.set_message(WATCH_MISSING_NOTE, MessageLevel::Warning);
         Redraw::Needed
     }
@@ -580,10 +623,10 @@ impl Session {
     /// `docs/files.md`.
     #[must_use]
     fn report_watch_coverage(&mut self, coverage: WatchCoverage) -> Redraw {
-        if coverage.is_complete() || self.watch_reported {
+        if coverage.is_complete() || self.sidebar.watch_reported {
             return Redraw::Skipped;
         }
-        self.watch_reported = true;
+        self.sidebar.watch_reported = true;
         self.set_message(
             watch_coverage_note(coverage, watch_limit_setting()),
             MessageLevel::Warning,
@@ -596,7 +639,7 @@ impl Session {
     pub fn apply_workspace_result(&mut self, result: WorkspaceResult) -> Redraw {
         let redraw = match result {
             WorkspaceResult::Directory { path, outcome } => {
-                self.tree.apply_directory(&path, outcome);
+                self.sidebar.tree.apply_directory(&path, outcome);
                 Redraw::Needed
             }
             WorkspaceResult::Mutated { outcome } => {
@@ -618,14 +661,14 @@ impl Session {
     /// request, so the user can repeat the operation.
     #[must_use]
     pub fn abandon_workspace_request(&mut self, failure: FileRequestFailure) -> Redraw {
-        if self.tree.reads_directory() {
-            self.tree.abandon_request();
+        if self.sidebar.tree.reads_directory() {
+            self.sidebar.tree.abandon_request();
             self.set_message(failure.message(), MessageLevel::Error);
             return Redraw::Needed;
         }
         let slot = self.reduction.mutation_slot.take();
         self.release_slot(slot);
-        self.tree.abandon_request();
+        self.sidebar.tree.abandon_request();
         self.end_tree_change();
         self.set_message(failure.message(), MessageLevel::Error);
         self.after_tree_change().or(Redraw::Needed)
@@ -642,7 +685,7 @@ impl Session {
         let slot = self.reduction.mutation_slot.take();
         // The pending operation names what the workspace performed, so the
         // fact reads it before the tree releases its request.
-        let operation = self.tree.pending_mutation();
+        let operation = self.sidebar.tree.pending_mutation();
         let outcome = match outcome {
             DurableOutcome::Committed(outcome) => outcome,
             DurableOutcome::Unchanged(MutationError::Collision { entries }) => {
@@ -651,7 +694,7 @@ impl Session {
             }
             DurableOutcome::Unchanged(error) => {
                 self.release_slot(slot);
-                self.tree.abandon_request();
+                self.sidebar.tree.abandon_request();
                 self.set_message(error.to_string(), MessageLevel::Error);
                 return Redraw::Needed;
             }
@@ -665,8 +708,8 @@ impl Session {
                     }
                     (slot, _) => self.release_slot(slot),
                 }
-                self.tree.abandon_request();
-                self.tree.refresh_all();
+                self.sidebar.tree.abandon_request();
+                self.sidebar.tree.refresh_all();
                 self.reload_due = true;
                 self.set_message(
                     format!("workspace change is uncertain: {report}"),
@@ -725,8 +768,8 @@ impl Session {
         for update in &outcome.updates {
             self.language.mark_resync(update.buffer);
         }
-        self.tree.release_hold();
-        self.tree.apply_mutation(&outcome);
+        self.sidebar.tree.release_hold();
+        self.sidebar.tree.apply_mutation(&outcome);
         Redraw::Needed
     }
 
@@ -753,8 +796,8 @@ impl Session {
     /// The refusal arrives from the worker, so another question can wait
     /// already. The editor then reports the collision and destroys nothing.
     fn report_collision(&mut self, entries: Vec<TakenDestination>) -> Redraw {
-        let change = self.tree.pending_change();
-        self.tree.abandon_request();
+        let change = self.sidebar.tree.pending_change();
+        self.sidebar.tree.abandon_request();
         let report = MutationError::Collision {
             entries: entries.clone(),
         }
@@ -786,10 +829,10 @@ impl Session {
     /// region.
     fn tree_viewport(&self) -> Option<Viewport> {
         if !self.presentation.file_sidebar_embedded() {
-            return self.host_file_sidebar_viewport;
+            return self.sidebar.host_viewport;
         }
         let area = self
-            .tree_region
+            .sidebar.region
             .and_then(|id| self.windows.layout().area(id))?;
         let rows = NonZeroU16::new(area.height.saturating_sub(TREE_TITLE_ROWS))?;
         let cells = NonZeroU16::new(area.width)?;
@@ -802,7 +845,7 @@ impl Session {
     /// keep the same number of rows around the reader.
     pub(super) fn reconcile_tree(&mut self) {
         let viewport = self.tree_viewport();
-        self.tree
+        self.sidebar.tree
             .reconcile(viewport, usize::from(self.settings.display.scrolloff_rows));
     }
 }

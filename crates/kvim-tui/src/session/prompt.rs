@@ -255,7 +255,7 @@ impl Session {
     fn prompt_seed(&mut self, kind: PromptKind) -> PromptSeed {
         match kind {
             PromptKind::Tree(TreePrompt::Rename) => {
-                PromptSeed::before_extension(self.tree.begin_rename().unwrap_or_default())
+                PromptSeed::before_extension(self.sidebar.tree.begin_rename().unwrap_or_default())
             }
             PromptKind::CommandLine
             | PromptKind::Search

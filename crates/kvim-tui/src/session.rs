@@ -39,7 +39,7 @@ use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::Rect;
 
 use kvim_core::{BufferRevision, TextBuffer};
-use kvim_editor::{EditingState, Registers, Viewport};
+use kvim_editor::{EditingState, Registers};
 use kvim_input::{
     BindingScope, Command, CommandAuthority, InputContextSnapshot, Mode, PasteText,
     PendingOperator, PromptEdit, PromptKind, Registry, Resolution, Resolver, StepBack,
@@ -65,7 +65,7 @@ use super::language::{AfterSave, DiagnosticJump, Float, LanguageRequest, Languag
 use super::overlay::WhichKeyView;
 use super::recent_buffers::RecentBuffers;
 use super::theme::Theme;
-use super::tree::{TreeChange, TreeRefusal, TreeSidebar};
+use super::tree::{TreeChange, TreeRefusal};
 use super::window::{WindowOutcome, Windows};
 
 pub(crate) use waiting::StoppedWork;
@@ -172,30 +172,10 @@ pub struct Session {
     /// The list holds one entry for each loaded buffer at most.
     discards: BTreeMap<BufferId, BufferRevision>,
     windows: Windows,
-    /// The file-tree sidebar, its clipboard, and its workspace requests.
-    tree: TreeSidebar,
-    /// The sidebar region of the window tree, while the tree ever opened it.
-    tree_region: Option<WindowId>,
-    /// The host-owned sidebar viewport, after the host records its geometry.
-    ///
-    /// The value stays separate from `tree_region`, which remains the owner of
-    /// standalone geometry. A host resize replaces this complete value.
-    host_file_sidebar_viewport: Option<Viewport>,
+    /// The file-tree sidebar, its region, and its once-only reports.
+    sidebar: SidebarState,
     /// The open picker and the once-only report of a missing `rg`.
     picker: PickerSlot,
-    /// Reports whether the editor already named the missing `git` command.
-    ///
-    /// A missing command is a normal state, so the editor reports it once and
-    /// stays usable without the repository state. See `docs/git.md`.
-    git_reported: bool,
-    /// Reports whether the editor already named the state of the watcher.
-    ///
-    /// A host that refuses the watch is a normal state, so the editor reports
-    /// it once and stays usable with the manual refresh. The missing watcher
-    /// and the workspace that carries a watch in part share this flag, so one
-    /// session shows one watch report and a later burst adds no noise. See
-    /// `docs/files.md`.
-    watch_reported: bool,
     editing: EditingState,
     registers: Registers,
     /// The system clipboard boundary, its policy, and its running operation.
@@ -329,12 +309,8 @@ impl Session {
                 shell_areas(area, presentation).body,
                 settings.windows,
             ),
-            tree: TreeSidebar::new(Arc::clone(&root)),
-            tree_region: None,
-            host_file_sidebar_viewport: None,
+            sidebar: SidebarState::new(Arc::clone(&root)),
             picker: PickerSlot::default(),
-            git_reported: false,
-            watch_reported: false,
             editing: EditingState::new(),
             registers: Registers::default(),
             clipboard: ClipboardState::default(),
@@ -379,7 +355,7 @@ impl Session {
     #[must_use]
     pub(super) fn with_home_directory(mut self, directory: PathBuf) -> Self {
         self.home_directory = Some(directory.clone());
-        self.tree.set_home(directory);
+        self.sidebar.tree.set_home(directory);
         self
     }
 
@@ -432,7 +408,7 @@ impl Session {
     #[must_use]
     pub fn with_git_status(mut self, enabled: bool) -> Self {
         if !enabled {
-            self.tree.disable_git_status();
+            self.sidebar.tree.disable_git_status();
         }
         self
     }
@@ -1115,7 +1091,7 @@ impl Session {
             theme: self.theme,
             settings: &self.settings,
             windows: &self.windows,
-            tree: &self.tree,
+            tree: &self.sidebar.tree,
             picker: self.picker.open.as_ref(),
             buffers: &self.buffers,
             active: self.active(),
@@ -1578,6 +1554,7 @@ pub(crate) use recovery::{RecoveryLane, RecoverySubmissionFailure};
 use search::SearchState;
 #[cfg(test)]
 pub(crate) use sidebar::watch_coverage_note;
+use sidebar::SidebarState;
 pub use types::{
     EditorDiagnosticSummary, EditorFormatterStatus, EditorStatus, FileRequestFailure,
     HostProbeFailure, Redraw, RunState,

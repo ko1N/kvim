@@ -446,13 +446,13 @@ fn a_key_and_a_terminal_resize_each_cancel_a_border_drag() {
 #[test]
 fn a_drag_on_the_sidebar_border_resizes_the_sidebar() {
     let mut session = sidebar_session(&["alpha.rs", "beta.rs"]);
-    let sidebar = session.tree_region.expect("the sidebar is visible");
+    let sidebar = session.sidebar.region.expect("the sidebar is visible");
     let before = session
         .windows
         .layout()
         .area(sidebar)
         .expect("the sidebar is visible");
-    let selected = session.tree.selected_entry_name();
+    let selected = session.sidebar.tree.selected_entry_name();
     // The border is the last column of the pane left of the sidebar.
     let column = before.x - 1;
     let row = before.y + 2;
@@ -470,7 +470,7 @@ fn a_drag_on_the_sidebar_border_resizes_the_sidebar() {
     assert_eq!(after.width, before.width + 5);
     assert_eq!(after.x, before.x - 5);
     assert_eq!(
-        session.tree.selected_entry_name(),
+        session.sidebar.tree.selected_entry_name(),
         selected,
         "a border drag selects no entry"
     );
@@ -610,7 +610,7 @@ fn sidebar_click_selects_once_and_activates_the_same_row_twice() {
     });
     press_ctrl(&mut session, 'e');
     press_ctrl(&mut session, 'h');
-    let sidebar = session.tree_region.expect("the sidebar is visible");
+    let sidebar = session.sidebar.region.expect("the sidebar is visible");
     let area = session
         .windows
         .layout()
@@ -632,7 +632,7 @@ fn sidebar_click_selects_once_and_activates_the_same_row_twice() {
     );
     assert_eq!(session.windows.focused_region(), sidebar);
     assert_eq!(
-        session.tree.selected_entry_name().as_deref(),
+        session.sidebar.tree.selected_entry_name().as_deref(),
         Some("clicked.rs")
     );
     assert!(
@@ -680,7 +680,7 @@ fn sidebar_double_click_toggles_a_directory_and_ignores_its_stale_read() {
     let _ = session.handle_event(release_for(&event), Duration::from_millis(150));
     assert!(matches!(
         session
-            .tree
+            .sidebar.tree
             .tree()
             .selected_row()
             .and_then(|row| row.kind()),
@@ -708,7 +708,7 @@ fn sidebar_double_click_toggles_a_directory_and_ignores_its_stale_read() {
         }),
     });
 
-    assert_eq!(session.tree.tree().rows().len(), 1);
+    assert_eq!(session.sidebar.tree.tree().rows().len(), 1);
     assert!(
         session.take_workspace_request().is_none(),
         "collapsing a pending directory queues no duplicate read"
@@ -735,13 +735,13 @@ fn sidebar_double_click_toggles_a_directory_and_ignores_its_stale_read() {
             truncation: Truncation::Complete,
         }),
     });
-    assert_eq!(session.tree.tree().rows().len(), 2);
+    assert_eq!(session.sidebar.tree.tree().rows().len(), 2);
 
     let _ = session.handle_event(event.clone(), Duration::from_millis(600));
     let _ = session.handle_event(release_for(&event), Duration::from_millis(650));
     let _ = session.handle_event(event.clone(), Duration::from_millis(700));
     let _ = session.handle_event(release_for(&event), Duration::from_millis(750));
-    assert_eq!(session.tree.tree().rows().len(), 1);
+    assert_eq!(session.sidebar.tree.tree().rows().len(), 1);
 }
 
 #[test]
@@ -834,7 +834,7 @@ fn sidebar_double_click_requires_the_same_stable_entry() {
         Redraw::Needed
     );
     assert_eq!(
-        session.tree.selected_entry_name().as_deref(),
+        session.sidebar.tree.selected_entry_name().as_deref(),
         Some("beta.rs")
     );
     assert!(
@@ -854,7 +854,7 @@ fn sidebar_click_after_the_interval_selects_without_activation() {
     assert_eq!(session.handle_event(event, after_interval), Redraw::Needed);
     assert!(session.take_file_request().is_none());
     assert_eq!(
-        session.tree.selected_entry_name().as_deref(),
+        session.sidebar.tree.selected_entry_name().as_deref(),
         Some("clicked.rs")
     );
 }
@@ -1119,11 +1119,11 @@ fn wheel_over_file_sidebar_scrolls_without_focus_or_selection_change() {
     });
     press_ctrl(&mut session, 'e');
     let focused = session.windows.focused_region();
-    let selected = session.tree.selected_entry_name();
-    let before = session.tree.view().first_line();
+    let selected = session.sidebar.tree.selected_entry_name();
+    let before = session.sidebar.tree.view().first_line();
     let frame_before = draw(&session);
     let area = session
-        .tree_region
+        .sidebar.region
         .and_then(|id| session.windows.layout().area(id))
         .expect("the file sidebar is visible");
 
@@ -1139,8 +1139,8 @@ fn wheel_over_file_sidebar_scrolls_without_focus_or_selection_change() {
         Redraw::Needed
     );
     assert_eq!(session.windows.focused_region(), focused);
-    assert_eq!(session.tree.selected_entry_name(), selected);
-    assert!(session.tree.view().first_line() > before);
+    assert_eq!(session.sidebar.tree.selected_entry_name(), selected);
+    assert!(session.sidebar.tree.view().first_line() > before);
     let frame_after = draw(&session);
     assert_ne!(
         frame_after, frame_before,
@@ -1155,11 +1155,11 @@ fn sidebar_wheel_stays_at_bottom_through_time_only_frames_then_selection_reconci
     let mut session = sidebar_session(&entry_refs);
     session.float = Some(Float::text("note", "decorative overlay"));
     let area = session
-        .tree_region
+        .sidebar.region
         .and_then(|id| session.windows.layout().area(id))
         .expect("the file sidebar is visible");
     let height = u32::from(area.height.saturating_sub(TREE_TITLE_ROWS));
-    let expected_bottom = session.tree.view().total_lines().saturating_sub(height);
+    let expected_bottom = session.sidebar.tree.view().total_lines().saturating_sub(height);
 
     for _ in 0..32 {
         let _ = session.handle_event(
@@ -1171,25 +1171,25 @@ fn sidebar_wheel_stays_at_bottom_through_time_only_frames_then_selection_reconci
             NOW,
         );
     }
-    assert_eq!(session.tree.view().first_line(), expected_bottom);
+    assert_eq!(session.sidebar.tree.view().first_line(), expected_bottom);
 
     for frame in 1..=4 {
-        let first_line = session.tree.view().first_line();
+        let first_line = session.sidebar.tree.view().first_line();
         let _ = session.tick(Duration::from_millis(frame));
         assert_eq!(
-            session.tree.view().first_line(),
+            session.sidebar.tree.view().first_line(),
             first_line,
             "an unrelated animated frame must not reclaim the directly scrolled viewport"
         );
     }
 
     session
-        .tree
+        .sidebar.tree
         .move_selection(crate::tree::TreeMotion::Down(1));
     let _ = session.tick(Duration::from_millis(5));
-    let first_line = session.tree.view().first_line();
+    let first_line = session.sidebar.tree.view().first_line();
     let selected = session
-        .tree
+        .sidebar.tree
         .view()
         .selected_index()
         .expect("the tree selects a row");
@@ -1337,13 +1337,13 @@ fn the_sidebar_scrollbar_column_scrolls_on_a_wheel_and_selects_on_no_press() {
     let entry_refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let mut session = sidebar_session(&entry_refs);
     let area = session
-        .tree_region
+        .sidebar.region
         .and_then(|id| session.windows.layout().area(id))
         .expect("the file sidebar is visible");
     // The body reserves its last column for the scrollbar.
     let column = area.right().saturating_sub(1);
     let row = area.y.saturating_add(TREE_TITLE_ROWS);
-    let selected = session.tree.selected_entry_name();
+    let selected = session.sidebar.tree.selected_entry_name();
 
     // A press on the track carries no entry, so it selects and focuses nothing.
     let focused = session.windows.focused_region();
@@ -1351,15 +1351,15 @@ fn the_sidebar_scrollbar_column_scrolls_on_a_wheel_and_selects_on_no_press() {
         session.handle_event(click(column, row), NOW),
         Redraw::Skipped
     );
-    assert_eq!(session.tree.selected_entry_name(), selected);
+    assert_eq!(session.sidebar.tree.selected_entry_name(), selected);
     assert_eq!(session.windows.focused_region(), focused);
 
     // A wheel over the same column reaches the sidebar under it.
-    let before = session.tree.view().first_line();
+    let before = session.sidebar.tree.view().first_line();
     assert_eq!(
         session.handle_event(wheel(column, row, PointerWheelDirection::Down), NOW),
         Redraw::Needed
     );
-    assert!(session.tree.view().first_line() > before);
-    assert_eq!(session.tree.selected_entry_name(), selected);
+    assert!(session.sidebar.tree.view().first_line() > before);
+    assert_eq!(session.sidebar.tree.selected_entry_name(), selected);
 }
