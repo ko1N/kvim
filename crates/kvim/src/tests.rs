@@ -271,9 +271,8 @@ async fn facade_lifecycle_runs_inside_the_binary_runtime() {
         .open()
         .expect("the worktree facade opens inside Tokio");
     let _ = editor.dispatch();
-    let completed = time::timeout(Duration::from_secs(10), editor.ready())
-        .await
-        .expect("initial work completes inside the host runtime");
+    // The wait has no window: the nextest kill time stops a hung test.
+    let completed = editor.ready().await;
     editor
         .apply(completed, Duration::ZERO)
         .expect("the completion returns to its owner");

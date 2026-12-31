@@ -26,3 +26,7 @@ tokio.workspace = true
 # The stop of the process
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
+
+[dev-dependencies]
+# The paused clock of the tests
+tokio = { workspace = true, features = ["test-util"] }

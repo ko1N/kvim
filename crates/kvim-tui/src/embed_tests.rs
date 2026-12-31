@@ -13,7 +13,6 @@ use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 
-
 use kvim_input::{BindingScope, Command, CommandAuthority, CommandLineCommand, PasteText};
 use kvim_path::{FileLocation, WorktreeRelativePath};
 use kvim_runtime::RuntimeLimits;
@@ -831,9 +830,6 @@ fn an_accepted_area_change_reports_one_frame() {
 /// so this bound covers every chain that one command of these tests starts.
 const DRIVE_STEPS_MAX: usize = 64;
 
-/// The time that an embedded test gives the background work of one editor.
-const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(10);
-
 /// The results that the spawner of one embedded test editor holds.
 const WORKERS: usize = 2;
 
@@ -872,8 +868,7 @@ async fn drive_until(
                 return seen;
             }
         }
-        let completed = editor.recv()
-            .await;
+        let completed = editor.recv().await;
         let _redraw = editor.apply(completed, NOW);
     }
     panic!("one editor publishes its event inside the step bound: {seen:?}");
@@ -962,11 +957,11 @@ async fn two_editors_on_one_root_publish_only_their_own_facts() {
         }));
 
     assert!(matches!(
-        first.shutdown(SHUTDOWN_DEADLINE).await,
+        first.shutdown(None::<Duration>).await,
         EditorShutdown::Finished { .. }
     ));
     assert!(matches!(
-        second.shutdown(SHUTDOWN_DEADLINE).await,
+        second.shutdown(None::<Duration>).await,
         EditorShutdown::Finished { .. }
     ));
 }
@@ -1022,7 +1017,7 @@ async fn two_editors_on_different_roots_edit_render_and_shut_down_independently(
     // The shutdown of one editor cancels the pre-commit work of that editor
     // alone, so the other editor still writes its file and publishes its fact.
     assert!(matches!(
-        left.shutdown(SHUTDOWN_DEADLINE).await,
+        left.shutdown(None::<Duration>).await,
         EditorShutdown::Finished { .. }
     ));
 
@@ -1046,7 +1041,7 @@ async fn two_editors_on_different_roots_edit_render_and_shut_down_independently(
     );
 
     assert!(matches!(
-        right.shutdown(SHUTDOWN_DEADLINE).await,
+        right.shutdown(None::<Duration>).await,
         EditorShutdown::Finished { .. }
     ));
 }

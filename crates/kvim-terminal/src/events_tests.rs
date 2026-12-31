@@ -163,7 +163,9 @@ async fn the_source_normalizes_pointer_actions_without_crossterm_values() {
     ));
 }
 
-#[tokio::test]
+// The clock is paused, so the guard below expires at once if no wake-up can
+// still arrive, and it never waits for real time.
+#[tokio::test(start_paused = true)]
 async fn a_pending_coalescing_probe_keeps_the_event_task_wakeable() {
     let (stream, sender) =
         WakeOnceStream::new(mouse(MouseEventKind::ScrollDown, 4, 2, KeyModifiers::NONE));

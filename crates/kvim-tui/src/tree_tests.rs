@@ -19,8 +19,7 @@ use kvim_input::{BindingScope, Mode};
 use kvim_language::LspError;
 use kvim_path::{WORKTREE_PATH_BYTES_MAX, WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{
-    FileWatcher, ProcessOutput, WATCH_COALESCE_WINDOW, WatchBatch, WatchCoverage, WatchEvent,
-    WatchFidelity, WatchKind,
+    FileWatcher, ProcessOutput, WatchBatch, WatchCoverage, WatchEvent, WatchFidelity, WatchKind,
 };
 use kvim_settings::{EditorSettings, FileTreeIcons};
 use kvim_terminal::{Key, KeyCode, TerminalEvent};
@@ -3593,23 +3592,21 @@ fn a_created_file_reaches_the_editor_through_the_workspace_watcher() {
     let batch = tokio.block_on(async {
         // One platform stream costs about half a second and the platform
         // serializes those builds, so two watcher tests of this binary would
-        // wait for each other and one could pass its own deadline.
+        // wait for each other.
         let _platform_watcher = crate::session::PLATFORM_WATCHER.lock().await;
         let mut watcher = FileWatcher::start(test_root(root), &GENERATED_NAMES)
             .expect("the root is a readable directory");
         // The registration runs after the start, so the first burst reports the
         // window that no watch covered. The write follows that burst, so every
         // watch of the workspace already stands.
-        let opening = tokio::time::timeout(WATCH_COALESCE_WINDOW * 80, watcher.recv())
+        let opening = watcher
+            .recv()
             .await
-            .expect("the registration finishes inside the bound")
             .expect("the task opens the stream with one burst");
         assert_eq!(opening.fidelity(), WatchFidelity::Dropped);
         fs::write(&created, "fn added() {}\n").expect("the temporary directory is writable");
-        // The window of one burst plus a generous margin, so a slow host still
-        // reports before the bound ends the wait.
-        let batch = tokio::time::timeout(WATCH_COALESCE_WINDOW * 80, watcher.recv()).await;
-        let batch = batch.expect("the watcher reports inside the bound");
+        // The wait has no window: the nextest kill time stops a hung test.
+        let batch = watcher.recv().await;
         watcher.shutdown().await;
         batch
     });
