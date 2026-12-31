@@ -54,9 +54,7 @@ and changes no focus. The drag then moves that border with the pointer.
 intersection, and the resize primitive.
 
 Drag capture owns one target. Release, resize, non-pointer input, lost target,
-or overlay ownership change cancels it. A change of the dragged buffer text,
-such as a reload or a format, cancels it too, and a selection that the drag
-already made stays inside the new text. A wheel event scrolls the window and
+or overlay ownership change cancels it. A change of the dragged buffer text, such as a reload or a format, cancels it too. A selection that the drag already made stays inside the new text. A wheel event scrolls the window and
 does not cancel the drag. Pointer motion, drag, and wheel events
 coalesce only when they are consecutive and immediately ready. Two drags merge
 only when they hold the same button, so one gesture never reports a position
@@ -86,9 +84,7 @@ mode keeps its own selection anchor. `Esc` and `Ctrl-C` both return to Normal
 mode from every other mode, because the reference configuration maps `<C-c>` to
 `<Esc>` in each of them.
 
-The three Visual modes switch between each other. The key that enters a Visual
-mode from Normal mode also switches into it from another Visual mode, and the
-key of the active Visual mode returns to Normal mode:
+The three Visual modes switch between each other. The key that enters a Visual mode from Normal mode also switches into it from another Visual mode. The key of the active Visual mode returns to Normal mode:
 
 | Key | Visual | Visual Line | Visual Block |
 |---|---|---|---|
@@ -105,9 +101,7 @@ confirmation are input contexts too. See the sections below.
 
 ### The Insert Session
 
-One Insert session runs from the entry into Insert mode to its end. The session
-is part of the Insert mode value, so no code leaves that mode and keeps a count,
-a pending block insert, or an open undo step. The behavior follows the reference
+One Insert session runs from the entry into Insert mode to its end. The session is part of the Insert mode value. So no code leaves that mode and keeps a count, a pending block insert, or an open undo step. The behavior follows the reference
 Neovim.
 
 - The session is one undo step. A change that the session did not type, such as
@@ -295,13 +289,9 @@ it. `kvim --diagnostics` prints the same report before the editor starts, and
 one builder serves both. That buffer is an ordinary scratch buffer, as the log
 buffer is.
 
-The report reads the executable search path, which is filesystem work, so the
-command starts one bounded background probe and the event loop reads no path.
+The report reads the executable search path, which is filesystem work. So the command starts one bounded background probe. The event loop reads no path.
 The message line reports that the probe runs, and the editor stays fully usable
-while it runs. The buffer opens when the probe answers. A second
-`:d[iagnostics]` starts no second probe while one runs, and a failed probe
-opens no buffer and reports the outcome. [`architecture.md`](architecture.md)
-owns the report and its bounds.
+while it runs. The buffer opens when the probe answers. A second `:d[iagnostics]` starts no second probe while one runs. A failed probe opens no buffer and reports the outcome. [`architecture.md`](architecture.md) owns the report and its bounds.
 
 ### Command Line Completion
 
@@ -330,8 +320,7 @@ line. A text that matches one name writes that name and opens no list. A text
 that matches no name changes nothing and reports nothing. See
 [`windows.md`](windows.md).
 
-The completion offers the full name of a command and never an intermediate
-abbreviation, so one cycle shows the whole name and the list stays short. It
+The completion offers the full name of a command and never an intermediate abbreviation. So one cycle shows the whole name and the list stays short. It
 matches the full name by its prefix, so `q` offers `qa` and `quit`, `e` offers `edit`,
 and `w` offers `wq` and `write`. Neither `wq` nor `write` is a `!` variant, so
 the prefix `w` offers both names.
@@ -346,9 +335,7 @@ completion offers a name that the parser accepts only, so a command without a
 A line number is no name, so a line of digits offers no candidate.
 
 `Esc` closes an open candidate list and restores the text that the user typed. A
-second `Esc` then cancels the command line. One typed character and one
-`Backspace` both close the list and keep the line as it is shown, so the next
-completion reads the new line. A key that the command line does not read changes
+second `Esc` then cancels the command line. One typed character and one `Backspace` both close the list and keep the line as it is shown. So the next completion reads the new line. A key that the command line does not read changes
 nothing and leaves the list open.
 
 `crates/kvim-input/src/command_line.rs` holds the name table beside the parser,
@@ -356,8 +343,7 @@ so one new command needs one new row and no new completion code.
 
 #### The Path Argument
 
-A blank after the command name ends the name and opens its argument, so a line
-with a blank completes a path instead of a name. `:e[dit]`, `:w[rite]`,
+A blank after the command name ends the name and opens its argument. So a line with a blank completes a path instead of a name. `:e[dit]`, `:w[rite]`,
 `:w[rite]!`, `:wq`, and `:wq!` take a path, so every other line with a blank offers no
 candidate. `:e!` reloads the buffer and takes no path. The parser owns this rule
 beside the name table, so the parser and the completion can never disagree.
@@ -398,9 +384,7 @@ cells, so the drawing converts the position once, where the width of a
 character is known.
 
 `kvim_input::EditedLine` holds that text and that position, beside the
-`PromptEdit` vocabulary that edits it. The prompt of this editor is that line
-plus its kind and its candidate list, so a host reaches the identical rules and
-writes no second line. `EditedLine::apply` answers every edit below and reports
+`PromptEdit` vocabulary that edits it. The prompt of this editor is that line plus its kind and its candidate list. So a host reaches the identical rules and writes no second line. `EditedLine::apply` answers every edit below and reports
 one `LineChange`. See [`embedding.md`](embedding.md).
 
 Every edit of the line applies at that position:
@@ -420,8 +404,7 @@ Every edit of the line applies at that position:
 | `Esc` or `Ctrl-C` over an open candidate list | Restore the text that the reader typed | After the restored text |
 | `Enter`, `Esc`, or `Ctrl-C` | Close the prompt | The position closes with it |
 
-The bound of the line counts the whole line and not the text before the
-position, so an insert in the middle meets the same limit as one at the end.
+The bound of the line counts the whole line, not the text before the position. So an insert in the middle meets the same limit as one at the end.
 
 `Backspace` on an empty command line, search, picker, add-file, add-directory,
 or tree-search line cancels that prompt, like Vim. `PromptKind` publishes this
@@ -435,31 +418,21 @@ can bind that chord for its own purpose.
 Every motion takes a key that a terminal reader already presses. The arrow
 keys, `Home`, and `End` move as they do in every terminal line editor.
 `Ctrl-B`, `Ctrl-F`, `Ctrl-A`, and `Ctrl-E` are the readline chords of every
-shell. `Ctrl-Left` and `Ctrl-Right` already name the two word motions of the
-editing scopes, and the terminal layer folds the macOS `Option` arrows into
-them, so the prompt line reuses that pair. See [Motions](#motions).
+shell. `Ctrl-Left` and `Ctrl-Right` already name the two word motions of the editing scopes. The terminal layer folds the macOS `Option` arrows into them. So the prompt line reuses that pair. See [Motions](#motions).
 
-The preset binds every motion in the prompt scope alone. A host that binds one
-of these chords in its own global scope therefore wins that key, because the
-resolver evaluates a host-global scope before a focused one. Such a host keeps
+The preset binds every motion in the prompt scope alone. A host that binds one of these chords in its own global scope therefore wins that key. The resolver evaluates a host-global scope before a focused one. Such a host keeps
 the plain key of the same motion and loses the chord. `Ctrl-A` and `Ctrl-E` are
 the two chords that a host is most likely to hold, and `Home` and `End` reach
 the same two positions. This is the documented precedence of
 [Binding Scopes](#binding-scopes) and not a defect of the prompt.
 
-A motion stops at the end that it names and never wraps to the other end, so a
-reader who holds a motion key down reaches a stable position. A motion changes
+A motion stops at the end that it names and never wraps to the other end. So a reader who holds a motion key down reaches a stable position. A motion changes
 no text, so it changes no completion candidate and no picker result.
 
 The backward word motion lands where `Ctrl-W` cuts, so the two keys always name
-the same word. The forward word motion is its return. A terminal reader presses
-the two arrow chords as one pair, so a prompt that bound only one half would
-strand a reader who moved back too far.
+the same word. The forward word motion is its return. A terminal reader presses the two arrow chords as one pair. A prompt that bound only one half would strand a reader who moved back too far.
 
-A confirmation dialog holds a focused named choice, not a text cursor. Its
-navigation keys move through choices with wraparound, and its direct keys,
-`Enter`, `Esc`, and `Ctrl-C` answer or cancel it as described in the
-Confirmation section below. It holds no count and no key sequence, so it never
+A confirmation dialog holds a focused named choice, not a text cursor. Its navigation keys move through choices with wraparound. Its direct keys answer or cancel it: `Enter`, `Esc`, and `Ctrl-C`, as described in the Confirmation section below. It holds no count and no key sequence, so it never
 takes the key of a pending operator or pending count. Opening it resets pending
 input, exactly as opening a prompt does.
 
@@ -475,9 +448,7 @@ meets that jump. It follows the rule above, and no second rule holds it.
 A new prompt places its position after the text that it starts with, so a
 reader continues where the seed ends. One seed answers both what the line
 starts with and where the position starts, so no caller decides that twice.
-The rename prompt is the one exception: it opens with the position at the end
-of the stem, before the extension, because a reader edits the stem more often
-than the extension. See `docs/files.md`.
+The rename prompt is the one exception. It opens with the position at the end of the stem, before the extension. A reader edits the stem more often than the extension. See `docs/files.md`.
 
 ## Confirmation
 
@@ -513,10 +484,7 @@ required to answer it. At most one confirmation is open.
 
 The dialog validates named bounds for the question, optional body lines, choice
 count, choice labels, direct-key set, and popup rectangle. Invalid or oversized
-public input returns a typed refusal; it is never silently truncated. A narrow
-body that cannot hold the popup returns the same typed refusal, and the generic
-dialog draws no other form. kvim then asks in rows at the bottom of the editor
-([`files.md`](files.md#questions-in-a-small-window)). The popup stays inside the
+public input returns a typed refusal; it is never silently truncated. A narrow body that cannot hold the popup returns the same typed refusal. The generic dialog draws no other form. kvim then asks in rows at the bottom of the editor ([`files.md`](files.md#questions-in-a-small-window)). The popup stays inside the
 body area supplied by the owner, so host chrome remains uncovered unless the host
 includes it in that area. See [`windows.md`](windows.md) and
 [`embedding.md`](embedding.md).
@@ -524,9 +492,7 @@ includes it in that area. See [`windows.md`](windows.md) and
 At most one confirmation is open. A second request while one waits is refused,
 and the open dialog keeps its choices and focus.
 
-The question about a changed file has stricter keys, as in Neovim: only `y`
-writes, `n`, `Esc`, and `Ctrl-C` keep the file, and `Enter` and the focus keys
-answer nothing. A pointer press on a choice answers it.
+The question about a changed file has stricter keys, as in Neovim. Only `y` writes. `n`, `Esc`, and `Ctrl-C` keep the file. `Enter` and the focus keys answer nothing. A pointer press on a choice answers it.
 [`files.md`](files.md#external-change-detection) owns that question.
 
 Every confirmation follows an action of the user. A key opens most questions.
@@ -541,9 +507,7 @@ user types (D-005).
 
 ## Semantic Commands
 
-A semantic command describes intent, such as move the cursor, delete a range,
-paste a register, save the buffer, focus a window, resize a window, open a
-picker, toggle a comment, or go to a definition. A command carries typed
+A semantic command describes intent. Examples are: move the cursor, delete a range, paste a register, save the buffer. Others focus a window, resize a window, open a picker, toggle a comment, or go to a definition. A command carries typed
 arguments, such as a count or a motion, never a key value.
 
 Each command has a stable identifier and a short label. The which-key overlay
@@ -669,15 +633,10 @@ the input that nothing took reaches the declaration.
 
 `BindingScope::RegisterSelection` is the one scope of kvim that declares
 `UnboundInput::Cancels`. It binds no key and waits for one register name, so
-any input that neither a binding nor its text fallback takes ends it. The rule
-belongs to the scope, not to the editor, so a host that composes its own scopes
-states the same rule for a scope of its own.
+any input that neither a binding nor its text fallback takes ends it. The rule belongs to the scope, not to the editor. So a host that composes its own scopes states the same rule for a scope of its own.
 
 The scopes that declare a text fallback are Insert mode, prompts, and the
-register selection. Each one names the focused surface as its text owner. The
-prompt scope holds its own small binding table for keys that type no character,
-so `Enter`, `Esc`, `Ctrl-C`, `Backspace`, `Tab`, and `Shift-Tab` are ordinary
-bindings. The confirmation is not a text fallback: its named choices and
+register selection. Each one names the focused surface as its text owner. The prompt scope holds its own small binding table for keys that type no character. So `Enter`, `Esc`, `Ctrl-C`, `Backspace`, `Tab`, and `Shift-Tab` are ordinary bindings. The confirmation is not a text fallback: its named choices and
 navigation own its complete input contract.
 
 After every command, text, paste, unbound, unsupported, or cancellation input,
@@ -704,16 +663,10 @@ Only then can the composer commit the transition. See
 
 ## Counts And Sequences
 
-Count digits are surface commands. The registry binds `1` through `9` in every
-scope that accepts a count, and the editor semantic reducer composes them with
-operators and motions after shared dispatch. `0` carries no count command,
-because it is the first-column motion until a count is already open. The reducer
-reads that motion as the zero digit while a count is open, so `10j` moves ten
-lines and `0` alone still reaches the first column.
+Count digits are surface commands. The registry binds `1` through `9` in every scope that accepts a count. The editor semantic reducer composes them with operators and motions after shared dispatch. `0` carries no count command,
+because it is the first-column motion until a count is already open. The reducer reads that motion as the zero digit while a count is open. So `10j` moves ten lines, and `0` alone still reaches the first column.
 
-A register selection is a surface command as well. `"` reaches it in Normal mode
-and in the three Visual modes, and the register-selection scope then converts
-the next printable key into the register name through its text fallback. The
+A register selection is a surface command as well. `"` reaches it in Normal mode and in the three Visual modes. The register-selection scope then converts the next printable key into the register name through its text fallback. The
 scope declares `UnboundInput::Cancels`, so any input that its text fallback does
 not take ends the selection. A printable key that names no register ends it too,
 because the reducer validates the name that the text fallback delivered.
@@ -740,14 +693,10 @@ The resolver classifies each pending sequence as a complete match, a valid
 prefix, a cancel, or no match. A pending sequence holds at most 50 keys, as one Neovim mapping does.
 
 A pending sequence has no deadline. It waits for the next key for as long as the
-user needs. The registry already rejects a sequence that is both a complete
-match and a strict prefix of a longer sequence in the same mode, so no ambiguity
-remains that a timer could resolve. A deadline would only abandon the sequence
+user needs. The registry already rejects a sequence that is both a complete match and a strict prefix of a longer sequence in the same mode. So no ambiguity remains that a timer could resolve. A deadline would only abandon the sequence
 and hide the which-key overlay while the user still reads it.
 
-`Esc` and `Ctrl-C` cancel pending input. The cancel works in every mode and at
-every depth of a pending sequence, and it clears the pending keys, the pending
-count, and the which-key overlay. It changes no buffer text and no mode. With no
+`Esc` and `Ctrl-C` cancel pending input. The cancel works in every mode and at every depth of a pending sequence. It clears the pending keys, the pending count, and the which-key overlay. It changes no buffer text and no mode. With no
 pending input the same key reaches the registry, so it still returns to Normal
 mode.
 
@@ -806,9 +755,7 @@ embedding host. A complete one-key binding never extends any prefix. Only the
 idle list shows it.
 
 `WorkspaceComposer::idle_which_key` publishes the same list to a host that
-composes its workspace through the composer. It builds the context from the
-composer's own overlay ownership, host-global scope, and input-owning surface,
-so the listed keys and the keys that a press reaches never disagree. The overlay
+composes its workspace through the composer. It builds the context from the composer's own overlay ownership, host-global scope, and input-owning surface. So the listed keys and the keys that a press reaches never disagree. The overlay
 pages the idle list and has no bound of its own, so a host reaches every row of
 it. See
 [`embedding.md`](embedding.md).
@@ -845,9 +792,7 @@ most two preceding scopes, and the largest scope of kvim's own preset holds 76
 of them. A host that draws both lists in one overlay must still respect
 the overlay, which pages it, because a host declares its own preceding scopes.
 
-A row of the combined overlay carries two independent facts: the scope that
-holds the key, and whether the key continues the pending sequence or
-abandons it. `kvim_ui::WhichKeyOverlayRow::icon` marks the scope, because the
+A row of the combined overlay carries two independent facts. One is the scope that holds the key. The other is whether the key continues the pending sequence or abandons it. `kvim_ui::WhichKeyOverlayRow::icon` marks the scope, because the
 scope is a host value that `kvim-ui` cannot enumerate. The host gives one icon
 to each scope it draws, the same way it already marks a command group.
 `kvim_ui::WhichKeyOverlayRow::key_style` marks the second fact as a style
@@ -870,56 +815,31 @@ else, because the fields and the methods kept their names.
 
 The overlay is generated from the active shared resolver, its pending sequence,
 and the same registry used for dispatch. It is never a separate hand-written
-list. `keymap` folds the extensions of the pending prefix into these hints,
-`ui` owns the bounded widget, its column layout, and its clipping, and the
-interface layer supplies the final texts, the icons, and the palette colors.
+list. `keymap` folds the extensions of the pending prefix into these hints. `ui` owns the bounded widget, its column layout, and its clipping. The interface layer supplies the final texts, the icons, and the palette colors.
 
 One row reads `key marker icon label`. The key stands first, so every key of
 every column forms one narrow left-aligned run that a reader scans down. The
 marker column holds one host glyph that points from the key to what it reaches.
-The standalone editor supplies `→` for it. A row whose icon is hidden, or whose
-group carries no icon, keeps the marker and the alignment, because the marker
-column and the icon column reserve the same cells in every row.
+The standalone editor supplies `→` for it. A row whose icon is hidden, or whose group carries no icon, keeps the marker and the alignment. The marker column and the icon column reserve the same cells in every row.
 
-The content of the hints decides how many columns the band holds. The columns
-then divide the band evenly: every column takes the same slot, the first slot
-starts at the left margin of four cells, and the last slot reaches the right
-edge of the band. The keys and the labels of all columns therefore align, and a
+The content of the hints decides how many columns the band holds. The columns then divide the band evenly. Every column takes the same slot. The first slot starts at the left margin of four cells. The last slot reaches the right edge of the band. The keys and the labels of all columns therefore align, and a
 short label leaves the free cells of its slot blank. The column count comes from
 the content width of one column, so an even slot is never narrower than that
-content. The overlay fills one column from top to bottom before it starts the
-next one, and it takes only as many columns as it can fill, so no column stays
-empty. A terminal that is narrower than one column shows one column, which clips
+content. The overlay fills one column from top to bottom before it starts the next one. It takes only as many columns as it can fill. So no column stays empty. A terminal that is narrower than one column shows one column, which clips
 at the body edge.
 
-The overlay bounds its height twice. It covers at most half of the body band, so
-the buffer text around the cursor never disappears behind it, and one column
-holds at most ten rows even in a tall terminal. Beside its hint rows the overlay
+The overlay bounds its height twice. It covers at most half of the body band. So the buffer text around the cursor never disappears behind it. One column holds at most ten rows even in a tall terminal. Beside its hint rows the overlay
 keeps three rows: one blank row above the hints, one blank row below them, and
 the footer row. A body band that cannot hold those three rows and one mapping
 over its own half shows no overlay.
 
-A list that holds more rows than one frame of columns holds several pages. One
-page is one full frame of columns, so the pages cover the list without a gap
-and without an overlap, and a reader who steps through them meets every row
-exactly once. `WhichKeyOverlay::at_page` names the page, and it returns the
-overlay that owns both the rows and the page, so a page of an earlier list
-never reaches a render. A page above the last one draws the last page instead,
-because the number of pages depends on the body band and a caller learns it
-from the render.
+A list that holds more rows than one frame of columns holds several pages. One page is one full frame of columns. So the pages cover the list without a gap and without an overlap. A reader who steps through them meets every row exactly once. `WhichKeyOverlay::at_page` names the page. It returns the overlay that owns both the rows and the page. So a page of an earlier list never reaches a render. A page above the last one draws the last page instead. The number of pages depends on the body band, and a caller learns it from the render.
 
-The page counts frames of columns, not rows. A first-visible row would repack
-every column on every step, because the overlay fills one column from top to
-bottom before it starts the next one, and it would stop its last window at the
-end of the list, so the last step would repeat rows that the reader already
-met. The overlay therefore holds a page and not a `kvim_ui::ListViewport`,
+The page counts frames of columns, not rows. A first-visible row would repack every column on every step. The overlay fills one column from top to bottom before it starts the next one. It would also stop its last window at the end of the list. So the last step would repeat rows that the reader already met. The overlay therefore holds a page and not a `kvim_ui::ListViewport`,
 which moves one window of lines until it shows a selected item. The overlay
 holds no selection. See [`windows.md`](windows.md).
 
-Every render reports one `WhichKeyPlacement`. It names the drawn rows, the size
-of the complete list, the drawn page, and the number of pages of that frame, so
-a host paints the position and knows whether a further step reaches another
-page. `WhichKeyPlacement::rows` publishes one `WhichKeyRowPlacement` for each
+Every render reports one `WhichKeyPlacement`. It names the drawn rows, the size of the complete list, the drawn page, and the number of pages of that frame. So a host paints the position. It also knows whether a further step reaches another page. `WhichKeyPlacement::rows` publishes one `WhichKeyRowPlacement` for each
 visible row. Each value names the source hint index and the exact clipped row
 rectangle used by rendering. `WhichKeyPlacement::row_at` uses ratatui half-open
 containment over those rectangles. Empty and too-small layouts publish no
@@ -927,16 +847,11 @@ phantom placement. The overlay draws no position marker of its own.
 
 `WhichKeyOverlay::placement_for` answers that same report before any paint. It
 takes the body band and returns the `WhichKeyPlacement` of the overlay's own
-page, from a shared reference. A host that writes the page count into the
-footer it is about to draw reads the count there first, instead of rendering
-the band once to learn the count and once more to draw the footer.
+page, from a shared reference. A host that writes the page count into the footer it is about to draw reads the count there first. It does not render the band once to learn the count and once more to draw the footer.
 `WhichKeyOverlay::render` calls the same rule, so the pure answer and the
 rendered answer cannot disagree.
 
-The last row of the overlay is the footer. It holds three parts: the breadcrumb
-of the keys that the reader already pressed at the left, the legend of the
-navigation keys at the right, and the note that counts the hints behind the
-drawn page left of that legend, for example `+2 more`. A row that cannot hold
+The last row of the overlay is the footer. It holds three parts. At the left is the breadcrumb of the keys that the reader already pressed. At the right is the legend of the navigation keys. Left of that legend is the note that counts the hints behind the drawn page, for example `+2 more`. A row that cannot hold
 every part drops the note first and the legend second, because the breadcrumb
 names where the reader stands.
 
@@ -955,10 +870,7 @@ the hint rows above them.
 
 `Backspace` removes the last key of the pending sequence and shows the level
 above it. From `Space w` one `Backspace` shows the leader level, and one more
-closes the overlay. A pending sequence owns the key wherever it waits. Without
-one the resolver takes nothing, so `Backspace` still deletes the character
-before the cursor in Insert mode and on a prompt line, and it still selects the
-parent directory in the file-tree sidebar. `Esc` and `Ctrl-C` close the overlay
+closes the overlay. A pending sequence owns the key wherever it waits. Without one the resolver takes nothing. So `Backspace` still deletes the character before the cursor in Insert mode and on a prompt line. It still selects the parent directory in the file-tree sidebar. `Esc` and `Ctrl-C` close the overlay
 and run no command of the level behind it. See the Reset Rules section below.
 
 A composed host applies a narrower precedence rule before ordinary dispatch.
@@ -983,9 +895,7 @@ and no color of its own, so the interface layer supplies every text.
 The legend has no bound of its own, and the footer clips it at its width.
 [`architecture.md`](architecture.md) owns the published surface.
 
-Every row carries one icon, which the group of its command selects. The group is
-a property of the command, so `input` owns it beside the identifier and the
-label, and the interface layer owns every glyph and every color. The groups are
+Every row carries one icon, which the group of its command selects. The group is a property of the command. So `input` owns it beside the identifier and the label. The interface layer owns every glyph and every color. The groups are
 search, code, window, buffer, and file tree. Every other command falls to one
 default group with one default icon. A key that reaches commands of several
 groups also carries the default icon, because one icon cannot name two groups.
@@ -993,18 +903,10 @@ The one file-tree icon setting turns these glyphs off together with the tree
 glyphs. Without them every column loses the same cells, so the columns stay
 aligned. See [`files.md`](files.md).
 
-An invisible key carries the glyph that a reader recognizes, so it occupies one
-terminal cell: `␣` for the space key, `↵` for `Enter`, `S-↵` for `Shift-Enter`,
-and `⌫` for `Backspace`. The overlay sizes the key column of one level to the
-widest name of that level, so a written name such as `Enter` would widen every
-column beside it and cost the reader a column. The arrow keys keep their written
-names, because `→` already marks the gap between a key and its label and an
-arrow glyph there would read as a second marker. The tables of this document
+An invisible key carries the glyph that a reader recognizes, so it occupies one terminal cell. The glyphs are `␣` for the space key, `↵` for `Enter`, `S-↵` for `Shift-Enter`, and `⌫` for `Backspace`. The overlay sizes the key column of one level to the widest name of that level. A written name such as `Enter` would widen every column beside it and cost the reader a column. The arrow keys keep their written names. `→` already marks the gap between a key and its label, and an arrow glyph there would read as a second marker. The tables of this document
 name a key by its written form, and the overlay paints its glyph.
 
-A hint row shows the label of the command that its key reaches. Every label
-names one command apart from every other one and stays short, because a column
-takes the width of the widest label of its level. A wordy label therefore widens
+A hint row shows the label of the command that its key reaches. Every label names one command apart from every other one and stays short. A column takes the width of the widest label of its level. A wordy label therefore widens
 every column beside it and costs the reader a column. A changed label changes no
 identifier: the stable identifier of a command names it for a later
 configuration loader.
@@ -1012,11 +914,7 @@ configuration loader.
 The overlay appears after the which-key delay of 500 ms, so a fast key
 combination never flashes it. The event loop supplies the elapsed time.
 
-The delay governs the first appearance only. A visible overlay stays visible for
-the rest of the pending sequence: each further key replaces its rows at once,
-with no hiding and no second delay. The overlay hides only when a command
-completes, when `Esc` or `Ctrl-C` cancels, or when pending input resets for
-another reason, such as a mode change or a mismatch. A pending sequence keeps
+The delay governs the first appearance only. A visible overlay stays visible for the rest of the pending sequence. Each further key replaces its rows at once, with no hiding and no second delay. The overlay hides only in three cases. A command completes. `Esc` or `Ctrl-C` cancels. Pending input resets for another reason, such as a mode change or a mismatch. A pending sequence keeps
 the overlay visible until the user acts, because the sequence has no deadline.
 
 The `input` module owns this rule. The pending state records that the overlay
@@ -1030,11 +928,7 @@ The terminal session enables bracketed paste, so one paste arrives as one
 event instead of a run of key presses. A terminal reports a carriage return as
 the line separator inside that event. `PasteText` converts every `\r\n` and
 every remaining `\r` of the block to `\n` before any bound applies. The stored
-block never holds a carriage return. The editor applies that block as one edit
-transaction and one undo unit, and it never runs a binding, an auto-indent
-rule, or an abbreviation over pasted text. `PasteText` carries no
-bound: the target of the paste bounds the text, and a buffer that would pass its
-byte limit refuses the paste with the buffer-size message. An open question and an
+block never holds a carriage return. The editor applies that block as one edit transaction and one undo unit. It never runs a binding, an auto-indent rule, or an abbreviation over pasted text. `PasteText` carries no bound. The target of the paste bounds the text. A buffer that would pass its byte limit refuses the paste with the buffer-size message. An open question and an
 open prompt take the block first. An open question ignores it. Normal mode owns
 no text fallback, so a paste there changes no buffer.
 
@@ -1065,8 +959,7 @@ never blocks its event loop. It holds the later input in order and runs it after
 the operation (D-017). Input waits for these operations:
 
 - A paste that reads the system clipboard.
-- A file that the user or the host opens: a command line, a picker, the file
-  tree, a jump to another file, a host open, and the startup file. An open of a
+- A file that the user or the host opens: a command line, a picker, the file tree, or a jump to another file. A host open and the startup file count too. An open of a
   file that is already loaded completes at once.
 - A reload that the user asks for: `:e`, `:e!`, and the read of a `:q!` discard.
 - A save that closes a window or the editor when it completes, such as `:wq`.
@@ -1075,9 +968,7 @@ the operation (D-017). Input waits for these operations:
 - A create, delete, rename, copy, or move of the file tree, from the request
   until its result. `Ctrl-C` releases the keys.
 
-An open, a reload, a close, a quit, a tree change, or a closing save that waits
-for a file operation or a save makes input wait from the request on.
-[`files.md`](files.md#file-operations) owns that order.
+Some requests make input wait from the request on: an open, a reload, a close, a quit, or a tree change. So does a closing save that waits for a file operation or a save. [`files.md`](files.md#file-operations) owns that order.
 
 The question about a changed file and the question about a taken destination
 take the new keys themselves. Held input stays behind such a question and runs
@@ -1085,16 +976,10 @@ after the answer. A key that the user pressed before the
 question was visible was not an answer to it. Such a key must never destroy the
 change of another program.
 
-A plain `:w`, a background check of the loaded files, a language request, Git and
-analysis work, a picker search, and a file that the host presents make no input
-wait.
+These make no input wait: a plain `:w`, a background check of the loaded files, and a language request. Git and analysis work, a picker search, and a file that the host presents make none either.
 
-- The held input is a key, a terminal paste block, unsupported input, a pointer
-  press, drag, release, or wheel step, and each host input: a command, a semantic
-  decision, literal text, a paste, a command line, and a file open.
-- A resize, a pointer motion, the timers, the drawing, the background answers, a
-  cancellation of pending input, and the file sidebar operations of a host do not
-  wait.
+- The held input is one of these: a key, a terminal paste block, unsupported input, or a pointer press, drag, release, or wheel step. It can also be a host input: a command, a semantic decision, literal text, a paste, a command line, or a file open.
+- These do not wait: a resize, a pointer motion, the timers, and the drawing. The background answers, a cancellation of pending input, and the file sidebar operations of a host do not wait either.
 - Held input after an open acts on the new file. After a failed save, it acts in
   the window, which stays open. After the editor ends, kvim drops it.
 - Each end of the operation releases the held input, also a failure, a refusal,
@@ -1116,14 +1001,10 @@ wait.
 
 ### Ctrl-C While kvim Waits
 
-`Ctrl-C` ends a wait for slow work (D-023, D-024). kvim takes the key before the
-held input, and it drops the held input.
-[`responsiveness.md`](responsiveness.md#waiting-for-slow-work) states the effect
-for each wait.
+`Ctrl-C` ends a wait for slow work (D-023, D-024). kvim takes the key before the held input. It drops the held input. [`responsiveness.md`](responsiveness.md#waiting-for-slow-work) states the effect for each wait.
 
 - While input waits, `Ctrl-C` ends the wait in every mode.
-- While input does not wait, the key ends background work only in Normal mode or
-  in the file-tree sidebar, with no pending key and no pending count. In Insert,
+- While input does not wait, the key ends background work only in two places. They are Normal mode and the file-tree sidebar, with no pending key and no pending count. In Insert,
   Visual, a prompt, a picker, or a pending sequence, the key keeps
   its binding alone.
 - A visible question takes the key, and it answers with the safe choice.
@@ -1165,9 +1046,7 @@ A waiting operator also resets on input and events that bypass the key tables:
 - a switch of the buffer of the focused window,
 - a change of the text of that buffer, such as a reload or a format.
 
-Neovim differs in two cases. It reads a click as the motion of the operator, and
-it keeps the operator through a paste. kvim binds no pointer motion and aborts in
-both cases.
+Neovim differs in two cases. It reads a click as the motion of the operator. It keeps the operator through a paste. kvim binds no pointer motion and aborts in both cases.
 
 Opening or switching a buffer resets the mode and the key context in one step, so
 the shown mode and the key resolution always agree.
@@ -1262,8 +1141,7 @@ embedded editor must not leave that chord to a host prefix.
 
 A decimal count before a motion repeats it.
 
-The arrow keys name the same four motions as `h`, `j`, `k`, and `l`, and the two
-word chords name the same motions as `w` and `b`. All six stay available in
+The arrow keys name the same four motions as `h`, `j`, `k`, and `l`. The two word chords name the same motions as `w` and `b`. All six stay available in
 Insert mode, where a letter is buffer text, so the user never leaves Insert mode
 to move the cursor. Insert mode holds no count, so a digit before an arrow stays
 buffer text there. A vertical arrow keeps the preferred display column, exactly
@@ -1282,14 +1160,10 @@ or `}`. It then moves to the partner of that bracket. The pair table of the text
 objects names these three pairs, so one table serves both the jump and the
 objects. The angle brackets stay out of it, because `<` and `>` are comparison
 operators in most languages. The walk counts the nested pairs of the same
-delimiter and crosses lines to the buffer ends. Two cases reach
-no partner and report no match: a line that holds no bracket at or after the
-cursor, and a bracket without a partner in the buffer. The cursor then stays
+delimiter and crosses lines to the buffer ends. Two cases reach no partner and report no match. One is a line that holds no bracket at or after the cursor. The other is a bracket without a partner in the buffer. The cursor then stays
 where it stands.
 
-`%` matches by text alone. kvim holds no comment region and no string region at
-the cursor, so a bracket inside a comment or a string literal matches like every
-other bracket. A count repeats the jump, as it does for every other motion,
+`%` matches by text alone. kvim holds no comment region and no string region at the cursor. So a bracket inside a comment or a string literal matches like every other bracket. A count repeats the jump, as it does for every other motion,
 instead of naming a percentage of the file.
 
 An operator takes `g_` and `%` as a characterwise, inclusive target. `dg_`
@@ -1305,8 +1179,7 @@ An operator reads `w` by two rules that the plain motion does not follow.
    On the last character of a word, that character ends the first word. `cw` on
    a blank follows rule 1.
 
-The plain `w` motion keeps its own rule, so `w` on the last word of a line still
-moves to the last character of that line.
+The plain `w` motion keeps its own rule. So `w` on the last word of a line still moves to the last character of that line.
 
 ### Operator Ranges
 
@@ -1322,20 +1195,13 @@ An operator range follows these rules of the reference Vim.
 - `l` under an operator takes the last character of a line.
 - A Visual selection takes the line break of an empty line. No operator removes
   the final line break of the buffer.
-- `j` and the down arrow on the last line, `k` and the up arrow on the first
-  line, and `b` at the start of the buffer abort the operator. A count for
+- These abort the operator: `j` and the down arrow on the last line, and `k` and the up arrow on the first line. `b` at the start of the buffer aborts it too. A count for
   `dd`, `cc`, `yy`, `D`, `C`, `$`, or `g_` also aborts on the last line.
 - An empty range writes no register and no clipboard. A delete or a change of an
   empty buffer writes none either.
 
 macOS sends the `Option` chord as the `Alt` modifier, so `Option-Left` and
-`Option-Right` arrive as `Alt-Left` and `Alt-Right`. The `terminal` module folds
-six `Alt` encodings onto another chord while it normalizes the key, so the
-registry holds one entry for each target chord and needs no separate `Alt`
-binding. Several terminals and terminal multiplexers send `Ctrl-Alt-H`,
-`Ctrl-Alt-J`, `Ctrl-Alt-K`, and `Ctrl-Alt-L` as an `Alt` chord over a control
-byte, or as `Alt-Backspace` and `Alt-Enter`, and the module folds those
-encodings as well. The table below names the reported code that carries the
+`Option-Right` arrive as `Alt-Left` and `Alt-Right`. The `terminal` module folds six `Alt` encodings onto another chord while it normalizes the key. So the registry holds one entry for each target chord. It needs no separate `Alt` binding. Several terminals and terminal multiplexers send `Ctrl-Alt-H`, `Ctrl-Alt-J`, `Ctrl-Alt-K`, and `Ctrl-Alt-L` as an `Alt` chord over a control byte. They may also send `Alt-Backspace` and `Alt-Enter`. The module folds those encodings as well. The table below names the reported code that carries the
 `Alt` modifier and the chord it folds onto:
 
 | Reported code | Folded key |
@@ -1362,9 +1228,7 @@ so the second reading loses nothing. `Shift` is part of the
 character value, and `Shift-Tab` and `Shift-Enter` each arrive as their own code,
 so all three keep their binding. Every other `Shift` combination is a rejection.
 
-The key model carries no `Shift` chord. A shifted key that a terminal reports
-distinctly is therefore one `KeyCode` of its own, and the registry holds one
-entry for it beside the unmodified key. `Shift-Enter` never answers for `Enter`,
+The key model carries no `Shift` chord. A shifted key that a terminal reports distinctly is therefore one `KeyCode` of its own. The registry holds one entry for it beside the unmodified key. `Shift-Enter` never answers for `Enter`,
 and `Enter` never answers for `Shift-Enter`. A terminal reports `Shift-Enter`
 only under enhanced keyboard reporting. A terminal without that capability, and
 a multiplexer that hides it, report plain `Enter` instead, so the plain key keeps
@@ -1405,12 +1269,8 @@ A waiting operator takes one target: a motion, a text object, or an operator
 command. The repeated operator key means linewise, and another operator key
 aborts both. Every other command interrupts the operator: the operator and its
 register are dropped, and the command then runs. This rule serves a host command
-such as a save. A key with no binding in the operator-pending table aborts the
-operator and runs nothing, so `dx` changes nothing and the next key acts in
-Normal mode. The four arrow keys are motions there, so `d` with `Down` deletes as
-`dj` does. `Ctrl-Left` and `Ctrl-Right` abort. `Ctrl-D`, `Ctrl-U`, `Ctrl-F`,
-and `Ctrl-B` are no motions after an operator: the operator takes the key and
-aborts, so the cursor and the view stay, as in the reference Vim. In the Visual
+such as a save. A key with no binding in the operator-pending table aborts the operator and runs nothing. So `dx` changes nothing, and the next key acts in Normal mode. The four arrow keys are motions there, so `d` with `Down` deletes as
+`dj` does. `Ctrl-Left` and `Ctrl-Right` abort. `Ctrl-D`, `Ctrl-U`, `Ctrl-F`, and `Ctrl-B` are no motions after an operator. The operator takes the key and aborts. So the cursor and the view stay, as in the reference Vim. In the Visual
 modes they extend the selection. A host command reaches a waiting
 operator exactly as a key does.
 
@@ -1430,25 +1290,18 @@ A register holds at most `COPIED_TEXT_BYTES_MAX` bytes of
 [`clipboard.md`](clipboard.md#bounds). A paste, a delete, a change, or a yank
 whose result would pass it changes nothing and reports the buffer size limit.
 
-`.` runs the last change again: the command or the operator with its motion or
-text object, the count, the register, and the input of its Insert session. A
+`.` runs the last change again. That covers the command or the operator with its motion or text object, the count, the register, and the input of its Insert session. A
 count on `.` replaces the earlier count. After a Visual operator, `.` uses a
 range of the same size from the cursor, and a count does not change that size.
 `.` does not repeat a Visual paste, a yank, or a move of the selection. The
 change stays available after a buffer switch.
 
 `"` names the register of the next operation, and the character after it is the
-name. `"ayy` yanks the line into the register `a`, and `"ap` pastes it. `"` names
-the unnamed register, `_` discards every write, and an upper-case name appends to
-its lower-case register. [`clipboard.md`](clipboard.md) records which registers
-the system clipboard sees.
+name. `"ayy` yanks the line into the register `a`, and `"ap` pastes it. `"` names the unnamed register. `_` discards every write. An upper-case name appends to its lower-case register. [`clipboard.md`](clipboard.md) records which registers the system clipboard sees.
 
 ### The Leader Key
 
-The leader belongs to the leader in every scope that binds keys of its own. The
-file-tree sidebar therefore passes `Space` through to the leader instead of
-acting on the selected row, and every leader sequence reaches its command from
-the sidebar exactly as it does from a buffer. `l` and `h` open and close an
+The leader belongs to the leader in every scope that binds keys of its own. The file-tree sidebar therefore passes `Space` through to the leader instead of acting on the selected row. Every leader sequence reaches its command from the sidebar exactly as it does from a buffer. `l` and `h` open and close an
 entry, `Enter` opens it, and `Tab` toggles it, so the sidebar needs no leader
 key of its own.
 
@@ -1593,9 +1446,7 @@ as in the reference Neovim.
 `Space w` opens the write group of the reference configuration, so no command
 takes that prefix alone. `Space ww` writes the active buffer and reaches the
 same path as `Ctrl-S`, formatter included. `Space wa` writes every modified
-file-backed buffer instead. The editor runs one file operation at a time, so
-that command writes the buffers one after another and reports one result for the
-complete run. A failed write stops the run. `Space wa` runs no formatter,
+file-backed buffer instead. The editor runs one file operation at a time. So that command writes the buffers one after another. It reports one result for the complete run. A failed write stops the run. `Space wa` runs no formatter,
 because a format question names the active buffer alone. `Space wq` writes the
 active buffer and closes the focused window after a current write succeeds, as
 `:wq` does. A failed or stale write closes nothing.
@@ -1613,8 +1464,7 @@ In the file-tree sidebar, `Space q` and `Ctrl-Q` hide the sidebar. They do not
 close an editor window. The sidebar also keeps `q` and `Ctrl-E` for the same
 close.
 
-`Ctrl-E` opens the sidebar, expands every parent of the active file, selects
-that file, and moves the focus into the sidebar, so the tree keys act at once.
+`Ctrl-E` opens the sidebar, expands every parent of the active file, and selects that file. It moves the focus into the sidebar, so the tree keys act at once.
 The sidebar then owns `Ctrl-E`, which closes the sidebar and returns the focus
 to the editor window. One key therefore opens and closes the tree, as the
 reference configuration does. A buffer without a file name opens the sidebar on
@@ -1666,9 +1516,7 @@ keys as `h`, `j`, `k`, and `l`, exactly as they do in a buffer window. See
 
 Every navigation key accepts a count, and every move stops at the first and the
 last row, so no move wraps. A count before `gg` or `G` names one row instead of
-a number of steps, as it names one line in a buffer. The half-page and the
-full-page moves read their size from the visible rows of the sidebar, and the
-selected row keeps the same scroll margin that a buffer window keeps.
+a number of steps, as it names one line in a buffer. The half-page and the full-page moves read their size from the visible rows of the sidebar. The selected row keeps the same scroll margin that a buffer window keeps.
 
 `a`, `r`, and `/` read one line through the prompt of the message line, not
 through a second input mechanism. The prompt returns the keys to the sidebar
@@ -1696,10 +1544,7 @@ move the selection between the marks. The search opens a closed directory that
 holds a match, and the end of the search closes exactly those directories
 again. See [`files.md`](files.md).
 
-`Esc` and `Ctrl-C` cancel the sidebar work of the user. They end the active
-search, and they release the entries that `y` or `x` holds, so one key drops a
-paste that the user no longer wants. [`files.md`](files.md) owns the rule of the
-file-operation clipboard.
+`Esc` and `Ctrl-C` cancel the sidebar work of the user. They end the active search. They release the entries that `y` or `x` holds. So one key drops a paste that the user no longer wants. [`files.md`](files.md) owns the rule of the file-operation clipboard.
 
 `a` and `p` act on the destination directory, which is the selected directory,
 or the directory of the selected file. `Enter` on a file opens it in the editor
@@ -1710,9 +1555,7 @@ window that held the focus, and the focus follows the file.
 strips this binding, because it reserves `Tab` and `Shift-Tab` in the sidebar
 for the tab navigation of a host. `Shift-Tab` stays unbound in the sidebar.
 
-`l` and `h` follow the nvim-tree and neo-tree rule. `l` only ever moves deeper:
-it opens a closed directory, it keeps an open directory open, and it opens a
-file in the editor window, as `Enter` does. `h` closes an open directory. On a
+`l` and `h` follow the nvim-tree and neo-tree rule. `l` only ever moves deeper. It opens a closed directory. It keeps an open directory open. It opens a file in the editor window, as `Enter` does. `h` closes an open directory. On a
 file, and on a closed directory, it selects the directory that holds the entry
 instead. Two presses therefore take a file to its folder and then close that
 folder. The workspace root holds no row, so `h` at the top level changes
@@ -1739,12 +1582,8 @@ subset. See [`files.md`](files.md) for the behavior behind them.
 An accepted row gives the keys to the editor window, also when the picker opened
 from the file-tree sidebar. The sidebar stays open.
 
-Every other printable key extends the query. The picker reads its query through
-the prompt line, so the query takes every motion of that line and the query row
-draws the cursor of it. `Backspace` on the empty query
-closes the picker, as it does for every other prompt. `Ctrl-W` on the empty
-query changes nothing and never closes the picker, unlike `Backspace`, because
-a host that binds `Ctrl-W` elsewhere must not close a picker with it. Both keys
+Every other printable key extends the query. The picker reads its query through the prompt line. So the query takes every motion of that line, and the query row draws the cursor of it. `Backspace` on the empty query
+closes the picker, as it does for every other prompt. `Ctrl-W` on the empty query changes nothing. Unlike `Backspace`, it never closes the picker. A host that binds `Ctrl-W` elsewhere must not close a picker with it. Both keys
 work the same way on the command line, the search prompt, the file-tree
 prompt, and the confirmation. A closed picker restores the previous view
 exactly, because the picker changes no editor state until the reader accepts
@@ -1757,9 +1596,7 @@ and the picker together.
 `Ctrl-D` and `Ctrl-U` move the selection by half the visible result rows, beside
 the `Ctrl-J` and `Ctrl-K` that move it by one row. The picker reads no buffer,
 so these two keys name two picker commands and not the half-page motions of a
-window. A step stops at the first and at the last result and never leaves the
-list, an empty list ignores both keys, and the preview follows the new selection
-exactly as a one-row move does.
+window. A step stops at the first and at the last result and never leaves the list. An empty list ignores both keys. The preview follows the new selection exactly as a one-row move does.
 
 ### Windows
 
@@ -1833,10 +1670,7 @@ A terminal reports `Ctrl-I` as `Tab`, which is why `Tab` carries the forward
 step. `Tab` keeps its own commands in Insert mode and on the prompt line. See
 [`windows.md`](windows.md) for the jump list that these two commands walk.
 
-A jump records the position that the cursor held before it moved. These
-sources record one jump: a definition jump (`gd`), an accepted picker row of
-the file picker, the ripgrep picker, or the buffer picker, an opened file-tree
-entry, `:<number>`, an accepted search query, `n`, `N`, `gg`, `G`, and `%`.
+A jump records the position that the cursor held before it moved. These sources record one jump: a definition jump (`gd`), an accepted picker row, and an opened file-tree entry. `:<number>`, an accepted search query, `n`, `N`, `gg`, `G`, and `%` record one too. The picker row can come from the file picker, the ripgrep picker, or the buffer picker.
 Every other motion records nothing. The half-page and the full-page moves
 record nothing. A jump motion that serves as the target of a waiting operator
 records nothing either, because the motion serves one change. The diagnostic
