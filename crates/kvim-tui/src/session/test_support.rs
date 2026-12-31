@@ -13,7 +13,7 @@ use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::Rect;
 use tokio_util::sync::CancellationToken;
 
-use kvim_core::BufferRevision;
+use kvim_core::{BufferGeneration, BufferRevision, BufferVersion};
 use kvim_editor::Selection;
 use kvim_input::{Command, EditedLine, PromptKind, TreePrompt};
 use kvim_language::LspError;
@@ -682,7 +682,10 @@ pub(super) fn write_recovery_for_open_file(
     let record = RecoveryRecord::new(
         &target,
         baseline,
-        BufferRevision::from_parts(1, 7),
+        BufferRevision::new(
+            BufferGeneration::from_number(1),
+            BufferVersion::from_number(7),
+        ),
         recovered.to_owned(),
         1024,
         1024,

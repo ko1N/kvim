@@ -3,7 +3,7 @@ use std::path::Path;
 
 use std::sync::Arc;
 
-use kvim_core::BufferRevision;
+use kvim_core::{BufferGeneration, BufferRevision, BufferVersion};
 use kvim_path::{WorktreeRelativePath, WorktreeRoot};
 use kvim_settings::FileSettings;
 
@@ -32,7 +32,10 @@ fn record(target: &FileTarget) -> RecoveryRecord {
     RecoveryRecord::new(
         target,
         RecoveryBaseline::saved("saved\n"),
-        BufferRevision::from_parts(3, 7),
+        BufferRevision::new(
+            BufferGeneration::from_number(3),
+            BufferVersion::from_number(7),
+        ),
         "recovered\n".to_owned(),
         MAX_BYTES,
         MAX_BYTES,
@@ -77,7 +80,10 @@ fn oversized_recovered_text_is_rejected() {
         RecoveryRecord::new(
             &target,
             RecoveryBaseline::Missing,
-            BufferRevision::from_parts(0, 1),
+            BufferRevision::new(
+                BufferGeneration::from_number(0),
+                BufferVersion::from_number(1)
+            ),
             "x".repeat((MAX_BYTES + 1) as usize),
             MAX_BYTES,
             MAX_BYTES,
@@ -106,7 +112,10 @@ fn missing_baseline_round_trips() {
     let record = RecoveryRecord::new(
         &target,
         RecoveryBaseline::Missing,
-        BufferRevision::from_parts(0, 1),
+        BufferRevision::new(
+            BufferGeneration::from_number(0),
+            BufferVersion::from_number(1),
+        ),
         "new\n".to_owned(),
         MAX_BYTES,
         MAX_BYTES,
@@ -196,7 +205,10 @@ fn interrupted_write_keeps_the_previous_record() {
     let replacement = RecoveryRecord::new(
         &target,
         RecoveryBaseline::Missing,
-        BufferRevision::from_parts(2, 8),
+        BufferRevision::new(
+            BufferGeneration::from_number(2),
+            BufferVersion::from_number(8),
+        ),
         "replacement\n".to_owned(),
         MAX_BYTES,
         MAX_BYTES,
@@ -242,7 +254,10 @@ fn the_largest_record_fits_the_record_bound() {
             len_bytes: u64::MAX,
             content_hash: u64::MAX,
         },
-        revision: BufferRevision::from_parts(u64::MAX, u64::MAX),
+        revision: BufferRevision::new(
+            BufferGeneration::from_number(u64::MAX),
+            BufferVersion::from_number(u64::MAX),
+        ),
         text: "a".repeat(usize::try_from(kvim_settings::RECOVERY_BYTES_MAX).expect("fits")),
     };
 

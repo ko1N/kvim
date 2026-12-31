@@ -491,7 +491,10 @@ fn open_lists_a_recovery_record_without_replacing_disk_text() {
         let record = RecoveryRecord::new(
             &loaded.target,
             RecoveryBaseline::saved("disk\n"),
-            kvim_core::BufferRevision::from_parts(1, 2),
+            kvim_core::BufferRevision::new(
+                kvim_core::BufferGeneration::from_number(1),
+                kvim_core::BufferVersion::from_number(2),
+            ),
             "recovered\n".to_owned(),
             1024,
             1024,
@@ -547,7 +550,10 @@ fn open_ignores_malformed_and_configured_oversize_recovery() {
             let record = RecoveryRecord::new(
                 &loaded.target,
                 RecoveryBaseline::saved("disk\n"),
-                kvim_core::BufferRevision::from_parts(1, 2),
+                kvim_core::BufferRevision::new(
+                    kvim_core::BufferGeneration::from_number(1),
+                    kvim_core::BufferVersion::from_number(2),
+                ),
                 "recovered\n".to_owned(),
                 1024,
                 1024,
@@ -1293,7 +1299,10 @@ fn every_state_file_is_closed_to_other_users() {
     let record = RecoveryRecord::new(
         &loaded.target,
         RecoveryBaseline::saved("new\n"),
-        kvim_core::BufferRevision::from_parts(1, 2),
+        kvim_core::BufferRevision::new(
+            kvim_core::BufferGeneration::from_number(1),
+            kvim_core::BufferVersion::from_number(2),
+        ),
         "recovered\n".to_owned(),
         1024,
         1024,

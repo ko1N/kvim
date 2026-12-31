@@ -136,6 +136,13 @@ pub enum EditError {
 pub struct BufferGeneration(u64);
 
 impl BufferGeneration {
+    /// Creates a generation from a persisted number.
+    #[must_use]
+    #[inline]
+    pub const fn from_number(number: u64) -> Self {
+        Self(number)
+    }
+
     /// Returns the generation number.
     #[must_use]
     #[inline]
@@ -172,12 +179,6 @@ impl BufferRevision {
         }
     }
 
-    /// Creates one text identity from persisted numeric dimensions.
-    #[must_use]
-    pub const fn from_parts(generation: u64, version: u64) -> Self {
-        Self::new(BufferGeneration(generation), BufferVersion(version))
-    }
-
     /// Returns the complete-replacement generation.
     #[must_use]
     pub const fn generation(self) -> BufferGeneration {
@@ -205,6 +206,13 @@ impl From<BufferVersion> for BufferRevision {
 pub struct BufferVersion(u64);
 
 impl BufferVersion {
+    /// Creates a version from a persisted number.
+    #[must_use]
+    #[inline]
+    pub const fn from_number(number: u64) -> Self {
+        Self(number)
+    }
+
     /// Returns the version number.
     #[must_use]
     #[inline]

@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use kvim_core::BufferRevision;
+use kvim_core::{BufferGeneration, BufferRevision, BufferVersion};
 use kvim_path::WORKTREE_PATH_BYTES_MAX;
 use kvim_settings::RECOVERY_BYTES_MAX;
 use thiserror::Error;
@@ -251,7 +251,9 @@ impl RecoveryRecord {
             return None;
         }
         let baseline = RecoveryBaseline::decode(&mut reader)?;
-        let revision = BufferRevision::from_parts(reader.u64()?, reader.u64()?);
+        let generation = BufferGeneration::from_number(reader.u64()?);
+        let version = BufferVersion::from_number(reader.u64()?);
+        let revision = BufferRevision::new(generation, version);
         let text_bytes = reader.bytes()?;
         let max_bytes = recovery_max_bytes.min(file_max_bytes);
         if text_bytes.len() as u64 > max_bytes {

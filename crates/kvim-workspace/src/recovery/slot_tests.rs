@@ -1,7 +1,7 @@
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 
-use kvim_core::BufferRevision;
+use kvim_core::{BufferGeneration, BufferRevision, BufferVersion};
 
 use super::*;
 use crate::RecoveryBaseline;
@@ -20,7 +20,10 @@ fn record(text: &str) -> RecoveryRecord {
     RecoveryRecord {
         target: target(),
         baseline: RecoveryBaseline::Missing,
-        revision: BufferRevision::from_parts(0, 1),
+        revision: BufferRevision::new(
+            BufferGeneration::from_number(0),
+            BufferVersion::from_number(1),
+        ),
         text: text.to_owned(),
     }
 }
