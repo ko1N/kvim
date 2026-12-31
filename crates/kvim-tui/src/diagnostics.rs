@@ -22,9 +22,7 @@ use kvim_clipboard::{ClipboardSelection, DisplaySession, program_on_path};
 use kvim_core::COPIED_TEXT_BYTES_MAX;
 use kvim_language::{LanguageAdapter, LanguageRegistry, LspError, WorkspaceRoot};
 use kvim_settings::{COUNT_MAX, FILE_BYTES_MAX, PENDING_KEYS_MAX};
-use kvim_workspace::{
-    GIT_PROGRAM, PICKER_CANDIDATES_MAX, RIPGREP_MATCHES_MAX, RIPGREP_PROGRAM, UNDO_FILE_STEPS_MAX,
-};
+use kvim_workspace::{GIT_PROGRAM, PICKER_CANDIDATES_MAX, RIPGREP_PROGRAM, UNDO_FILE_STEPS_MAX};
 
 /// The name of the buffer that holds one host report.
 pub(super) const HOST_BUFFER_NAME: &str = "[Diagnostics]";
@@ -383,10 +381,6 @@ impl HostFacts {
         text.push_str(&report_row(
             "picker candidates",
             &PICKER_CANDIDATES_MAX.to_string(),
-        ));
-        text.push_str(&report_row(
-            "search matches",
-            &RIPGREP_MATCHES_MAX.to_string(),
         ));
         text.push_str(&report_row(
             "undo file steps",

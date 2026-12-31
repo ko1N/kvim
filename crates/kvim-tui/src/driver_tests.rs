@@ -893,10 +893,11 @@ fn no_module_beside_the_driver_hands_work_to_a_spawner() {
     // The driver owns every submission, so no other module can start
     // filesystem, process, Git, formatter, or Tree-sitter work. See
     // `docs/responsiveness.md`.
-    const SUBMISSIONS: [&str; 3] = [
+    const SUBMISSIONS: [&str; 4] = [
         "submit_worker(",
         "submit_committing_worker(",
         "submit_process(",
+        "submit_streamed_process(",
     ];
     let mut checked = 0;
     for path in production_modules() {

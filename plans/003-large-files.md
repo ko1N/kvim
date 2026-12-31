@@ -197,7 +197,7 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
 
 ### Lists and floats
 
-- [ ] Slice 21: Stream the output of a process
+- [x] Slice 21: Stream the output of a process
   Goal: A process request can return its output in parts, and the reader waits while the consumer holds enough.
   Acceptance: The Git status read and the search have no output bound. A closed picker ends its process. Nothing is dropped.
   Verification: Runtime tests with a process that writes more than the pipe holds.

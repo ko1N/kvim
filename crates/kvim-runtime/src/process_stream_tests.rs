@@ -1,6 +1,5 @@
 //! Tests for the streamed run of one command.
 
-use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use super::*;
@@ -10,11 +9,10 @@ use crate::{PublicationGate, RequestSlot, RuntimeLimits};
 const ABOVE_PIPE_BYTES: usize = 4 * 64 * 1024;
 
 /// The part size of a test stream.
-const PART_BYTES: NonZeroUsize = NonZeroUsize::new(16 * 1024).unwrap();
+const PART_BYTES: usize = 16 * 1024;
 
 fn shell(script: &str) -> ProcessRequest {
-    let mut process =
-        ProcessRequest::new("sh", OutputBound::Unbounded, OutputBound::Bytes(4096));
+    let mut process = ProcessRequest::new("sh", OutputBound::Unbounded, OutputBound::Bytes(4096));
     process.args = vec!["-c".into(), script.into()];
     process
 }
@@ -38,7 +36,7 @@ async fn a_stream_delivers_every_byte_of_an_output_above_the_pipe() {
     let end = loop {
         match events.recv().await.unwrap().result.unwrap() {
             ProcessPart::Output(bytes) => {
-                assert!(bytes.len() <= PART_BYTES.get());
+                assert!(bytes.len() <= PART_BYTES);
                 received += bytes.len();
                 parts += 1;
                 demand.ask_next();
@@ -48,7 +46,7 @@ async fn a_stream_delivers_every_byte_of_an_output_above_the_pipe() {
     };
 
     assert_eq!(received, ABOVE_PIPE_BYTES, "nothing is dropped");
-    assert!(parts >= ABOVE_PIPE_BYTES / PART_BYTES.get());
+    assert!(parts >= ABOVE_PIPE_BYTES / PART_BYTES);
     assert_eq!(end.status_code, Some(0));
     assert_eq!(end.stderr, b"noise");
     assert!(end.stdout.is_empty());

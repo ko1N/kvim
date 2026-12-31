@@ -104,7 +104,7 @@ pub use picker::{
 #[cfg(feature = "services")]
 pub use picker_request::{
     PREVIEW_CONTEXT_LINES, PREVIEW_LINE_CHARS_MAX, PickerRequest, PickerResult, PickerSlot,
-    Preview, PreviewError, PreviewKey, read_preview,
+    Preview, PreviewError, PreviewKey, SearchStream, read_preview,
 };
 #[cfg(feature = "services")]
 pub use recovery::{
@@ -121,8 +121,8 @@ pub use request::{
 };
 #[cfg(feature = "services")]
 pub use ripgrep::{
-    ParsedMatches, RIPGREP_COLUMNS_MAX, RIPGREP_MATCHES_MAX, RIPGREP_OUTPUT_BYTES_MAX,
-    RIPGREP_PROGRAM, parse_matches, ripgrep_command,
+    MatchStream, ParsedMatches, RIPGREP_COLUMNS_MAX, RIPGREP_PART_BYTES, RIPGREP_PROGRAM,
+    ripgrep_command,
 };
 #[cfg(feature = "services")]
 pub use tree::{

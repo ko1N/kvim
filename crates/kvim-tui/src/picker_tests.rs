@@ -14,10 +14,12 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use tokio_util::sync::CancellationToken;
 
-use kvim_runtime::ProcessOutput;
+use kvim_runtime::{ProcessOutput, ProcessPart};
 use kvim_settings::{EditorSettings, FileTreeIcons};
 use kvim_terminal::{Key, KeyCode, TerminalEvent};
-use kvim_workspace::{PickerResult, PickerSlot, Preview, PreviewKey, PreviewTarget, temp::TempDir};
+use kvim_workspace::{
+    PickerRequest, PickerResult, PickerSlot, Preview, PreviewKey, PreviewTarget, temp::TempDir,
+};
 
 use crate::cells::text_cells;
 use crate::icons::file_icon;
@@ -344,6 +346,30 @@ fn preview_first_row(session: &Session) -> String {
     let body = preview_body(session);
     let buffer = draw(session);
     region_row(&buffer, body, body.y).trim_start().to_owned()
+}
+
+/// Publishes one complete search output as its two parts: the output and the
+/// end.
+fn search_parts(request: PickerRequest, stdout: &[u8]) -> Vec<PickerResult> {
+    let Ok((_, mut stream)) = request.into_search() else {
+        panic!("the query starts one search");
+    };
+    vec![
+        stream.publish(ProcessPart::Output(stdout.to_vec())),
+        stream.publish(ProcessPart::End(ProcessOutput {
+            status_code: Some(0),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            truncated: false,
+        })),
+    ]
+}
+
+/// Applies each part of one search.
+fn apply_parts(session: &mut Session, parts: Vec<PickerResult>) {
+    for part in parts {
+        let _ = session.apply_picker_result(part);
+    }
 }
 
 #[test]
@@ -689,13 +715,8 @@ fn a_search_row_names_its_line_its_directory_and_its_matched_text_after_the_icon
     let request = session
         .take_picker_request()
         .expect("the query starts one search");
-    let result = request.publish(&ProcessOutput {
-        status_code: Some(0),
-        stdout: b"./src/main.rs\x003:9:    let needle = 1;\n".to_vec(),
-        stderr: Vec::new(),
-        truncated: false,
-    });
-    let _ = session.apply_picker_result(result);
+    let result = search_parts(request, b"./src/main.rs\x003:9:    let needle = 1;\n");
+    apply_parts(&mut session, result);
 
     assert_eq!(
         results(&session),
@@ -810,13 +831,8 @@ fn a_narrow_results_column_clips_every_result_row_inside_its_rectangle() {
     let request = session
         .take_picker_request()
         .expect("the query starts one search");
-    let result = request.publish(&ProcessOutput {
-        status_code: Some(0),
-        stdout: b"./src/main.rs\x003:9:    let needle = 1;\n".to_vec(),
-        stderr: Vec::new(),
-        truncated: false,
-    });
-    let _ = session.apply_picker_result(result);
+    let result = search_parts(request, b"./src/main.rs\x003:9:    let needle = 1;\n");
+    apply_parts(&mut session, result);
 
     let areas = picker_areas(session.area());
     let column = areas.results;
@@ -1290,32 +1306,38 @@ fn an_oversized_ignore_file_is_named_in_the_picker_message() {
 }
 
 #[test]
-fn a_search_that_the_output_limit_stopped_shows_its_first_part_and_says_so() {
+fn a_search_shows_each_part_while_it_runs_and_completes_a_split_record() {
     let (_dir, mut session) = workspace();
     open_picker(&mut session, "f/");
     type_keys(&mut session, "needle");
     let request = session
         .take_picker_request()
         .expect("the query starts one search");
-    // The process service stopped the command at the output limit, inside
-    // the second record.
-    let result = request.publish(&ProcessOutput {
-        status_code: None,
-        stdout: b"./src/main.rs\x003:9:    let needle = 1;\n./src/main.rs\x004:".to_vec(),
-        stderr: Vec::new(),
-        truncated: true,
-    });
-    assert_eq!(session.apply_picker_result(result), Redraw::Needed);
+    let Ok((_, mut stream)) = request.into_search() else {
+        panic!("the query starts one search");
+    };
+    // The first part ends inside the second record.
+    let first = stream.publish(ProcessPart::Output(
+        b"./src/main.rs\x003:9:    let needle = 1;\n./src/main.rs\x004:".to_vec(),
+    ));
+    assert_eq!(session.apply_picker_result(first), Redraw::Needed);
+    assert_eq!(
+        results(&session).len(),
+        1,
+        "the first part is shown at once"
+    );
 
+    let second = stream.publish(ProcessPart::Output(b"1:needle again\n".to_vec()));
+    assert_eq!(session.apply_picker_result(second), Redraw::Needed);
     let buffer = draw(&session);
     let rows: Vec<String> = (0..HEIGHT).map(|y| row_of(&buffer, y)).collect();
     assert!(
-        rows.iter().any(|row| row.contains("main.rs:3")),
-        "the first match is shown: {rows:?}"
+        rows.iter().any(|row| row.contains("main.rs:4")),
+        "the split record is one row: {rows:?}"
     );
     assert!(
-        rows.iter().any(|row| row.contains("first part only")),
-        "the list says that it is a first part: {rows:?}"
+        rows.iter().all(|row| !row.contains("first part only")),
+        "a streamed list is no first part: {rows:?}"
     );
 }
 
@@ -1330,13 +1352,8 @@ fn the_matched_line_of_a_search_preview_paints_over_the_highlight() {
     let request = session
         .take_picker_request()
         .expect("the query starts one search");
-    let result = request.publish(&ProcessOutput {
-        status_code: Some(0),
-        stdout: b"./src/main.rs\x003:9:    let needle = 1;\n".to_vec(),
-        stderr: Vec::new(),
-        truncated: false,
-    });
-    let _ = session.apply_picker_result(result);
+    let result = search_parts(request, b"./src/main.rs\x003:9:    let needle = 1;\n");
+    apply_parts(&mut session, result);
     drain(&mut session);
     assert_eq!(
         drain_analysis(&mut session),
@@ -1408,13 +1425,10 @@ fn a_superseded_search_never_reaches_the_screen() {
 
     // The next key makes the running search obsolete.
     press(&mut session, 'l');
-    let obsolete = request.publish(&ProcessOutput {
-        status_code: Some(0),
-        stdout: b"./src/main.rs\x003:9:let needle = 1;\n".to_vec(),
-        stderr: Vec::new(),
-        truncated: false,
-    });
-    assert_eq!(session.apply_picker_result(obsolete), Redraw::Skipped);
+    let obsolete = search_parts(request, b"./src/main.rs\x003:9:let needle = 1;\n");
+    for part in obsolete {
+        assert_eq!(session.apply_picker_result(part), Redraw::Skipped);
+    }
     assert!(
         results(&session)
             .iter()
@@ -1433,13 +1447,8 @@ fn accepting_one_search_row_opens_the_file_at_the_matched_line() {
     let request = session
         .take_picker_request()
         .expect("the query starts one search");
-    let result = request.publish(&ProcessOutput {
-        status_code: Some(0),
-        stdout: b"./src/main.rs\x003:9:    let needle = 1;\n".to_vec(),
-        stderr: Vec::new(),
-        truncated: false,
-    });
-    let _ = session.apply_picker_result(result);
+    let result = search_parts(request, b"./src/main.rs\x003:9:    let needle = 1;\n");
+    apply_parts(&mut session, result);
     let rows = results(&session);
     assert!(
         rows.iter().any(|row| row.starts_with("main.rs:3  src")),
@@ -1574,4 +1583,108 @@ fn the_preview_rows_follow_a_resize_of_the_terminal() {
         panic!("the request is the preview of the selected row");
     };
     assert_eq!(key.rows(), 20, "the preview reads the rows of the new pane");
+}
+
+/// Starts one streamed search whose command writes matches without an end.
+///
+/// The parts are small, so a part holds a few rows.
+fn endless_search(
+    session: &mut Session,
+) -> (
+    kvim_runtime::Runtime<PickerResult>,
+    kvim_runtime::EventReceiver<PickerResult>,
+) {
+    use kvim_runtime::{
+        OutputBound, ProcessRequest, PublicationGate, RequestSlot, Runtime, RuntimeLimits,
+    };
+
+    open_picker(session, "f/");
+    type_keys(session, "needle");
+    let request = session
+        .take_picker_request()
+        .expect("the query starts one search");
+    let Ok((_, mut stream)) = request.into_search() else {
+        panic!("the query starts one search");
+    };
+    let mut command = ProcessRequest::new("sh", OutputBound::Unbounded, OutputBound::Unbounded);
+    command.args = vec![
+        "-c".into(),
+        "while :; do printf './src/main.rs\\0003:1:needle\\n'; done".into(),
+    ];
+    let (runtime, events) = Runtime::with_limits(RuntimeLimits::new(1, 1).unwrap());
+    let handle =
+        PublicationGate::default().begin(RequestSlot::new(1), &runtime.cancellation_root());
+    let part_bytes = 1024;
+    let demand = runtime
+        .submit_streamed_process(handle, command, part_bytes, move |part| {
+            stream.publish(part)
+        })
+        .unwrap();
+    session.attach_search_demand(demand);
+    (runtime, events)
+}
+
+/// Waits a short while for the next part of a search.
+async fn next_part(
+    events: &mut kvim_runtime::EventReceiver<PickerResult>,
+) -> Option<Result<PickerResult, kvim_runtime::RuntimeError>> {
+    tokio::time::timeout(Duration::from_millis(300), events.recv())
+        .await
+        .ok()
+        .flatten()
+        .map(|event| event.result)
+}
+
+#[tokio::test]
+async fn the_search_picker_asks_for_rows_only_when_the_user_scrolls_to_them() {
+    let (_dir, mut session) = workspace();
+    let (runtime, mut events) = endless_search(&mut session);
+
+    // The list asks until it holds the visible rows and one screen more, and
+    // then it asks for nothing.
+    let mut parts = 0;
+    while let Some(part) = next_part(&mut events).await {
+        let _ = session.apply_picker_result(part.unwrap());
+        drain(&mut session);
+        parts += 1;
+        assert!(parts < 1000, "the list stops asking");
+    }
+    assert!(parts > 0, "the first part needs no request");
+
+    // The selection reaches the end of the rows, and the list asks for the
+    // next part.
+    let mut asked = None;
+    for _ in 0..200 {
+        press_ctrl(&mut session, 'd');
+        drain(&mut session);
+        if let Ok(Some(event)) = tokio::time::timeout(Duration::from_millis(5), events.recv()).await
+        {
+            asked = Some(event.result);
+            break;
+        }
+    }
+    let part = asked.expect("a scroll to the end asks for the next part");
+    assert!(matches!(
+        part,
+        Ok(PickerResult::Matches {
+            complete: false,
+            ..
+        })
+    ));
+
+    // A closed picker drops the demand, which ends the command.
+    press_code(&mut session, KeyCode::Esc);
+    drain(&mut session);
+    let mut ended = None;
+    while let Some(result) = next_part(&mut events).await {
+        if result.is_err() {
+            ended = Some(result);
+            break;
+        }
+    }
+    assert!(matches!(
+        ended,
+        Some(Err(kvim_runtime::RuntimeError::Cancelled))
+    ));
+    runtime.shutdown().await;
 }

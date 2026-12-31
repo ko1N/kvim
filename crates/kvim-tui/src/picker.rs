@@ -44,6 +44,7 @@ use super::cells::text_cells;
 use super::highlight::role_pieces;
 use super::session::{PromptLine, Redraw};
 use super::theme::{Theme, ThemeRole};
+use feed::SearchFeed;
 
 /// The share of the picker width that the preview receives, in percent.
 pub(super) const PREVIEW_WIDTH_PERCENT: u16 = 75;
@@ -332,6 +333,10 @@ pub(super) struct PickerState {
     notice: Option<&'static str>,
     /// The message that names the ignore files the walk did not apply.
     ignore_note: Option<String>,
+    /// The streamed search, while one runs.
+    search: Option<SearchFeed>,
+    /// The visible result rows of the last layout.
+    rows_visible: usize,
 }
 
 impl PickerState {
@@ -353,6 +358,8 @@ impl PickerState {
             first_row: 0,
             notice: None,
             ignore_note: None,
+            search: None,
+            rows_visible: 0,
         };
         match kind {
             PickerKind::Files => state.source_outbox = Some(PickerRequest::Files { root }),
@@ -536,6 +543,12 @@ impl PickerState {
                 self.refresh_preview();
                 Redraw::Needed
             }
+            PickerResult::Matches {
+                query,
+                candidates,
+                coverage,
+                complete,
+            } => self.apply_matches(&query, candidates, coverage, complete),
             PickerResult::Preview { key, outcome } => {
                 if self.preview_pending.as_ref() != Some(&key) {
                     // The reader already moved past this row.
@@ -571,7 +584,10 @@ impl PickerState {
     /// so the reader can type again.
     pub(super) fn abandon(&mut self, slot: PickerSlot, failure: PickerFailure) -> Redraw {
         match slot {
-            PickerSlot::Candidates => self.source_outbox = None,
+            PickerSlot::Candidates => {
+                self.source_outbox = None;
+                self.search = None;
+            }
             PickerSlot::Preview => {
                 self.preview_outbox = None;
                 self.preview_pending = None;
@@ -594,13 +610,17 @@ impl PickerState {
             ScrollDirection::Down => self.first_row.saturating_add(amount).min(last_start),
             ScrollDirection::Up => self.first_row.saturating_sub(amount),
         };
+        self.rows_visible = rows_visible;
+        self.ask_rows();
     }
 
     /// Moves the visible rows so the selected row stays inside the picker.
     pub(super) fn reconcile(&mut self, rows_visible: usize) {
+        self.rows_visible = rows_visible;
         let rows = self.picker.matches().len();
         if rows_visible == 0 || rows == 0 {
             self.first_row = 0;
+            self.ask_rows();
             return;
         }
         let selected = self.picker.selected_row().unwrap_or(0);
@@ -610,6 +630,7 @@ impl PickerState {
             .min(selected)
             .max(selected.saturating_sub(rows_visible.saturating_sub(1)))
             .min(last_start);
+        self.ask_rows();
     }
 
     /// Returns the state that the picker reports below its prompt.
@@ -632,8 +653,11 @@ impl PickerState {
         if query.chars().count() < SEARCH_CHARS_MIN {
             self.picker.set_candidates(Vec::new(), Coverage::Complete);
             self.source_outbox = None;
+            self.search = None;
             return;
         }
+        // The new feed drops the demand of the older search, which ends it.
+        self.search = Some(SearchFeed::new(query.clone()));
         self.source_outbox = Some(PickerRequest::Search {
             root: Arc::clone(&self.root),
             query,
@@ -1103,6 +1127,7 @@ fn render_preview(target: &mut CellBuffer, area: Rect, theme: Theme, state: &Pic
     }
 }
 
+mod feed;
 mod row;
 
 use row::render_result_row;

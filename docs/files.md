@@ -1786,11 +1786,12 @@ existing contained file before publication. The search runs `rg --null`, so a
 NUL byte ends the path of each record, and a path that holds a colon stays one
 path.
 
-A search that writes more than `RIPGREP_OUTPUT_BYTES_MAX` is no failure. The
-process service keeps the output up to the limit, stops `rg`, and marks the
-output as truncated (D-034). The picker drops the record that the limit cut,
-shows the first matches, and shows the note "first part only". The same note reports a list that stops at
-`RIPGREP_MATCHES_MAX` or at `PICKER_CANDIDATES_MAX`.
+The search output streams in parts of `RIPGREP_PART_BYTES` (D-046). The picker
+shows each part at once. It asks for the next part only while it holds fewer
+rows than the user reached and one screen more. The full pipe then stops `rg`,
+so the search needs no output bound. A record that ends in the next part waits
+for it. A new query or a closed picker drops the stream, which ends `rg`.
+`--no-messages` keeps the error of each unreadable file out of the output.
 
 ### The Walk Of The Command Line
 
@@ -1848,7 +1849,7 @@ buffer highlight.
 ### Picker Bounds
 
 [`large-files.md`](large-files.md#lists-and-floats) owns the target: lists that load rows while the user scrolls (D-046).
-The candidate and output bounds below are temporary.
+The candidate bounds below are temporary.
 
 kvim stops at the first limit, shows the first part of the result, and reports
 the truncated state above the result list. A walk, a search, and a preview have
@@ -1861,9 +1862,8 @@ query and a completion list have no size bound.
 | Characters of one matched line | `PICKER_MATCH_CHARS_MAX` | 65,535 | The widest row that a terminal reports (`u16`). A longer line shows its start and a mark. |
 | Files of one walk | `WALK_FILES_MAX` | 4096 | The value is `PICKER_CANDIDATES_MAX`, so the walk collects no file that the picker drops. |
 | Bytes of one ignore file | `IGNORE_FILE_BYTES_MAX` | 4 MiB | The value is `FILE_BYTES_MAX`, the bound of one file that the editor loads. A larger file applies no rule, and the picker message names it. |
-| Matches of one search | `RIPGREP_MATCHES_MAX` | 1024 | A reader refines the query instead of reading more rows. |
 | Columns of one matched line | `RIPGREP_COLUMNS_MAX` | 65,535 | The value is `PICKER_MATCH_CHARS_MAX`. `rg --max-columns-preview` sends the start of a longer line instead of omitting it. |
-| Output of one search | `RIPGREP_OUTPUT_BYTES_MAX` | 1 MiB | The process service stops a flood early. A larger output keeps its first part and reports the truncation. |
+| Part of one search | `RIPGREP_PART_BYTES` | 64 KiB | A buffer size, not a limit: what one full pipe of Linux holds. The output has no bound, because the user asks for each further part. |
 | Characters of one preview line | `PREVIEW_LINE_CHARS_MAX` | 65,535 | The widest row that a terminal reports. The preview reads line by line to the end of the region, which holds the rows of the preview pane that the request carries, and clips each line. |
 | Lines above the matched line | `PREVIEW_CONTEXT_LINES` | 8 | The reader sees the lines that lead to the match. |
 

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use kvim_input::PromptKind;
 use kvim_language::DocumentPosition;
+use kvim_runtime::PartDemand;
 use kvim_workspace::PickerSlot as RequestSlot;
 use kvim_workspace::{Acceptance, Candidate, PickerKind, PickerRequest, PickerResult};
 
@@ -103,6 +104,12 @@ impl Session {
     /// process service. See `docs/responsiveness.md`.
     pub fn take_picker_request(&mut self) -> Option<PickerRequest> {
         self.picker.take_request()
+    }
+
+    /// Gives the open picker the demand of the search that the event loop
+    /// started, so the picker asks for rows while the user scrolls.
+    pub fn attach_search_demand(&mut self, demand: PartDemand) {
+        self.picker.attach_search(demand);
     }
 
     /// Applies one completed picker operation as one state transition.

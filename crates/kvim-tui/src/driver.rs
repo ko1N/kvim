@@ -45,13 +45,15 @@ use kvim_workspace::{
 use super::clipboard::{command_failure, refused_submission};
 use super::embed::EditorInstanceId;
 use super::language::{LanguageRequest, dispatch_request};
-use super::picker::PickerFailure;
 use super::session::{
     AnalysisResult, CommitDifferenceResult, CommitTextResult, FileRequestFailure, HELD_INPUTS_MAX,
     HostProbeFailure, JOB_ANALYSIS, JOB_OBSOLETE, JOB_REFUSED, JOB_WALK, MessageLevel,
     RecoveryLane, RecoverySubmissionFailure, Redraw, Session, StoppedWork,
 };
 use git::{git_failure, submit_commit_work, submit_git_work};
+#[cfg(test)]
+use pickers::PICKER_DISPATCH_MAX;
+use pickers::{picker_failure, submit_picker_work};
 
 /// One completed background operation of one editor instance.
 ///
@@ -796,14 +798,6 @@ impl SlotOwner {
     }
 }
 
-/// The picker requests that one loop iteration submits.
-///
-/// One transition produces at most one candidate request and one preview
-/// request, so the bound covers every request that it can produce.
-///
-/// Anchor: slot count (D-022).
-const PICKER_DISPATCH_MAX: usize = 2;
-
 /// The workspace requests that one loop iteration submits.
 ///
 /// The file tree runs one workspace operation at a time, so one transition
@@ -1135,50 +1129,6 @@ fn submit_clipboard_work(
     Redraw::Skipped
 }
 
-/// Hands the queued picker work to the bounded worker and process services.
-///
-/// A workspace walk and a preview read are worker jobs. A ripgrep search is an
-/// external command, so it reaches the process service instead. Both slots
-/// cancel the request that a newer one replaces.
-fn submit_picker_work(
-    editor: &mut Session,
-    spawner: &Runtime<EditorWork>,
-    gate: &PublicationGate,
-) -> Redraw {
-    let mut redraw = Redraw::Skipped;
-    for _ in 0..PICKER_DISPATCH_MAX {
-        let Some(request) = editor.take_picker_request() else {
-            return redraw;
-        };
-        let slot = request.slot();
-        let handle = gate.begin(publication_slot(slot), &spawner.cancellation_root());
-        let submitted = match request.command() {
-            Some(command) => spawner.submit_process(handle, command, move |output| {
-                EditorWork(WorkResult::Picker(request.publish(&output)))
-            }),
-            None => spawner.submit_worker(handle, None, move |cancellation| {
-                EditorWork(WorkResult::Picker(request.run(&cancellation)))
-            }),
-        };
-        if let Err(error) = submitted {
-            redraw = redraw.or(editor.abandon_picker_request(
-                slot,
-                match error {
-                    SubmitError::Saturated(_) => PickerFailure::Saturated,
-                    SubmitError::InvalidLimits | SubmitError::ShuttingDown => {
-                        PickerFailure::Cancelled
-                    }
-                },
-            ));
-        }
-    }
-    debug_assert!(
-        editor.take_picker_request().is_none(),
-        "one transition produces fewer picker requests than the dispatch bound"
-    );
-    redraw
-}
-
 /// Hands the workspace walk of the command-line completion to the worker.
 ///
 /// The walk is the same job that the file picker submits, so one walk serves
@@ -1245,30 +1195,6 @@ const fn host_failure(error: &RuntimeError) -> HostProbeFailure {
         | RuntimeError::ProcessRead(_)
         | RuntimeError::ProcessWrite(_)
         | RuntimeError::OutputLimit { .. } => HostProbeFailure::Cancelled,
-    }
-}
-
-/// Returns the publication slot of one picker operation.
-const fn publication_slot(slot: PickerSlot) -> RequestSlot {
-    match slot {
-        PickerSlot::Candidates => PICKER_SLOT,
-        PickerSlot::Preview => PREVIEW_SLOT,
-    }
-}
-
-/// Returns the typed picker failure of one runtime failure.
-///
-/// A command that cannot start is a normal state: the editor reports it and
-/// stays usable without the search picker.
-const fn picker_failure(error: &RuntimeError) -> PickerFailure {
-    match error {
-        RuntimeError::Timeout => PickerFailure::Timeout,
-        RuntimeError::ProcessSpawn(_) => PickerFailure::CommandMissing,
-        RuntimeError::Cancelled
-        | RuntimeError::WorkerFailure(_)
-        | RuntimeError::ProcessRead(_)
-        | RuntimeError::ProcessWrite(_)
-        | RuntimeError::OutputLimit { .. } => PickerFailure::Cancelled,
     }
 }
 
@@ -1611,6 +1537,7 @@ fn complete_recovery(
 
 mod git;
 mod idle;
+mod pickers;
 #[cfg(test)]
 #[path = "driver_tests.rs"]
 mod tests;

@@ -576,6 +576,32 @@ impl Picker {
         self.select_row(row);
     }
 
+    /// Adds candidates at the end of the list, as a streamed search delivers
+    /// them. The selection stays on its row.
+    pub fn extend_candidates(&mut self, candidates: Vec<Candidate>, coverage: CandidateCoverage) {
+        let start = self.candidates.len();
+        let room = PICKER_CANDIDATES_MAX.saturating_sub(start);
+        let coverage = if candidates.len() > room {
+            CandidateCoverage::Truncated
+        } else {
+            coverage
+        };
+        self.candidates.extend(candidates.into_iter().take(room));
+        let selector_candidates = self.candidates[start..]
+            .iter()
+            .enumerate()
+            .map(|(offset, candidate)| {
+                SelectorCandidate::new(
+                    start + offset,
+                    candidate.name.clone(),
+                    candidate.directory.clone(),
+                )
+            })
+            .collect();
+        self.selector
+            .extend_candidates(selector_candidates, coverage);
+    }
+
     /// Replaces the query and ranks the candidates again.
     ///
     /// The query is prompt text, so the picker keeps all of it.

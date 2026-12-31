@@ -9,7 +9,7 @@ crates/kvim-language/src/editor/session.rs 2060
 crates/kvim-lsp/src/diagnostics.rs 1951
 crates/kvim-lsp/src/process.rs 1432
 crates/kvim-lsp/src/protocol.rs 1357
-crates/kvim-tui/src/driver.rs 1616
+crates/kvim-tui/src/driver.rs 1543
 crates/kvim-tui/src/embed.rs 1740
 crates/kvim-tui/src/language.rs 1250
 crates/kvim-tui/src/tree.rs 1750

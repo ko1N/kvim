@@ -1,30 +1,27 @@
-//! The bounded ripgrep search of the search picker.
+//! The streamed ripgrep search of the search picker.
 //!
 //! The editor never runs `rg` itself. It builds one [`ProcessRequest`], the
-//! bounded process service runs it, and [`parse_matches`] turns the captured
-//! output into candidates. The parser is pure and defensive: a malformed line
+//! process service streams its output in parts, and [`MatchStream`] turns
+//! each part into candidates. The parser is pure and defensive: a malformed line
 //! is dropped, never a panic. See `docs/files.md`.
 
 use crate::identity::metadata_identity;
+use std::mem;
 use std::str;
 
 use kvim_path::{ResolvedTargetState, WorktreeRelativePath, WorktreeRoot};
-use kvim_runtime::{OutputBound, OutputOverflow, ProcessRequest};
+use kvim_runtime::{OutputBound, ProcessRequest};
 
 use super::picker::{Candidate, PICKER_MATCH_CHARS_MAX};
 
 /// The external command that the search picker runs.
 pub const RIPGREP_PROGRAM: &str = "rg";
 
-/// The largest number of matches that one search keeps.
+/// The bytes of one part of the search output.
 ///
-/// Anchor: temporary until streamed process output (D-022).
-pub const RIPGREP_MATCHES_MAX: usize = 1024;
-
-/// The largest output that one search captures, in bytes.
-///
-/// Anchor: temporary until streamed process output (D-022).
-pub const RIPGREP_OUTPUT_BYTES_MAX: usize = 1024 * 1024;
+/// Anchor: a buffer size, not a limit (D-022). A part holds what one full pipe
+/// of Linux holds, so one part takes the output that stopped the search.
+pub const RIPGREP_PART_BYTES: usize = 64 * 1024;
 
 /// The largest number of characters that one matched line keeps.
 ///
@@ -43,7 +40,7 @@ const PATH_END: char = '\0';
 /// The prefix that `rg` writes before every path of the current directory.
 const CURRENT_DIRECTORY_PREFIX: &str = "./";
 
-/// Returns the bounded command of one search.
+/// Returns the command of one search.
 ///
 /// The command searches the workspace root and never reads standard input, so
 /// the piped input of the process service cannot become its search target.
@@ -62,10 +59,13 @@ const CURRENT_DIRECTORY_PREFIX: &str = "./";
 /// ```
 #[must_use]
 pub fn ripgrep_command(root: &WorktreeRoot, query: &str) -> ProcessRequest {
+    // The picker holds the parts that the user reached, so the output needs
+    // no bound. `--no-messages` leaves only the fatal error of `rg`, which
+    // ends the search.
     let mut request = ProcessRequest::new(
         RIPGREP_PROGRAM,
-        OutputBound::Bytes(RIPGREP_OUTPUT_BYTES_MAX),
-        OutputBound::Bytes(RIPGREP_OUTPUT_BYTES_MAX),
+        OutputBound::Unbounded,
+        OutputBound::Unbounded,
     );
     request.args = vec![
         "--line-number".into(),
@@ -75,6 +75,7 @@ pub fn ripgrep_command(root: &WorktreeRoot, query: &str) -> ProcessRequest {
         "--null".into(),
         "--color=never".into(),
         "--smart-case".into(),
+        "--no-messages".into(),
         "--no-config".into(),
         "--no-follow".into(),
         "--no-ignore-parent".into(),
@@ -90,32 +91,30 @@ pub fn ripgrep_command(root: &WorktreeRoot, query: &str) -> ProcessRequest {
         ".".into(),
     ];
     request.current_dir = Some(root.as_path().to_path_buf());
-    // The first matches are useful alone, so a large result is no failure.
-    request.output_overflow = OutputOverflow::KeepPrefix;
     // The user ends a search with a new query or `Esc` (D-023).
     request
 }
 
-/// The candidates that one search output holds.
+/// The candidates that one part of the search output holds.
 #[derive(Debug)]
 pub struct ParsedMatches {
-    /// The parsed candidates, at most [`RIPGREP_MATCHES_MAX`].
+    /// The parsed candidates, in the order of the output.
     pub candidates: Vec<Candidate>,
-    /// Whether the parser dropped output: a record that the output limit cut,
-    /// a malformed record, or a match above the bound.
-    pub truncated: bool,
+    /// Whether the parser omitted a record whose path escapes the root, names
+    /// no file, or changed while the parser read it.
+    pub omitted: bool,
 }
 
-/// Turns the captured output of one search into candidates.
+/// Turns the streamed output of one search into candidates.
 ///
 /// One result line holds the path, a NUL byte, and then the line, the column,
 /// and the matched text, separated by colons. That is the output of
 /// `rg --null`. The parser drops every line that does not hold those four
-/// fields, every line that names line zero or column zero, and the text after
-/// the last line break, because the output limit stopped inside that record.
-/// It keeps at most [`RIPGREP_MATCHES_MAX`] matches and reports the
-/// truncation. The caller adds the truncation that the process service
-/// reports in `ProcessOutput::truncated`.
+/// fields, and every line that names line zero or column zero.
+///
+/// A part can end inside a line, so the stream keeps that text until the next
+/// part ends it. `rg --max-columns` bounds the text of a line, and the system
+/// bounds its path, so the kept text has a bound too.
 ///
 /// # Examples
 ///
@@ -123,56 +122,81 @@ pub struct ParsedMatches {
 /// use std::fs;
 ///
 /// use kvim_path::WorktreeRoot;
-/// use kvim_workspace::parse_matches;
+/// use kvim_workspace::MatchStream;
 ///
 /// // The parser keeps only a match that names an existing file under the
 /// // root, so the example owns one small worktree of its own.
 /// let directory = std::env::temp_dir()
-///     .join(format!("kvim-doc-parse-matches-{}", std::process::id()));
+///     .join(format!("kvim-doc-match-stream-{}", std::process::id()));
 /// fs::create_dir_all(directory.join("src"))?;
 /// fs::write(directory.join("src").join("main.rs"), "let value = 1;\n")?;
 /// let root = WorktreeRoot::open(&directory)?;
 ///
-/// let output = b"./src/main.rs\x0012:5:let value = 1;\nbroken line\n";
-/// let parsed = parse_matches(&root, output);
+/// let mut stream = MatchStream::default();
+/// // The first part ends inside the record, so it holds no candidate yet.
+/// assert!(stream.push(&root, b"./src/main.rs\x0012:5:let").candidates.is_empty());
+/// let parsed = stream.push(&root, b" value = 1;\nbroken line\n");
 /// assert_eq!(parsed.candidates.len(), 1, "the malformed line is dropped");
 /// assert_eq!(parsed.candidates[0].row(), "main.rs:12  src  let value = 1;");
-/// assert!(!parsed.truncated);
+/// assert!(!parsed.omitted);
+/// assert!(stream.finish(&root).candidates.is_empty());
 /// # fs::remove_dir_all(&directory)?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[must_use]
-pub fn parse_matches(root: &WorktreeRoot, stdout: &[u8]) -> ParsedMatches {
+#[derive(Debug, Default)]
+pub struct MatchStream {
+    /// The text after the last line break of the parts so far.
+    carry: Vec<u8>,
+}
+
+impl MatchStream {
+    /// Parses each line that this part completes.
+    pub fn push(&mut self, root: &WorktreeRoot, part: &[u8]) -> ParsedMatches {
+        let Some(end) = part.iter().rposition(|byte| *byte == b'\n') else {
+            self.carry.extend_from_slice(part);
+            return ParsedMatches {
+                candidates: Vec::new(),
+                omitted: false,
+            };
+        };
+        let mut complete = mem::take(&mut self.carry);
+        complete.extend_from_slice(&part[..end]);
+        self.carry.extend_from_slice(&part[end + 1..]);
+        parse_lines(root, &complete)
+    }
+
+    /// Ends the output and drops the text after its last line break.
+    ///
+    /// `rg` ends every record with a line break, so such text is a record that
+    /// the command did not finish. Its fields can look complete and open a
+    /// wrong place, so the stream reports it as omitted.
+    pub fn finish(&mut self, _root: &WorktreeRoot) -> ParsedMatches {
+        let rest = mem::take(&mut self.carry);
+        ParsedMatches {
+            candidates: Vec::new(),
+            omitted: !rest.is_empty(),
+        }
+    }
+}
+
+/// Parses complete result lines.
+fn parse_lines(root: &WorktreeRoot, complete: &[u8]) -> ParsedMatches {
     let mut candidates = Vec::new();
-    let mut truncated = false;
-    // `rg` ends every record with a line break, so the text after the last
-    // one is a record that the output limit cut. Its fields can look complete.
-    let complete = stdout
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(&[][..], |end| &stdout[..end]);
+    let mut omitted = false;
     for line in complete.split(|byte| *byte == b'\n') {
         // A line that is not UTF-8 names no path that the editor can open.
         let Ok(line) = str::from_utf8(line) else {
             continue;
         };
-        let candidate = match parse_line(root, line) {
-            Ok(Some(candidate)) => candidate,
-            Ok(None) => continue,
-            Err(()) => {
-                truncated = true;
-                continue;
-            }
-        };
-        if candidates.len() >= RIPGREP_MATCHES_MAX {
-            truncated = true;
-            break;
+        match parse_line(root, line) {
+            Ok(Some(candidate)) => candidates.push(candidate),
+            Ok(None) => {}
+            Err(()) => omitted = true,
         }
-        candidates.push(candidate);
     }
     ParsedMatches {
         candidates,
-        truncated,
+        omitted,
     }
 }
 

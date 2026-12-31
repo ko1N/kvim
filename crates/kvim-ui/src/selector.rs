@@ -370,6 +370,44 @@ impl<R> Selector<R> {
         self.refilter();
     }
 
+    /// Adds candidates at the end of the list, as a source that streams its
+    /// candidates delivers them.
+    ///
+    /// The selection stays on its candidate. An empty query keeps the order of
+    /// the source, so the new candidates only add rows at the end. Another
+    /// query ranks the complete list again.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kvim_ui::{CandidateCoverage, Selector, SelectorCandidate};
+    ///
+    /// let mut selector = Selector::default();
+    /// selector.set_candidates(vec![SelectorCandidate::new(1, "one", "")], CandidateCoverage::Complete);
+    /// selector.extend_candidates(vec![SelectorCandidate::new(2, "two", "")], CandidateCoverage::Complete);
+    /// assert_eq!(selector.matches(), [0, 1]);
+    /// assert_eq!(selector.selected().map(|row| *row.id()), Some(1));
+    /// ```
+    pub fn extend_candidates(
+        &mut self,
+        candidates: Vec<SelectorCandidate<R>>,
+        coverage: CandidateCoverage,
+    ) {
+        let start = self.candidates.len();
+        let room = SELECTOR_CANDIDATES_MAX.saturating_sub(start);
+        self.truncated |= coverage == CandidateCoverage::Truncated || candidates.len() > room;
+        self.candidates.extend(candidates.into_iter().take(room));
+        if self.query.is_empty() {
+            self.matches.extend(start..self.candidates.len());
+            if self.selected.is_none() {
+                self.selected = self.matches.first().copied();
+            }
+            self.reconcile_viewport();
+        } else {
+            self.refilter();
+        }
+    }
+
     /// Replaces the query and ranks the candidates again.
     ///
     /// The query is prompt text, so the selector keeps all of it.

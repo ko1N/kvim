@@ -18,11 +18,11 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
 use kvim_path::{WorktreeConfinementError, WorktreeRelativePath, WorktreeRoot};
-use kvim_runtime::{ProcessOutput, ProcessRequest};
+use kvim_runtime::{ProcessPart, ProcessRequest};
 use kvim_ui::CandidateCoverage;
 
 use super::picker::{Candidate, PreviewTarget};
-use super::ripgrep::{parse_matches, ripgrep_command};
+use super::ripgrep::{MatchStream, ripgrep_command};
 use super::walk::walk_files;
 use crate::open::{OpenRefusal, open_regular};
 
@@ -133,7 +133,7 @@ pub enum PickerRequest {
         /// The workspace root capability that the walk starts at.
         root: Arc<WorktreeRoot>,
     },
-    /// Search one workspace through the bounded process service.
+    /// Search one workspace through the streamed process service.
     Search {
         /// The validated workspace root that the search covers.
         root: Arc<WorktreeRoot>,
@@ -158,6 +158,20 @@ pub enum PickerResult {
         /// The ignore files that the walk did not apply, because they exceed
         /// their byte bound. Each entry is the display path of one file.
         oversized_ignore_files: Vec<String>,
+    },
+    /// One part of the matches of one search.
+    ///
+    /// Each part adds its candidates to the list of its query. The last part
+    /// holds `complete`.
+    Matches {
+        /// The query that the search used.
+        query: String,
+        /// The candidates of this part, in the order of the output.
+        candidates: Vec<Candidate>,
+        /// States whether the parser omitted a record of this part.
+        coverage: CandidateCoverage,
+        /// Whether the search ended with this part.
+        complete: bool,
     },
     /// One preview read finished.
     Preview {
@@ -236,29 +250,52 @@ impl PickerRequest {
         }
     }
 
-    /// Turns the captured output of one search into its typed result.
+    /// Splits a search into its command and the parser of its output.
     ///
-    /// A search that wrote nothing to standard output produces an empty list,
-    /// which is the normal result of a query without a match.
-    #[must_use]
-    pub fn publish(self, output: &ProcessOutput) -> PickerResult {
-        let Self::Search { root, query } = self else {
-            debug_assert!(false, "only a search reaches the process service");
-            return PickerResult::Candidates {
-                query: String::new(),
-                candidates: Vec::new(),
-                coverage: CandidateCoverage::Complete,
-                oversized_ignore_files: Vec::new(),
-            };
+    /// # Errors
+    ///
+    /// Returns the request itself when it is a worker job.
+    pub fn into_search(self) -> Result<(ProcessRequest, SearchStream), Self> {
+        match self {
+            Self::Search { root, query } => Ok((
+                ripgrep_command(&root, &query),
+                SearchStream {
+                    root,
+                    query,
+                    matches: MatchStream::default(),
+                },
+            )),
+            other => Err(other),
+        }
+    }
+}
+
+/// The parser of one streamed search, which turns each part into a result.
+#[derive(Debug)]
+pub struct SearchStream {
+    /// The root that the search covers.
+    root: Arc<WorktreeRoot>,
+    /// The query of the search.
+    query: String,
+    /// The lines that the parts completed so far.
+    matches: MatchStream,
+}
+
+impl SearchStream {
+    /// Turns one part of the search output into its typed result.
+    ///
+    /// A search that wrote nothing produces one empty and complete part, which
+    /// is the normal result of a query without a match.
+    pub fn publish(&mut self, part: ProcessPart) -> PickerResult {
+        let (parsed, complete) = match part {
+            ProcessPart::Output(bytes) => (self.matches.push(&self.root, &bytes), false),
+            ProcessPart::End(_) => (self.matches.finish(&self.root), true),
         };
-        let parsed = parse_matches(&root, &output.stdout);
-        PickerResult::Candidates {
-            query,
+        PickerResult::Matches {
+            query: self.query.clone(),
             candidates: parsed.candidates,
-            // The process service stopped a search that wrote more than the
-            // output limit, and the parser stopped at the match bound.
-            coverage: CandidateCoverage::from_truncated(parsed.truncated || output.truncated),
-            oversized_ignore_files: Vec::new(),
+            coverage: CandidateCoverage::from_truncated(parsed.omitted),
+            complete,
         }
     }
 }

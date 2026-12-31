@@ -2,14 +2,24 @@ use kvim_path::WorktreeRoot;
 
 use crate::temp::TempDir;
 
-use super::{ParsedMatches, RIPGREP_MATCHES_MAX, parse_matches, ripgrep_command};
+use super::{MatchStream, ParsedMatches, ripgrep_command};
+
+/// Parses one complete output in one part.
+fn parse(root: &WorktreeRoot, output: &[u8]) -> ParsedMatches {
+    let mut stream = MatchStream::default();
+    let mut parsed = stream.push(root, output);
+    let rest = stream.finish(root);
+    parsed.candidates.extend(rest.candidates);
+    parsed.omitted |= rest.omitted;
+    parsed
+}
 
 fn rows(output: &[u8]) -> Vec<String> {
     let directory = TempDir::new("ripgrep-parse");
     directory.file("src/main.rs", "");
     directory.file("a.rs", "");
     let root = WorktreeRoot::open(&directory.path).expect("the fixture root exists");
-    parse_matches(&root, output)
+    parse(&root, output)
         .candidates
         .iter()
         .map(super::Candidate::row)
@@ -63,17 +73,20 @@ fn a_text_that_holds_colons_stays_one_field() {
 }
 
 #[test]
-fn the_match_list_stops_at_the_result_bound() {
-    let mut output = String::new();
-    for index in 1..=RIPGREP_MATCHES_MAX + 8 {
-        output.push_str(&format!("./a.rs\x00{index}:1:line\n"));
-    }
-    let directory = TempDir::new("ripgrep-bound");
+fn a_record_split_across_parts_stays_one_candidate() {
+    let directory = TempDir::new("ripgrep-split");
     directory.file("a.rs", "");
     let root = WorktreeRoot::open(&directory.path).expect("the fixture root exists");
-    let parsed = parse_matches(&root, output.as_bytes());
-    assert_eq!(parsed.candidates.len(), RIPGREP_MATCHES_MAX);
-    assert!(parsed.truncated);
+    let output = b"./a.rs\x001:1:first\n./a.rs\x002:3:second\n";
+    let mut stream = MatchStream::default();
+    let mut rows = Vec::new();
+    for byte in output {
+        let parsed = stream.push(&root, std::slice::from_ref(byte));
+        assert!(!parsed.omitted);
+        rows.extend(parsed.candidates.iter().map(super::Candidate::row));
+    }
+    assert_eq!(rows, vec!["a.rs:1  first", "a.rs:2  second"]);
+    assert!(!stream.finish(&root).omitted);
 }
 
 #[test]
@@ -112,7 +125,7 @@ fn the_command_never_reads_standard_input() {
 
 #[cfg(unix)]
 #[test]
-fn escaping_and_dangling_records_are_omitted_as_truncated() {
+fn escaping_and_dangling_records_are_omitted() {
     let directory = TempDir::new("ripgrep-confined");
     let outside = TempDir::new("ripgrep-confined-outside");
     outside.file("outside.rs", "");
@@ -124,14 +137,14 @@ fn escaping_and_dangling_records_are_omitted_as_truncated() {
 
     let ParsedMatches {
         candidates,
-        truncated,
-    } = parse_matches(
+        omitted,
+    } = parse(
         &root,
         b"./escape.rs\x001:1:outside\n./dangling.rs\x001:1:missing\n",
     );
 
     assert!(candidates.is_empty());
-    assert!(truncated);
+    assert!(omitted);
 }
 
 #[cfg(unix)]
@@ -145,10 +158,10 @@ fn a_contained_link_record_publishes_its_resolved_identity() {
 
     let ParsedMatches {
         candidates,
-        truncated,
-    } = parse_matches(&root, b"./alias.rs\x001:1:match\n");
+        omitted,
+    } = parse(&root, b"./alias.rs\x001:1:match\n");
 
-    assert!(!truncated);
+    assert!(!omitted);
     assert_eq!(candidates.len(), 1);
     assert_eq!(
         candidates[0].acceptance(),
@@ -179,10 +192,10 @@ fn a_path_that_holds_colons_stays_one_field() {
 
     let ParsedMatches {
         candidates,
-        truncated,
-    } = parse_matches(&root, b"./co:1:2/x.txt\x007:3:needle\n");
+        omitted,
+    } = parse(&root, b"./co:1:2/x.txt\x007:3:needle\n");
 
-    assert!(!truncated);
+    assert!(!omitted);
     assert_eq!(candidates.len(), 1);
     assert_eq!(
         candidates[0].acceptance(),
@@ -194,57 +207,69 @@ fn a_path_that_holds_colons_stays_one_field() {
     );
 }
 
-/// Runs one search through the process service of the editor, as the driver
-/// does, and returns its published result.
+/// Runs one search through the streamed process service of the editor, as
+/// the driver does, and returns every part that it published.
 async fn search(root: WorktreeRoot, query: &str) -> (Vec<super::Candidate>, bool) {
-    use kvim_runtime::{ProcessOutput, PublicationGate, RequestSlot, Runtime};
+    use kvim_runtime::{PublicationGate, RequestSlot, Runtime};
 
     let request = crate::PickerRequest::Search {
         root: std::sync::Arc::new(root),
         query: query.to_owned(),
     };
-    let command = request.command().expect("a search runs one command");
-    let (runtime, mut events) = Runtime::<ProcessOutput>::new();
+    let Ok((command, mut stream)) = request.into_search() else {
+        panic!("a search runs one command");
+    };
+    let (runtime, mut events) = Runtime::<crate::PickerResult>::new();
     let handle =
         PublicationGate::default().begin(RequestSlot::new(1), &runtime.cancellation_root());
-    runtime
-        .submit_process(handle, command, |output| output)
+    let demand = runtime
+        .submit_streamed_process(handle, command, super::RIPGREP_PART_BYTES, move |part| {
+            stream.publish(part)
+        })
         .expect("the runtime holds one free permit");
-    let output = events
-        .recv()
-        .await
-        .expect("every accepted request produces one result")
-        .result
-        .expect("the development shell provides rg, and a large output is no failure");
-    runtime.shutdown().await;
-    match request.publish(&output) {
-        crate::PickerResult::Candidates {
+    let mut found = Vec::new();
+    let mut omitted = false;
+    loop {
+        let result = events
+            .recv()
+            .await
+            .expect("every accepted request produces its parts")
+            .result
+            .expect("the development shell provides rg");
+        let crate::PickerResult::Matches {
             candidates,
             coverage,
+            complete,
             ..
-        } => (
-            candidates,
-            coverage == kvim_ui::CandidateCoverage::Truncated,
-        ),
-        other => panic!("a search publishes candidates: {other:?}"),
+        } = result
+        else {
+            panic!("a search publishes matches: {result:?}");
+        };
+        found.extend(candidates);
+        omitted |= coverage == kvim_ui::CandidateCoverage::Truncated;
+        if complete {
+            break;
+        }
+        demand.ask_next();
     }
+    runtime.shutdown().await;
+    (found, omitted)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_search_above_the_output_limit_shows_its_first_matches() {
+async fn a_search_with_many_matches_gives_every_match() {
     let directory = TempDir::new("ripgrep-large");
-    // One file holds every match that it has, so a file bounds no result and
-    // the output of the complete search passes the limit.
+    // The output of the complete search is far above one part and one pipe.
     let content = "needle\n".repeat(1000);
-    for index in 0..100 {
+    for index in 0..20 {
         directory.file(&format!("src/file{index}.txt"), &content);
     }
     let root = WorktreeRoot::open(&directory.path).expect("the fixture root exists");
 
-    let (candidates, truncated) = search(root, "needle").await;
+    let (candidates, omitted) = search(root, "needle").await;
 
-    assert_eq!(candidates.len(), RIPGREP_MATCHES_MAX);
-    assert!(truncated, "the list says that it is a first part");
+    assert_eq!(candidates.len(), 20 * 1000, "nothing is dropped");
+    assert!(!omitted);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -265,9 +290,9 @@ async fn a_search_finds_a_match_below_a_directory_with_colons() {
     directory.file("co:1:2/x.txt", "first\nthe needle\n");
     let root = WorktreeRoot::open(&directory.path).expect("the fixture root exists");
 
-    let (candidates, truncated) = search(root, "needle").await;
+    let (candidates, omitted) = search(root, "needle").await;
 
-    assert!(!truncated);
+    assert!(!omitted);
     assert_eq!(candidates.len(), 1);
     assert_eq!(
         candidates[0].acceptance(),

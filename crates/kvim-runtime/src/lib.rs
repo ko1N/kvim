@@ -25,8 +25,8 @@
 #![cfg_attr(test, allow(clippy::absolute_paths))]
 
 use std::collections::HashMap;
-use std::io as std_io;
 use std::future;
+use std::io as std_io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;

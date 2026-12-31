@@ -5,7 +5,6 @@
 //! byte bound: the consumer holds what it asked for (D-046). See
 //! `docs/responsiveness.md` and `docs/large-files.md`.
 
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -74,14 +73,13 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`SubmitError::ShuttingDown`] after shutdown started, or
+    /// Returns [`SubmitError::InvalidLimits`] for a part of zero bytes,
+    /// [`SubmitError::ShuttingDown`] after shutdown started, or
     /// [`SubmitError::Saturated`] when the process service is full.
     ///
     /// # Examples
     ///
     /// ```
-    /// use std::num::NonZeroUsize;
-    ///
     /// use kvim_runtime::{
     ///     OutputBound, ProcessPart, ProcessRequest, PublicationGate, RequestSlot, Runtime,
     /// };
@@ -99,7 +97,7 @@ where
     ///     let mut process =
     ///         ProcessRequest::new("sh", OutputBound::Unbounded, OutputBound::Bytes(4096));
     ///     process.args = vec!["-c".into(), "printf 'one\\ntwo\\n'".into()];
-    ///     let part_bytes = NonZeroUsize::new(4).unwrap();
+    ///     let part_bytes = 4;
     ///
     ///     let demand = runtime
     ///         .submit_streamed_process(request, process, part_bytes, |part| part)
@@ -124,7 +122,7 @@ where
         &self,
         request: RequestHandle,
         process: ProcessRequest,
-        part_bytes: NonZeroUsize,
+        part_bytes: usize,
         map: F,
     ) -> Result<PartDemand, SubmitError>
     where
@@ -135,6 +133,9 @@ where
             ProcessPurpose::Answer,
             "a handover captures no output to stream"
         );
+        if part_bytes == 0 {
+            return Err(SubmitError::InvalidLimits);
+        }
         self.ensure_running()?;
         let process_permit = self
             .process_permits
@@ -171,8 +172,8 @@ struct Stream {
     request: RequestHandle,
     /// The command.
     process: ProcessRequest,
-    /// The largest part.
-    part_bytes: NonZeroUsize,
+    /// The largest part, above zero.
+    part_bytes: usize,
     /// The parts that the consumer asked for.
     credits: Arc<Semaphore>,
     /// Cancelled when the consumer dropped its demand.
@@ -262,7 +263,7 @@ where
         &exited,
     );
     let parts = async {
-        let mut buffer = vec![0_u8; part_bytes.get()];
+        let mut buffer = vec![0_u8; part_bytes];
         let mut total = 0_usize;
         loop {
             // The reader holds one part before it waits, so the end of a short

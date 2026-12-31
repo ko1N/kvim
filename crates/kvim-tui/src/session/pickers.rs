@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use kvim_input::Command;
+use kvim_runtime::PartDemand;
 use kvim_workspace::{
     Candidate, PickerKind, PickerRequest, PickerResult, PickerSlot as RequestSlot,
 };
@@ -73,6 +74,15 @@ impl PickerSlot {
     /// Takes the picker request that the event loop must submit.
     pub(super) fn take_request(&mut self) -> Option<PickerRequest> {
         self.open.as_mut()?.take_request()
+    }
+
+    /// Gives the demand of the started search to the open picker.
+    ///
+    /// Without an open picker the demand drops here, which ends the search.
+    pub(super) fn attach_search(&mut self, demand: PartDemand) {
+        if let Some(picker) = self.open.as_mut() {
+            picker.attach_search(demand);
+        }
     }
 
     /// Applies one completed picker operation as one state transition.
