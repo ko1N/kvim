@@ -593,8 +593,7 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   - A documented constant value equals its constant.
   - A named path exists, and each dependency has a ledger entry.
   - The limits without an anchor only shrink, by a baseline of their names.
-  - The long sentences of a document only shrink. A baseline file holds the count of
-    sentences above 25 words, and the rewrite of the existing ones is a separate pass.
+  - No descriptive sentence of a document has more than 25 words.
   A check that fails on current code reports its offenders and is not weakened.
 - Alternatives considered: Keep the rules in `AGENTS.md` alone. Gate with a script in CI.
 - Rationale: The audit found that the rules held only where a person remembered them.

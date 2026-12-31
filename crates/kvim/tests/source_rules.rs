@@ -802,9 +802,6 @@ fn every_external_dependency_is_recorded_in_a_document() {
 /// The global writing rule limits a descriptive sentence to 25 words.
 const SENTENCE_WORDS_MAX: usize = 25;
 
-/// The file that holds the number of long sentences of each document.
-const LONG_SENTENCES_BASELINE: &str = "crates/kvim/tests/long_sentences.txt";
-
 /// Counts the sentences of one document that exceed [`SENTENCE_WORDS_MAX`].
 ///
 /// A code block, a table row, and a heading hold no sentence. A list marker is
@@ -871,39 +868,18 @@ fn long_sentences(text: &str) -> usize {
 }
 
 #[test]
-fn the_long_sentences_of_each_document_only_shrink() {
-    // The rewrite of the existing long sentences is a separate pass. Until it
-    // ends, no document gains a long sentence, and a document that loses one
-    // lowers its number in the baseline file.
-    let baseline: BTreeMap<String, usize> = read(&root().join(LONG_SENTENCES_BASELINE))
-        .lines()
-        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
-        .map(|line| {
-            let (name, count) = line
-                .rsplit_once(' ')
-                .expect("a baseline line holds a name and a count");
-            (
-                name.to_owned(),
-                count.parse().expect("the count is a number"),
-            )
-        })
-        .collect();
+fn no_document_holds_a_long_sentence() {
     let mut offenders = Vec::new();
     for document in documents() {
-        let name = shown(&document);
         let count = long_sentences(&read(&document));
-        match baseline.get(&name) {
-            Some(allowed) if count == *allowed => {}
-            Some(allowed) if count < *allowed => offenders.push(format!(
-                "{name}: {count} long sentences, the baseline holds {allowed}; lower the baseline"
-            )),
-            other => offenders.push(format!(
-                "{name}: {count} sentences of more than {SENTENCE_WORDS_MAX} words, the baseline allows {}",
-                other.copied().unwrap_or(0)
-            )),
+        if count > 0 {
+            offenders.push(format!(
+                "{}: {count} sentences of more than {SENTENCE_WORDS_MAX} words",
+                shown(&document)
+            ));
         }
     }
-    assert_none("the long sentences of a document changed", &offenders);
+    assert_none("a document holds a long sentence", &offenders);
 }
 
 /// The file that holds the limits that have no anchor yet.
