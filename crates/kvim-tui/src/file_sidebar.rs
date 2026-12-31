@@ -583,8 +583,7 @@ pub(super) const fn label_offset_cells(depth: usize) -> usize {
 ///     (0..rows.len())
 ///         .map(|index| SidebarRow::single(index, RowKind::Selectable))
 ///         .collect(),
-/// )
-/// .expect("the tree bounds hold every row");
+/// );
 ///
 /// let mut cells = Buffer::empty(area);
 /// let theme = Theme::new();
