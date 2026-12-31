@@ -249,6 +249,23 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
         if slow && random.below(4) == 0 {
             trace.push("stop waiting".to_owned());
             key(&mut session, Key::ctrl(KeyCode::Char('c')), now);
+            // The event loop gives up a stopped job before the next event, so
+            // no later answer of this step reaches the work that replaced it.
+            for work in session.take_stopped_work() {
+                match work {
+                    StoppedWork::File => {
+                        file_request = None;
+                        reached.insert(Reached::StoppedFileWork);
+                    }
+                    StoppedWork::Format => {
+                        format_request = None;
+                        reached.insert(Reached::StoppedFormat);
+                    }
+                    StoppedWork::Clipboard | StoppedWork::HostProbe => {}
+                }
+            }
+            file_request = file_request.or_else(|| session.take_file_request());
+            format_request = format_request.or_else(|| session.take_format_request());
         }
         // The user enlarges a terminal that cannot show the open question.
         if session.confirmation.is_open() && area.height < 24 && random.below(4) == 0 {
@@ -394,9 +411,9 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
                 trace.push("file answer".to_owned());
                 if let Some(request) = file_request.take() {
                     let _ = session.apply_file_result(request.run());
-                    if session.active() == active
-                        && session.buffer().revision().generation() != revision.generation()
-                    {
+                    // An outside change keeps the generation, and a reload
+                    // advances it. Both change the revision.
+                    if session.active() == active && session.buffer().revision() != revision {
                         reached.insert(Reached::ReloadedText);
                     }
                 }
