@@ -3,7 +3,7 @@
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 
-use kvim_core::LineSpan;
+use kvim_core::{LineSpan, MergeConflict};
 use kvim_settings::EditorSettings;
 use kvim_terminal::KeyCode;
 use kvim_workspace::temp::TempDir;
@@ -72,10 +72,13 @@ fn a_conflict_paints_with_its_role_in_a_focused_and_an_unfocused_window() {
         opened_file("session-incoming-conflict", "main.rs", "alpha\nbravo\n");
     split(&mut session);
     let buffer = session.active();
-    let generation = session.buffer().revision().generation();
-    session
-        .incoming
-        .record_conflicts(buffer, generation, &[LineSpan::new(1, 2)], 2);
+    let file = session.buffer().snapshot();
+    let conflict = MergeConflict {
+        base: LineSpan::new(1, 2),
+        buffer: LineSpan::new(1, 2),
+        file: LineSpan::new(1, 2),
+    };
+    session.record_conflicts(buffer, &[conflict], file);
 
     let conflict = role_background(ThemeRole::Conflict);
     assert_ne!(conflict, role_background(ThemeRole::Incoming));

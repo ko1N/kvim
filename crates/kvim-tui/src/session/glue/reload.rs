@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use kvim_core::{LineSpan, TextBuffer};
+use kvim_core::TextBuffer;
 use kvim_editor::ColumnLimit;
 use kvim_ui::WindowId;
 use kvim_workspace::{
@@ -283,7 +283,7 @@ impl Session {
         self.synchronize_language(buffer, &before, after, transaction.as_ref());
         self.move_findings(buffer, &before);
         self.move_incoming(buffer);
-        self.record_incoming(buffer, &hunks);
+        self.record_incoming(buffer, &hunks, before);
         self.forget_source_emphasis(buffer, origin);
         self.text_changed(buffer, None);
         Redraw::Needed
@@ -307,6 +307,8 @@ impl Session {
             return Redraw::Skipped;
         };
         let before = loaded.text().snapshot();
+        // A conflict shows the lines of the file, so it keeps a snapshot.
+        let file = change.file.snapshot();
         if loaded
             .merge_file(&change.merge, change.file, change.identity)
             .is_err()
@@ -323,17 +325,11 @@ impl Session {
             self.synchronize_language(buffer, &before, after, transaction);
             self.move_findings(buffer, &before);
             self.move_incoming(buffer);
-            self.record_incoming(buffer, change.merge.incoming());
+            self.record_incoming(buffer, change.merge.incoming(), before);
             self.forget_source_emphasis(buffer, origin);
             self.text_changed(buffer, None);
         }
-        let spans: Vec<LineSpan> = change
-            .merge
-            .conflicts()
-            .iter()
-            .map(|conflict| conflict.buffer)
-            .collect();
-        self.record_conflicts(buffer, &spans);
+        self.record_conflicts(buffer, change.merge.conflicts(), file);
         if conflicts > 0 {
             let lines = if conflicts == 1 { "change" } else { "changes" };
             self.set_message(

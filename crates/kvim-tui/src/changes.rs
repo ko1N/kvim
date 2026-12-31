@@ -6,13 +6,42 @@
 //! that it replaced, so no move reads the text. A range whose lines the edit
 //! removed ends. A cursor move of the user onto a range ends it, and no timer
 //! does. A complete replacement of the text ends every range, because the
-//! ranges name the generation that they mark. The model is pure. See
-//! `docs/changes.md`.
+//! ranges name the generation that they mark. A seen range stops to paint but
+//! keeps its previous lines, so `Space gp` still shows them. The model is
+//! pure. See `docs/changes.md`.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use kvim_core::{BufferGeneration, HunkKind, LineHunk, LineSpan, LineSplice};
+use kvim_core::{
+    BufferGeneration, HunkKind, LineHunk, LineSpan, LineSplice, MergeConflict, TextBuffer,
+};
 use kvim_workspace::BufferId;
+
+/// The text that one outside change replaced, and the name of its source.
+///
+/// The text is a snapshot, so it shares its storage with the buffer.
+#[derive(Clone, Debug)]
+pub(crate) struct PreviousText {
+    text: Arc<TextBuffer>,
+    source: Option<Arc<str>>,
+}
+
+impl PreviousText {
+    /// Creates the previous text of one change.
+    ///
+    /// The source is the label of a host, or `None` without one.
+    pub(crate) const fn new(text: Arc<TextBuffer>, source: Option<Arc<str>>) -> Self {
+        Self { text, source }
+    }
+}
+
+/// Some lines of a previous text.
+#[derive(Clone, Debug)]
+struct PreviousLines {
+    previous: PreviousText,
+    lines: LineSpan,
+}
 
 /// What one range of lines marks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -27,13 +56,15 @@ pub(crate) enum ChangeKind {
 /// One run of lines of the buffer with one kind.
 ///
 /// The run holds at least one line.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct ChangeRange {
     /// The first line of the run.
     first: usize,
     /// The line behind the last line of the run.
     end: usize,
     kind: ChangeKind,
+    /// The lines that the run replaced, in the order of the run.
+    previous: Vec<PreviousLines>,
 }
 
 #[cfg_attr(
@@ -42,24 +73,60 @@ pub(crate) struct ChangeRange {
 )]
 impl ChangeRange {
     /// Returns the first line of the run.
-    pub(crate) const fn first(self) -> usize {
+    pub(crate) const fn first(&self) -> usize {
         self.first
     }
 
     /// Returns the line behind the last line of the run.
-    pub(crate) const fn end(self) -> usize {
+    pub(crate) const fn end(&self) -> usize {
         self.end
     }
 
     /// Returns what the run marks.
-    pub(crate) const fn kind(self) -> ChangeKind {
+    pub(crate) const fn kind(&self) -> ChangeKind {
         self.kind
     }
-}
 
-impl ChangeRange {
-    const fn holds(self, line: usize) -> bool {
+    /// Returns at most `lines_max` lines of the text that the run replaced.
+    ///
+    /// A conflict holds the lines of the file. A run that only added lines
+    /// replaced none.
+    pub(crate) fn previous_lines(&self, lines_max: usize) -> Vec<String> {
+        let mut lines = Vec::new();
+        for part in &self.previous {
+            let text = &part.previous.text;
+            for line in part.lines.start..part.lines.end {
+                if lines.len() == lines_max {
+                    return lines;
+                }
+                let Ok(index) = text.line_index(line) else {
+                    break;
+                };
+                lines.push(text.line_text(index));
+            }
+        }
+        lines
+    }
+
+    /// Returns the source labels of the run, each one once, in order.
+    pub(crate) fn sources(&self) -> Vec<&str> {
+        let mut sources: Vec<&str> = Vec::new();
+        for part in &self.previous {
+            if let Some(source) = part.previous.source.as_deref()
+                && !sources.contains(&source)
+            {
+                sources.push(source);
+            }
+        }
+        sources
+    }
+
+    const fn holds(&self, line: usize) -> bool {
         self.first <= line && line < self.end
+    }
+
+    const fn overlaps(&self, first: usize, end: usize) -> bool {
+        self.first < end && first < self.end
     }
 
     /// Returns the run after one splice, or `None` when the splice removed
@@ -89,19 +156,42 @@ impl ChangeRange {
 }
 
 /// The ranges of one buffer text, ascending and without overlap.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 struct BufferChanges {
     generation: BufferGeneration,
     ranges: Vec<ChangeRange>,
+    /// The incoming runs that the user saw, ascending and without overlap.
+    /// They paint nothing and keep their previous lines.
+    seen: Vec<ChangeRange>,
 }
 
 impl BufferChanges {
     /// Adds one run and joins it with each run that it overlaps or touches.
     ///
     /// Overlapping runs of two kinds join as a conflict. Touching runs join
-    /// only when their kinds agree.
-    fn add(&mut self, added: ChangeRange) {
+    /// only when their kinds agree. A seen run that the new run overlaps
+    /// ends, because its lines changed again.
+    ///
+    /// The joined run keeps the previous lines of each part in line order.
+    /// A new run that lies wholly inside older runs adds no previous lines,
+    /// because the older runs already hold the text before both changes.
+    fn add(&mut self, mut added: ChangeRange) {
         debug_assert!(added.first < added.end, "a run holds at least one line");
+        self.seen
+            .retain(|seen| !seen.overlaps(added.first, added.end));
+        let mut covered_to = added.first;
+        for range in &self.ranges {
+            if range.end <= covered_to {
+                continue;
+            }
+            if range.first > covered_to {
+                break;
+            }
+            covered_to = range.end;
+        }
+        if covered_to >= added.end {
+            added.previous.clear();
+        }
         let at = self
             .ranges
             .partition_point(|range| range.first < added.first);
@@ -121,6 +211,7 @@ impl BufferChanges {
                     if range.kind != last.kind {
                         last.kind = ChangeKind::Conflict;
                     }
+                    last.previous.extend(range.previous);
                     continue;
                 }
             }
@@ -140,14 +231,16 @@ impl IncomingChanges {
     /// Adds the lines of the hunks of one outside change.
     ///
     /// The hunks name lines of the new text of `line_count` lines, and the
-    /// ranges already moved over the change. A deletion marks the line after
-    /// it, or the last line when it ends the text.
+    /// ranges already moved over the change. The old lines of each hunk name
+    /// lines of `previous`. A deletion marks the line after it, or the last
+    /// line when it ends the text.
     pub(crate) fn record(
         &mut self,
         buffer: BufferId,
         generation: BufferGeneration,
         hunks: &[LineHunk],
         line_count: usize,
+        previous: &PreviousText,
     ) {
         for hunk in hunks {
             let (first, end) = match hunk.kind() {
@@ -158,23 +251,30 @@ impl IncomingChanges {
                 }
                 HunkKind::Added | HunkKind::Changed => (hunk.new.start, hunk.new.end),
             };
-            self.add(buffer, generation, first, end, ChangeKind::Incoming);
+            let lines = PreviousLines {
+                previous: previous.clone(),
+                lines: hunk.old,
+            };
+            self.add(buffer, generation, (first, end), ChangeKind::Incoming, lines);
         }
     }
 
     /// Marks the lines of each conflict of one merge.
     ///
-    /// The spans name lines of the buffer text of `line_count` lines after
-    /// the merge. A conflict whose buffer side holds no line marks the line
-    /// after it, as a deletion does.
+    /// The buffer spans name lines of the buffer text of `line_count` lines
+    /// after the merge, and the file spans name lines of `file`. A conflict
+    /// whose buffer side holds no line marks the line after it, as a deletion
+    /// does.
     pub(crate) fn record_conflicts(
         &mut self,
         buffer: BufferId,
         generation: BufferGeneration,
-        spans: &[LineSpan],
+        conflicts: &[MergeConflict],
         line_count: usize,
+        file: &PreviousText,
     ) {
-        for span in spans {
+        for conflict in conflicts {
+            let span = conflict.buffer;
             let (first, end) = if !span.is_empty() {
                 (span.start, span.end)
             } else if line_count == 0 {
@@ -183,7 +283,11 @@ impl IncomingChanges {
                 let line = span.start.min(line_count - 1);
                 (line, line + 1)
             };
-            self.add(buffer, generation, first, end, ChangeKind::Conflict);
+            let lines = PreviousLines {
+                previous: file.clone(),
+                lines: conflict.file,
+            };
+            self.add(buffer, generation, (first, end), ChangeKind::Conflict, lines);
         }
     }
 
@@ -195,35 +299,38 @@ impl IncomingChanges {
         changes
             .ranges
             .retain(|range| range.kind != ChangeKind::Conflict);
-        if changes.ranges.is_empty() {
-            self.buffers.remove(&buffer);
-        }
+        self.drop_empty(buffer);
     }
 
     fn add(
         &mut self,
         buffer: BufferId,
         generation: BufferGeneration,
-        first: usize,
-        end: usize,
+        (first, end): (usize, usize),
         kind: ChangeKind,
+        previous: PreviousLines,
     ) {
-        let changes = self.buffers.entry(buffer).or_insert_with(|| BufferChanges {
+        let fresh = || BufferChanges {
             generation,
             ranges: Vec::new(),
-        });
+            seen: Vec::new(),
+        };
+        let changes = self.buffers.entry(buffer).or_insert_with(fresh);
         if changes.generation != generation {
-            *changes = BufferChanges {
-                generation,
-                ranges: Vec::new(),
-            };
+            *changes = fresh();
         }
-        changes.add(ChangeRange { first, end, kind });
+        changes.add(ChangeRange {
+            first,
+            end,
+            kind,
+            previous: vec![previous],
+        });
     }
 
     /// Moves the ranges of one buffer over the lines that its last change replaced.
     ///
     /// The splices apply in order, as `TextBuffer::line_splices` names them.
+    /// The seen ranges move as well.
     pub(crate) fn follow_edit(
         &mut self,
         buffer: BufferId,
@@ -238,28 +345,47 @@ impl IncomingChanges {
             return;
         }
         for &splice in splices {
-            changes.ranges = changes
-                .ranges
-                .iter()
-                .filter_map(|range| range.after(splice))
-                .collect();
+            for ranges in [&mut changes.ranges, &mut changes.seen] {
+                *ranges = ranges
+                    .drain(..)
+                    .filter_map(|range| range.after(splice))
+                    .collect();
+            }
         }
         changes.join();
-        if changes.ranges.is_empty() {
-            self.buffers.remove(&buffer);
-        }
+        self.drop_empty(buffer);
     }
 
     /// Ends the incoming range that holds `line`, because the user moved the
     /// cursor onto it.
     ///
-    /// A conflict stays, because only its resolution ends it. Returns whether
-    /// a range ended.
+    /// A conflict stays, because only its resolution ends it. The range keeps
+    /// its previous lines as a seen range. Returns whether a range ended.
     pub(crate) fn mark_seen(
         &mut self,
         buffer: BufferId,
         generation: BufferGeneration,
         line: usize,
+    ) -> bool {
+        self.mark_seen_where(buffer, generation, |range| range.holds(line))
+    }
+
+    /// Ends every incoming range of one buffer, as `Space gx` asks.
+    ///
+    /// Conflicts stay. Returns whether a range ended.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the keys that show one change read it")
+    )]
+    pub(crate) fn mark_all_seen(&mut self, buffer: BufferId, generation: BufferGeneration) -> bool {
+        self.mark_seen_where(buffer, generation, |_| true)
+    }
+
+    fn mark_seen_where(
+        &mut self,
+        buffer: BufferId,
+        generation: BufferGeneration,
+        seen: impl Fn(&ChangeRange) -> bool,
     ) -> bool {
         let Some(changes) = self.buffers.get_mut(&buffer) else {
             return false;
@@ -267,20 +393,21 @@ impl IncomingChanges {
         if changes.generation != generation {
             return false;
         }
-        let before = changes.ranges.len();
-        changes
+        let (ended, kept): (Vec<_>, Vec<_>) = changes
             .ranges
-            .retain(|range| range.kind == ChangeKind::Conflict || !range.holds(line));
-        let ended = changes.ranges.len() != before;
-        if changes.ranges.is_empty() {
-            self.buffers.remove(&buffer);
-        }
-        ended
+            .drain(..)
+            .partition(|range| range.kind == ChangeKind::Incoming && seen(range));
+        changes.ranges = kept;
+        let any = !ended.is_empty();
+        changes.seen.extend(ended);
+        changes.seen.sort_by_key(|range| range.first);
+        any
     }
 
     /// Returns the ranges of one buffer text, ascending and without overlap.
     ///
-    /// The ranges of an older generation mark nothing.
+    /// The ranges of an older generation mark nothing. A seen range is not
+    /// among them.
     pub(crate) fn ranges(&self, buffer: BufferId, generation: BufferGeneration) -> &[ChangeRange] {
         self.buffers
             .get(&buffer)
@@ -288,9 +415,41 @@ impl IncomingChanges {
             .map_or(&[], |changes| &changes.ranges)
     }
 
+    /// Returns the range that holds one line, a seen one when no other does.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the keys that show one change read it")
+    )]
+    pub(crate) fn at(
+        &self,
+        buffer: BufferId,
+        generation: BufferGeneration,
+        line: usize,
+    ) -> Option<&ChangeRange> {
+        let changes = self
+            .buffers
+            .get(&buffer)
+            .filter(|changes| changes.generation == generation)?;
+        changes
+            .ranges
+            .iter()
+            .chain(&changes.seen)
+            .find(|range| range.holds(line))
+    }
+
     /// Forgets the ranges of a closed buffer.
     pub(crate) fn forget(&mut self, buffer: BufferId) {
         self.buffers.remove(&buffer);
+    }
+
+    fn drop_empty(&mut self, buffer: BufferId) {
+        if self
+            .buffers
+            .get(&buffer)
+            .is_some_and(|changes| changes.ranges.is_empty() && changes.seen.is_empty())
+        {
+            self.buffers.remove(&buffer);
+        }
     }
 }
 

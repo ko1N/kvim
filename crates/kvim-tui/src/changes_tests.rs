@@ -1,5 +1,7 @@
 //! Tests for the incoming changes of a buffer.
 
+use std::sync::Arc;
+
 use super::*;
 
 const BUFFER: BufferId = BufferId::new(1);
@@ -11,6 +13,26 @@ fn hunk(old: (usize, usize), new: (usize, usize)) -> LineHunk {
         old: LineSpan::new(old.0, old.1),
         new: LineSpan::new(new.0, new.1),
     }
+}
+
+/// Returns a previous text of ten numbered lines without a source.
+fn old() -> PreviousText {
+    let text: String = (0..10).map(|line| format!("old {line}\n")).collect();
+    let text = TextBuffer::from_text(&text, kvim_core::BufferBytesMax::default())
+        .expect("the text is small");
+    PreviousText::new(Arc::new(text), None)
+}
+
+/// Returns conflicts with the buffer spans and the file lines `0..1`.
+fn conflicts(spans: &[(usize, usize)]) -> Vec<MergeConflict> {
+    spans
+        .iter()
+        .map(|&(start, end)| MergeConflict {
+            base: LineSpan::new(0, 1),
+            buffer: LineSpan::new(start, end),
+            file: LineSpan::new(0, 1),
+        })
+        .collect()
 }
 
 fn splice(first: usize, removed: usize, inserted: usize) -> LineSplice {
@@ -32,7 +54,7 @@ fn runs(changes: &IncomingChanges) -> Vec<(usize, usize, ChangeKind)> {
 
 fn recorded(hunks: &[LineHunk], line_count: usize) -> IncomingChanges {
     let mut changes = IncomingChanges::default();
-    changes.record(BUFFER, FIRST, hunks, line_count);
+    changes.record(BUFFER, FIRST, hunks, line_count, &old());
     changes
 }
 
@@ -65,8 +87,8 @@ fn each_hunk_marks_its_new_lines_and_a_deletion_marks_the_line_after_it() {
 #[test]
 fn a_second_change_of_the_same_lines_joins_the_first_range() {
     let mut changes = recorded(&[hunk((2, 4), (2, 4))], 10);
-    changes.record(BUFFER, FIRST, &[hunk((3, 6), (3, 6))], 10);
-    changes.record(BUFFER, FIRST, &[hunk((6, 7), (6, 7))], 10);
+    changes.record(BUFFER, FIRST, &[hunk((3, 6), (3, 6))], 10, &old());
+    changes.record(BUFFER, FIRST, &[hunk((6, 7), (6, 7))], 10, &old());
     assert_eq!(runs(&changes), [(2, 7, Incoming)]);
 }
 
@@ -113,12 +135,7 @@ fn moved_ranges_that_touch_join() {
 #[test]
 fn a_cursor_on_a_range_ends_it_and_a_conflict_stays_until_a_save() {
     let mut changes = recorded(&[hunk((1, 3), (1, 3))], 10);
-    changes.record_conflicts(
-        BUFFER,
-        FIRST,
-        &[LineSpan::new(5, 7), LineSpan::new(8, 8)],
-        10,
-    );
+    changes.record_conflicts(BUFFER, FIRST, &conflicts(&[(5, 7), (8, 8)]), 10, &old());
     assert!(!changes.mark_seen(BUFFER, FIRST, 0));
     assert!(!changes.mark_seen(BUFFER, FIRST, 5), "a conflict stays");
     assert!(changes.mark_seen(BUFFER, FIRST, 2));
@@ -131,12 +148,7 @@ fn a_cursor_on_a_range_ends_it_and_a_conflict_stays_until_a_save() {
 #[test]
 fn an_overlap_with_a_conflict_joins_as_a_conflict_and_a_touch_does_not() {
     let mut changes = recorded(&[hunk((1, 3), (1, 3)), hunk((6, 7), (6, 7))], 10);
-    changes.record_conflicts(
-        BUFFER,
-        FIRST,
-        &[LineSpan::new(2, 4), LineSpan::new(7, 8)],
-        10,
-    );
+    changes.record_conflicts(BUFFER, FIRST, &conflicts(&[(2, 4), (7, 8)]), 10, &old());
     assert_eq!(
         runs(&changes),
         [(1, 4, Conflict), (6, 7, Incoming), (7, 8, Conflict)]
@@ -152,7 +164,7 @@ fn a_new_generation_ends_every_range() {
     assert!(runs(&changes).is_empty());
 
     let mut changes = recorded(&[hunk((1, 3), (1, 3))], 10);
-    changes.record(BUFFER, SECOND, &[hunk((5, 6), (5, 6))], 10);
+    changes.record(BUFFER, SECOND, &[hunk((5, 6), (5, 6))], 10, &old());
     let ranges = changes.ranges(BUFFER, SECOND);
     assert_eq!(ranges.len(), 1);
     assert_eq!(ranges[0].first(), 5);
@@ -161,7 +173,7 @@ fn a_new_generation_ends_every_range() {
 #[test]
 fn the_kind_of_a_line_reads_the_ascending_ranges() {
     let mut changes = recorded(&[hunk((1, 3), (1, 3))], 10);
-    changes.record_conflicts(BUFFER, FIRST, &[LineSpan::new(5, 6)], 10);
+    changes.record_conflicts(BUFFER, FIRST, &conflicts(&[(5, 6)]), 10, &old());
     let ranges = changes.ranges(BUFFER, FIRST);
     let kinds: Vec<_> = (0..7).map(|line| kind_of(ranges, line)).collect();
     assert_eq!(
@@ -178,4 +190,61 @@ fn the_kind_of_a_line_reads_the_ascending_ranges() {
     );
     changes.forget(BUFFER);
     assert!(runs(&changes).is_empty());
+}
+
+#[test]
+fn a_range_keeps_the_previous_lines_in_line_order_and_its_source() {
+    let mut changes = IncomingChanges::default();
+    let labelled = PreviousText {
+        source: Some(Arc::from("agent")),
+        ..old()
+    };
+    changes.record(BUFFER, FIRST, &[hunk((1, 3), (1, 2))], 10, &labelled);
+    changes.record(BUFFER, FIRST, &[hunk((5, 6), (2, 3))], 10, &old());
+    let ranges = changes.ranges(BUFFER, FIRST);
+    assert_eq!(ranges.len(), 1, "the touching ranges join");
+    assert_eq!(ranges[0].previous_lines(9), ["old 1", "old 2", "old 5"]);
+    assert_eq!(ranges[0].previous_lines(2), ["old 1", "old 2"]);
+    assert_eq!(ranges[0].sources(), ["agent"]);
+
+    // An added run replaced no line.
+    let added = recorded(&[hunk((4, 4), (4, 6))], 10);
+    assert!(added.ranges(BUFFER, FIRST)[0].previous_lines(9).is_empty());
+}
+
+#[test]
+fn a_second_change_inside_a_range_keeps_the_text_before_the_first() {
+    let mut changes = recorded(&[hunk((2, 5), (2, 5))], 10);
+    changes.record(BUFFER, FIRST, &[hunk((3, 4), (3, 4))], 10, &old());
+    let ranges = changes.ranges(BUFFER, FIRST);
+    assert_eq!(ranges[0].previous_lines(9), ["old 2", "old 3", "old 4"]);
+}
+
+#[test]
+fn a_seen_range_keeps_its_previous_lines_until_its_lines_change_again() {
+    let mut changes = recorded(&[hunk((1, 2), (1, 2)), hunk((5, 6), (5, 6))], 10);
+    changes.record_conflicts(BUFFER, FIRST, &conflicts(&[(8, 9)]), 10, &old());
+    assert!(changes.mark_seen(BUFFER, FIRST, 1));
+    assert_eq!(runs(&changes), [(5, 6, Incoming), (8, 9, Conflict)]);
+    let seen = changes.at(BUFFER, FIRST, 1).expect("the seen range stays");
+    assert_eq!(seen.previous_lines(9), ["old 1"]);
+    assert!(changes.at(BUFFER, FIRST, 0).is_none());
+    assert!(changes.at(BUFFER, SECOND, 1).is_none());
+
+    // An edit moves the seen range as well.
+    changes.follow_edit(BUFFER, FIRST, &[splice(0, 0, 1)]);
+    assert!(changes.at(BUFFER, FIRST, 2).is_some());
+
+    // `Space gx` ends every incoming range, and the conflict stays.
+    assert!(changes.mark_all_seen(BUFFER, FIRST));
+    assert!(!changes.mark_all_seen(BUFFER, FIRST));
+    assert_eq!(runs(&changes), [(9, 10, Conflict)]);
+    assert!(changes.at(BUFFER, FIRST, 6).is_some());
+
+    // A new change of the lines of a seen range ends it.
+    changes.record(BUFFER, FIRST, &[hunk((2, 3), (2, 3))], 11, &old());
+    let range = changes.at(BUFFER, FIRST, 2).expect("the new range");
+    assert_eq!(range.kind(), Incoming);
+    assert_eq!(range.previous_lines(9), ["old 2"]);
+    assert_eq!(runs(&changes), [(2, 3, Incoming), (9, 10, Conflict)]);
 }
