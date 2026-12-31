@@ -24,7 +24,6 @@ use std::error;
 use std::fmt;
 use std::future;
 use std::future::Future;
-use std::io;
 use std::time::Duration;
 
 use thiserror::Error;
@@ -40,8 +39,7 @@ use kvim_runtime::{
     parallelism,
 };
 use kvim_workspace::{
-    FileResult, GitStatusFailure, GitStatusRead, GitUnavailable, PickerResult, PickerSlot,
-    WorkspaceResult,
+    FileResult, GitStatusFailure, GitStatusRead, PickerResult, PickerSlot, WorkspaceResult,
 };
 
 use super::clipboard::{command_failure, refused_submission};
@@ -49,10 +47,11 @@ use super::embed::EditorInstanceId;
 use super::language::{LanguageRequest, dispatch_request};
 use super::picker::PickerFailure;
 use super::session::{
-    AnalysisResult, FileRequestFailure, HELD_INPUTS_MAX, HostProbeFailure, JOB_ANALYSIS,
-    JOB_OBSOLETE, JOB_REFUSED, JOB_WALK, MessageLevel, RecoveryLane, RecoverySubmissionFailure,
-    Redraw, Session, StoppedWork,
+    AnalysisResult, CommitDifferenceResult, CommitTextResult, FileRequestFailure, HELD_INPUTS_MAX,
+    HostProbeFailure, JOB_ANALYSIS, JOB_OBSOLETE, JOB_REFUSED, JOB_WALK, MessageLevel,
+    RecoveryLane, RecoverySubmissionFailure, Redraw, Session, StoppedWork,
 };
+use git::{git_failure, submit_commit_work, submit_git_work};
 
 /// One completed background operation of one editor instance.
 ///
@@ -750,6 +749,12 @@ const COMPLETION_SLOT: RequestSlot = RequestSlot::new(9);
 /// one runs, so one slot holds every host report. See `docs/architecture.md`.
 const DIAGNOSTICS_SLOT: RequestSlot = RequestSlot::new(10);
 
+/// The publication slots of the commit marks: the read of one committed text
+/// and the difference of one buffer revision. The session starts one job of
+/// each kind at a time (`docs/changes.md`).
+const COMMIT_TEXT_SLOT: RequestSlot = RequestSlot::new(11);
+const COMMIT_DIFFERENCE_SLOT: RequestSlot = RequestSlot::new(12);
+
 /// The kind of work that owns one publication slot of the main lane.
 ///
 /// A failure names no result, so its slot alone decides which owner takes it.
@@ -766,6 +771,8 @@ enum SlotOwner {
     Format,
     Completion,
     HostReport,
+    CommitText,
+    CommitDifference,
 }
 
 impl SlotOwner {
@@ -782,6 +789,8 @@ impl SlotOwner {
             FORMAT_SLOT => Some(Self::Format),
             COMPLETION_SLOT => Some(Self::Completion),
             DIAGNOSTICS_SLOT => Some(Self::HostReport),
+            COMMIT_TEXT_SLOT => Some(Self::CommitText),
+            COMMIT_DIFFERENCE_SLOT => Some(Self::CommitDifference),
             _ => None,
         }
     }
@@ -840,6 +849,10 @@ enum WorkResult {
     Clipboard(ProcessOutput),
     /// One Git status read of the workspace finished.
     Git(Result<GitStatusRead, GitStatusFailure>),
+    /// One read of the committed text of one buffer finished.
+    CommitText(CommitTextResult),
+    /// One difference of one buffer to its committed text finished.
+    CommitDifference(CommitDifferenceResult),
     /// One run of the external formatter of one buffer finished.
     Format(Result<Option<FormattedDocument>, FormatterFailure>),
     /// One host probe finished and produced the report as plain text.
@@ -858,6 +871,8 @@ impl WorkResult {
             Self::Completion(_) => "completion",
             Self::Clipboard(_) => "clipboard",
             Self::Git(_) => "git",
+            Self::CommitText(_) => "committed text",
+            Self::CommitDifference(_) => "commit difference",
             Self::Format(_) => "format",
             Self::HostReport(_) => "host report",
         }
@@ -1059,6 +1074,7 @@ fn submit_background_work(
         ))
         .or(submit_clipboard_work(editor, spawner, gate))
         .or(submit_git_work(editor, spawner, gate))
+        .or(submit_commit_work(editor, spawner, gate))
         .or(submit_format_work(editor, spawner, gate))
         .or(submit_host_work(editor, spawner, gate))
 }
@@ -1087,54 +1103,6 @@ fn submit_format_work(
             .apply_format_result(Err(FormatterFailure::Failed(FormatterFault::Submission)));
     }
     Redraw::Skipped
-}
-
-/// Hands the queued Git status read to the bounded process service.
-///
-/// The command reads the repository, so it never runs on this loop. A refused
-/// submission returns to the session as a typed failure, which keeps the marks
-/// of the last successful read. See `docs/git.md`.
-fn submit_git_work(
-    editor: &mut Session,
-    spawner: &Runtime<EditorWork>,
-    gate: &PublicationGate,
-) -> Redraw {
-    let Some(request) = editor.take_git_request() else {
-        return Redraw::Skipped;
-    };
-    let handle = gate.begin(GIT_SLOT, &spawner.cancellation_root());
-    let command = request.command();
-    let submitted = spawner.submit_process(handle, command, move |output| {
-        EditorWork(WorkResult::Git(request.publish(&output)))
-    });
-    if submitted.is_err() {
-        return editor.apply_git_result(Err(GitStatusFailure::Unavailable(
-            GitUnavailable::Submission,
-        )));
-    }
-    Redraw::Skipped
-}
-
-/// Returns the typed Git failure of one runtime failure.
-///
-/// A command that cannot start is a normal state: the editor names it once and
-/// stays usable without the repository state.
-fn git_failure(error: &RuntimeError) -> GitStatusFailure {
-    match error {
-        RuntimeError::ProcessSpawn(source) if source.kind() == io::ErrorKind::NotFound => {
-            GitStatusFailure::CommandMissing
-        }
-        RuntimeError::ProcessSpawn(_) => GitStatusFailure::Unavailable(GitUnavailable::Spawn),
-        RuntimeError::Cancelled => GitStatusFailure::Unavailable(GitUnavailable::Cancelled),
-        RuntimeError::Timeout => GitStatusFailure::Unavailable(GitUnavailable::Timeout),
-        RuntimeError::WorkerFailure(_) => GitStatusFailure::Unavailable(GitUnavailable::Worker),
-        RuntimeError::ProcessRead(_) | RuntimeError::ProcessWrite(_) => {
-            GitStatusFailure::Unavailable(GitUnavailable::ProcessIo)
-        }
-        RuntimeError::OutputLimit { .. } => {
-            GitStatusFailure::Unavailable(GitUnavailable::OutputLimit)
-        }
-    }
 }
 
 /// Hands the queued clipboard command to the bounded process service.
@@ -1550,6 +1518,8 @@ fn publish_result(editor: &mut Session, result: WorkResult) -> Redraw {
         WorkResult::Completion(result) => editor.apply_completion_result(result),
         WorkResult::Clipboard(output) => editor.apply_clipboard_result(Ok(output)),
         WorkResult::Git(result) => editor.apply_git_result(result),
+        WorkResult::CommitText(result) => editor.apply_commit_text(result),
+        WorkResult::CommitDifference(result) => editor.apply_commit_difference(result),
         WorkResult::Format(result) => editor.apply_format_result(result),
         WorkResult::HostReport(report) => editor.apply_host_report(&report),
     }
@@ -1589,6 +1559,15 @@ fn abandon(editor: &mut Session, owner: SlotOwner, error: &RuntimeError) -> Redr
         // A status read that fails, times out, or is cancelled keeps the marks
         // of the last successful read, because they are decoration.
         SlotOwner::Git => editor.apply_git_result(Err(git_failure(error))),
+        // The marks are decoration, so a failed job keeps the older marks.
+        SlotOwner::CommitText => {
+            editor.abandon_commit_text();
+            Redraw::Skipped
+        }
+        SlotOwner::CommitDifference => {
+            editor.abandon_commit_difference();
+            Redraw::Skipped
+        }
         // A formatter that fails, times out, or is cancelled leaves the buffer
         // as the user typed it, and the save that waited for it still runs.
         SlotOwner::Format => editor.apply_format_result(Err(FormatterFailure::of(error))),
@@ -1630,6 +1609,7 @@ fn complete_recovery(
     }
 }
 
+mod git;
 mod idle;
 #[cfg(test)]
 #[path = "driver_tests.rs"]

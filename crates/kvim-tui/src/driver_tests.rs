@@ -900,6 +900,13 @@ fn no_module_beside_the_driver_hands_work_to_a_spawner() {
     ];
     let mut checked = 0;
     for path in production_modules() {
+        // A module of the driver directory is a part of the driver.
+        if path
+            .parent()
+            .is_some_and(|parent| parent.ends_with("driver"))
+        {
+            continue;
+        }
         let source = std::fs::read_to_string(&path).expect("every module is readable text");
         for call in SUBMISSIONS {
             assert!(

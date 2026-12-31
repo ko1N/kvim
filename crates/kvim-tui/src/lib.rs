@@ -41,6 +41,8 @@ mod chrome;
 #[cfg(feature = "editor")]
 mod clipboard;
 #[cfg(feature = "editor")]
+mod commit_marks;
+#[cfg(feature = "editor")]
 mod completion;
 #[cfg(feature = "editor")]
 mod diagnostics;

@@ -1,0 +1,66 @@
+//! The `impl Session` part of the commit marks.
+
+use std::path::Path;
+
+use kvim_core::BufferBytesMax;
+use kvim_workspace::GitHead;
+
+use super::super::commit_marks::{
+    CommitDifferenceJob, CommitDifferenceResult, CommitTextJob, CommitTextResult, ScanContext,
+};
+use super::super::{Redraw, Session};
+
+impl Session {
+    /// Takes the read of one committed text that the process service runs.
+    pub(crate) fn take_commit_text_job(&mut self) -> Option<CommitTextJob> {
+        let tree = &self.sidebar.tree;
+        let status = |path: &Path| tree.git_state(path);
+        let bytes_max = BufferBytesMax::new(self.env.settings.files.max_file_bytes)
+            .expect("settings are realized");
+        self.commit.take_text_job(&ScanContext {
+            buffers: &self.buffers,
+            root: &self.env.root,
+            status: &status,
+            bytes_max,
+        })
+    }
+
+    /// Takes the difference of one buffer revision that a worker runs.
+    pub(crate) fn take_commit_difference_job(&mut self) -> Option<CommitDifferenceJob> {
+        self.commit.take_difference_job(&self.buffers)
+    }
+
+    /// Applies one committed text.
+    pub(crate) fn apply_commit_text(&mut self, result: CommitTextResult) -> Redraw {
+        shown(self.commit.apply_text(result, &self.buffers))
+    }
+
+    /// Records that the read of a committed text gave no result.
+    pub(crate) fn abandon_commit_text(&mut self) {
+        self.commit.abandon_text();
+    }
+
+    /// Applies the marks of one buffer revision.
+    pub(crate) fn apply_commit_difference(&mut self, result: CommitDifferenceResult) -> Redraw {
+        shown(self.commit.apply_difference(result, &self.buffers))
+    }
+
+    /// Records that the difference of a buffer revision gave no result.
+    pub(crate) fn abandon_commit_difference(&mut self) {
+        self.commit.abandon_difference();
+    }
+
+    /// Records the commit of `HEAD` that a published status snapshot named.
+    pub(in crate::session) fn set_commit_head(&mut self, head: Option<&GitHead>) {
+        self.commit.set_head(head);
+    }
+}
+
+/// Returns the redraw of a change that shows or does not show.
+const fn shown(changed: bool) -> Redraw {
+    if changed {
+        Redraw::Needed
+    } else {
+        Redraw::Skipped
+    }
+}

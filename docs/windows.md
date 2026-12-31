@@ -1337,6 +1337,9 @@ roles. A new role belongs here first, and its color stays in code.
 | LineNumber | A line number that is not the cursor line |
 | CursorLineNumber | The absolute number of the cursor line |
 | SignColumn | The sign column beside the line numbers |
+| CommitAdded | The number of a line that the committed text does not hold |
+| CommitChanged | The number of a line that differs from the committed text |
+| CommitDeleted | The number of the line after lines that the committed text held |
 | DialogDim | The dimmed editor body behind a modal dialog |
 | DialogRail | The full-height rail of a modal dialog |
 | DialogIcon | The optional severity glyph on the title row of a modal dialog |
@@ -1544,7 +1547,9 @@ value applies, and a diagnostic that reaches past the last line marks no row
 after it.
 
 A change against the last commit takes no sign. It colors the line number
-instead, so the sign column stays with the diagnostics. See [`changes.md`](changes.md).
+instead, so the sign column stays with the diagnostics. The lines of a change
+beyond the old line count are added, as `gitsigns.nvim` shows them. The colors
+are those of `gitsigns.nvim` under tokyonight night. See [`changes.md`](changes.md).
 
 The sidebar is not a buffer window. It shows no end-of-buffer marker and no
 diagnostic sign. See [`files.md`](files.md).

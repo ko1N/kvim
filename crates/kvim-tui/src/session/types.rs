@@ -34,6 +34,8 @@ use crate::theme::Theme;
 use crate::tree::TreeSidebar;
 use crate::window::Windows;
 
+use super::commit_marks::CommitMarks;
+
 /// The name of the buffer analysis in the editor log.
 ///
 /// A job name holds no buffer name and no path, so every repeat of one outcome
@@ -266,6 +268,8 @@ pub(crate) struct Visible<'a> {
     pub(super) older_findings: Option<OlderFindings>,
     pub(crate) source_change_emphasis: Option<&'a SourceChangeEmphasis>,
     pub(crate) source_presentation: Option<&'a SourcePresentation>,
+    /// The commit marks of every buffer.
+    pub(crate) commit_marks: &'a CommitMarks,
     pub(crate) editing: &'a EditingState,
     pub(crate) search: Option<&'a ActiveSearch>,
     pub(crate) prompt: Option<&'a PromptLine>,

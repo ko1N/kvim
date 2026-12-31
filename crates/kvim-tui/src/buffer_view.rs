@@ -22,6 +22,7 @@ use kvim_workspace::ExternalChange;
 
 use super::cells::{RowCell, layout_row, terminal_column, text_cells, truncate_cells_left};
 use super::chrome::draw_band;
+use super::commit_marks::LineMarks;
 use super::source_change_emphasis::SourceChangeRange;
 use super::theme::{Theme, ThemeRole};
 use super::tree::home_label;
@@ -250,6 +251,8 @@ pub(super) struct WindowView<'a> {
     pub(super) source_change_emphasis: &'a [SourceChangeRange],
     /// One selected generic source line range, inclusive and zero-based.
     pub(super) source_presentation: Option<(usize, usize)>,
+    /// The commit marks of the buffer, or `None` while it has none.
+    pub(super) commit_marks: Option<&'a LineMarks>,
     /// Whether the window holds the input focus.
     pub(super) focus: RegionFocus,
     /// Whether the window paints the bracket pair under its cursor.
@@ -673,65 +676,6 @@ impl RowPainter<'_> {
             usize::from(row.width.min(SIGN_COLUMN_CELLS)),
             self.theme.style(RowSign::EndOfBuffer.role()),
         );
-    }
-
-    /// Renders the sign column and the number column of one row.
-    ///
-    /// The cursor line shows its absolute number. Every other line shows its
-    /// distance from the cursor line. See `docs/windows.md`.
-    fn render_gutter(&self, target: &mut CellBuffer, text: Rect, y: u16, line: usize) {
-        if self.gutter == 0 {
-            return;
-        }
-        let signs = self.gutter.min(sign_cells(self.view.display));
-        if signs > 0 {
-            let area = Rect::new(text.x, y, signs, 1);
-            target.set_style(area, self.theme.style(ThemeRole::SignColumn));
-            // The strictest severity of one line owns its sign, so a warning
-            // never hides an error on the same line.
-            let severity = line_severity(self.view.diagnostics, line)
-                .into_iter()
-                .chain(line_severity(self.view.removed, line))
-                .min();
-            if let Some(severity) = severity {
-                let sign = RowSign::Diagnostic(severity);
-                target.set_stringn(
-                    area.x,
-                    y,
-                    sign.glyph(),
-                    usize::from(signs),
-                    self.theme.style(sign.role()),
-                );
-            }
-        }
-        let numbers = self.gutter - signs;
-        if numbers == 0 {
-            return;
-        }
-        let cursor_line = self.view.cursor.line().get();
-        let on_cursor_line = line == cursor_line;
-        let style = if on_cursor_line {
-            self.theme.style(ThemeRole::CursorLineNumber)
-        } else {
-            self.theme.style(ThemeRole::LineNumber)
-        };
-        let area = Rect::new(text.x.saturating_add(signs), y, numbers, 1);
-        target.set_style(area, style);
-
-        let display = self.view.display;
-        let Some(label) = number_label(display, line, cursor_line) else {
-            return;
-        };
-        let digits = usize::from(numbers.saturating_sub(NUMBER_GAP_CELLS));
-        // Neovim left-aligns the absolute number of the cursor line while both
-        // number settings are on, and right-aligns every other number.
-        let x = if on_cursor_line && display.number && display.relative_number {
-            area.x
-        } else {
-            let pad = u16::try_from(digits.saturating_sub(label.len())).unwrap_or(0);
-            area.x.saturating_add(pad)
-        };
-        target.set_stringn(x, y, &label, digits, style);
     }
 
     /// Renders the text of one buffer line with every overlay applied.
@@ -1191,6 +1135,8 @@ fn is_match_pair(character: char) -> bool {
         )
     })
 }
+
+mod gutter;
 
 #[cfg(test)]
 #[path = "buffer_view_tests.rs"]

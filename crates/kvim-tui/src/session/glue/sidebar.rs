@@ -265,7 +265,19 @@ impl Session {
     /// for each session.
     #[must_use]
     pub fn apply_git_result(&mut self, result: Result<GitStatusRead, GitStatusFailure>) -> Redraw {
-        self.sidebar.apply_git(result, &mut self.out)
+        // The commit marks read against the commit of a snapshot that the
+        // tree accepted, so they follow a new `HEAD` at the same refresh.
+        let head = match &result {
+            Ok(GitStatusRead::Published(snapshot)) => Some(snapshot.head().cloned()),
+            _ => None,
+        };
+        let redraw = self.sidebar.apply_git(result, &mut self.out);
+        if let Some(head) = head
+            && redraw == Redraw::Needed
+        {
+            self.set_commit_head(head.as_ref());
+        }
+        redraw
     }
 
     /// Applies one coalesced burst of workspace filesystem changes.

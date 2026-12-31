@@ -85,12 +85,12 @@ pub use named::NamedPathError;
 // The workspace crate uses the domain-neutral selector for picker ranking. It
 // does not re-export the lower-level fuzzy API. See `docs/files.md`.
 #[cfg(feature = "services")]
-pub use git_committed::{CommittedText, CommittedTextRequest, GitHead};
-#[cfg(feature = "services")]
 pub use git::{
     GIT_PREFIX_OUTPUT_BYTES_MAX, GIT_PROGRAM, GitExecutionPolicy, GitStatus, GitStatusFailure,
     GitStatusRead, GitStatusRequest, GitStatusSnapshot, GitUnavailable,
 };
+#[cfg(feature = "services")]
+pub use git_committed::{CommittedText, CommittedTextRequest, GitHead};
 #[cfg(feature = "services")]
 pub use mutation::{
     BufferPathUpdate, FileOperation, MutationError, MutationOutcome, MutationPlan, NamedEntry,

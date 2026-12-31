@@ -65,6 +65,15 @@ const ERROR: Color = Color::Rgb(0xdb, 0x4b, 0x4b);
 const SOURCE_CHANGE_BACKGROUND: Color = Color::Rgb(0x1b, 0x2b, 0x25);
 
 /// The color of a warning message.
+/// The number color of a line that the commit does not hold.
+const COMMIT_ADDED: Color = Color::Rgb(0x26, 0x6d, 0x6a);
+
+/// The number color of a line that differs from the commit.
+const COMMIT_CHANGED: Color = Color::Rgb(0x53, 0x6c, 0x9e);
+
+/// The number color of the line after lines that the commit held.
+const COMMIT_DELETED: Color = Color::Rgb(0xb2, 0x55, 0x5b);
+
 const WARNING: Color = Color::Rgb(0xe0, 0xaf, 0x68);
 
 /// The color of an informational message.
@@ -176,6 +185,12 @@ pub enum ThemeRole {
     CursorLineNumber,
     /// The sign column beside the line numbers.
     SignColumn,
+    /// The number of a line that the committed text does not hold.
+    CommitAdded,
+    /// The number of a line that differs from the committed text.
+    CommitChanged,
+    /// The number of the line after lines that the committed text held.
+    CommitDeleted,
     /// The subtle track of one editor-pane scrollbar.
     ScrollbarTrack,
     /// The brighter thumb of one editor-pane scrollbar.
@@ -355,6 +370,10 @@ impl Theme {
                 .bg(self.base)
                 .add_modifier(Modifier::BOLD),
             ThemeRole::SignColumn => Style::new().fg(TEXT_MUTED).bg(self.base),
+            // The colors of `gitsigns.nvim` under tokyonight night.
+            ThemeRole::CommitAdded => Style::new().fg(COMMIT_ADDED),
+            ThemeRole::CommitChanged => Style::new().fg(COMMIT_CHANGED),
+            ThemeRole::CommitDeleted => Style::new().fg(COMMIT_DELETED),
             ThemeRole::ScrollbarTrack => Style::new().fg(TEXT_MUTED),
             ThemeRole::ScrollbarThumb => Style::new().fg(TEXT_DIM),
             ThemeRole::DialogDim => Style::new().fg(TEXT_MUTED).bg(self.base),

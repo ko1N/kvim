@@ -164,6 +164,8 @@ pub struct Session {
     language: LanguageState,
     /// The host source presentation and change emphasis.
     source: SourceView,
+    /// The commit marks of each buffer and the jobs that keep them.
+    commit: CommitMarks,
     /// The accepted search query.
     search: SearchState,
     /// The prompt line and the workspace walk that completes its path.
@@ -185,6 +187,7 @@ mod build;
 mod clipboard_ops;
 mod close;
 mod command_line;
+mod commit_marks;
 mod completion_walk;
 mod confirm;
 mod dispatch;
@@ -233,6 +236,8 @@ pub use analysis::{AnalysisRequest, AnalysisResult};
 use clipboard_ops::{ClipboardState, ClipboardWork, PendingPaste};
 use close::UnsavedChanges;
 use command_line::no_variable;
+use commit_marks::CommitMarks;
+pub(crate) use commit_marks::{CommitDifferenceResult, CommitTextResult};
 use completion_walk::CompletionWalk;
 pub(crate) use confirm::ConfirmedAction;
 use confirm::{Confirmations, OpenQuestion, YesNo, dialog_key};

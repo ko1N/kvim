@@ -193,6 +193,7 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> Option<Position> 
                     diagnostics: &diagnostics,
                     removed: &removed,
                     source_change_emphasis: emphasis.map_or(&[][..], |emphasis| emphasis.ranges()),
+                    commit_marks: view.commit_marks.marks(id),
                     source_presentation: presentation.map(|presentation| {
                         let annotation = presentation.selected();
                         (annotation.first_line(), annotation.last_line())

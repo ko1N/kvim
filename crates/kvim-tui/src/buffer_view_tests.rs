@@ -49,6 +49,7 @@ fn draw(text: &str, highlights: &[HighlightSpan]) -> CellBuffer {
         removed: &[],
         source_change_emphasis: &[],
         source_presentation: None,
+        commit_marks: None,
         focus: RegionFocus::Unfocused,
         brackets: BracketHighlight::Hidden,
         display: &settings.display,
@@ -82,6 +83,7 @@ fn source_change_emphasis_paints_background_without_hiding_source_foreground() {
         removed: &[],
         source_change_emphasis: &ranges,
         source_presentation: None,
+        commit_marks: None,
         focus: RegionFocus::Unfocused,
         brackets: BracketHighlight::Hidden,
         display: &settings.display,
@@ -160,6 +162,7 @@ fn winbar_of(
         removed: &[],
         source_change_emphasis: &[],
         source_presentation: None,
+        commit_marks: None,
         focus: RegionFocus::Focused,
         brackets: BracketHighlight::Hidden,
         display: &settings.display,
@@ -236,6 +239,7 @@ fn scrollbar_renders_only_the_track_when_the_buffer_fully_fits() {
         removed: &[],
         source_change_emphasis: &[],
         source_presentation: None,
+        commit_marks: None,
         focus: RegionFocus::Unfocused,
         brackets: BracketHighlight::Hidden,
         display: &settings.display,
@@ -272,6 +276,7 @@ fn scrollbar_renders_track_and_overflow_thumb_without_changing_the_winbar_width(
         removed: &[],
         source_change_emphasis: &[],
         source_presentation: None,
+        commit_marks: None,
         focus: RegionFocus::Unfocused,
         brackets: BracketHighlight::Hidden,
         display: &settings.display,
@@ -462,6 +467,7 @@ fn draw_marked(text: &str, diagnostics: &[Diagnostic], width: u16) -> CellBuffer
         removed: &[],
         source_change_emphasis: &[],
         source_presentation: None,
+        commit_marks: None,
         focus: RegionFocus::Unfocused,
         brackets: BracketHighlight::Hidden,
         display: &settings.display,
@@ -675,6 +681,7 @@ fn a_selection_ends_at_the_last_character_of_every_line() {
         removed: &[],
         source_change_emphasis: &[],
         source_presentation: None,
+        commit_marks: None,
         focus: RegionFocus::Unfocused,
         brackets: BracketHighlight::Hidden,
         display: &settings.display,
@@ -725,4 +732,83 @@ fn an_empty_span_list_renders_plain_text() {
             "column {x} keeps the plain text color"
         );
     }
+}
+
+#[test]
+fn each_commit_mark_colors_the_number_of_its_line() {
+    use kvim_core::{LineHunk, LineSpan};
+
+    use super::super::commit_marks::LineMarks;
+
+    let buffer = TextBuffer::from_text("a\nb\nc\n", kvim_core::BufferBytesMax::default())
+        .expect("the test text is small");
+    let hunks = [
+        LineHunk {
+            old: LineSpan::new(0, 0),
+            new: LineSpan::new(0, 1),
+        },
+        LineHunk {
+            old: LineSpan::new(1, 2),
+            new: LineSpan::new(1, 2),
+        },
+        LineHunk {
+            old: LineSpan::new(3, 4),
+            new: LineSpan::new(2, 2),
+        },
+    ];
+    let marks = LineMarks::from_hunks(&hunks, buffer.line_count());
+    let settings = EditorSettings::default();
+    let draw = |marks: Option<&LineMarks>, focus| {
+        let view = WindowView {
+            buffer: &buffer,
+            name: "test.rs",
+            path: None,
+            external: None,
+            root: Path::new("/workspace"),
+            home: None,
+            first_line: 0,
+            left_column: 0,
+            cursor: Cursor::ORIGIN,
+            selection: None,
+            search: None,
+            highlights: &[],
+            diagnostics: &[],
+            removed: &[],
+            source_change_emphasis: &[],
+            source_presentation: None,
+            commit_marks: marks,
+            focus,
+            brackets: BracketHighlight::Hidden,
+            display: &settings.display,
+            tab_width: usize::from(settings.indent.tab_width.get()),
+        };
+        let mut target = CellBuffer::empty(AREA);
+        render_window(&mut target, AREA, Theme::new(), &view);
+        target
+    };
+    let theme = Theme::new();
+    let roles = [
+        ThemeRole::CommitAdded,
+        ThemeRole::CommitChanged,
+        ThemeRole::CommitDeleted,
+    ];
+    for focus in [RegionFocus::Focused, RegionFocus::Unfocused] {
+        let target = draw(Some(&marks), focus);
+        for (row, role) in (1..).zip(roles) {
+            assert_eq!(
+                target[(1, row)].fg,
+                theme.style(role).fg.expect("each mark names a color"),
+                "row {row} takes the color of its mark"
+            );
+        }
+    }
+    let plain = draw(None, RegionFocus::Focused);
+    assert_eq!(
+        plain[(1, 2)].fg,
+        theme
+            .style(ThemeRole::LineNumber)
+            .fg
+            .expect("the number names a color"),
+        "a buffer without marks keeps the number color"
+    );
 }
