@@ -49,8 +49,8 @@ const EXIT_WAIT_NOTE: &str = "kvim: finishing writes; Ctrl-C quits without waiti
 #[derive(Debug, Error)]
 pub enum EditorError {
     /// A terminal setup or restore step failed.
-    #[error("the terminal control step failed")]
-    Terminal(#[source] TerminalError),
+    #[error(transparent)]
+    Terminal(TerminalError),
     /// Writing one frame to the terminal failed.
     #[error("the terminal draw failed")]
     Draw(#[source] io::Error),

@@ -838,7 +838,7 @@ fn a_write_of_all_reports_every_buffer_that_it_did_not_write() {
 
             let first = if failures > 0 {
                 format!(
-                    "cannot save {}: the file is read-only; use :w! to write it",
+                    "cannot save: the file is read-only; use :w! to write it ({})",
                     directory.path.join(names[0]).display()
                 )
             } else {
@@ -863,11 +863,11 @@ fn a_write_of_all_counts_a_save_that_cannot_start() {
                     };
                 }
             },
-            "1 buffer written; cannot save b: ",
+            "1 buffer written; cannot save: ",
         ),
         (
             |session| session.access = EditorAccess::ViewOnly,
-            "1 buffer written; cannot save b: ",
+            "1 buffer written; cannot save: ",
         ),
     ];
     for (refuse, report) in cases {

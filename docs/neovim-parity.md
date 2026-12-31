@@ -127,8 +127,8 @@ D-005, D-018, and D-019 own the dialog, the number of records, and the lock.
 | `:qa` with an unsaved buffer without a name | `[Scratch] holds unsaved changes; save it with :w <path> or discard every change with :qa!` |
 | Relative `XDG_STATE_HOME`, in the editor log | `XDG_STATE_HOME is not an absolute path; kvim uses ~/.local/state` |
 | Save without a name | `the buffer holds no file name; use :w <path> to name one` |
-| Save to an existing file | `cannot save b.txt: the file exists; use :w! b.txt to overwrite it` |
-| Save of a read-only file | `cannot save ro.txt: the file is read-only; use :w! to write it anyway` |
+| Save to an existing file | `cannot save: the file exists; use :w! b.txt to overwrite it` |
+| Save of a read-only file | `cannot save: the file is read-only; use :w! to write it anyway (ro.txt)` |
 | Recovery dialog | `Unsaved changes from an earlier session were found for a.txt` |
 | Recovery dialog, several records | `Record 1 of 2, newest first` |
 | Recovery dialog, file changed | `a.txt changed on disk after these changes were made.` and `Restore replaces the buffer text; u brings the disk text back.` |

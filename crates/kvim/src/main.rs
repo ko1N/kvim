@@ -37,7 +37,7 @@ const PANIC_PROBE_VARIABLE: &str = "KVIM_PANIC_PROBE";
 #[command(
     name = "kvim",
     version,
-    about = "Edit Rust sources in a modal terminal editor.",
+    about = "Edit text files in a modal terminal editor.",
     long_about = None
 )]
 struct Arguments {

@@ -310,10 +310,10 @@ fn a_typed_path_expands_before_the_open() {
 #[test]
 fn a_path_that_cannot_expand_names_the_reason() {
     for (command, note) in [
-        ("w %", "cannot save %: the buffer holds no file name for %"),
+        ("w %", "cannot save: the buffer holds no file name for % (%)"),
         (
             "e %:t",
-            "cannot open %:t: the buffer holds no file name for %",
+            "cannot open: the buffer holds no file name for % (%:t)",
         ),
     ] {
         let directory = TempDir::new("expand-refused");
@@ -334,7 +334,7 @@ fn an_unsupported_modifier_names_itself() {
 
     assert_eq!(
         message(&session),
-        "cannot open %:t: % supports no modifier but :h"
+        "cannot open: % supports no modifier but :h (%:t)"
     );
     assert!(session.take_file_request().is_none());
 }

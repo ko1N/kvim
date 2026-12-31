@@ -183,13 +183,13 @@ fn a_write_to_an_outside_path_never_overwrites_or_creates_a_directory() {
     for (line, expected) in [
         (
             "w ../out/kept.txt",
-            "cannot save ../out/kept.txt: the file exists; use :w! ../out/kept.txt to overwrite it",
+            "cannot save: the file exists; use :w! ../out/kept.txt to overwrite it",
         ),
         (
             "w ../out/none/new.txt",
-            "cannot save ../out/none/new.txt: the file could not be written",
+            "cannot save: the file could not be written (../out/none/new.txt)",
         ),
-        ("w ../out", "cannot save ../out: the path is a directory"),
+        ("w ../out", "cannot save: the path is a directory (../out)"),
     ] {
         run_command(&mut session, line);
         run_files(&mut session);
@@ -219,7 +219,7 @@ fn a_renamed_parent_directory_takes_no_save() {
     assert_eq!(disk(&base, "out/moved/note"), "first\n");
     assert!(!base.join("out/deep").exists());
     assert!(
-        message(&session).starts_with("cannot save "),
+        message(&session).starts_with("cannot save: "),
         "{}",
         message(&session)
     );
@@ -292,7 +292,7 @@ fn the_border_refuses_every_file_outside() {
         (format!("e {far}"), "the path is outside the worktree"),
         (
             "e ../out/far.txt".to_owned(),
-            "cannot open ../out/far.txt: ",
+            "cannot open: ",
         ),
         (
             "e link".to_owned(),
@@ -301,7 +301,7 @@ fn the_border_refuses_every_file_outside() {
         (format!("w {new}"), "the path is outside the worktree"),
         (
             "w ../out/new.txt".to_owned(),
-            "cannot save ../out/new.txt: ",
+            "cannot save: ",
         ),
         (
             "w! link".to_owned(),
@@ -340,7 +340,7 @@ fn a_definition_outside_the_root_opens_only_with_the_reach() {
     assert_eq!(
         message(&session),
         format!(
-            "cannot open {}: the path is outside the worktree",
+            "cannot open: the path is outside the worktree ({})",
             far.display()
         )
     );
@@ -418,7 +418,7 @@ fn a_failed_open_names_the_typed_path() {
         run_files(&mut session);
         let shown = message(&session);
         assert!(
-            shown.starts_with(&format!("cannot open {typed}: ")),
+            shown.starts_with("cannot open: ") && shown.ends_with(&format!("({typed})")),
             "{typed}: {shown}"
         );
     }
@@ -429,7 +429,7 @@ fn a_failed_open_names_the_typed_path() {
         run_files(&mut session);
         let shown = message(&session);
         assert!(
-            shown.starts_with(&format!("cannot open {typed}: ")),
+            shown.starts_with("cannot open: ") && shown.ends_with(&format!("({typed})")),
             "{typed}: {shown}"
         );
     }
@@ -620,7 +620,7 @@ fn a_path_outside_the_explicit_worktree_starts_no_file_operation() {
     assert!(session.message().is_some_and(|message| {
         message
             .text()
-            .ends_with(": the path is outside the worktree")
+            .contains(": the path is outside the worktree")
     }));
     assert_eq!(
         session.message().map(|message| message.level()),

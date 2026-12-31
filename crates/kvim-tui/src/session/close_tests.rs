@@ -523,7 +523,7 @@ fn a_failed_read_keeps_a_discarded_buffer_modified() {
 
     assert_eq!(text_of(&session, b), "Bbeta\n");
     assert!(dirty(&session, b), "the old text never shows as saved");
-    assert!(message(&session).starts_with("cannot reload "));
+    assert!(message(&session).starts_with("cannot reload: "));
     run_command(&mut session, "q");
     assert_eq!(session.run_state(), RunState::Running);
     assert_ne!(shown(&session), a);

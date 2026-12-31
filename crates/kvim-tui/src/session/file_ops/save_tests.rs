@@ -216,7 +216,7 @@ fn an_indeterminate_save_keeps_dirty_state_and_queues_reconciliation() {
         published.event,
         crate::__private::EditorEvent::FileWritten { .. }
     )));
-    assert!(message(&session).contains("cannot prove save"));
+    assert!(message(&session).contains("cannot prove the save"));
     drop(directory);
 }
 
@@ -437,7 +437,7 @@ fn save_all_buffers_goes_on_past_a_failed_save() {
     assert_eq!(
         message(&session),
         format!(
-            "1 buffer written; cannot save {}: the file is read-only; use :w! to write it",
+            "1 buffer written; cannot save: the file is read-only; use :w! to write it ({})",
             first_path.display()
         )
     );
@@ -621,22 +621,22 @@ fn a_write_to_a_path_that_cannot_take_it_writes_nothing() {
     for (command, refusal) in [
         (
             "w b.txt",
-            "cannot save b.txt: the file exists; use :w! b.txt to overwrite it",
+            "cannot save: the file exists; use :w! b.txt to overwrite it",
         ),
         (
             "w link.txt",
-            "cannot save link.txt: the file exists; use :w! link.txt to overwrite it",
+            "cannot save: the file exists; use :w! link.txt to overwrite it",
         ),
-        ("w dir", "cannot save dir: the path is a directory"),
-        ("w! dir", "cannot save dir: the path is a directory"),
-        ("w zz/", "cannot save zz/: the path is a directory"),
+        ("w dir", "cannot save: the path is a directory (dir)"),
+        ("w! dir", "cannot save: the path is a directory (dir)"),
+        ("w zz/", "cannot save: the path is a directory (zz/)"),
         (
             "w no/c.txt",
-            "cannot save no/c.txt: the file could not be written",
+            "cannot save: the file could not be written (no/c.txt)",
         ),
         (
             "w /c.txt",
-            "cannot save /c.txt: the path is outside the worktree",
+            "cannot save: the path is outside the worktree (/c.txt)",
         ),
     ] {
         let (directory, mut session) = write_to_session("write-refused");
@@ -666,7 +666,7 @@ fn a_write_to_the_path_of_another_buffer_writes_nothing() {
         run_file_request(&mut session);
 
         assert!(
-            message(&session).ends_with("the file is loaded in another buffer"),
+            message(&session).contains("the file is loaded in another buffer"),
             "{command}: {}",
             message(&session)
         );

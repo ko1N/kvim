@@ -1522,6 +1522,10 @@ impl Session {
                 if let Some(direction) = focus_direction(command) {
                     self.note_request(InputRequest::FocusBoundary(direction));
                 }
+                if matches!(command, Command::SplitAdaptive | Command::SplitInverseAdaptive) {
+                    self.set_message("not enough room for another window", MessageLevel::Error);
+                    return Redraw::Needed;
+                }
                 return cleared;
             }
             WindowOutcome::LastWindow => {
