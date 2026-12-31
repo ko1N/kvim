@@ -812,7 +812,7 @@ impl GitStatusSnapshot {
             let Some(record) = parse_record(record) else {
                 continue;
             };
-            let Some(path) = contained_path(prefix, record.path) else {
+            let Some(path) = prefix.contained_path(record.path) else {
                 continue;
             };
             let status = if filtered.contains(path.as_path()) && record.needs_content {
@@ -901,23 +901,25 @@ fn merge(states: &mut BTreeMap<PathBuf, GitStatus>, path: &Path, status: GitStat
         .or_insert(status);
 }
 
-/// Returns the contained path of one reported record.
-///
-/// Git writes every path against the top level of the repository, as a relative
-/// path of ordinary components. A record that holds a root component or a
-/// parent step is malformed, and a record that does not start with the prefix
-/// names an entry outside the workspace root. Both return `None`, and so does
-/// a record that names the workspace root itself.
-fn contained_path(prefix: &RepositoryPrefix, reported: &str) -> Option<WorktreeRelativePath> {
-    let reported = Path::new(reported.trim_end_matches(DIRECTORY_SUFFIX));
-    let ordinary = reported
-        .components()
-        .all(|component| matches!(component, Component::Normal(_)));
-    if !ordinary {
-        return None;
+impl RepositoryPrefix {
+    /// Returns the contained path of one reported record.
+    ///
+    /// Git writes every path against the top level of the repository, as a relative
+    /// path of ordinary components. A record that holds a root component or a
+    /// parent step is malformed, and a record that does not start with the prefix
+    /// names an entry outside the workspace root. Both return `None`, and so does
+    /// a record that names the workspace root itself.
+    fn contained_path(&self, reported: &str) -> Option<WorktreeRelativePath> {
+        let reported = Path::new(reported.trim_end_matches(DIRECTORY_SUFFIX));
+        let ordinary = reported
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)));
+        if !ordinary {
+            return None;
+        }
+        let contained = reported.strip_prefix(self.as_path()).ok()?;
+        WorktreeRelativePath::new(contained).ok()
     }
-    let contained = reported.strip_prefix(prefix.as_path()).ok()?;
-    WorktreeRelativePath::new(contained).ok()
 }
 
 /// How far the state of one record reaches.

@@ -175,7 +175,7 @@ fn block_lines(
             highlights,
             ..
         } => {
-            let width = body_width(prefix, cells);
+            let width = prefix.body_width(cells);
             for (index, line) in source.iter().enumerate() {
                 if lines.len() > FLOAT_ROWS_MAX {
                     return;
@@ -221,7 +221,7 @@ fn code_spans(text: &str, highlights: &[HighlightSpan], line: usize) -> Vec<Floa
 /// sides of it.
 fn styled_lines(styled: &StyledMarkup, prefix: &Prefix, cells: usize, lines: &mut Vec<FloatLine>) {
     let text = styled.text();
-    for (index, range) in wrap_ranges(text, body_width(prefix, cells))
+    for (index, range) in wrap_ranges(text, prefix.body_width(cells))
         .into_iter()
         .enumerate()
     {
@@ -274,12 +274,14 @@ fn draw_rules(lines: &mut [FloatLine], rules: &[usize], cells: usize) {
     }
 }
 
-/// Returns the cells that the body of one block holds.
-///
-/// A prefix that consumes the whole width still leaves one cell for text, so a
-/// deeply nested block still reaches the screen and the float clips the row.
-fn body_width(prefix: &Prefix, cells: usize) -> usize {
-    cells.saturating_sub(prefix.cells).max(1)
+impl Prefix {
+    /// Returns the cells that the body of one block holds.
+    ///
+    /// A prefix that consumes the whole width still leaves one cell for text, so a
+    /// deeply nested block still reaches the screen and the float clips the row.
+    fn body_width(&self, cells: usize) -> usize {
+        cells.saturating_sub(self.cells).max(1)
+    }
 }
 
 /// Returns the cells that every list container of one document occupies.

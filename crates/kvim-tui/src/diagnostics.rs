@@ -275,7 +275,7 @@ impl HostReportRequest {
             formatters,
             clipboard: ClipboardSelection::detect(),
         };
-        report(&facts)
+        facts.report()
     }
 }
 
@@ -310,90 +310,92 @@ fn probe_declared(registry: LanguageRegistry, role: ProgramRole) -> Vec<Language
     collected
 }
 
-/// Formats one host report as plain text.
-///
-/// The report carries no escape sequence, because a redirected output and an
-/// editor buffer must both stay readable. The function is pure, so the same
-/// facts always produce the same text.
-fn report(facts: &HostFacts) -> String {
-    let mut text = format!("kvim {}\n\nWorkspace\n", env!("CARGO_PKG_VERSION"));
-    match &facts.workspace {
-        WorkspaceReport::Attached { root } => {
-            text.push_str(&report_row("root", &root.display().to_string()));
-            text.push_str(&report_row("language services", "attach to this root"));
+impl HostFacts {
+    /// Formats one host report as plain text.
+    ///
+    /// The report carries no escape sequence, because a redirected output and an
+    /// editor buffer must both stay readable. The function is pure, so the same
+    /// facts always produce the same text.
+    fn report(&self) -> String {
+        let mut text = format!("kvim {}\n\nWorkspace\n", env!("CARGO_PKG_VERSION"));
+        match &self.workspace {
+            WorkspaceReport::Attached { root } => {
+                text.push_str(&report_row("root", &root.display().to_string()));
+                text.push_str(&report_row("language services", "attach to this root"));
+            }
+            WorkspaceReport::Rejected { root, reason } => {
+                text.push_str(&report_row("root", &root.display().to_string()));
+                text.push_str(&report_row(
+                    "language services",
+                    &format!("unavailable: {reason}"),
+                ));
+            }
+            WorkspaceReport::Unresolved { reason } => {
+                text.push_str(&report_row("root", &format!("unresolved: {reason}")));
+                text.push_str(&report_row("language services", "unavailable"));
+            }
         }
-        WorkspaceReport::Rejected { root, reason } => {
-            text.push_str(&report_row("root", &root.display().to_string()));
-            text.push_str(&report_row(
-                "language services",
-                &format!("unavailable: {reason}"),
-            ));
+
+        text.push_str("\nExternal commands\n");
+        text.push_str(&report_row(
+            self.ripgrep.program,
+            &format!("{}, for the search picker", self.ripgrep.state.label()),
+        ));
+        text.push_str(&report_row(
+            self.git.program,
+            &format!(
+                "{}, for the repository marks of the file tree",
+                self.git.state.label()
+            ),
+        ));
+
+        push_programs(&mut text, ProgramRole::Server, &self.servers);
+        push_programs(&mut text, ProgramRole::Formatter, &self.formatters);
+
+        text.push_str("\nSystem clipboard\n");
+        let implementation = match self.clipboard {
+            ClipboardSelection::MacOs => "macOS commands",
+            ClipboardSelection::Linux {
+                session: DisplaySession::Wayland,
+                ..
+            } => "Linux, Wayland session",
+            ClipboardSelection::Linux {
+                session: DisplaySession::X11,
+                ..
+            } => "Linux, X11 session",
+            ClipboardSelection::Absent => "none",
+        };
+        text.push_str(&report_row("implementation", implementation));
+        match self.clipboard.commands() {
+            Some(commands) => {
+                text.push_str(&report_row("write", &commands.write.to_string()));
+                text.push_str(&report_row("read", &commands.read.to_string()));
+            }
+            None => text.push_str(&report_row("effect", "the editor registers stay usable")),
         }
-        WorkspaceReport::Unresolved { reason } => {
-            text.push_str(&report_row("root", &format!("unresolved: {reason}")));
-            text.push_str(&report_row("language services", "unavailable"));
-        }
+
+        text.push_str("\nLimits\n");
+        text.push_str(&report_row("file size", &format!("{FILE_BYTES_MAX} bytes")));
+        text.push_str(&report_row(
+            "clipboard transfer",
+            &format!("{COPIED_TEXT_BYTES_MAX} bytes"),
+        ));
+        text.push_str(&report_row(
+            "picker candidates",
+            &PICKER_CANDIDATES_MAX.to_string(),
+        ));
+        text.push_str(&report_row(
+            "search matches",
+            &RIPGREP_MATCHES_MAX.to_string(),
+        ));
+        text.push_str(&report_row(
+            "undo file steps",
+            &UNDO_FILE_STEPS_MAX.to_string(),
+        ));
+        text.push_str(&report_row("command count", &COUNT_MAX.to_string()));
+        text.push_str(&report_row("pending keys", &PENDING_KEYS_MAX.to_string()));
+        text
     }
-
-    text.push_str("\nExternal commands\n");
-    text.push_str(&report_row(
-        facts.ripgrep.program,
-        &format!("{}, for the search picker", facts.ripgrep.state.label()),
-    ));
-    text.push_str(&report_row(
-        facts.git.program,
-        &format!(
-            "{}, for the repository marks of the file tree",
-            facts.git.state.label()
-        ),
-    ));
-
-    push_programs(&mut text, ProgramRole::Server, &facts.servers);
-    push_programs(&mut text, ProgramRole::Formatter, &facts.formatters);
-
-    text.push_str("\nSystem clipboard\n");
-    let implementation = match facts.clipboard {
-        ClipboardSelection::MacOs => "macOS commands",
-        ClipboardSelection::Linux {
-            session: DisplaySession::Wayland,
-            ..
-        } => "Linux, Wayland session",
-        ClipboardSelection::Linux {
-            session: DisplaySession::X11,
-            ..
-        } => "Linux, X11 session",
-        ClipboardSelection::Absent => "none",
-    };
-    text.push_str(&report_row("implementation", implementation));
-    match facts.clipboard.commands() {
-        Some(commands) => {
-            text.push_str(&report_row("write", &commands.write.to_string()));
-            text.push_str(&report_row("read", &commands.read.to_string()));
-        }
-        None => text.push_str(&report_row("effect", "the editor registers stay usable")),
-    }
-
-    text.push_str("\nLimits\n");
-    text.push_str(&report_row("file size", &format!("{FILE_BYTES_MAX} bytes")));
-    text.push_str(&report_row(
-        "clipboard transfer",
-        &format!("{COPIED_TEXT_BYTES_MAX} bytes"),
-    ));
-    text.push_str(&report_row(
-        "picker candidates",
-        &PICKER_CANDIDATES_MAX.to_string(),
-    ));
-    text.push_str(&report_row(
-        "search matches",
-        &RIPGREP_MATCHES_MAX.to_string(),
-    ));
-    text.push_str(&report_row(
-        "undo file steps",
-        &UNDO_FILE_STEPS_MAX.to_string(),
-    ));
-    text.push_str(&report_row("command count", &COUNT_MAX.to_string()));
-    text.push_str(&report_row("pending keys", &PENDING_KEYS_MAX.to_string()));
-    text
 }
 
 /// Writes one section that names every declared program of one role.

@@ -698,7 +698,7 @@ impl<Id: Eq> Dialog<Id> {
                     target.set_style(choice.area, style);
                     let text_x = placement.content.x;
                     let text_width = usize::from(placement.content.width);
-                    let displayed_label = vertical_choice_label(&self.choices[index]);
+                    let displayed_label = self.choices[index].vertical_choice_label();
                     let label_lines = wrap(&displayed_label, text_width).expect(
                         "vertical-panel geometry validated the displayed choice label width",
                     );
@@ -1015,7 +1015,7 @@ impl<Id: Eq> Dialog<Id> {
         let mut choice_heights = Vec::with_capacity(self.choices.len());
         let mut choice_rows = 0_u16;
         for (choice_index, choice) in self.choices.iter().enumerate() {
-            let displayed_label = vertical_choice_label(choice);
+            let displayed_label = choice.vertical_choice_label();
             let label_rows = wrap(&displayed_label, usize::from(content_width))
                 .ok_or(DialogError::BodyTooSmall { body })?
                 .len();
@@ -1362,10 +1362,12 @@ fn rect_fits(area: Rect, buffer: Rect) -> bool {
         && area_bottom <= buffer_bottom
 }
 
-fn vertical_choice_label<Id>(choice: &DialogChoice<Id>) -> String {
-    match choice.direct_key() {
-        Some(key) => format!("[{key}] {}", choice.label()),
-        None => choice.label().to_owned(),
+impl<Id> DialogChoice<Id> {
+    fn vertical_choice_label(&self) -> String {
+        match self.direct_key() {
+            Some(key) => format!("[{key}] {}", self.label()),
+            None => self.label().to_owned(),
+        }
     }
 }
 

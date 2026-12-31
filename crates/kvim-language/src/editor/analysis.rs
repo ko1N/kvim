@@ -21,7 +21,6 @@ use kvim_syntax::{Grammar, SyntaxHighlighter};
 use super::LanguageAdapter;
 use super::{
     Analysis, AnalysisError, AnalysisInput, IndentLevel, IndentRule, IndentScope, IndentSpan,
-    analysis, previous_tree,
 };
 
 /// Parses one buffer version and collects its highlight spans.
@@ -48,7 +47,7 @@ where
     }
 
     let entry = adapter.catalog();
-    let tree = parse(entry.grammar(), source, previous_tree(input), cancellation)?;
+    let tree = parse(entry.grammar(), source, input.previous_tree(), cancellation)?;
     if cancellation.is_cancelled() {
         return Err(AnalysisError::Cancelled);
     }
@@ -57,12 +56,7 @@ where
     let highlighted = highlighter
         .highlight_tree(entry, &tree, source, &|| cancellation.is_cancelled())
         .map_err(AnalysisError::from)?;
-    Ok(analysis(
-        input,
-        tree,
-        highlighted.spans().to_vec(),
-        adapter.indent_rule(),
-    ))
+    Ok(input.analysis(tree, highlighted.spans().to_vec(), adapter.indent_rule()))
 }
 
 /// Parses the source with the grammar of one adapter.

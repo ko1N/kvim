@@ -468,16 +468,230 @@ pub fn load_named(
     read_target(target, files, || real_path(path).map_err(OpenError::from))
 }
 
-/// Reads the file of one stored target again.
-pub(crate) fn load_target(
-    target: &FileTarget,
-    files: &FileSettings,
-) -> Result<LoadedFile, OpenError> {
-    match target.contained() {
-        Some((root, relative)) => load(root, relative, files),
-        None => read_target(target.clone(), files, || {
-            real_path(target.as_path()).map_err(OpenError::from)
-        }),
+impl FileTarget {
+    /// Reads the file of one stored target again.
+    pub(crate) fn load_target(&self, files: &FileSettings) -> Result<LoadedFile, OpenError> {
+        match self.contained() {
+            Some((root, relative)) => load(root, relative, files),
+            None => read_target(self.clone(), files, || {
+                real_path(self.as_path()).map_err(OpenError::from)
+            }),
+        }
+    }
+
+    /// Reads the metadata of the file of one resolved target, or `None` while it
+    /// holds no file.
+    pub(crate) fn metadata(&self) -> io::Result<Option<cap_fs::Metadata>> {
+        let metadata = match &self.place {
+            Place::Inside { root, relative } => root.directory().metadata(relative.as_path()),
+            Place::Outside { directory, name } => {
+                open_outside(directory).and_then(|(handle, _)| handle.metadata(name))
+            }
+        };
+        match metadata {
+            Ok(metadata) => Ok(Some(metadata)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// [`save`], which also reports to the notice of the caller.
+    pub(crate) fn save_noting(
+        &self,
+        content: &str,
+        expected: Option<FileIdentity>,
+        intent: SaveIntent,
+        files: &FileSettings,
+        state_directory: Option<&Path>,
+        notice: &WriteNotice,
+    ) -> DurableOutcome<SavedFile, SaveError> {
+        let outcome =
+            match self.save_inner(content, expected, intent, files, state_directory, notice) {
+                Ok(saved) => DurableOutcome::Committed(saved),
+                Err(SaveFailure::Unchanged(error)) => DurableOutcome::Unchanged(error),
+                Err(SaveFailure::Indeterminate { primary, recovery }) => {
+                    let mut affected = vec![self.as_path().to_path_buf()];
+                    if let SaveError::Partial { backup, .. } = &primary {
+                        affected.push(backup.clone());
+                    }
+                    DurableOutcome::Indeterminate(Indeterminate::from_operation(
+                        primary, recovery, affected,
+                    ))
+                }
+            };
+        notice.finish(&outcome);
+        outcome
+    }
+
+    fn save_inner(
+        &self,
+        content: &str,
+        expected: Option<FileIdentity>,
+        intent: SaveIntent,
+        files: &FileSettings,
+        state_directory: Option<&Path>,
+        notice: &WriteNotice,
+    ) -> Result<SavedFile, SaveFailure> {
+        let Checked {
+            parent,
+            name,
+            proof,
+        } = self.check_target()?;
+        let name = name.as_os_str();
+        let existing = match parent.metadata(name) {
+            Ok(metadata) => Some(metadata),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(SaveError::Write(error).into()),
+        };
+        let mut writable = true;
+        if let Some(metadata) = &existing {
+            if metadata.is_dir() {
+                return Err(SaveError::Directory.into());
+            }
+            if !metadata.is_file() {
+                return Err(SaveError::UnsupportedKind.into());
+            }
+            writable = is_writable(&parent, name, metadata.mode()).map_err(SaveError::Write)?;
+            if !writable && intent != SaveIntent::Force {
+                return Err(SaveError::ReadOnly.into());
+            }
+        }
+        let current = existing.as_ref().map(FileIdentity::from_metadata);
+        // An approved overwrite replaces the state that is there now. The later
+        // checks still refuse a change that arrives while the save runs.
+        let expected = match intent {
+            SaveIntent::Checked => {
+                require_expected_identity(expected, current)?;
+                expected
+            }
+            SaveIntent::Force => current,
+        };
+        let job = Job {
+            target: self,
+            proof: &proof,
+            directory: &parent,
+            name,
+            content,
+            existing: existing.as_ref(),
+            expected,
+            intent,
+            state_directory,
+            notice,
+        };
+
+        if !files.atomic_save {
+            job.write_in_place(Backup::Off)?;
+        } else {
+            let linked = existing
+                .as_ref()
+                .is_some_and(|metadata| metadata.nlink() > 1);
+            let replacement = if linked {
+                Replacement::NeedsInPlace
+            } else {
+                job.write_staged(writable)?
+            };
+            if replacement == Replacement::NeedsInPlace {
+                job.write_in_place(Backup::Keep)?;
+            }
+        }
+        // The recovery record goes after this outcome, so the new name must be
+        // durable before the save counts as committed.
+        if let Err(source) = sync_directory(&parent) {
+            return Err(SaveFailure::Indeterminate {
+                primary: SaveError::Write(source),
+                recovery: Vec::new(),
+            });
+        }
+        if let Err(source) = fail_at(FailurePoint::SaveAfterRename) {
+            return Err(SaveFailure::Indeterminate {
+                primary: SaveError::Write(source),
+                recovery: Vec::new(),
+            });
+        }
+        let metadata = parent
+            .metadata(name)
+            .map_err(|source| SaveFailure::Indeterminate {
+                primary: SaveError::Write(source),
+                recovery: Vec::new(),
+            })?;
+        Ok(SavedFile {
+            target: self.clone(),
+            identity: FileIdentity::from_metadata(&metadata),
+        })
+    }
+
+    /// Opens the parent directory of one stored target.
+    ///
+    /// A target whose path now leads elsewhere is refused, so a save never follows a
+    /// link that appeared after the load.
+    fn check_target(&self) -> Result<Checked, SaveError> {
+        match &self.place {
+            Place::Inside { root, .. } => {
+                let resolved = self.validate_stored_target()?;
+                let path = resolved.path().as_path();
+                let parent = path
+                    .parent()
+                    .filter(|path| !path.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                let name = path
+                    .file_name()
+                    .ok_or(SaveError::NoDirectory)?
+                    .to_os_string();
+                let parent = root
+                    .directory()
+                    .open_dir(parent)
+                    .map_err(SaveError::Write)?;
+                Ok(Checked {
+                    parent,
+                    name,
+                    proof: Proof::Inside(resolved),
+                })
+            }
+            Place::Outside { directory, name } => {
+                if real_path(&self.absolute)? != self.absolute {
+                    return Err(SaveError::Named(NamedPathError::Replaced));
+                }
+                let (parent, identity) = open_outside(directory).map_err(SaveError::Write)?;
+                Ok(Checked {
+                    parent,
+                    name: name.clone(),
+                    proof: Proof::Outside(identity),
+                })
+            }
+        }
+    }
+
+    /// Confirms that the path of the target still leads to the checked directory.
+    fn recheck_target(&self, proof: &Proof) -> Result<(), SaveError> {
+        match (&self.place, proof) {
+            (Place::Inside { root, relative }, Proof::Inside(resolved)) => {
+                Ok(root.revalidate(relative, resolved)?)
+            }
+            (Place::Outside { directory, .. }, Proof::Outside(identity)) => {
+                let same = real_path(&self.absolute)? == self.absolute
+                    && DirectoryIdentity::of(directory).map_err(SaveError::Write)? == *identity;
+                if same {
+                    Ok(())
+                } else {
+                    Err(SaveError::Named(NamedPathError::Replaced))
+                }
+            }
+            (Place::Inside { .. }, Proof::Outside(_))
+            | (Place::Outside { .. }, Proof::Inside(_)) => {
+                unreachable!("check_target makes the proof of the place of its own self")
+            }
+        }
+    }
+
+    fn validate_stored_target(&self) -> Result<ResolvedWorktreePath, WorktreeConfinementError> {
+        let Some((root, relative)) = self.contained() else {
+            unreachable!("the callers match the place of the self first")
+        };
+        let resolved = root.resolve(relative)?;
+        if resolved.path() != relative || resolved.followed_link() {
+            return Err(WorktreeConfinementError::Replaced);
+        }
+        Ok(resolved)
     }
 }
 
@@ -621,7 +835,7 @@ fn loaded(
 pub fn identity(target: &FileTarget) -> Result<Option<FileIdentity>, OpenError> {
     let metadata = match &target.place {
         Place::Inside { root, .. } => {
-            let resolved = validate_stored_target(target)?;
+            let resolved = target.validate_stored_target()?;
             root.directory().metadata(resolved.path().as_path())
         }
         Place::Outside { directory, name } => {
@@ -635,22 +849,6 @@ pub fn identity(target: &FileTarget) -> Result<Option<FileIdentity>, OpenError> 
         Ok(metadata) => Ok(Some(FileIdentity::from_metadata(&metadata))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(OpenError::Read(error)),
-    }
-}
-
-/// Reads the metadata of the file of one resolved target, or `None` while it
-/// holds no file.
-pub(crate) fn metadata(target: &FileTarget) -> io::Result<Option<cap_fs::Metadata>> {
-    let metadata = match &target.place {
-        Place::Inside { root, relative } => root.directory().metadata(relative.as_path()),
-        Place::Outside { directory, name } => {
-            open_outside(directory).and_then(|(handle, _)| handle.metadata(name))
-        }
-    };
-    match metadata {
-        Ok(metadata) => Ok(Some(metadata)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
     }
 }
 
@@ -689,15 +887,7 @@ pub fn save(
     state_directory: Option<&Path>,
 ) -> DurableOutcome<SavedFile, SaveError> {
     let notice = WriteNotice::default();
-    save_noting(
-        target,
-        content,
-        expected,
-        intent,
-        files,
-        state_directory,
-        &notice,
-    )
+    target.save_noting(content, expected, intent, files, state_directory, &notice)
 }
 
 /// What the worker of one write tells a caller that no longer waits for it.
@@ -784,41 +974,6 @@ impl PartialEq for WriteNotice {
 
 impl Eq for WriteNotice {}
 
-/// [`save`], which also reports to the notice of the caller.
-pub(crate) fn save_noting(
-    target: &FileTarget,
-    content: &str,
-    expected: Option<FileIdentity>,
-    intent: SaveIntent,
-    files: &FileSettings,
-    state_directory: Option<&Path>,
-    notice: &WriteNotice,
-) -> DurableOutcome<SavedFile, SaveError> {
-    let outcome = match save_inner(
-        target,
-        content,
-        expected,
-        intent,
-        files,
-        state_directory,
-        notice,
-    ) {
-        Ok(saved) => DurableOutcome::Committed(saved),
-        Err(SaveFailure::Unchanged(error)) => DurableOutcome::Unchanged(error),
-        Err(SaveFailure::Indeterminate { primary, recovery }) => {
-            let mut affected = vec![target.as_path().to_path_buf()];
-            if let SaveError::Partial { backup, .. } = &primary {
-                affected.push(backup.clone());
-            }
-            DurableOutcome::Indeterminate(Indeterminate::from_operation(
-                primary, recovery, affected,
-            ))
-        }
-    };
-    notice.finish(&outcome);
-    outcome
-}
-
 enum SaveFailure {
     Unchanged(SaveError),
     Indeterminate {
@@ -831,103 +986,6 @@ impl From<SaveError> for SaveFailure {
     fn from(error: SaveError) -> Self {
         Self::Unchanged(error)
     }
-}
-
-fn save_inner(
-    target: &FileTarget,
-    content: &str,
-    expected: Option<FileIdentity>,
-    intent: SaveIntent,
-    files: &FileSettings,
-    state_directory: Option<&Path>,
-    notice: &WriteNotice,
-) -> Result<SavedFile, SaveFailure> {
-    let Checked {
-        parent,
-        name,
-        proof,
-    } = check_target(target)?;
-    let name = name.as_os_str();
-    let existing = match parent.metadata(name) {
-        Ok(metadata) => Some(metadata),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(SaveError::Write(error).into()),
-    };
-    let mut writable = true;
-    if let Some(metadata) = &existing {
-        if metadata.is_dir() {
-            return Err(SaveError::Directory.into());
-        }
-        if !metadata.is_file() {
-            return Err(SaveError::UnsupportedKind.into());
-        }
-        writable = is_writable(&parent, name, metadata.mode()).map_err(SaveError::Write)?;
-        if !writable && intent != SaveIntent::Force {
-            return Err(SaveError::ReadOnly.into());
-        }
-    }
-    let current = existing.as_ref().map(FileIdentity::from_metadata);
-    // An approved overwrite replaces the state that is there now. The later
-    // checks still refuse a change that arrives while the save runs.
-    let expected = match intent {
-        SaveIntent::Checked => {
-            require_expected_identity(expected, current)?;
-            expected
-        }
-        SaveIntent::Force => current,
-    };
-    let job = Job {
-        target,
-        proof: &proof,
-        directory: &parent,
-        name,
-        content,
-        existing: existing.as_ref(),
-        expected,
-        intent,
-        state_directory,
-        notice,
-    };
-
-    if !files.atomic_save {
-        write_in_place(&job, Backup::Off)?;
-    } else {
-        let linked = existing
-            .as_ref()
-            .is_some_and(|metadata| metadata.nlink() > 1);
-        let replacement = if linked {
-            Replacement::NeedsInPlace
-        } else {
-            write_staged(&job, writable)?
-        };
-        if replacement == Replacement::NeedsInPlace {
-            write_in_place(&job, Backup::Keep)?;
-        }
-    }
-    // The recovery record goes after this outcome, so the new name must be
-    // durable before the save counts as committed.
-    if let Err(source) = sync_directory(&parent) {
-        return Err(SaveFailure::Indeterminate {
-            primary: SaveError::Write(source),
-            recovery: Vec::new(),
-        });
-    }
-    if let Err(source) = fail_at(FailurePoint::SaveAfterRename) {
-        return Err(SaveFailure::Indeterminate {
-            primary: SaveError::Write(source),
-            recovery: Vec::new(),
-        });
-    }
-    let metadata = parent
-        .metadata(name)
-        .map_err(|source| SaveFailure::Indeterminate {
-            primary: SaveError::Write(source),
-            recovery: Vec::new(),
-        })?;
-    Ok(SavedFile {
-        target: target.clone(),
-        identity: FileIdentity::from_metadata(&metadata),
-    })
 }
 
 /// Makes the entries of one directory durable.
@@ -963,7 +1021,7 @@ impl Job<'_> {
     /// Confirms that the target and its file are still those that the save
     /// checked.
     fn revalidate(&self) -> Result<(), SaveError> {
-        recheck_target(self.target, self.proof)?;
+        self.target.recheck_target(self.proof)?;
         current_identity(self.directory, self.name)
             .map_err(SaveError::Write)
             .and_then(|current| require_expected_identity(self.expected, current))
@@ -981,59 +1039,266 @@ enum Replacement {
     NeedsInPlace,
 }
 
-/// Writes the content beside the target and renames it over the target.
-///
-/// The temporary file is private until it holds the complete content. It then
-/// takes the mode of the replaced file, or the mode that the umask gives a new
-/// file, before the rename.
-fn write_staged(job: &Job<'_>, writable: bool) -> Result<Replacement, SaveFailure> {
-    let mode = if job.existing.is_some() {
-        StagingMode::Private
-    } else {
-        StagingMode::Ordinary
-    };
-    let (temporary, mut file, new_mode) = match create_staging(job.directory, mode) {
-        Ok(staged) => staged,
-        Err(error)
-            if job.existing.is_some()
-                && matches!(
-                    error.kind(),
-                    io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
-                ) =>
-        {
-            return Ok(Replacement::NeedsInPlace);
+impl Job<'_> {
+    /// Writes the content beside the target and renames it over the target.
+    ///
+    /// The temporary file is private until it holds the complete content. It then
+    /// takes the mode of the replaced file, or the mode that the umask gives a new
+    /// file, before the rename.
+    fn write_staged(&self, writable: bool) -> Result<Replacement, SaveFailure> {
+        let mode = if self.existing.is_some() {
+            StagingMode::Private
+        } else {
+            StagingMode::Ordinary
+        };
+        let (temporary, mut file, new_mode) = match create_staging(self.directory, mode) {
+            Ok(staged) => staged,
+            Err(error)
+                if self.existing.is_some()
+                    && matches!(
+                        error.kind(),
+                        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+                    ) =>
+            {
+                return Ok(Replacement::NeedsInPlace);
+            }
+            Err(error) => return Err(SaveError::Write(error).into()),
+        };
+        let prepared = take_owner(&file, self.existing).and_then(|owner| {
+            // A forced save of a file that the user cannot write replaces it,
+            // also when the owner changes, as Neovim does.
+            if owner == Owner::Differs && writable {
+                return Ok(Replacement::NeedsInPlace);
+            }
+            write_temporary(&mut file, self.content, self.existing, new_mode)?;
+            self.revalidate()?;
+            self.directory
+                .rename(&temporary, self.directory, self.name)
+                .map_err(SaveError::Replace)?;
+            Ok(Replacement::Done)
+        });
+        drop(file);
+        if matches!(prepared, Ok(Replacement::Done)) {
+            return Ok(Replacement::Done);
         }
-        Err(error) => return Err(SaveError::Write(error).into()),
-    };
-    let prepared = take_owner(&file, job.existing).and_then(|owner| {
-        // A forced save of a file that the user cannot write replaces it,
-        // also when the owner changes, as Neovim does.
-        if owner == Owner::Differs && writable {
-            return Ok(Replacement::NeedsInPlace);
+        let recovery = remove_temporary(self.directory, Path::new(&temporary), self.target);
+        match prepared {
+            Ok(replacement) if recovery.is_empty() => Ok(replacement),
+            Ok(_) => Err(SaveFailure::Indeterminate {
+                primary: SaveError::Write(io::Error::other("the temporary file stayed")),
+                recovery,
+            }),
+            Err(error) if recovery.is_empty() => Err(SaveFailure::Unchanged(error)),
+            Err(error) => Err(SaveFailure::Indeterminate {
+                primary: error,
+                recovery,
+            }),
         }
-        write_temporary(&mut file, job.content, job.existing, new_mode)?;
-        job.revalidate()?;
-        job.directory
-            .rename(&temporary, job.directory, job.name)
-            .map_err(SaveError::Replace)?;
-        Ok(Replacement::Done)
-    });
-    drop(file);
-    if matches!(prepared, Ok(Replacement::Done)) {
-        return Ok(Replacement::Done);
     }
-    let recovery = remove_temporary(job.directory, Path::new(&temporary), job.target);
-    match prepared {
-        Ok(replacement) if recovery.is_empty() => Ok(replacement),
-        Ok(_) => Err(SaveFailure::Indeterminate {
-            primary: SaveError::Write(io::Error::other("the temporary file stayed")),
-            recovery,
-        }),
-        Err(error) if recovery.is_empty() => Err(SaveFailure::Unchanged(error)),
-        Err(error) => Err(SaveFailure::Indeterminate {
-            primary: error,
-            recovery,
-        }),
+
+    /// Writes the content into the file itself, so it keeps its links, its owner,
+    /// and its group, and needs no new entry in its directory.
+    ///
+    /// The write is not atomic. The backup copy is durable before the first byte
+    /// of the target changes, and it stays when the write fails or the process
+    /// stops.
+    fn write_in_place(&self, backup: Backup) -> Result<(), SaveFailure> {
+        self.revalidate()?;
+        let copy = match (backup, self.existing) {
+            (Backup::Keep, Some(_)) => match self.keep_backup() {
+                Ok(copy) => Some(copy),
+                Err(_) if self.intent == SaveIntent::Force => None,
+                Err(error) => return Err(SaveError::Backup(error).into()),
+            },
+            (Backup::Off, _) | (Backup::Keep, None) => None,
+        };
+        if let Some(copy) = &copy {
+            // Set once: one self makes one copy.
+            self.notice.record_backup(copy.path.clone());
+        }
+        // Only a forced save reaches a file without the write bit of its owner.
+        let read_only = self
+            .existing
+            .map(|metadata| metadata.mode() & 0o7777)
+            .filter(|mode| self.intent == SaveIntent::Force && mode & 0o200 == 0);
+        let written = match read_only {
+            Some(mode) => self
+                .set_mode_at(mode | 0o200)
+                .map_err(|error| SaveError::Write(error).into())
+                .and_then(|()| {
+                    let written = self.overwrite();
+                    match self.set_mode_at(mode) {
+                        Ok(()) => written,
+                        Err(error) => Err(SaveFailure::Indeterminate {
+                            primary: SaveError::Write(error),
+                            recovery: Vec::new(),
+                        }),
+                    }
+                }),
+            None => self.overwrite(),
+        };
+        let Some(copy) = copy else {
+            return written;
+        };
+        match written {
+            Ok(()) => {
+                let recovery =
+                    remove_temporary(&copy.directory, Path::new(&copy.name), self.target);
+                if recovery.is_empty() {
+                    Ok(())
+                } else {
+                    Err(SaveFailure::Indeterminate {
+                        primary: SaveError::Write(io::Error::other("the backup copy stayed")),
+                        recovery,
+                    })
+                }
+            }
+            Err(SaveFailure::Unchanged(error)) => {
+                // The target holds its old content, so the copy has no use.
+                let _ = copy.directory.remove_file(&copy.name);
+                Err(SaveFailure::Unchanged(error))
+            }
+            Err(SaveFailure::Indeterminate { primary, recovery }) => {
+                let source = match primary {
+                    SaveError::Write(source) => source,
+                    other => io::Error::other(other),
+                };
+                Err(SaveFailure::Indeterminate {
+                    primary: SaveError::Partial {
+                        backup: copy.path,
+                        source,
+                    },
+                    recovery,
+                })
+            }
+        }
+    }
+
+    /// Copies the old content to a private backup file.
+    ///
+    /// The copy lies beside the target. A directory that takes no file there sends
+    /// it below the state directory, as the `backupdir` list of Neovim does.
+    /// Without a state directory, the failure beside the target stands.
+    fn keep_backup(&self) -> io::Result<BackupCopy> {
+        self.keep_beside()
+            .or_else(|beside| match self.state_directory {
+                Some(state) => self.keep_in_state(state),
+                None => Err(beside),
+            })
+    }
+
+    /// Copies the old content to `<name>~`, the name that Neovim chooses.
+    ///
+    /// A file that holds that name already stays as it is, and a name of kvim takes
+    /// its place.
+    fn keep_beside(&self) -> io::Result<BackupCopy> {
+        let mut named = self.name.to_os_string();
+        named.push("~");
+        let (name, copy) = match create_temporary(self.directory, Path::new(&named)) {
+            Ok(copy) => (named, copy),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::AlreadyExists | io::ErrorKind::InvalidFilename
+                ) =>
+            {
+                create_named(self.directory, "bak")?
+            }
+            Err(error) => return Err(error),
+        };
+        let path = self.target.as_path().with_file_name(&name);
+        self.fill_backup(self.directory.try_clone()?, name, path, copy)
+    }
+
+    /// Copies the old content below the state directory.
+    ///
+    /// The name is the hash of the complete target path, as for an undo file. A
+    /// name that exists holds the old text of an earlier failed save, or of
+    /// another path with the same hash, so a number makes the next name.
+    fn keep_in_state(&self, state: &Path) -> io::Result<BackupCopy> {
+        let path = state.join(BACKUP_DIRECTORY);
+        create_private_directories(&path)?;
+        close_state_directory(state);
+        let directory = cap_fs::Dir::open_ambient_dir(&path, cap_std::ambient_authority())?;
+        let hash = content_hash(self.target.as_path().as_os_str().as_encoded_bytes());
+        let mut number: u64 = 1;
+        loop {
+            let name = OsString::from(match number {
+                1 => format!("{hash:016x}~"),
+                _ => format!("{hash:016x}-{number}~"),
+            });
+            match create_temporary(&directory, Path::new(&name)) {
+                Ok(copy) => {
+                    let path = path.join(&name);
+                    return self.fill_backup(directory, name, path, copy);
+                }
+                // The directory holds finitely many names.
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => number += 1,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Writes the old content into one new backup file and makes it durable.
+    fn fill_backup(
+        &self,
+        directory: cap_fs::Dir,
+        name: OsString,
+        path: PathBuf,
+        mut copy: cap_fs::File,
+    ) -> io::Result<BackupCopy> {
+        let copied = open_regular(
+            self.directory,
+            Path::new(self.name),
+            cap_fs::OpenOptions::new().read(true),
+        )
+        .map_err(io::Error::from)
+        .and_then(|(mut source, _)| io::copy(&mut source, &mut copy))
+        .and_then(|_| copy.sync_all())
+        .and_then(|()| sync_directory(&directory));
+        if let Err(error) = copied {
+            // A partial copy protects nothing.
+            let _ = directory.remove_file(&name);
+            return Err(error);
+        }
+        Ok(BackupCopy {
+            directory,
+            name,
+            path,
+        })
+    }
+
+    /// Sets the permission bits of the target.
+    fn set_mode_at(&self, mode: u32) -> io::Result<()> {
+        self.directory.set_permissions(
+            self.name,
+            cap_fs::Permissions::from_std(fs::Permissions::from_mode(mode)),
+        )
+    }
+
+    /// Truncates the target and writes the content into it.
+    fn overwrite(&self) -> Result<(), SaveFailure> {
+        let mut options = cap_fs::OpenOptions::new();
+        options.write(true).create(self.existing.is_none());
+        let (mut file, _) = open_regular(self.directory, Path::new(self.name), &mut options)
+            .map_err(|refusal| match refusal {
+                OpenRefusal::Directory => SaveError::Directory,
+                OpenRefusal::Special => SaveError::UnsupportedKind,
+                OpenRefusal::Io(error) => SaveError::Write(error),
+            })?;
+        let partial = |source| SaveFailure::Indeterminate {
+            primary: SaveError::Write(source),
+            recovery: Vec::new(),
+        };
+        file.set_len(0).map_err(partial)?;
+        let bytes = self.content.as_bytes();
+        let split = bytes.len().min(1);
+        file.write_all(&bytes[..split]).map_err(partial)?;
+        fail_at(FailurePoint::SaveDirectPartial).map_err(partial)?;
+        file.write_all(&bytes[split..]).map_err(partial)?;
+        fail_at(FailurePoint::SaveDirectSync)
+            .and_then(|()| file.sync_all())
+            .map_err(partial)
     }
 }
 
@@ -1076,82 +1341,6 @@ enum Backup {
     Keep,
 }
 
-/// Writes the content into the file itself, so it keeps its links, its owner,
-/// and its group, and needs no new entry in its directory.
-///
-/// The write is not atomic. The backup copy is durable before the first byte
-/// of the target changes, and it stays when the write fails or the process
-/// stops.
-fn write_in_place(job: &Job<'_>, backup: Backup) -> Result<(), SaveFailure> {
-    job.revalidate()?;
-    let copy = match (backup, job.existing) {
-        (Backup::Keep, Some(_)) => match keep_backup(job) {
-            Ok(copy) => Some(copy),
-            Err(_) if job.intent == SaveIntent::Force => None,
-            Err(error) => return Err(SaveError::Backup(error).into()),
-        },
-        (Backup::Off, _) | (Backup::Keep, None) => None,
-    };
-    if let Some(copy) = &copy {
-        // Set once: one job makes one copy.
-        job.notice.record_backup(copy.path.clone());
-    }
-    // Only a forced save reaches a file without the write bit of its owner.
-    let read_only = job
-        .existing
-        .map(|metadata| metadata.mode() & 0o7777)
-        .filter(|mode| job.intent == SaveIntent::Force && mode & 0o200 == 0);
-    let written = match read_only {
-        Some(mode) => set_mode_at(job, mode | 0o200)
-            .map_err(|error| SaveError::Write(error).into())
-            .and_then(|()| {
-                let written = overwrite(job);
-                match set_mode_at(job, mode) {
-                    Ok(()) => written,
-                    Err(error) => Err(SaveFailure::Indeterminate {
-                        primary: SaveError::Write(error),
-                        recovery: Vec::new(),
-                    }),
-                }
-            }),
-        None => overwrite(job),
-    };
-    let Some(copy) = copy else {
-        return written;
-    };
-    match written {
-        Ok(()) => {
-            let recovery = remove_temporary(&copy.directory, Path::new(&copy.name), job.target);
-            if recovery.is_empty() {
-                Ok(())
-            } else {
-                Err(SaveFailure::Indeterminate {
-                    primary: SaveError::Write(io::Error::other("the backup copy stayed")),
-                    recovery,
-                })
-            }
-        }
-        Err(SaveFailure::Unchanged(error)) => {
-            // The target holds its old content, so the copy has no use.
-            let _ = copy.directory.remove_file(&copy.name);
-            Err(SaveFailure::Unchanged(error))
-        }
-        Err(SaveFailure::Indeterminate { primary, recovery }) => {
-            let source = match primary {
-                SaveError::Write(source) => source,
-                other => io::Error::other(other),
-            };
-            Err(SaveFailure::Indeterminate {
-                primary: SaveError::Partial {
-                    backup: copy.path,
-                    source,
-                },
-                recovery,
-            })
-        }
-    }
-}
-
 /// One backup copy of the old content.
 struct BackupCopy {
     /// The directory that holds the copy.
@@ -1159,134 +1348,6 @@ struct BackupCopy {
     name: OsString,
     /// The complete path, for the message of a failed write.
     path: PathBuf,
-}
-
-/// Copies the old content to a private backup file.
-///
-/// The copy lies beside the target. A directory that takes no file there sends
-/// it below the state directory, as the `backupdir` list of Neovim does.
-/// Without a state directory, the failure beside the target stands.
-fn keep_backup(job: &Job<'_>) -> io::Result<BackupCopy> {
-    keep_beside(job).or_else(|beside| match job.state_directory {
-        Some(state) => keep_in_state(job, state),
-        None => Err(beside),
-    })
-}
-
-/// Copies the old content to `<name>~`, the name that Neovim chooses.
-///
-/// A file that holds that name already stays as it is, and a name of kvim takes
-/// its place.
-fn keep_beside(job: &Job<'_>) -> io::Result<BackupCopy> {
-    let mut named = job.name.to_os_string();
-    named.push("~");
-    let (name, copy) = match create_temporary(job.directory, Path::new(&named)) {
-        Ok(copy) => (named, copy),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::AlreadyExists | io::ErrorKind::InvalidFilename
-            ) =>
-        {
-            create_named(job.directory, "bak")?
-        }
-        Err(error) => return Err(error),
-    };
-    let path = job.target.as_path().with_file_name(&name);
-    fill_backup(job, job.directory.try_clone()?, name, path, copy)
-}
-
-/// Copies the old content below the state directory.
-///
-/// The name is the hash of the complete target path, as for an undo file. A
-/// name that exists holds the old text of an earlier failed save, or of
-/// another path with the same hash, so a number makes the next name.
-fn keep_in_state(job: &Job<'_>, state: &Path) -> io::Result<BackupCopy> {
-    let path = state.join(BACKUP_DIRECTORY);
-    create_private_directories(&path)?;
-    close_state_directory(state);
-    let directory = cap_fs::Dir::open_ambient_dir(&path, cap_std::ambient_authority())?;
-    let hash = content_hash(job.target.as_path().as_os_str().as_encoded_bytes());
-    let mut number: u64 = 1;
-    loop {
-        let name = OsString::from(match number {
-            1 => format!("{hash:016x}~"),
-            _ => format!("{hash:016x}-{number}~"),
-        });
-        match create_temporary(&directory, Path::new(&name)) {
-            Ok(copy) => {
-                let path = path.join(&name);
-                return fill_backup(job, directory, name, path, copy);
-            }
-            // The directory holds finitely many names.
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => number += 1,
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-/// Writes the old content into one new backup file and makes it durable.
-fn fill_backup(
-    job: &Job<'_>,
-    directory: cap_fs::Dir,
-    name: OsString,
-    path: PathBuf,
-    mut copy: cap_fs::File,
-) -> io::Result<BackupCopy> {
-    let copied = open_regular(
-        job.directory,
-        Path::new(job.name),
-        cap_fs::OpenOptions::new().read(true),
-    )
-    .map_err(io::Error::from)
-    .and_then(|(mut source, _)| io::copy(&mut source, &mut copy))
-    .and_then(|_| copy.sync_all())
-    .and_then(|()| sync_directory(&directory));
-    if let Err(error) = copied {
-        // A partial copy protects nothing.
-        let _ = directory.remove_file(&name);
-        return Err(error);
-    }
-    Ok(BackupCopy {
-        directory,
-        name,
-        path,
-    })
-}
-
-/// Sets the permission bits of the target.
-fn set_mode_at(job: &Job<'_>, mode: u32) -> io::Result<()> {
-    job.directory.set_permissions(
-        job.name,
-        cap_fs::Permissions::from_std(fs::Permissions::from_mode(mode)),
-    )
-}
-
-/// Truncates the target and writes the content into it.
-fn overwrite(job: &Job<'_>) -> Result<(), SaveFailure> {
-    let mut options = cap_fs::OpenOptions::new();
-    options.write(true).create(job.existing.is_none());
-    let (mut file, _) =
-        open_regular(job.directory, Path::new(job.name), &mut options).map_err(|refusal| {
-            match refusal {
-                OpenRefusal::Directory => SaveError::Directory,
-                OpenRefusal::Special => SaveError::UnsupportedKind,
-                OpenRefusal::Io(error) => SaveError::Write(error),
-            }
-        })?;
-    let partial = |source| SaveFailure::Indeterminate {
-        primary: SaveError::Write(source),
-        recovery: Vec::new(),
-    };
-    file.set_len(0).map_err(partial)?;
-    let bytes = job.content.as_bytes();
-    let split = bytes.len().min(1);
-    file.write_all(&bytes[..split]).map_err(partial)?;
-    fail_at(FailurePoint::SaveDirectPartial).map_err(partial)?;
-    file.write_all(&bytes[split..]).map_err(partial)?;
-    fail_at(FailurePoint::SaveDirectSync)
-        .and_then(|()| file.sync_all())
-        .map_err(partial)
 }
 
 fn remove_temporary(
@@ -1443,81 +1504,6 @@ struct Checked {
 enum Proof {
     Inside(ResolvedWorktreePath),
     Outside(DirectoryIdentity),
-}
-
-/// Opens the parent directory of one stored target.
-///
-/// A target whose path now leads elsewhere is refused, so a save never follows a
-/// link that appeared after the load.
-fn check_target(target: &FileTarget) -> Result<Checked, SaveError> {
-    match &target.place {
-        Place::Inside { root, .. } => {
-            let resolved = validate_stored_target(target)?;
-            let path = resolved.path().as_path();
-            let parent = path
-                .parent()
-                .filter(|path| !path.as_os_str().is_empty())
-                .unwrap_or(Path::new("."));
-            let name = path
-                .file_name()
-                .ok_or(SaveError::NoDirectory)?
-                .to_os_string();
-            let parent = root
-                .directory()
-                .open_dir(parent)
-                .map_err(SaveError::Write)?;
-            Ok(Checked {
-                parent,
-                name,
-                proof: Proof::Inside(resolved),
-            })
-        }
-        Place::Outside { directory, name } => {
-            if real_path(&target.absolute)? != target.absolute {
-                return Err(SaveError::Named(NamedPathError::Replaced));
-            }
-            let (parent, identity) = open_outside(directory).map_err(SaveError::Write)?;
-            Ok(Checked {
-                parent,
-                name: name.clone(),
-                proof: Proof::Outside(identity),
-            })
-        }
-    }
-}
-
-/// Confirms that the path of the target still leads to the checked directory.
-fn recheck_target(target: &FileTarget, proof: &Proof) -> Result<(), SaveError> {
-    match (&target.place, proof) {
-        (Place::Inside { root, relative }, Proof::Inside(resolved)) => {
-            Ok(root.revalidate(relative, resolved)?)
-        }
-        (Place::Outside { directory, .. }, Proof::Outside(identity)) => {
-            let same = real_path(&target.absolute)? == target.absolute
-                && DirectoryIdentity::of(directory).map_err(SaveError::Write)? == *identity;
-            if same {
-                Ok(())
-            } else {
-                Err(SaveError::Named(NamedPathError::Replaced))
-            }
-        }
-        (Place::Inside { .. }, Proof::Outside(_)) | (Place::Outside { .. }, Proof::Inside(_)) => {
-            unreachable!("check_target makes the proof of the place of its own target")
-        }
-    }
-}
-
-fn validate_stored_target(
-    target: &FileTarget,
-) -> Result<ResolvedWorktreePath, WorktreeConfinementError> {
-    let Some((root, relative)) = target.contained() else {
-        unreachable!("the callers match the place of the target first")
-    };
-    let resolved = root.resolve(relative)?;
-    if resolved.path() != relative || resolved.followed_link() {
-        return Err(WorktreeConfinementError::Replaced);
-    }
-    Ok(resolved)
 }
 
 fn current_identity(

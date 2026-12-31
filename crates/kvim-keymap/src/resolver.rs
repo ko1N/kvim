@@ -1077,7 +1077,7 @@ where
     #[must_use]
     pub fn idle_which_key(&self, context: &DispatchContext<S>) -> Vec<ScopedWhichKeyHint<C, S>> {
         let mut hints = Vec::new();
-        for scope in scope_order(context) {
+        for scope in context.scope_order() {
             for hint in self.registry.hints_for_prefix(scope, &[]) {
                 hints.push(ScopedWhichKeyHint::new(scope, hint));
             }
@@ -1166,13 +1166,13 @@ where
         now: Option<Duration>,
     ) -> Dispatch<C> {
         let keys = [key];
-        for scope in scope_order(context) {
+        for scope in context.scope_order() {
             if let Some(bound) = self.registry.bound_command(scope, &keys) {
                 self.overlay = OverlayState::Hidden;
                 return dispatch_of(bound);
             }
         }
-        for scope in scope_order(context) {
+        for scope in context.scope_order() {
             if self.registry.has_longer_sequence(scope, &keys) {
                 if let Some(now) = now {
                     self.arm_overlay(now);
@@ -1273,9 +1273,11 @@ where
     }
 }
 
-/// Returns the scopes of one context in evaluation order, without repetition.
-fn scope_order<S: Scope>(context: &DispatchContext<S>) -> impl Iterator<Item = S> {
-    scope_order_of(context.overlay, context.global, context.focus.scope)
+impl<S: Scope> DispatchContext<S> {
+    /// Returns the scopes of one context in evaluation order, without repetition.
+    fn scope_order(&self) -> impl Iterator<Item = S> {
+        scope_order_of(self.overlay, self.global, self.focus.scope)
+    }
 }
 
 /// Returns the overlay scope, the host-global scope, and the focused scope, in

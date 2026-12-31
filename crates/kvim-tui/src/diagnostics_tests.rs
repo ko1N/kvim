@@ -5,7 +5,7 @@ use kvim_language::LanguageRegistry;
 
 use super::{
     HostFacts, HostReportRequest, HostWorkspace, LanguageProgram, ProgramReport, ProgramRole,
-    ProgramState, WorkspaceReport, probe_declared, report,
+    ProgramState, WorkspaceReport, probe_declared,
 };
 
 /// Returns one declared program with a fixed state and one language.
@@ -38,7 +38,7 @@ fn complete_facts() -> HostFacts {
 
 #[test]
 fn the_report_names_every_command_and_limit() {
-    let report = report(&complete_facts());
+    let report = complete_facts().report();
     assert!(
         report.starts_with("kvim "),
         "the report opens with the version: {report}"
@@ -64,7 +64,7 @@ fn a_host_without_a_clipboard_reports_that_the_registers_stay_usable() {
         clipboard: ClipboardSelection::Absent,
         ..complete_facts()
     };
-    let report = report(&facts);
+    let report = facts.report();
     assert!(
         report.contains("the editor registers stay usable"),
         "{report}"
@@ -80,7 +80,7 @@ fn a_missing_command_is_named_in_the_report() {
         },
         ..complete_facts()
     };
-    let report = report(&facts);
+    let report = facts.report();
     assert!(
         report.contains("missing, for the search picker"),
         "{report}"
@@ -97,7 +97,7 @@ fn one_section_heading_counts_the_declared_the_found_and_the_missing_programs() 
         formatters: vec![program("xmlformat", ProgramState::Missing)],
         ..complete_facts()
     };
-    let report = report(&facts);
+    let report = facts.report();
     assert!(
         report.contains("Language servers (2 declared, 1 found, 1 missing)"),
         "{report}"

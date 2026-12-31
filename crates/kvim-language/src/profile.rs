@@ -473,108 +473,106 @@ fn validate_profiles(
                 });
             }
         }
-        validate_servers(profile, payload_limit)?;
+        profile.validate_servers(payload_limit)?;
     }
     Ok(())
 }
 
-fn validate_servers(
-    profile: &LanguageServiceProfile,
-    payload_limit: usize,
-) -> Result<(), DiagnosticsRegistryError> {
-    let mut formatters = 0;
-    for (index, server) in profile.language_servers.iter().enumerate() {
-        if profile.language_servers[..index]
-            .iter()
-            .any(|earlier| earlier.id == server.id)
-        {
-            return Err(DiagnosticsRegistryError::DuplicateServer {
-                profile: profile.id,
-                server_id: server.id,
-            });
-        }
-        formatters += usize::from(server.formatting == ServerFormatting::Enabled);
-        required_ascii(
-            profile.id,
-            Some(index),
-            DiagnosticsRegistryMeasure::ServerIdAndSource,
-            server.id,
-        )?;
-        required_ascii(
-            profile.id,
-            Some(index),
-            DiagnosticsRegistryMeasure::Program,
-            server.program,
-        )?;
-        // A program is a path, so the path bound of a worktree holds it.
-        bound(
-            profile.id,
-            Some(index),
-            DiagnosticsRegistryMeasure::Program,
-            server.program.len(),
-            LSP_SERVER_PROGRAM_BYTES_MAX,
-        )?;
-        required_ascii(
-            profile.id,
-            Some(index),
-            DiagnosticsRegistryMeasure::LanguageId,
-            server.language_id,
-        )?;
-        for marker in server.root_markers {
-            if !marker_is_valid(marker) {
-                return Err(DiagnosticsRegistryError::InvalidRootMarker {
-                    profile: profile.id,
-                    server: index,
+impl LanguageServiceProfile {
+    fn validate_servers(&self, payload_limit: usize) -> Result<(), DiagnosticsRegistryError> {
+        let mut formatters = 0;
+        for (index, server) in self.language_servers.iter().enumerate() {
+            if self.language_servers[..index]
+                .iter()
+                .any(|earlier| earlier.id == server.id)
+            {
+                return Err(DiagnosticsRegistryError::DuplicateServer {
+                    profile: self.id,
+                    server_id: server.id,
                 });
             }
-        }
-        for check_depth in [CheckDepth::Compile, CheckDepth::Lints] {
-            for diagnostics_enabled in [false, true] {
-                let settings = LanguageSettings {
-                    check_depth,
-                    diagnostics_enabled,
-                };
-                let options = serde_json::to_vec(&server.options(settings)).map_err(|error| {
-                    DiagnosticsRegistryError::Serialization {
-                        profile: profile.id,
+            formatters += usize::from(server.formatting == ServerFormatting::Enabled);
+            required_ascii(
+                self.id,
+                Some(index),
+                DiagnosticsRegistryMeasure::ServerIdAndSource,
+                server.id,
+            )?;
+            required_ascii(
+                self.id,
+                Some(index),
+                DiagnosticsRegistryMeasure::Program,
+                server.program,
+            )?;
+            // A program is a path, so the path bound of a worktree holds it.
+            bound(
+                self.id,
+                Some(index),
+                DiagnosticsRegistryMeasure::Program,
+                server.program.len(),
+                LSP_SERVER_PROGRAM_BYTES_MAX,
+            )?;
+            required_ascii(
+                self.id,
+                Some(index),
+                DiagnosticsRegistryMeasure::LanguageId,
+                server.language_id,
+            )?;
+            for marker in server.root_markers {
+                if !marker_is_valid(marker) {
+                    return Err(DiagnosticsRegistryError::InvalidRootMarker {
+                        profile: self.id,
                         server: index,
-                        measure: DiagnosticsRegistryMeasure::InitializationOptions,
-                        category: error.classify(),
-                    }
-                })?;
-                bound(
-                    profile.id,
-                    Some(index),
-                    DiagnosticsRegistryMeasure::InitializationOptions,
-                    options.len(),
-                    payload_limit.min(LANGUAGE_INITIALIZATION_OPTIONS_BYTES_MAX),
-                )?;
-                if let Some(value) = server.settings(settings) {
-                    let bytes = serde_json::to_vec(&value).map_err(|error| {
-                        DiagnosticsRegistryError::Serialization {
-                            profile: profile.id,
-                            server: index,
-                            measure: DiagnosticsRegistryMeasure::WorkspaceSettings,
-                            category: error.classify(),
-                        }
-                    })?;
+                    });
+                }
+            }
+            for check_depth in [CheckDepth::Compile, CheckDepth::Lints] {
+                for diagnostics_enabled in [false, true] {
+                    let settings = LanguageSettings {
+                        check_depth,
+                        diagnostics_enabled,
+                    };
+                    let options =
+                        serde_json::to_vec(&server.options(settings)).map_err(|error| {
+                            DiagnosticsRegistryError::Serialization {
+                                profile: self.id,
+                                server: index,
+                                measure: DiagnosticsRegistryMeasure::InitializationOptions,
+                                category: error.classify(),
+                            }
+                        })?;
                     bound(
-                        profile.id,
+                        self.id,
                         Some(index),
-                        DiagnosticsRegistryMeasure::WorkspaceSettings,
-                        bytes.len(),
-                        payload_limit.min(LANGUAGE_WORKSPACE_SETTINGS_BYTES_MAX),
+                        DiagnosticsRegistryMeasure::InitializationOptions,
+                        options.len(),
+                        payload_limit.min(LANGUAGE_INITIALIZATION_OPTIONS_BYTES_MAX),
                     )?;
+                    if let Some(value) = server.settings(settings) {
+                        let bytes = serde_json::to_vec(&value).map_err(|error| {
+                            DiagnosticsRegistryError::Serialization {
+                                profile: self.id,
+                                server: index,
+                                measure: DiagnosticsRegistryMeasure::WorkspaceSettings,
+                                category: error.classify(),
+                            }
+                        })?;
+                        bound(
+                            self.id,
+                            Some(index),
+                            DiagnosticsRegistryMeasure::WorkspaceSettings,
+                            bytes.len(),
+                            payload_limit.min(LANGUAGE_WORKSPACE_SETTINGS_BYTES_MAX),
+                        )?;
+                    }
                 }
             }
         }
+        if formatters > 1 {
+            return Err(DiagnosticsRegistryError::DuplicateFormatter { profile: self.id });
+        }
+        Ok(())
     }
-    if formatters > 1 {
-        return Err(DiagnosticsRegistryError::DuplicateFormatter {
-            profile: profile.id,
-        });
-    }
-    Ok(())
 }
 
 mod data;

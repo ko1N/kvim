@@ -27,7 +27,9 @@ fn checked(loaded: &LoadedFile, trigger: ReloadTrigger) -> ReloadOutcome {
             .expect("the default bound is valid"),
         trigger,
     };
-    check(&target, &FileSettings::default(), None).expect("the check reads the path")
+    target
+        .check(&FileSettings::default(), None)
+        .expect("the check reads the path")
 }
 
 #[test]

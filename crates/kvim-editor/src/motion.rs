@@ -8,7 +8,7 @@ use kvim_core::{CharPosition, LineIndex, TextBuffer};
 
 use super::cursor::{ColumnLimit, Cursor, PreferredColumn};
 use super::grapheme;
-use super::text_object::{CharReader, Delimiter, DelimiterShape, scan_backward, scan_forward};
+use super::text_object::{CharReader, Delimiter, DelimiterShape};
 
 /// The character class that the word motions compare.
 ///
@@ -236,15 +236,11 @@ pub fn matching_bracket(buffer: &TextBuffer, from: CharPosition) -> Option<CharP
     let mut reader = CharReader::new(buffer);
     let position = line_start + offset;
     let matched = match pair.side {
-        BracketSide::Open => scan_forward(
-            &mut reader,
-            buffer.len_chars(),
-            position + 1,
-            pair.open,
-            pair.close,
-        )?,
+        BracketSide::Open => {
+            reader.scan_forward(buffer.len_chars(), position + 1, pair.open, pair.close)?
+        }
         BracketSide::Close => {
-            scan_backward(&mut reader, position.checked_sub(1)?, pair.open, pair.close)?
+            reader.scan_backward(position.checked_sub(1)?, pair.open, pair.close)?
         }
     };
     buffer.char_position(matched).ok()

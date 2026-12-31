@@ -75,14 +75,16 @@ pub struct FormatterDeclaration {
     pub args: &'static [FormatterArgument],
 }
 
-/// Reports whether one adapter declares a valid external formatter.
-///
-/// The declaration names a program. It has no argument count bound (D-022).
-/// The rules belong to `docs/language-services.md`, and a debug assertion of
-/// the request checks them once for each declaration.
-#[must_use]
-pub(super) const fn declaration_is_valid(declaration: &FormatterDeclaration) -> bool {
-    !declaration.program.is_empty()
+impl FormatterDeclaration {
+    /// Reports whether one adapter declares a valid external formatter.
+    ///
+    /// The declaration names a program. It has no argument count bound (D-022).
+    /// The rules belong to `docs/language-services.md`, and a debug assertion of
+    /// the request checks them once for each declaration.
+    #[must_use]
+    pub(super) const fn is_valid(&self) -> bool {
+        !self.program.is_empty()
+    }
 }
 
 /// Why one formatter changed no buffer content.
@@ -224,10 +226,7 @@ impl FormatterRequest {
         revision: impl Into<BufferRevision>,
         content: String,
     ) -> Self {
-        debug_assert!(
-            declaration_is_valid(declaration),
-            "an adapter declares a program"
-        );
+        debug_assert!(declaration.is_valid(), "an adapter declares a program");
         Self {
             declaration,
             path,

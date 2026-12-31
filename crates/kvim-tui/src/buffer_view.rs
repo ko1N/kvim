@@ -412,8 +412,8 @@ pub(super) fn render_window(
         view,
         theme,
         gutter: geometry.gutter,
-        spans: match_spans(view, geometry.content.height),
-        brackets: bracket_cells(view, geometry.content.height),
+        spans: view.match_spans(geometry.content.height),
+        brackets: view.bracket_cells(geometry.content.height),
     };
     let mut scratch = String::new();
     for row in 0..geometry.content.height {
@@ -538,19 +538,21 @@ impl ScrollPosition {
     }
 }
 
-/// Returns the path that the winbar shows for one window.
-///
-/// A file inside the workspace root shows its path relative to that root, so
-/// the winbar names the file the way the user opened it. A file outside the
-/// root shows its absolute path, with `~` for the home directory. A buffer that
-/// holds no file shows its short name.
-fn window_path<'a>(view: &WindowView<'a>) -> Cow<'a, str> {
-    let Some(path) = view.path else {
-        return Cow::Borrowed(view.name);
-    };
-    match path.strip_prefix(view.root) {
-        Ok(relative) => relative.to_string_lossy(),
-        Err(_) => Cow::Owned(home_label(path, view.home)),
+impl<'a> WindowView<'a> {
+    /// Returns the path that the winbar shows for one window.
+    ///
+    /// A file inside the workspace root shows its path relative to that root, so
+    /// the winbar names the file the way the user opened it. A file outside the
+    /// root shows its absolute path, with `~` for the home directory. A buffer that
+    /// holds no file shows its short name.
+    fn window_path(&self) -> Cow<'a, str> {
+        let Some(path) = self.path else {
+            return Cow::Borrowed(self.name);
+        };
+        match path.strip_prefix(self.root) {
+            Ok(relative) => relative.to_string_lossy(),
+            Err(_) => Cow::Owned(home_label(path, self.home)),
+        }
     }
 }
 
@@ -619,7 +621,7 @@ fn render_winbar(
         usize::from(POSITION_CELLS),
         "every scroll label holds three cells and one blank"
     );
-    let path = window_path(view);
+    let path = view.window_path();
     let name = format!(
         " {}",
         truncate_cells_left(&path, path_region(band, marker, &position))
@@ -757,7 +759,7 @@ impl RowPainter<'_> {
         let overlays = LineOverlays {
             line,
             line_len,
-            selected: selected_columns(self.view, index, line_len),
+            selected: self.view.selected_columns(index, line_len),
             roles: line_roles(self.view.highlights, line, &content),
             marked: line_severities(self.view.diagnostics, line, &content),
             changed: self
@@ -1038,102 +1040,142 @@ fn number_label(display: &DisplaySettings, line: usize, cursor_line: usize) -> O
     }
 }
 
-/// Returns the inclusive source columns that the selection covers on one line.
-///
-/// Every result ends at the last character of the line at the latest, so the
-/// selection never paints a cell behind the text. A line without a selected
-/// character returns `None`. See `docs/windows.md`.
-fn selected_columns(
-    view: &WindowView<'_>,
-    line: LineIndex,
-    line_len: usize,
-) -> Option<(usize, usize)> {
-    let selection = view.selection?;
-    let buffer = view.buffer;
-    // An empty line holds no character, so no shape selects a cell on it.
-    let last_character = line_len.checked_sub(1)?;
-    let (first_column, last_column) = match selection {
-        Selection::Characterwise(range) => {
-            let first_line = buffer.char_to_line(range.start());
-            // The range ends after the last selected character, so the last
-            // selected position is one character back.
-            let last = buffer
-                .char_position(range.end().get().saturating_sub(1))
-                .ok()?;
-            let last_line = buffer.char_to_line(last);
-            if line < first_line || line > last_line {
-                return None;
+impl WindowView<'_> {
+    /// Returns the inclusive source columns that the selection covers on one line.
+    ///
+    /// Every result ends at the last character of the line at the latest, so the
+    /// selection never paints a cell behind the text. A line without a selected
+    /// character returns `None`. See `docs/windows.md`.
+    fn selected_columns(&self, line: LineIndex, line_len: usize) -> Option<(usize, usize)> {
+        let selection = self.selection?;
+        let buffer = self.buffer;
+        // An empty line holds no character, so no shape selects a cell on it.
+        let last_character = line_len.checked_sub(1)?;
+        let (first_column, last_column) = match selection {
+            Selection::Characterwise(range) => {
+                let first_line = buffer.char_to_line(range.start());
+                // The range ends after the last selected character, so the last
+                // selected position is one character back.
+                let last = buffer
+                    .char_position(range.end().get().saturating_sub(1))
+                    .ok()?;
+                let last_line = buffer.char_to_line(last);
+                if line < first_line || line > last_line {
+                    return None;
+                }
+                let first_column = if line == first_line {
+                    buffer.char_to_column(range.start()).get()
+                } else {
+                    0
+                };
+                let last_column = if line == last_line {
+                    buffer.char_to_column(last).get()
+                } else {
+                    last_character
+                };
+                (first_column, last_column)
             }
-            let first_column = if line == first_line {
-                buffer.char_to_column(range.start()).get()
-            } else {
-                0
-            };
-            let last_column = if line == last_line {
-                buffer.char_to_column(last).get()
-            } else {
-                last_character
-            };
-            (first_column, last_column)
-        }
-        Selection::Linewise { first, last } => {
-            if line < first || line > last {
-                return None;
+            Selection::Linewise { first, last } => {
+                if line < first || line > last {
+                    return None;
+                }
+                (0, last_character)
             }
-            (0, last_character)
-        }
-        Selection::Block {
-            first_line,
-            last_line,
-            left,
-            right,
-        } => {
-            if line < first_line || line > last_line {
-                return None;
+            Selection::Block {
+                first_line,
+                last_line,
+                left,
+                right,
+            } => {
+                if line < first_line || line > last_line {
+                    return None;
+                }
+                (left.get(), right.get())
             }
-            (left.get(), right.get())
-        }
-    };
-    let last_column = last_column.min(last_character);
-    (first_column <= last_column).then_some((first_column, last_column))
-}
-
-/// Collects the search matches that start inside the visible lines.
-///
-/// The scan reads the visible lines alone, so its cost is independent of the
-/// buffer length and of the number of matches in the buffer.
-fn match_spans(view: &WindowView<'_>, rows: u16) -> Vec<MatchSpan> {
-    let Some((query, settings)) = view.search else {
-        return Vec::new();
-    };
-    let match_chars = query.text().chars().count();
-    let last_line = view
-        .first_line
-        .saturating_add(usize::from(rows))
-        .min(view.buffer.line_count());
-    let cursor = view.cursor.position(view.buffer);
-    let cursor_line = view.buffer.char_to_line(cursor).get();
-    let cursor_column = view.buffer.char_to_column(cursor).get();
-    let mut spans = Vec::new();
-    for line in view.first_line..last_line {
-        let Ok(index) = view.buffer.line_index(line) else {
-            debug_assert!(false, "the loop stops at the line count");
-            break;
         };
-        for column in query.line_matches(view.buffer, index, settings) {
-            let first_column = column.get();
-            let last_column = first_column + match_chars - 1;
-            spans.push(MatchSpan {
-                line,
-                first_column,
-                last_column,
-                current: line == cursor_line
-                    && cursor_column >= first_column
-                    && cursor_column <= last_column,
-            });
-        }
+        let last_column = last_column.min(last_character);
+        (first_column <= last_column).then_some((first_column, last_column))
     }
-    spans
+
+    /// Collects the search matches that start inside the visible lines.
+    ///
+    /// The scan reads the visible lines alone, so its cost is independent of the
+    /// buffer length and of the number of matches in the buffer.
+    fn match_spans(&self, rows: u16) -> Vec<MatchSpan> {
+        let Some((query, settings)) = self.search else {
+            return Vec::new();
+        };
+        let match_chars = query.text().chars().count();
+        let last_line = self
+            .first_line
+            .saturating_add(usize::from(rows))
+            .min(self.buffer.line_count());
+        let cursor = self.cursor.position(self.buffer);
+        let cursor_line = self.buffer.char_to_line(cursor).get();
+        let cursor_column = self.buffer.char_to_column(cursor).get();
+        let mut spans = Vec::new();
+        for line in self.first_line..last_line {
+            let Ok(index) = self.buffer.line_index(line) else {
+                debug_assert!(false, "the loop stops at the line count");
+                break;
+            };
+            for column in query.line_matches(self.buffer, index, settings) {
+                let first_column = column.get();
+                let last_column = first_column + match_chars - 1;
+                spans.push(MatchSpan {
+                    line,
+                    first_column,
+                    last_column,
+                    current: line == cursor_line
+                        && cursor_column >= first_column
+                        && cursor_column <= last_column,
+                });
+            }
+        }
+        spans
+    }
+
+    /// Collects the visible cells of the bracket pair under the cursor.
+    ///
+    /// The partner comes from [`matching_bracket`], the one search that the `%`
+    /// motion uses, so the highlight always marks the bracket that a jump reaches.
+    /// That search also answers for a bracket after the cursor, because `%` reads
+    /// its line forward. The highlight marks the bracket under the cursor alone, so
+    /// the character at the cursor decides whether a pair exists at all.
+    ///
+    /// A bracket outside the visible lines contributes no cell, so a partner far
+    /// from the viewport costs no paint work.
+    fn bracket_cells(&self, rows: u16) -> Vec<BracketCell> {
+        if self.brackets == BracketHighlight::Hidden {
+            return Vec::new();
+        }
+        let buffer = self.buffer;
+        let cursor = self.cursor.position(buffer);
+        let line = buffer.char_to_line(cursor);
+        let column = buffer.char_to_column(cursor).get();
+        if !buffer
+            .line_text(line)
+            .chars()
+            .nth(column)
+            .is_some_and(is_match_pair)
+        {
+            return Vec::new();
+        }
+        let Some(matched) = matching_bracket(buffer, cursor) else {
+            return Vec::new();
+        };
+        let last_line = self.first_line.saturating_add(usize::from(rows));
+        [cursor, matched]
+            .into_iter()
+            .filter_map(|position| {
+                let line = buffer.char_to_line(position).get();
+                (line >= self.first_line && line < last_line).then(|| BracketCell {
+                    line,
+                    column: buffer.char_to_column(position).get(),
+                })
+            })
+            .collect()
+    }
 }
 
 /// Returns whether one character opens or closes a bracket pair.
@@ -1148,48 +1190,6 @@ fn is_match_pair(character: char) -> bool {
             DelimiterShape::Balanced { open, close } if character == open || character == close
         )
     })
-}
-
-/// Collects the visible cells of the bracket pair under the cursor.
-///
-/// The partner comes from [`matching_bracket`], the one search that the `%`
-/// motion uses, so the highlight always marks the bracket that a jump reaches.
-/// That search also answers for a bracket after the cursor, because `%` reads
-/// its line forward. The highlight marks the bracket under the cursor alone, so
-/// the character at the cursor decides whether a pair exists at all.
-///
-/// A bracket outside the visible lines contributes no cell, so a partner far
-/// from the viewport costs no paint work.
-fn bracket_cells(view: &WindowView<'_>, rows: u16) -> Vec<BracketCell> {
-    if view.brackets == BracketHighlight::Hidden {
-        return Vec::new();
-    }
-    let buffer = view.buffer;
-    let cursor = view.cursor.position(buffer);
-    let line = buffer.char_to_line(cursor);
-    let column = buffer.char_to_column(cursor).get();
-    if !buffer
-        .line_text(line)
-        .chars()
-        .nth(column)
-        .is_some_and(is_match_pair)
-    {
-        return Vec::new();
-    }
-    let Some(matched) = matching_bracket(buffer, cursor) else {
-        return Vec::new();
-    };
-    let last_line = view.first_line.saturating_add(usize::from(rows));
-    [cursor, matched]
-        .into_iter()
-        .filter_map(|position| {
-            let line = buffer.char_to_line(position).get();
-            (line >= view.first_line && line < last_line).then(|| BracketCell {
-                line,
-                column: buffer.char_to_column(position).get(),
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]

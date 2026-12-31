@@ -1139,7 +1139,7 @@ impl LanguageRegistry {
             }
             if adapter
                 .external_formatter()
-                .is_some_and(|declaration| !formatter::declaration_is_valid(declaration))
+                .is_some_and(|declaration| !declaration.is_valid())
             {
                 return Err(RegistryError::InvalidFormatter {
                     adapter: adapter.id(),
@@ -1289,25 +1289,22 @@ impl BufferSyntax {
     }
 }
 
-/// Builds one analysis result from parsed parts.
-fn analysis(
-    input: &AnalysisInput,
-    tree: Tree,
-    highlights: Vec<HighlightSpan>,
-    indent: IndentRule,
-) -> Analysis {
-    Analysis {
-        revision: input.revision,
-        source: Arc::clone(&input.source),
-        tree: SyntaxTree(tree),
-        highlights,
-        indent,
+impl AnalysisInput {
+    /// Builds one analysis result from parsed parts.
+    fn analysis(&self, tree: Tree, highlights: Vec<HighlightSpan>, indent: IndentRule) -> Analysis {
+        Analysis {
+            revision: self.revision,
+            source: Arc::clone(&self.source),
+            tree: SyntaxTree(tree),
+            highlights,
+            indent,
+        }
     }
-}
 
-/// Returns the reuse tree of one input.
-fn previous_tree(input: &AnalysisInput) -> Option<&Tree> {
-    input.previous.as_ref().map(|previous| &previous.0)
+    /// Returns the reuse tree of one input.
+    fn previous_tree(&self) -> Option<&Tree> {
+        self.previous.as_ref().map(|previous| &previous.0)
+    }
 }
 
 /// Converts one change into the edit that moves the tree.

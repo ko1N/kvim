@@ -17,7 +17,6 @@ use kvim_runtime::{
 };
 use kvim_settings::LanguageSettings;
 
-use super::formatter::declaration_is_valid;
 use crate::server::declarations_are_valid;
 use kvim_syntax::NeverCancelled;
 
@@ -2247,7 +2246,7 @@ fn every_registered_adapter_declares_the_formatter_of_its_language() {
             "{path} declares its own external formatter",
         );
         assert!(
-            declaration.is_none_or(declaration_is_valid),
+            declaration.is_none_or(FormatterDeclaration::is_valid),
             "{path} names a program",
         );
         assert_eq!(

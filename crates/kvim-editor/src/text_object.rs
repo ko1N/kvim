@@ -352,12 +352,12 @@ fn balanced_bounds(
     let mut reader = CharReader::new(buffer);
     let len_chars = buffer.len_chars();
     let from = cursor.position(buffer).get();
-    let mut pair = enclosing_pair(&mut reader, len_chars, from, open, close)?;
+    let mut pair = reader.enclosing_pair(len_chars, from, open, close)?;
     for _ in 1..count {
         // Both scans start outside the pair, so they pass every complete pair
         // beside it and stop on the delimiters of the outer one.
-        let open_index = scan_backward(&mut reader, pair.0.checked_sub(1)?, open, close)?;
-        let close_index = scan_forward(&mut reader, len_chars, pair.1 + 1, open, close)?;
+        let open_index = reader.scan_backward(pair.0.checked_sub(1)?, open, close)?;
+        let close_index = reader.scan_forward(len_chars, pair.1 + 1, open, close)?;
         pair = (open_index, close_index);
     }
     let (open_index, close_index) = pair;
@@ -367,93 +367,90 @@ fn balanced_bounds(
     })
 }
 
-/// Returns the pair that holds one position, inclusive of both delimiters.
-///
-/// A cursor on a delimiter belongs to that pair, so the scan starts on the
-/// other side of it.
-fn enclosing_pair(
-    reader: &mut CharReader<'_>,
-    len_chars: usize,
-    from: usize,
-    open: char,
-    close: char,
-) -> Option<(usize, usize)> {
-    let at = reader.char_at(from);
-    let open_index = if at == Some(open) {
-        from
-    } else {
-        let start = if at == Some(close) {
-            from.checked_sub(1)?
-        } else {
+impl CharReader<'_> {
+    /// Returns the pair that holds one position, inclusive of both delimiters.
+    ///
+    /// A cursor on a delimiter belongs to that pair, so the scan starts on the
+    /// other side of it.
+    fn enclosing_pair(
+        &mut self,
+        len_chars: usize,
+        from: usize,
+        open: char,
+        close: char,
+    ) -> Option<(usize, usize)> {
+        let at = self.char_at(from);
+        let open_index = if at == Some(open) {
             from
+        } else {
+            let start = if at == Some(close) {
+                from.checked_sub(1)?
+            } else {
+                from
+            };
+            self.scan_backward(start, open, close)?
         };
-        scan_backward(reader, start, open, close)?
-    };
-    let close_index = if at == Some(close) {
-        from
-    } else {
-        let start = if at == Some(open) { from + 1 } else { from };
-        scan_forward(reader, len_chars, start, open, close)?
-    };
-    debug_assert!(
-        open_index <= close_index,
-        "the scan starts inside the pair, so the open delimiter never follows the close delimiter"
-    );
-    Some((open_index, close_index))
-}
-
-/// Scans backward for the open delimiter that no closer inside the run matched.
-///
-/// The scan has no limit of its own (D-022): it stops at the first character
-/// of the buffer, so the buffer bound covers it. A pair that does not open
-/// names no object.
-pub(super) fn scan_backward(
-    reader: &mut CharReader<'_>,
-    from: usize,
-    open: char,
-    close: char,
-) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut position = from;
-    loop {
-        let character = reader.char_at(position)?;
-        if character == close {
-            depth += 1;
-        } else if character == open {
-            if depth == 0 {
-                return Some(position);
-            }
-            depth -= 1;
-        }
-        position = position.checked_sub(1)?;
+        let close_index = if at == Some(close) {
+            from
+        } else {
+            let start = if at == Some(open) { from + 1 } else { from };
+            self.scan_forward(len_chars, start, open, close)?
+        };
+        debug_assert!(
+            open_index <= close_index,
+            "the scan starts inside the pair, so the open delimiter never follows the close delimiter"
+        );
+        Some((open_index, close_index))
     }
-}
 
-/// Scans forward for the close delimiter that no opener inside the run matched.
-///
-/// The scan has no limit of its own (D-022): it stops at the last character of
-/// the buffer, so the buffer bound covers it. A pair that does not close names
-/// no object.
-pub(super) fn scan_forward(
-    reader: &mut CharReader<'_>,
-    len_chars: usize,
-    from: usize,
-    open: char,
-    close: char,
-) -> Option<usize> {
-    let mut depth = 0usize;
-    for position in from..len_chars {
-        let character = reader.char_at(position)?;
-        if character == open {
-            depth += 1;
-        } else if character == close {
-            if depth == 0 {
-                return Some(position);
+    /// Scans backward for the open delimiter that no closer inside the run matched.
+    ///
+    /// The scan has no limit of its own (D-022): it stops at the first character
+    /// of the buffer, so the buffer bound covers it. A pair that does not open
+    /// names no object.
+    pub(super) fn scan_backward(&mut self, from: usize, open: char, close: char) -> Option<usize> {
+        let mut depth = 0usize;
+        let mut position = from;
+        loop {
+            let character = self.char_at(position)?;
+            if character == close {
+                depth += 1;
+            } else if character == open {
+                if depth == 0 {
+                    return Some(position);
+                }
+                depth -= 1;
             }
-            depth -= 1;
+            position = position.checked_sub(1)?;
         }
     }
-    None
+
+    /// Scans forward for the close delimiter that no opener inside the run matched.
+    ///
+    /// The scan has no limit of its own (D-022): it stops at the last character of
+    /// the buffer, so the buffer bound covers it. A pair that does not close names
+    /// no object.
+    pub(super) fn scan_forward(
+        &mut self,
+        len_chars: usize,
+        from: usize,
+        open: char,
+        close: char,
+    ) -> Option<usize> {
+        let mut depth = 0usize;
+        for position in from..len_chars {
+            let character = self.char_at(position)?;
+            if character == open {
+                depth += 1;
+            } else if character == close {
+                if depth == 0 {
+                    return Some(position);
+                }
+                depth -= 1;
+            }
+        }
+        None
+    }
 }
 
 /// Returns the first and the last character position of one flat pair.

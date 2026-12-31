@@ -81,20 +81,16 @@ fn a_deep_tree_splits_and_closes_without_a_call_stack() {
             id: WindowId(DEPTH + 1),
             surface: 9,
         };
-        assert!(split_leaf(
-            &mut tree,
+        assert!(tree.split_leaf(
             WindowId(0),
             SplitId(DEPTH + 1),
             Orientation::Horizontal,
             new_leaf,
-            ChildSide::Second,
+            ChildSide::Second
         ));
         assert_eq!(tree.window_count(), DEPTH as usize + 2);
-        assert!(split_node_mut(&mut tree, SplitId(DEPTH + 1)).is_some());
-        assert_eq!(
-            close_leaf(&mut tree, WindowId(DEPTH + 1)),
-            Some(WindowId(0))
-        );
+        assert!(tree.split_node_mut(SplitId(DEPTH + 1)).is_some());
+        assert_eq!(tree.close_leaf(WindowId(DEPTH + 1)), Some(WindowId(0)));
         assert_eq!(tree.window_count(), DEPTH as usize + 1);
     });
 }
@@ -116,14 +112,7 @@ fn a_deep_tree_resizes_without_a_call_stack() {
     on_small_stack(|| {
         let mut tree = chain(RESIZE_DEPTH);
         // The extent of the whole tree moves one cell at its right end.
-        let moved = move_edge(
-            &mut tree,
-            Orientation::Vertical,
-            40_000,
-            ChildSide::Second,
-            1,
-            1,
-        );
+        let moved = tree.move_edge(Orientation::Vertical, 40_000, ChildSide::Second, 1, 1);
         assert_eq!(moved, Some(40_001));
     });
 }

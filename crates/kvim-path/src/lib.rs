@@ -512,7 +512,7 @@ impl WorktreeRoot {
                                     }
                                 })?;
                         links.push(LinkIdentity::new(candidate, target.clone(), &metadata));
-                        prepend_link_target(self, &mut resolved, &mut pending, &target)?;
+                        self.prepend_link_target(&mut resolved, &mut pending, &target)?;
                         continue;
                     }
 
@@ -950,48 +950,50 @@ enum ResolutionComponent {
     Parent,
 }
 
-fn prepend_link_target(
-    root: &WorktreeRoot,
-    resolved: &mut PathBuf,
-    pending: &mut VecDeque<ResolutionComponent>,
-    target: &Path,
-) -> Result<(), WorktreeConfinementError> {
-    let canonical_target;
-    let target = if target.is_absolute() {
-        canonical_target = fs::canonicalize(target).map_err(|source| {
-            if source.kind() == io::ErrorKind::NotFound {
-                WorktreeConfinementError::DanglingLink
-            } else if is_symlink_loop(&source) {
-                WorktreeConfinementError::LinkLoop
-            } else {
-                WorktreeConfinementError::Access { source }
-            }
-        })?;
-        resolved.clear();
-        canonical_target
-            .strip_prefix(root.as_path())
-            .map_err(|_| WorktreeConfinementError::Escape)?
-    } else {
-        target
-    };
-    let mut components = Vec::new();
-    for component in target.components() {
-        match component {
-            Component::Normal(component) => components.push(ResolutionComponent::Normal {
-                value: component.to_os_string(),
-                from_link_target: true,
-            }),
-            Component::CurDir => {}
-            Component::ParentDir => components.push(ResolutionComponent::Parent),
-            Component::RootDir | Component::Prefix(_) => {
-                return Err(WorktreeConfinementError::Escape);
+impl WorktreeRoot {
+    fn prepend_link_target(
+        &self,
+        resolved: &mut PathBuf,
+        pending: &mut VecDeque<ResolutionComponent>,
+        target: &Path,
+    ) -> Result<(), WorktreeConfinementError> {
+        let canonical_target;
+        let target = if target.is_absolute() {
+            canonical_target = fs::canonicalize(target).map_err(|source| {
+                if source.kind() == io::ErrorKind::NotFound {
+                    WorktreeConfinementError::DanglingLink
+                } else if is_symlink_loop(&source) {
+                    WorktreeConfinementError::LinkLoop
+                } else {
+                    WorktreeConfinementError::Access { source }
+                }
+            })?;
+            resolved.clear();
+            canonical_target
+                .strip_prefix(self.as_path())
+                .map_err(|_| WorktreeConfinementError::Escape)?
+        } else {
+            target
+        };
+        let mut components = Vec::new();
+        for component in target.components() {
+            match component {
+                Component::Normal(component) => components.push(ResolutionComponent::Normal {
+                    value: component.to_os_string(),
+                    from_link_target: true,
+                }),
+                Component::CurDir => {}
+                Component::ParentDir => components.push(ResolutionComponent::Parent),
+                Component::RootDir | Component::Prefix(_) => {
+                    return Err(WorktreeConfinementError::Escape);
+                }
             }
         }
+        for component in components.into_iter().rev() {
+            pending.push_front(component);
+        }
+        Ok(())
     }
-    for component in components.into_iter().rev() {
-        pending.push_front(component);
-    }
-    Ok(())
 }
 
 fn append_missing_components(

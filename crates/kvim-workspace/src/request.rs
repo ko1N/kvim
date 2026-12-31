@@ -350,7 +350,7 @@ impl FileRequest {
     pub fn run(self) -> FileResult {
         match self {
             Self::Open(request) => FileResult::Opened {
-                outcome: open(&request),
+                outcome: request.open(),
                 requested: request.path,
             },
             Self::Save(request) => {
@@ -379,88 +379,91 @@ impl FileRequest {
                 }
             }
             Self::Reload(request) => FileResult::Reloaded {
-                buffers: reload(&request),
+                buffers: request.reload(),
             },
         }
     }
 }
 
-/// Checks every target of one reload request against its file.
-fn reload(request: &ReloadRequest) -> Vec<ReloadedBuffer> {
-    request
-        .targets
-        .iter()
-        .map(|target| ReloadedBuffer {
-            buffer: target.buffer,
-            outcome: check(target, &request.files, request.state_directory.as_deref()),
-            target: target.target.clone(),
-        })
-        .collect()
+impl ReloadRequest {
+    /// Checks every target of one reload request against its file.
+    fn reload(&self) -> Vec<ReloadedBuffer> {
+        self.targets
+            .iter()
+            .map(|target| ReloadedBuffer {
+                buffer: target.buffer,
+                outcome: target.check(&self.files, self.state_directory.as_deref()),
+                target: target.target.clone(),
+            })
+            .collect()
+    }
 }
 
-/// Checks one buffer against its file and reads the file when it must.
-///
-/// The read takes the same path as an ordinary open, so a reloaded buffer holds
-/// exactly what an open of that file would hold, including its restored
-/// persistent undo history.
-fn check(
-    target: &ReloadTarget,
-    files: &FileSettings,
-    state_directory: Option<&Path>,
-) -> Result<ReloadOutcome, OpenError> {
-    let current = file::identity(&target.target)?;
-    let change = match target.trigger {
-        // A file that does not exist carries no text to read. The buffer holds
-        // the only copy, so it keeps its text and stays editable.
-        ReloadTrigger::Read if current.is_none() => FileChange::Missing,
-        // The user asked for the read, so no comparison decides it.
-        ReloadTrigger::Read => FileChange::Changed,
-        // The comparison also answers for a path without a file. A buffer of a
-        // new file that is not saved yet recorded no file, so it is unchanged.
-        ReloadTrigger::Refresh(recorded) | ReloadTrigger::Compare(recorded) => {
-            FileIdentity::compare(recorded, current)
-        }
-    };
-    match (change, target.trigger) {
-        (FileChange::Unchanged, _) => Ok(ReloadOutcome::Unchanged),
-        (FileChange::Missing, _) => Ok(ReloadOutcome::Missing),
-        (FileChange::Changed, ReloadTrigger::Compare(_)) => Ok(ReloadOutcome::Conflict),
-        (FileChange::Changed, ReloadTrigger::Refresh(_) | ReloadTrigger::Read) => {
-            let loaded = file::load_target(&target.target, files)?;
-            let opened = opened(
-                loaded,
-                files,
-                state_directory,
-                RecoveryLookup::Skip,
-                target.bytes_max,
-            )?;
-            if opened.target != target.target {
-                return Err(OpenError::Confinement(WorktreeConfinementError::Replaced));
+impl ReloadTarget {
+    /// Checks one buffer against its file and reads the file when it must.
+    ///
+    /// The read takes the same path as an ordinary open, so a reloaded buffer holds
+    /// exactly what an open of that file would hold, including its restored
+    /// persistent undo history.
+    fn check(
+        &self,
+        files: &FileSettings,
+        state_directory: Option<&Path>,
+    ) -> Result<ReloadOutcome, OpenError> {
+        let current = file::identity(&self.target)?;
+        let change = match self.trigger {
+            // A file that does not exist carries no text to read. The buffer holds
+            // the only copy, so it keeps its text and stays editable.
+            ReloadTrigger::Read if current.is_none() => FileChange::Missing,
+            // The user asked for the read, so no comparison decides it.
+            ReloadTrigger::Read => FileChange::Changed,
+            // The comparison also answers for a path without a file. A buffer of a
+            // new file that is not saved yet recorded no file, so it is unchanged.
+            ReloadTrigger::Refresh(recorded) | ReloadTrigger::Compare(recorded) => {
+                FileIdentity::compare(recorded, current)
             }
-            Ok(ReloadOutcome::Loaded(opened))
+        };
+        match (change, self.trigger) {
+            (FileChange::Unchanged, _) => Ok(ReloadOutcome::Unchanged),
+            (FileChange::Missing, _) => Ok(ReloadOutcome::Missing),
+            (FileChange::Changed, ReloadTrigger::Compare(_)) => Ok(ReloadOutcome::Conflict),
+            (FileChange::Changed, ReloadTrigger::Refresh(_) | ReloadTrigger::Read) => {
+                let loaded = self.target.load_target(files)?;
+                let opened = opened(
+                    loaded,
+                    files,
+                    state_directory,
+                    RecoveryLookup::Skip,
+                    self.bytes_max,
+                )?;
+                if opened.target != self.target {
+                    return Err(OpenError::Confinement(WorktreeConfinementError::Replaced));
+                }
+                Ok(ReloadOutcome::Loaded(opened))
+            }
         }
     }
 }
 
-/// Loads one file and restores its persistent undo history.
-fn open(request: &OpenRequest) -> Result<OpenedFile, OpenError> {
-    let bytes_max = BufferBytesMax::new(request.files.max_file_bytes)
-        .expect("settings are realized before file requests run");
-    let loaded = match &request.path {
-        FilePath::Contained(path) => file::load(&request.root, path, &request.files)?,
-        FilePath::Named(_) => file::load_named(
-            &request.root,
-            &request.path.absolute(&request.root),
-            &request.files,
-        )?,
-    };
-    opened(
-        loaded,
-        &request.files,
-        request.state_directory.as_deref(),
-        request.recovery,
-        bytes_max,
-    )
+impl OpenRequest {
+    /// Loads one file and restores its persistent undo history.
+    fn open(&self) -> Result<OpenedFile, OpenError> {
+        let bytes_max = BufferBytesMax::new(self.files.max_file_bytes)
+            .expect("settings are realized before file requests run");
+        let loaded = match &self.path {
+            FilePath::Contained(path) => file::load(&self.root, path, &self.files)?,
+            FilePath::Named(_) => {
+                file::load_named(&self.root, &self.path.absolute(&self.root), &self.files)?
+            }
+        };
+        opened(
+            loaded,
+            &self.files,
+            self.state_directory.as_deref(),
+            self.recovery,
+            bytes_max,
+        )
+    }
 }
 
 fn opened(
@@ -543,7 +546,7 @@ fn write_as(request: SaveAsRequest) -> SaveAs {
             if request.others.contains(&target) {
                 return refused(Some(target), SaveError::LoadedElsewhere);
             }
-            let found = match file::metadata(&target) {
+            let found = match target.metadata() {
                 Ok(Some(metadata)) if metadata.is_dir() => {
                     return refused(Some(target), SaveError::Directory);
                 }
@@ -628,8 +631,7 @@ enum UndoFile {
 }
 
 fn write_recorded(request: SaveRequest, undo: UndoFile) -> DurableOutcome<SavedBuffer, SaveError> {
-    let saved = match file::save_noting(
-        &request.target,
+    let saved = match request.target.save_noting(
         &request.content,
         request.expected,
         request.intent,

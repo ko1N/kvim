@@ -688,7 +688,7 @@ fn a_selection_ends_at_the_last_character_of_every_line() {
     let cases = [(0, 5, Some((0, 4))), (1, 0, None), (2, 4, Some((0, 3)))];
     for (index, len, expected) in cases {
         assert_eq!(
-            super::selected_columns(&view(linewise), line(index), len),
+            view(linewise).selected_columns(line(index), len),
             expected,
             "the linewise selection of line {index} covers only its characters"
         );
@@ -704,7 +704,7 @@ fn a_selection_ends_at_the_last_character_of_every_line() {
     let cases = [(0, 5, Some((1, 4))), (1, 0, None), (2, 4, Some((1, 3)))];
     for (index, len, expected) in cases {
         assert_eq!(
-            super::selected_columns(&view(block), line(index), len),
+            view(block).selected_columns(line(index), len),
             expected,
             "the block selection of line {index} stops at its last character"
         );

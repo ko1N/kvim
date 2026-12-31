@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use super::{
     Dispatch, DispatchContext, Input, PasteError, PasteText, Resolver, StepBack, TypedText,
-    scope_order,
 };
 use crate::binding::{Binding, CommandMetadata, CommandOwner, Scope};
 use crate::context::{ContextGeneration, InputContextSnapshot, TextFallback, UnboundInput};
@@ -114,7 +113,7 @@ fn the_scope_order_puts_the_overlay_first_and_drops_a_repeated_table() {
         focus: InputContextSnapshot::idle(Table::Normal),
     };
     assert_eq!(
-        scope_order(&context).collect::<Vec<_>>(),
+        context.scope_order().collect::<Vec<_>>(),
         vec![Table::Overlay, Table::Normal]
     );
 }
@@ -875,7 +874,7 @@ fn a_context_with_one_scope_holds_no_preceding_scope() {
     ]);
     let context = normal();
     assert_eq!(
-        scope_order(&context).collect::<Vec<_>>(),
+        context.scope_order().collect::<Vec<_>>(),
         vec![Table::Normal],
         "one scope answers, so the interruption pass reads nothing"
     );
