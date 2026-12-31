@@ -139,17 +139,33 @@ renderer read only these values. A new language therefore needs one new adapter
 and one more entry in the registry table, and no change anywhere else.
 
 The complete `all-grammars` registry contains one adapter for each of assembly,
-Bash, C, C++, CSS, fish, GLSL, Go, HTML, JavaScript, JSON, Lua, Markdown, Nix,
-Python, Rust, SCSS, SQL, Terraform, TOML, TSX, TypeScript, XML, YAML, and Zig.
-Every match is case-sensitive. Twenty-two of the twenty-five adapters declare
-one language
-server: `asm-lsp` for assembly, `bash-language-server` for Bash, `clangd` for C
-and for C++, `vscode-css-language-server` for CSS and for SCSS, `fish-lsp` for
-fish, `glsl_analyzer` for GLSL, `gopls` for Go, `vscode-html-language-server`
-for HTML, `vscode-json-language-server` for JSON, `lua-language-server` for Lua,
-`marksman` for Markdown, `nil` for Nix, `pyright-langserver` for Python,
-`rust-analyzer` for Rust, `sqls` for SQL, `tofu-ls` for Terraform, `taplo` for
-TOML, `lemminx` for XML, `yaml-language-server` for YAML, and `zls` for Zig.
+Bash, C, C++, CSS, fish, GLSL, Go, and HTML. It also has one adapter for each of
+JavaScript, JSON, Lua, Markdown, Nix, Python, Rust, SCSS, and SQL. Its last
+adapters are for Terraform, TOML, TSX, TypeScript, XML, YAML, and Zig. Every
+match is case-sensitive. Twenty-two of the twenty-five adapters declare one
+language server:
+
+- `asm-lsp` for assembly
+- `bash-language-server` for Bash
+- `clangd` for C and for C++
+- `vscode-css-language-server` for CSS and for SCSS
+- `fish-lsp` for fish
+- `glsl_analyzer` for GLSL
+- `gopls` for Go
+- `vscode-html-language-server` for HTML
+- `vscode-json-language-server` for JSON
+- `lua-language-server` for Lua
+- `marksman` for Markdown
+- `nil` for Nix
+- `pyright-langserver` for Python
+- `rust-analyzer` for Rust
+- `sqls` for SQL
+- `tofu-ls` for Terraform
+- `taplo` for TOML
+- `lemminx` for XML
+- `yaml-language-server` for YAML
+- `zls` for Zig
+
 JavaScript, TypeScript, and TSX each declare two:
 `vscode-eslint-language-server` for the lint problems, and
 `typescript-language-server` for the type problems. A later release adds an
@@ -172,79 +188,98 @@ JavaScript owns `cjs`, `js`, `jsx`, and `mjs`, because one grammar reads the
 module extensions and the JSX extension of the language. TypeScript owns `cts`,
 `mts`, and `ts`. TSX owns `tsx` alone, because the grammar crate ships a second
 grammar for that dialect, and the plain TypeScript grammar rejects the JSX
-syntax. One adapter carries one grammar entry point, so TSX needs an adapter of
-its own, although it declares the same servers and the same formatter as
+syntax. One adapter carries one grammar entry point. So TSX needs an adapter of
+its own. Still, it declares the same servers and the same formatter as
 TypeScript.
 
 Bash also owns the file names `.bash_logout`, `.bash_profile`, `.bashrc`, and
-`.profile`. Each name is a startup script of an interactive or a login shell,
-and each one carries no extension, so the file-name key is the only key that
-selects it.
+`.profile`. Each name is a startup script of an interactive or a login shell.
+Each one carries no extension. So the file-name key is the only key that selects
+it.
 
 The data and configuration languages split their keys the same way. YAML owns
 `yaml` and `yml`, and it also owns the file names `.clang-format` and
 `.clang-tidy`, because each one holds YAML and carries no extension. XML owns
 `svg`, `xml`, `xsd`, `xsl`, and `xslt`, which are the extensions that `lemminx`
 serves, and each one carries an XML document. The XML grammar crate ships a
-second grammar for a standalone document type definition, and kvim compiles the
-document grammar alone, because no registered extension names such a file. SQL
-owns `sql`. Terraform owns `tf` and `tfvars`, and it leaves `hcl` unclaimed,
+second grammar for a standalone document type definition. In kvim, only the
+document grammar is compiled, because no registered extension names such a file.
+SQL owns `sql`. Terraform owns `tf` and `tfvars`, and it leaves `hcl` unclaimed,
 because a plain HCL file carries another tool that `tofu-ls` does not serve.
 
-The language names follow the same rule. Every adapter names its language, and
-it names the aliases that a fence carries beside that name: `assembly`
-beside `asm`, `sh` and `shell` beside `bash`, `c++` and `cxx` beside `cpp`,
-`golang` beside `go`, `js` and `jsx` beside `javascript`, `md` beside
-`markdown`, `py` beside `python`, `rs` beside `rust`, `tf` beside `terraform`,
-`ts` beside `typescript`, and `yml` beside `yaml`. `jsx` names the JavaScript
-adapter, because one grammar reads the module syntax and the JSX syntax of it.
-`tsx` names the TSX adapter, because the plain TypeScript grammar rejects that
-syntax. No adapter claims `console`, `text`, or `hcl`. A terminal transcript is
-no language of this registry, and a plain text is none either. A plain HCL file
-carries another tool. Each of those three names therefore selects nothing, and
-the fence stays plain.
+The language names follow the same rule. Every adapter names its language. It
+also names the aliases that a fence carries beside that name:
+
+- `assembly` beside `asm`
+- `sh` and `shell` beside `bash`
+- `c++` and `cxx` beside `cpp`
+- `golang` beside `go`
+- `js` and `jsx` beside `javascript`
+- `md` beside `markdown`
+- `py` beside `python`
+- `rs` beside `rust`
+- `tf` beside `terraform`
+- `ts` beside `typescript`
+- `yml` beside `yaml`
+
+`jsx` names the JavaScript adapter, because one grammar reads the module syntax
+and the JSX syntax of it. `tsx` names the TSX adapter, because the plain
+TypeScript grammar rejects that syntax. No adapter claims `console`, `text`, or
+`hcl`. A terminal transcript is no language of this registry, and a plain text
+is none either. A plain HCL file carries another tool. Each of those three names
+therefore selects nothing, and the fence stays plain.
 
 One adapter declares a table of servers, not one server. A language whose tools
 split the work therefore runs every declared server together. The order of the
-table is the declaration order, and the merge rules below read that order, so
-the merged answer never depends on which server answers first. JavaScript,
+table is the declaration order. The merge rules below read that order. So the
+merged answer never depends on which server answers first. JavaScript,
 TypeScript, and TSX are the languages that split the work today. Each one
-declares the linter first and the type checker second, so the lint message of
+declares the linter first and the type checker second. So the lint message of
 `vscode-eslint-language-server` survives a merge with an identical message of
 `typescript-language-server`. The linter names the rule that produced the
 report, and the type checker does not.
 
-Twenty of the twenty-five adapters also declare an external formatter: `black`
-for Python, `clang-format` for C and for C++, `goimports` for Go, `lua-format`
-for Lua, `nixfmt` for Nix, `prettier` for CSS, HTML, JavaScript, JSON,
-Markdown, SCSS, TSX, and TypeScript, `shfmt` for Bash, `sql-formatter` for SQL,
-`taplo` for TOML, `tofu fmt` for Terraform, `xmlformat` for XML, and `yamlfmt`
-for YAML. The reference table names the `xmlformatter` package for XML, and the
-command of that package is `xmlformat`, so the declaration names the command.
+Twenty of the twenty-five adapters also declare an external formatter:
+
+- `black` for Python
+- `clang-format` for C and for C++
+- `goimports` for Go
+- `lua-format` for Lua
+- `nixfmt` for Nix
+- `prettier` for CSS, HTML, JavaScript, JSON, Markdown, SCSS, TSX, and
+  TypeScript
+- `shfmt` for Bash
+- `sql-formatter` for SQL
+- `taplo` for TOML
+- `tofu fmt` for Terraform
+- `xmlformat` for XML
+- `yamlfmt` for YAML
+
+The reference table names the `xmlformatter` package for XML, and the command
+of that package is `xmlformat`, so the declaration names the command.
 `prettier` selects its parser from the document path, so the declaration of
-each of those eight languages names that path. fish, GLSL, Rust, and Zig
-declare none, so `fish-lsp`, `glsl_analyzer`, `rust-analyzer`, and `zls` format
-a buffer of their language. Assembly declares neither, because `asm-lsp`
-supplies no document formatting, so an assembly buffer shows no format-on-save
-state. `pyright-langserver` supplies no document formatting either, so `black`
-is the only formatter of a Python buffer. The formatting section below owns the
-precedence between the two paths.
+each of those eight languages names that path. The fish, GLSL, Rust, and Zig
+adapters declare none. So `fish-lsp`, `glsl_analyzer`, `rust-analyzer`, and
+`zls` format a buffer of their language. Assembly declares neither, because
+`asm-lsp` supplies no document formatting, so an assembly buffer shows no
+format-on-save state. `pyright-langserver` supplies no document formatting
+either, so `black` is the only formatter of a Python buffer. The formatting
+section below owns the precedence between the two paths.
 
 TOML, Nix, assembly, Bash, fish, Python, Terraform, and YAML carry `#` as their
-line comment, the C family, Go, GLSL, JavaScript, Rust, SCSS, TSX, TypeScript,
-and Zig carry `//`, and Lua and SQL carry `--`. Terraform reads `#` and `//` as
-a line comment, and `tofu fmt` writes `#`, so the adapter names that token. The
+line comment. The C family, Go, GLSL, JavaScript, Rust, SCSS, TSX, TypeScript,
+and Zig carry `//`. Lua and SQL carry `--`. Terraform reads `#` and `//` as a
+line comment, and `tofu fmt` writes `#`, so the adapter names that token. The
 assembly grammar reads `#`, `//`, and `;`, because it serves several assembler
 dialects. The adapter writes `#`, because the GNU assembler reads the file on
 macOS and on Linux. Lua opens a long comment with `--[[` and closes it with
 `]]`. Zig, Bash, fish, and Python define no block comment, so the metadata of
 each one carries the line token alone. A triple-quoted Python text is a string
 expression, not a comment, so it stays out of that metadata. CSS, HTML, and XML
-define a block comment alone, and JSON and Markdown define no comment of their
-own, so the comment metadata of those five languages carries no line token. The
+define a block comment alone. JSON and Markdown define no comment of their own.
+So the comment metadata of those five languages carries no line token. The
 first-release toggle reads the line token, so it stays disabled for all five and
-reports the reason. That is the same path that a file without an adapter
-takes.
+reports the reason. That is the same path that a file without an adapter takes.
 
 A file that no adapter serves stays a normal, fully editable buffer. It renders
 plain text, it uses the fallback indent rule of
@@ -448,17 +483,17 @@ theme-independent `SyntaxRole` values.
 `highlight` parses the text one time. `highlight_tree` accepts a syntax tree
 that the caller already parsed, and it parses nothing. Both run the highlight
 query over the tree in `kvim-syntax` itself (D-033). The rules of the walk are
-those of `tree-sitter-highlight`: a capture is active to the end of its node,
-the innermost active capture gives the role, and the last pattern wins for one
-node. A test compares the spans of both walks for each bundled grammar. The walk
-reads no injection query and no local-variable query, and no bundled grammar
-carries one.
+those of `tree-sitter-highlight`. A capture is active to the end of its node.
+The innermost active capture gives the role. The last pattern wins for one node.
+A test compares the spans of both walks for each bundled grammar. The walk reads
+no injection query and no local-variable query, and no bundled grammar carries
+one.
 
 The result distinguishes unsupported language, malformed syntax, and
 cancellation. A malformed fragment can return useful spans and syntax errors.
-The highlighter has no size bound of its own (D-022): the text bounds the tree
-and the spans, the caller holds the fragment, and a newer request cancels an
-older one. The cancellation signal alone stops a parse that runs without an end
+The highlighter has no size bound of its own (D-022). The text bounds the tree
+and the spans. The caller holds the fragment. A newer request cancels an older
+one. The cancellation signal alone stops a parse that runs without an end
 (D-023).
 
 Highlighting is synchronous bounded processor work. It creates no task and
@@ -481,19 +516,19 @@ Parsing and highlighting run only on a bounded worker service. They never run
 on a host event loop.
 
 A grammar crate sometimes ships the patterns of its own dialect alone, because
-the upstream query inherits the patterns of a base language. kvim resolves no
-query inheritance, so such an adapter joins the texts once and keeps the base
-text first. C++ joins the C patterns, SCSS joins the CSS patterns, and
+the upstream query inherits the patterns of a base language. In kvim, no query
+inheritance is resolved. So such an adapter joins the texts once and keeps the
+base text first. C++ joins the C patterns, SCSS joins the CSS patterns, and
 TypeScript and TSX join the JavaScript patterns. JavaScript joins the JSX
 patterns of its own crate, because one grammar reads both dialects.
 
 The HCL grammar crate ships no query at all, so Terraform would highlight
-nothing. kvim therefore keeps one vendored query file beside the adapter
-sources, at `crates/kvim-syntax/queries/hcl/highlights.scm`. The file carries
-the origin, the upstream project, and the Apache 2.0 license of its text in its
-own header, and the Terraform module document repeats them. The adapter
-includes the file at compile time, so the single binary still needs no parser
-file and no query file on the host.
+nothing. So kvim keeps one vendored query file beside the adapter sources, at
+`crates/kvim-syntax/queries/hcl/highlights.scm`. The file carries the origin,
+the upstream project, and the Apache 2.0 license of its text in its own header.
+The Terraform module document repeats them. The adapter includes the file at
+compile time, so the single binary still needs no parser file and no query file
+on the host.
 
 One analysis request names the text that it reads. It names either one open
 buffer or the preview text of one picker row. A buffer request carries the
@@ -506,15 +541,15 @@ rules and [`files.md`](files.md) for the preview.
 
 The two kinds share one worker slot, one highlighter, and one publication path,
 because one analysis runs at a time. A running preview holds that slot until it
-answers. A submission cancels the job that held the slot, so a buffer job
-started during a preview would cancel that preview, the preview would ask
-again, and neither kind would ever finish. The picker covers the buffer while it
-is open, so the preview comes first and the buffer job follows it.
+answers. A submission cancels the job that held the slot. So a buffer job
+started during a preview would cancel that preview. The preview would ask again.
+Neither kind would ever finish. The picker covers the buffer while it is open,
+so the preview comes first and the buffer job follows it.
 
-A preview highlight is decoration. A failed preview analysis answers no span, so
-the preview paints plain text and asks for no further job, and the outcome
-reaches the editor log and never the message line. A preview of a file that no
-language adapter serves needs no job at all.
+A preview highlight is decoration. A failed preview analysis answers no span. So
+the preview paints plain text and asks for no further job. The outcome reaches
+the editor log and never the message line. A preview of a file that no language
+adapter serves needs no job at all.
 
 The adapter returns:
 
@@ -554,64 +589,73 @@ that spans the whole construct, and never the inner statement list, because two
 entries would count one level twice.
 
 Every scope names one indent span, which is the part of its node that takes the
-level. The rule above describes the whole span: it reaches between the first
-and the last byte of the node, and a closing delimiter ends it. The until-body
-span reaches from the first byte of the node until the named body field
-starts, so the scope excludes a body that indents itself. The Nix
-`let_expression` node spans its own body, so its scope excludes that field.
-Without the exclusion, the body would take the level of the `let` in addition
-to its own level. The undelimited-body span reaches from the end of the
-header, which is the sibling before the named field, through the last byte of
-the node, and it holds both ends, because no delimiter follows the body. The
-span opens a block for one of three reasons: the body holds no statement yet;
-the body starts on a later row than the header; or the body reaches a later
-row than the header and its first child carries no scope of its own. A YAML
-block scalar (`a: |`) needs the third reason, because its value starts on the
-header row but its content follows on a later row and carries no scope of its
-own. A YAML flow collection (`a: [`) must fail the third reason, because its
-value is a scope in the same rule and already supplies its own level. The
-Python paragraph and the YAML paragraph below name the scopes that use this
-span.
+level. The rule above describes the whole span: it reaches between the first and
+the last byte of the node, and a closing delimiter ends it. The until-body span
+reaches from the first byte of the node until the named body field starts. So
+the scope excludes a body that indents itself. The Nix `let_expression` node
+spans its own body, so its scope excludes that field. Without the exclusion, the
+body would take the level of the `let` in addition to its own level. The
+undelimited-body span reaches from the end of the header. The header is the
+sibling before the named field. The span goes through the last byte of the node
+and holds both ends, because no delimiter follows the body. The span opens a
+block for one of three reasons:
+
+- the body holds no statement yet
+- the body starts on a later row than the header
+- the body reaches a later row than the header and its first child carries no
+  scope of its own
+
+A YAML block scalar (`a: |`) needs the third reason. Its value starts on the
+header row, but its content follows on a later row and carries no scope of its
+own. A YAML flow collection (`a: [`) must fail the third reason. Its value is a
+scope in the same rule and already supplies its own level. The Python paragraph
+and the YAML paragraph below name the scopes that use this span.
 
 Python is the one registered language that closes a block with indentation
 alone. Its `block` node starts at the first token of the suite and ends at the
-last one, so no node spans the header line and the body together. The Python
-adapter therefore names the compound statement that owns each suite, and that
-scope carries the undelimited-body indent span: it indents from the end of the
+last one. So no node spans the header line and the body together. The Python
+adapter therefore names the compound statement that owns each suite. That scope
+carries the undelimited-body indent span. The span indents from the end of the
 header, which is the `:` token before the suite, through the end of the node.
-The indent walk starts at the character before the position, so a position at
+The indent walk starts at the character before the position. So a position at
 the end of a suite still reaches the node that owns it and gains its level. A
 one-line suite, such as `if a: x = 1`, opens no indented block, so the scope
 then holds no position.
 
-A bracketed Python expression carries its own opening and closing character, so
+A bracketed Python expression carries its own opening and closing character. So
 a list, a call, and a parameter list each behave exactly as the equivalent node
 of a brace language.
 
 HTML, XML, and TSX close a markup element with a tag, not with a character. An
 `element` node and a `jsx_element` node each span the opening tag, the content,
-and the closing tag, so each one supplies the level of its own content. A
+and the closing tag. So each one supplies the level of its own content. A
 closing tag opens with the same `<` character as an opening tag, so no closing
 delimiter separates the two, and the adapter names none. A line that holds a
 closing tag therefore reports one indent level too many, and the user corrects
 that line.
 
 YAML closes a block collection with indentation alone, exactly as Python closes
-a suite. The `block_mapping_pair` node names its `value` field, and the YAML
-adapter gives that node the undelimited-body indent span, so the entry that
-owns each nested collection reaches the last line of its collection and keeps
-that collection's level. A `block_sequence_item` node names no field, so it
-keeps the whole span, and the entry that holds the sequence supplies the level
-of every item. A `flow_mapping` node and a `flow_sequence` node carry their own
-brackets and their own scope, so both supply their own level, and the entry
-that holds one adds no second level. A block scalar (`a: |`) carries no scope
-of its own, so it takes its level from the entry that holds it.
+a suite. The `block_mapping_pair` node names its `value` field. The YAML adapter
+gives that node the undelimited-body indent span. So the entry that owns each
+nested collection reaches the last line of its collection and keeps that
+collection's level. A `block_sequence_item` node names no field, so it keeps the
+whole span, and the entry that holds the sequence supplies the level of every
+item. A `flow_mapping` node and a `flow_sequence` node carry their own brackets
+and their own scope. So both supply their own level. The entry that holds one
+adds no second level. A block scalar (`a: |`) carries no scope of its own, so it
+takes its level from the entry that holds it.
 
-SQL names its parenthesized constructs alone: the column list of a table, a
-call with its arguments, a value list, a parenthesized predicate, and a nested
-query. Each one carries its own opening and closing character, so each one is
-exact. A select list carries no delimiter of its own, so it takes no level, and
-the user indents a continuation of that list.
+SQL names its parenthesized constructs alone:
+
+- the column list of a table
+- a call with its arguments
+- a value list
+- a parenthesized predicate
+- a nested query
+
+Each one carries its own opening and closing character, so each one is exact. A
+select list carries no delimiter of its own, so it takes no level, and the user
+indents a continuation of that list.
 
 ## Analysis Limits
 
@@ -619,10 +663,10 @@ Analysis has no limit of its own (D-022). The buffer bound of
 [`text-model.md`](text-model.md) covers the bytes and the lines of the source,
 and the text bounds the tree and the spans. The indent query climbs the
 ancestors of one position with a loop, so no depth bound applies. A newer
-revision cancels an older analysis, and the cancellation signal alone stops a
-parse that runs without an end (D-023): every parse of this crate reads it,
-including the fence highlight of a hover answer. The public syntax facade
-reports no truncation.
+revision cancels an older analysis. The cancellation signal alone stops a parse
+that runs without an end (D-023). Every parse of this crate reads it, including
+the fence highlight of a hover answer. The public syntax facade reports no
+truncation.
 
 ## Highlight Roles
 
@@ -636,30 +680,29 @@ and Tree-sitter highlight queries share one capture vocabulary across grammars,
 so the mapping serves every language. See [`windows.md`](windows.md) for the
 theme rule.
 
-The public role set is non-exhaustive and keeps the current vocabulary. A
-grammar whose query uses a name of the shared vocabulary that the mapping does
-not yet cover extends the capture mapping before it extends the role set. The `text`
-family of the prose grammars is mapped that way: a title takes the type role, a
-literal and a uniform resource identifier take the string role, and a reference
-takes the constant role. The older words of the same vocabulary are mapped that
-way too: a conditional and a repeat take the keyword role, a field takes the
-property role, a method takes the function role, and a parameter takes the
+The public role set is non-exhaustive and keeps the current vocabulary. Suppose
+a grammar query uses a name of the shared vocabulary that the mapping does not
+yet cover. Then kvim extends the capture mapping before it extends the role set.
+The `text` family of the prose grammars is mapped that way. A title takes the
+type role. A literal and a uniform resource identifier take the string role. A
+reference takes the constant role. The older words of the same vocabulary are
+mapped that way too. A conditional and a repeat take the keyword role. A field
+takes the property role. A method takes the function role. A parameter takes the
 parameter role. The `tag` word of the markup grammars is mapped that way as
-well: a tag names the kind of an element, exactly as a type name names the kind
-of a value, so it takes the type role. An HTML tag name, a CSS tag selector, an
+well. A tag names the kind of an element, exactly as a type name names the kind
+of a value. So it takes the type role. An HTML tag name, a CSS tag selector, an
 XML tag name, and a JSX element name therefore share one role. The `markup`
-family is the newer name of the same `text` family, so each of its names takes
-the role of the older word that carries the same meaning: a heading takes the
-type role, and a link and a raw text take the string role. The remaining older
-words follow the same rule: a floating-point literal takes the number role, a
-storage class takes the keyword role, and a member of a value takes the
-property role.
+family is the newer name of the same `text` family. So each of its names takes
+the role of the older word that carries the same meaning. A heading takes the
+type role. A link and a raw text take the string role. The remaining older words
+follow the same rule. A floating-point literal takes the number role. A storage
+class takes the keyword role. A member of a value takes the property role.
 
 A query may also mark one node with a name that carries no role at all, for
 example the spell-check marker of another editor. The highlighter reads the last
 capture of one node, so such a marker would take the place of the role and leave
-the node plain. kvim therefore turns off every capture that carries no role
-before it highlights, and the role of the node survives.
+the node plain. So kvim turns off every capture that carries no role before it
+highlights. Then the role of the node survives.
 
 ## The Language Server Session
 
@@ -677,11 +720,12 @@ The public project driver returns a future. The host starts and supervises it.
 The library creates no runtime and detaches no task.
 
 `ProjectManager::open` starts nothing. It reserves the budget of one project and
-returns one `ProjectHandle` and one `ProjectDriver`. The manager refuses a second
-project of one identity, and it refuses a project that passes the shared budget
-for projects, processes, open documents, or queue capacity. A refused project
-reserves nothing. The reservation returns to the manager when the handle drops,
-so a closed project, a cancelled project, and a forgotten project all release it.
+returns one `ProjectHandle` and one `ProjectDriver`. The manager refuses a
+second project of one identity. It also refuses a project that passes the shared
+budget for projects, processes, open documents, or queue capacity. A refused
+project reserves nothing. The reservation returns to the manager when the handle
+drops, so a closed project, a cancelled project, and a forgotten project all
+release it.
 
 The handle reads the results of its own project and owns its cancellation.
 `ProjectHandle::close` consumes the handle, cancels that project alone, and waits
@@ -722,9 +766,9 @@ kvim declares the `experimental.serverStatusNotification` capability. A server
 that sends `experimental/serverStatus` states itself when it can answer: it is
 quiescent, and its health is not `error`. Until then an empty report is not
 clean, and kvim waits for the next status. An empty report of a pull that was
-sent before the server became ready is not clean either, and kvim pulls again.
-A request of a server that never becomes ready ends through its cancellation
-owner, through a newer revision, or at a deadline that the caller named.
+sent before the server became ready is not clean either, and kvim pulls again. A
+request of a server that never becomes ready ends through its cancellation owner
+or through a newer revision. It also ends at a deadline that the caller named.
 
 A server can cancel a pull before it asks for the refresh. kvim then waits for
 the next refresh or ready status and pulls again. One changed-file operation
@@ -740,23 +784,32 @@ A published set never completes a refresh-aware request. The compiler check of
 them again under the version of a newer text. A pull completes the request
 alone.
 
-A refresh-aware result therefore holds the analysis of the server over the
-exact text of the request. It does not hold the findings of a compiler check,
-such as a name that does not resolve in Rust, because that check reads the
-files on disk. A versionless publication is not a completion signal and remains
-unsupported.
+A refresh-aware result therefore holds the analysis of the server over the exact
+text of the request. It does not hold the findings of a compiler check. An
+example is a name that does not resolve in Rust. This is because that check
+reads the files on disk. A versionless publication is not a completion signal
+and remains unsupported.
 
-The service profile declares each server as data: the identifier, fallback
-diagnostic source, program, ordered arguments, protocol language identifier,
-formatting role, workspace root markers, initialization options, optional
-workspace settings, and one explicit `CompletionPolicy`. The policy is `Pull`,
-`PullAfterRefresh`, `VersionedPush`, or `Unsupported`. Each built-in declaration
-uses a verified policy or conservatively uses `Unsupported`. Kvim never infers
-an executable name or negotiated prose. It never guesses versionless push
-completion from a quiet period. The session sends what the declaration names.
-Adding a language server therefore means adding one declaration to one service
-profile. No code above the language boundary changes, and no assumption of one
-server appears there.
+The service profile declares each server as data:
+
+- the identifier
+- fallback diagnostic source
+- program
+- ordered arguments
+- protocol language identifier
+- formatting role
+- workspace root markers
+- initialization options
+- optional workspace settings
+- one explicit `CompletionPolicy`
+
+The policy is `Pull`, `PullAfterRefresh`, `VersionedPush`, or `Unsupported`.
+Each built-in declaration uses a verified policy or conservatively uses
+`Unsupported`. Kvim never infers an executable name or negotiated prose. It
+never guesses versionless push completion from a quiet period. The session sends
+what the declaration names. Adding a language server therefore means adding one
+declaration to one service profile. No code above the language boundary changes,
+and no assumption of one server appears there.
 
 One session identity contains project identity, server declaration identity,
 and declaration order. Every request correlation key contains project, server,
@@ -771,7 +824,7 @@ The session owns:
 
 - bounded JSON-RPC framing, with separate header and body limits,
 - no cumulative budget for bytes, requests, or messages (D-022): a long session
-  never reaches an end, and the request identity starts again at 1 after
+  never reaches an end. The request identity starts again at 1 after
   `LSP_REQUESTS_MAX` and skips a pending request,
 - the child-process lifecycle, including start, `initialize`, `shutdown`,
   `exit`, and the next attempt after a failure,
@@ -789,16 +842,23 @@ No event loop reads, writes, or waits for a server. The request queue has no
 fixed size (D-022), so a request never meets a refusal for its count.
 
 That work splits over two crates at one seam. `kvim-lsp` owns the neutral half:
-validated launch requests, injectable launch and lifecycle capabilities, the
-child process, the bounded transport, the standard-error recorder, the
-`initialize` handshake with its deadline and cancellation, the negotiated
-capabilities, and the `shutdown` and `exit` sequence. A launch request owns a
-validated program, ordered arguments, and `WorkspaceRoot`. A launcher receives
-that request for the first attempt and for every restart. It returns standard
-input, standard output, mandatory standard error, and one owning lifecycle
-capability. Callers never receive a mutable Tokio `Command` and cannot override
-Kvim's pipes, protocol, restart, deadline, standard-error, or completion rules.
-Nix command composition remains host policy outside Kvim.
+
+- validated launch requests
+- injectable launch and lifecycle capabilities
+- the child process
+- the bounded transport
+- the standard-error recorder
+- the `initialize` handshake with its deadline and cancellation
+- the negotiated capabilities
+- the `shutdown` and `exit` sequence
+
+A launch request owns a validated program, ordered arguments, and
+`WorkspaceRoot`. A launcher receives that request for the first attempt and for
+every restart. It returns standard input, standard output, mandatory standard
+error, and one owning lifecycle capability. Callers never receive a mutable
+Tokio `Command` and cannot override Kvim's pipes, protocol, restart, deadline,
+standard-error, or completion rules. Nix command composition remains host policy
+outside Kvim.
 
 The lifecycle capability reports typed start, wait, termination, and input or
 output failures with safe source errors. One `ServerProcess` owns the lifecycle
@@ -833,25 +893,25 @@ unimplemented request cannot stall the server.
 
 Workspace containment rejects a path outside the workspace root with a typed
 result. The session decodes a `file` URI and rejects another scheme, a malformed
-escape, and a traversal component. kvim validates every server-supplied range
-against the exact source bytes before it uses that range.
+escape, and a traversal component. Before kvim uses a server-supplied range, it
+validates that range against the exact source bytes.
 
 A definition target outside the root is offered only when the editor reaches
 files outside the root (D-027). `DefinitionTargets` selects that rule, and its
 default offers contained targets alone. The target opens as a
 [file outside the root](files.md#files-outside-the-root).
 
-A file outside the root that a definition answer named joins the session of
-the server that named it, as in Neovim (D-007). The path of such a file selects
-no session, because the workspace does not describe it, so the editor records
-a route for it: the workspace document that asked, and the one server that
-answered. Each request of the file follows the route. The session opens the
-document with its real `file` URI, and it then has diagnostics, a hover, a
+A file outside the root that a definition answer named joins the session of the
+server that named it, as in Neovim (D-007). The path of such a file selects no
+session, because the workspace does not describe it. So the editor records a
+route for it. The route holds the workspace document that asked and the one
+server that answered. Each request of the file follows the route. The session
+opens the document with its real `file` URI. It then has diagnostics, a hover, a
 further definition jump, and the format of that server. A jump from such a file
 to another outside file keeps the workspace document of the first route. The
-route ends when the document closes at its server. A file outside the root
-that the user opens by name has no route and no server, and a question there
-reports that no language server serves the buffer. A session with
+route ends when the document closes at its server. A file outside the root that
+the user opens by name has no route and no server. A question there reports that
+no language server serves the buffer. A session with
 `DefinitionTargets::Workspace` still refuses each document outside its root.
 
 The session sends `didOpen`, `didChange`, and `didClose` for the buffers that
@@ -868,31 +928,34 @@ default check depth runs `clippy`. A declaration function of this kind is the
 only place in kvim that names a setting of one concrete server. See
 [`settings.md`](settings.md).
 
-A language without a server declaration, a language whose servers the workspace
-does not use, and a language whose declared executable is not installed leave
-the editor fully usable with no diagnostics. Kvim reports the state once for
-each attempt.
+These cases leave the editor fully usable with no diagnostics:
+
+- a language without a server declaration
+- a language whose servers the workspace does not use
+- a language whose declared executable is not installed
+
+Kvim reports the state once for each attempt.
 
 A reload replaces the whole text of one buffer and advances its generation while
-its edit version restarts at zero. kvim therefore synchronizes a reload as one
-fresh document open that carries the reloaded text and complete buffer revision.
-It drops every queued change of that buffer. No obsolete revision reaches the
+its edit version restarts at zero. So kvim synchronizes a reload as one fresh
+document open that carries the reloaded text and complete buffer revision. It
+drops every queued change of that buffer. No obsolete revision reaches the
 server, and the server copy replaces the old copy in one step. See
 [`files.md`](files.md).
 
 A server that failed, and a server whose program was missing, stays down until
-the user opens a file of its language. kvim then starts it again, as Neovim
-starts a server when a file loads (D-007). No count ends a server for the run,
-and no attempt follows a failure by itself, so a server that fails at each
-start cannot run in a loop. A program that the user installs while kvim runs is
-found at the next open. While a server is down, its findings are gone, a
-question to it ends at once, and the message line names the state once for each
-attempt. The new server holds no document, so kvim reports the restart after
-its handshake and opens its buffers again. The session does not retry a failed
-request. A headless session starts a server again at its next changed-file
-request, and the request that met the failure ends with a cancelled outcome of
-that server. The handshake has no deadline, as in Neovim (D-023): the progress
-overlay shows the start, and the end of the session ends the wait. Cancellation owns child termination. Shutdown
+the user opens a file of its language. Then kvim starts it again, as Neovim
+starts a server when a file loads (D-007). No count ends a server for the run.
+No attempt follows a failure by itself. So a server that fails at each start
+cannot run in a loop. A program that the user installs while kvim runs is found
+at the next open. While a server is down, its findings are gone. A question to
+it ends at once. The message line names the state once for each attempt. The new
+server holds no document, so kvim reports the restart after its handshake and
+opens its buffers again. The session does not retry a failed request. A headless
+session starts a server again at its next changed-file request. The request that
+met the failure ends with a cancelled outcome of that server. The handshake has
+no deadline, as in Neovim (D-023): the progress overlay shows the start, and the
+end of the session ends the wait. Cancellation owns child termination. Shutdown
 follows the order in [`responsiveness.md`](responsiveness.md).
 
 ### The Markup Of One Hover Answer
@@ -916,21 +979,21 @@ owns that value.
 | An array of the shapes above | One kind for the array | The array holds parts of one answer, and the float shows one text. |
 
 The session joins the parts of an array on separate lines and answers the one
-kind that covers the joined text. A part of plain text decides the whole
-answer. Markdown that a reader shows unchanged keeps every character, and plain
-text that a parser reads as markdown loses the characters that mark up a
-document, so the join takes the kind that loses nothing. The current protocol
-holds only `MarkedString` parts in an array, and every such part is markdown, so
-a mixed array reaches kvim from a server that the protocol does not describe.
+kind that covers the joined text. A part of plain text decides the whole answer.
+Markdown that a reader shows unchanged keeps every character. Plain text that a
+parser reads as markdown loses the characters that mark up a document. So the
+join takes the kind that loses nothing. The current protocol holds only
+`MarkedString` parts in an array. Every such part is markdown. So a mixed array
+reaches kvim from a server that the protocol does not describe.
 
 An object that names no kind and no language is no shape of the protocol, and an
 unknown kind name names no shape either. Both take plain text for the same
 reason.
 
-The session writes the fence of a deprecated pair itself, because the protocol
-defines that pair as one code block and the text alone is no code block. The
-opening fence holds more backticks than the longest run of backticks inside the
-value, so a value that holds a fence of its own never closes the block early.
+The session writes the fence of a deprecated pair itself. The protocol defines
+that pair as one code block and the text alone is no code block. The opening
+fence holds more backticks than the longest run of backticks inside the value.
+So a value that holds a fence of its own never closes the block early.
 
 The editor merges the answers of several servers after this reading. Each answer
 keeps its own kind, because each server declares the markup of its own text.
@@ -944,21 +1007,21 @@ text into one document value, and `kvim-tui` paints it.
 
 `kvim-language` owns the value for the reason that it owns the highlight roles.
 A role is terminal-independent, and the palette lives in `kvim-tui` alone. The
-parse also measures no terminal cell, because `unicode-width` runs in
-`kvim-tui` only. The document therefore holds text, roles, and structure, and
-the renderer holds every glyph, every width, and every color. The fence of a
-code block names a language as well, and only a language adapter may select a
-path by language, so the highlighter of a fence stays inside this crate. The
-language name key of the registry answers that name.
+parse also measures no terminal cell, because `unicode-width` runs in `kvim-tui`
+only. The document therefore holds text, roles, and structure, and the renderer
+holds every glyph, every width, and every color. The fence of a code block names
+a language as well. Only a language adapter may select a path by language. So
+the highlighter of a fence stays inside this crate. The language name key of the
+registry answers that name.
 
 The parse is pure. It reads no clock, no environment, and no file, so one text
 always produces one document.
 
 The session names the document of each markdown answer where that answer
 arrives, beside the text that the server wrote. An answer of plain text carries
-no document at all, because a markdown parse of a plain text removes the
-characters that mark up a document. The float reads the document of an answer
-only while every answer of that float names markdown.
+no document at all. That holds because a markdown parse of a plain text removes
+the characters that mark up a document. The float reads the document of an
+answer only while every answer of that float names markdown.
 
 #### The Blocks Of One Document
 
@@ -973,7 +1036,7 @@ and the content inside it.
 | Rule | Nothing | A thematic break separates two parts of an answer. The renderer draws it, because a glyph and a width are presentation. |
 
 One styled text is one string and a sequence of runs that partition it. A run
-names one byte range and one role, so a wrapped line is a slice of that string
+names one byte range and one role. So a wrapped line is a slice of that string,
 and a role survives a wrap point on both sides of it.
 
 Each block also carries the containers around it, outermost first. A quote
@@ -981,11 +1044,11 @@ container rails every row of the block. A list container indents every row, and
 it names the marker of the item when the block opens that item. The marker of an
 ordered item counts up from the start value of its list, as CommonMark defines.
 A source that jumps numbers therefore reads in order. The renderer builds the
-prefix from the containers, because a marker and the blanks that replace it must
-occupy one terminal width, and only the renderer measures a terminal cell.
+prefix from the containers. This is because a marker and the blanks that replace
+it must occupy one terminal width. Only the renderer measures a terminal cell.
 
 A block reports whether one blank row stands above it. The blocks of one list
-follow one another without a blank row, so a list reads as one list and not as
+follow one another without a blank row. So a list reads as one list and not as
 one paragraph for each item.
 
 #### The Markup Roles
@@ -1006,8 +1069,8 @@ highlight role. See [`windows.md`](windows.md).
 
 A code block carries no role, because its body already names it as code. The
 float paints the range of each highlight span of a code line in the syntax role
-of that span, and every other part of that line in the code span role. A fence
-that carries no span therefore paints in one color, exactly as every fence
+of that span. It paints every other part of that line in the code span role. A
+fence that carries no span therefore paints in one color, exactly as every fence
 painted before the highlight.
 
 #### What The Parse Keeps As Text
@@ -1018,8 +1081,8 @@ no character disappears. A table also needs the width of every column, and only
 the renderer measures a width, so a table has no place in this value.
 
 An image has no place on a terminal screen, so its alternative text takes the
-plain text role. kvim renders no markup, so an HTML block and an inline tag
-arrive as their own text as well.
+plain text role. In kvim, no markup is rendered. So an HTML block and an inline
+tag arrive as their own text as well.
 
 A fence that opens and never closes is already a code block, because CommonMark
 closes it at the end of the text. A hover answer arrives complete, so the parse
@@ -1032,9 +1095,10 @@ the same code carries in a buffer. One text therefore reads the same in a hover
 answer and in an open file.
 
 The document holds the spans of each fence beside its lines. One span addresses
-the line by its index inside the fence and the range by its bytes inside that
-line, exactly as one span of a buffer does, so the renderer paints a fence
-through the mapping that already paints a buffer. `kvim-tui` keeps every color.
+the line by its index inside the fence. It addresses the range by its bytes
+inside that line, exactly as one span of a buffer does. So the renderer paints a
+fence through the mapping that already paints a buffer. `kvim-tui` keeps every
+color.
 
 The highlight reads the language name of the info string and selects its catalog
 entry. It uses the owned `SyntaxHighlighter` that also serves the language
@@ -1042,11 +1106,15 @@ composition instance, so a fence needs no second parser cache. The reader of the
 fence extracts the name because no code above the adapter boundary may match a
 language name.
 
-A fence that names no language, a fence that names a language that no adapter
-declares, and a fence that passes one bound all keep every line and carry no
-span. None of these is a failure. A server may write any info string, and a
-fence without a span reads as plain code, which is the state that every fence
-had before this work.
+Each of these fences keeps every line and carries no span:
+
+- a fence that names no language
+- a fence that names a language that no adapter declares
+- a fence that passes one bound
+
+None of these is a failure. A server may write any info string. A fence without
+a span reads as plain code. That is the state that every fence had before this
+work.
 
 A code line that is wider than the float loses its end, and that clip measures
 terminal cells. The renderer therefore keeps the spans of the part that it
@@ -1060,25 +1128,25 @@ arrives, off the loop, and let the float paint a finished value. The editor can
 also ask for the highlight as a bounded worker job, paint the fence plain until
 the job answers, and repaint once.
 
-kvim highlights the answer where it arrives. The measurement decides it: one
+kvim highlights the answer where it arrives. The measurement decides it. One
 real rust-analyzer hover answer of two fences costs about 68 microseconds of
-highlight work in a release build, and one fence at the source bound costs about
-1.4 milliseconds. The answer already travels the language-server task, which is
-off the loop, so that task absorbs the work and the reader sees one finished
-float. A worker job would add one queue, one identity, one deadline, and one
-repaint for work that costs less than a tenth of one frame.
+highlight work in a release build. One fence at the source bound costs about 1.4
+milliseconds. The answer already travels the language-server task, which is off
+the loop, so that task absorbs the work and the reader sees one finished float.
+A worker job would add one queue, one identity, one deadline, and one repaint
+for work that costs less than a tenth of one frame.
 
 The first fence of one language compiles the highlight query of its grammar,
 which costs about 13 milliseconds. That cost falls once for each grammar of the
-build, the analysis of a buffer shares the compiled result, and it also falls
-off the loop.
+build. The analysis of a buffer shares the compiled result. It also falls off
+the loop.
 
 The markdown parse of one hover answer therefore moves down beside the analysis,
 into `kvim-language`. `kvim-tui` is the layer above, and it renders on the
-terminal event loop, so a document that it parses itself could carry no span.
-[`architecture.md`](architecture.md) owns the layer table, and the direction
-stays one-way: the answer arrives in `kvim-language`, the document is complete
-when it leaves, and `kvim-tui` paints it.
+terminal event loop. So a document that it parses itself could carry no span.
+The file [`architecture.md`](architecture.md) owns the layer table. The
+direction stays one-way. The answer arrives in `kvim-language`. That document is
+complete when it leaves. Then `kvim-tui` paints it.
 
 #### The Join Of Several Answers
 
@@ -1094,7 +1162,7 @@ itself as clipped as soon as one joined document reports itself as clipped.
 The bounds of one document hold over the join as well. The join tests the two
 counts before each block, exactly as the parse tests them before each event. It
 therefore appends no block after the count reached `MARKUP_BLOCKS_MAX` or
-`MARKUP_PIECES_MAX`, and it reports the join as clipped as soon as one of these
+`MARKUP_PIECES_MAX`. It reports the join as clipped as soon as one of these
 bounds stops it. The answers of several servers therefore cost the memory of one
 document.
 
@@ -1119,7 +1187,7 @@ because the float shows at most `FLOAT_ROWS_MAX` rows and already reports that
 it hides content.
 
 The three fence bounds degrade one fence and never the document. A fence above
-one of them keeps every line and carries no span, so it reads as plain code and
+one of them keeps every line and carries no span. So it reads as plain code, and
 the document reports no clip for it. A fence that reaches the span bound carries
 no span at all, because kvim publishes no partial result.
 
@@ -1163,11 +1231,11 @@ The capability carries one number, or one object that names that number in its
 | Another number, or another type | None | Nothing. |
 
 The protocol defines the mode `None` for a result that omits the capability, and
-for an object that omits its `change` member. kvim follows both definitions,
-because a server that reads a change notification declares the mode of that
-notification. The protocol reserves no number above 2, so kvim sends nothing for
-one. A wrong number must never send a change that the server reads as another
-shape.
+for an object that omits its `change` member. Both definitions are followed by
+kvim. This holds because a server that reads a change notification declares the
+mode of that notification. The protocol reserves no number above 2, so kvim
+sends nothing for one. A wrong number must never send a change that the server
+reads as another shape.
 
 kvim sends `didOpen` and `didClose` in every mode, because each request of the
 session names one open document. A server that asks for no synchronization
@@ -1177,7 +1245,7 @@ version. No answer of that server then describes text that the buffer does not
 hold.
 
 An incremental session derives the changes of one `didChange` from one applied
-edit transaction, and it sends them in descending order, because the protocol
+edit transaction. It sends them in descending order, because the protocol
 applies them one after the other.
 
 A full session sends one change that carries the complete text and no range. It
@@ -1192,8 +1260,9 @@ name the mode in the object form, and eleven name it as one number, so kvim must
 read both forms. `marksman` names a full synchronization in the object form.
 
 No declared server of this build omits the capability, so the `None` mode serves
-no server today. kvim implements the mode because the protocol defines it, and
-because a later release can declare a server that uses it.
+no server today. Still, kvim implements the mode. It does so because the
+protocol defines it, and because a later release can declare a server that uses
+it.
 
 One full change carries the text of the document, exactly as one `didOpen` does,
 so `LSP_MESSAGE_BYTES_MAX` bounds both by the same rule.
@@ -1207,10 +1276,10 @@ withdrawal and a newer request of the same kind end it as cancelled. A save
 that waits for its format writes the buffer.
 
 A definition, a hover, and a pull have no deadline. A format keeps
-`LSP_FORMAT_DEADLINE`. The session sends `$/cancelRequest` for each request
-that ends before its answer, and it drops a later answer. The session therefore
-waits for at most one request of each kind and one pull for each open document,
-also when a server answers no cancelled request.
+`LSP_FORMAT_DEADLINE`. The session sends `$/cancelRequest` for each request that
+ends before its answer, and it drops a later answer. The session therefore waits
+for at most one request of each kind and one pull for each open document. It
+does so also when a server answers no cancelled request.
 
 The editor withdraws a waiting definition or hover question at each of these
 moments, and it reports nothing:
@@ -1227,8 +1296,8 @@ owns the notice of the wait.
 
 Neovim differs here. It sends no `$/cancelRequest` for a hover or a definition,
 and `Ctrl-C` does not end either one. It ignores a late hover answer after a
-cursor move, and it still follows a late definition answer. kvim follows Neovim
-for a pull: a newer pull cancels the running one.
+cursor move, and it still follows a late definition answer. For a pull, kvim
+follows Neovim: a newer pull cancels the running one.
 
 Two servers of one language number their requests on their own. The editor
 therefore matches an answer by the server and the request number together.
@@ -1284,7 +1353,7 @@ stopped server that restarts opens every document again on its own.
 
 A session that ends sends `shutdown` and `exit` and waits for no answer (D-023).
 `ServerProcess::close` then asks the lifecycle to end the process group and
-returns when that request is complete, so the group has received its kill before
+returns when that request is complete. So the group has received its kill before
 the session task ends. The editor waits for the session tasks at exit, so no
 server outlives it. A task without a deadline reaps the child, and a stream pair
 without a child has nothing to end. A server that fails an attempt ends the same
@@ -1292,13 +1361,13 @@ way.
 
 The result queue of a session holds one result, and every send waits for the
 editor to take it (D-022). The editor sends to a session through a queue that
-never blocks, and a session blocks on the result queue only while the session
-runs: a cancelled session gives the result up, also the facts of the standard
-error, so neither side can wait for the other when the editor ends.
+never blocks. A session blocks on the result queue only while the session runs.
+A cancelled session gives the result up, also the facts of the standard error.
+So neither side can wait for the other when the editor ends.
 
 A transaction of many changes costs more as incremental changes than as the
 document. The session then sends one `didChange` with a single content change
-that names no range and carries the exact text, which is the smaller message
+that names no range and carries the exact text. This is the smaller message
 (`LanguageServerHandle::replace`). Both synchronization modes accept that shape,
 and the document stays open, so the server keeps its state and its diagnostics.
 One change always stays incremental.
@@ -1410,9 +1479,9 @@ A result identifier has no bound of its own: the message bound covers it
 (D-022).
 
 A report may also carry a `relatedDocuments` member, which describes other
-documents. The session ignores that member and never parses it. kvim pulls each
-open document on its own, so a related report would repeat a set that the
-session already asks for, and an ignored member allocates nothing.
+documents. The session ignores that member and never parses it. Each open
+document is pulled by kvim on its own. So a related report would repeat a set
+that the session already asks for. An ignored member allocates nothing.
 
 A pull that fails keeps the previous set. The session publishes
 `LanguageOutcome::PullFailed`, and the editor writes it into its log only, as
@@ -1459,13 +1528,13 @@ count all read the moved place. The rules are those of the extmark that Neovim
   finding at that place without text. Its sign, its float, and its count stay,
   and `]d` and `[d` pass it. `dd` on the line of a finding therefore leaves the
   sign on the line that moves up.
-- An undo and a redo put each finding back where it was on that side of the
-  undo step, also a finding whose text the step removed.
+- An undo and a redo put each finding back where it was on that side of the undo
+  step. They do so also for a finding whose text the step removed.
 
 Each change of a buffer names the ranges that it replaced. See
 [`text-model.md`](text-model.md). The editor moves each finding by those ranges
-with one binary search, so a move costs time by the number of findings and
-replaced ranges, and it reads no buffer text. The replaced ranges alone cannot
+with one binary search. So a move costs time by the number of findings and
+replaced ranges. It reads no buffer text. The replaced ranges alone cannot
 restore a finding that an edit touched. For each undo step since the set
 arrived, the editor therefore keeps the place of each touched finding on both
 sides of the step. The undo history bounds the number of steps, and a step that
@@ -1494,8 +1563,8 @@ findings this way.
 
 The server asks kvim to pull again with `workspace/diagnostic/refresh`. The
 session accepts that request and schedules one pull for each open document of
-that session. kvim answers every unsolicited server request, so no request of a
-server can stall it.
+that session. Every unsolicited server request is answered by kvim. So no
+request of a server can stall it.
 
 ### Changed-File Diagnostics
 
@@ -1565,7 +1634,7 @@ Marker-gated declarations have no neutral identity and start no lifecycle. This
 existing mapping needs no additional public API.
 
 The hub holds one active request. A conversation reads that request as soon as
-its server answers the handshake, so a request that a caller sent before the
+its server answers the handshake. So a request that a caller sent before the
 process started still reaches that server. A server that is not installed never
 serves an attempt, so the supervisor also shows every recorded step to its
 conversation. The liveness of that server then answers the request with an
@@ -1576,9 +1645,9 @@ revision again. One open notification carries the complete text, so the sequence
 serves every synchronization mode and it triggers a fresh analysis of a push
 server.
 
-The report keeps the related information that names the changed document. kvim
-holds the exact text of that document only, so a range of another document has
-no text to validate against and that entry leaves the report.
+The report keeps the related information that names the changed document. Only
+the exact text of that document is held by kvim. So a range of another document
+has no text to validate against. That entry leaves the report.
 
 ### The Settings Channel
 
@@ -1588,7 +1657,7 @@ instead of the initialization options. Such a server asks with
 notification when the configuration changes.
 
 The settings are adapter data. One declaration names a pure function of the
-language-neutral settings, exactly as it names the initialization options, so no
+language-neutral settings, exactly as it names the initialization options. So no
 code above the adapter boundary names a setting of one concrete server.
 
 A declaration that names settings changes three things for its own session:
@@ -1600,15 +1669,15 @@ A declaration that names settings changes three things for its own session:
 - The session answers the `workspace/configuration` request of the server.
 
 The answer holds one value for each requested item. An item that names a section
-receives the member of that name, and an item that names no section, or that
-names the empty section, receives the complete settings object. A section that
-the object does not hold receives the null value. One request is one message,
-so `LSP_MESSAGE_BYTES_MAX` bounds its items.
+receives the member of that name. An item that names no section, or that names
+the empty section, receives the complete settings object. A section that the
+object does not hold receives the null value. One request is one message, so
+`LSP_MESSAGE_BYTES_MAX` bounds its items.
 
-`kvim_lsp::answer_server` holds these answers. The editor session, the
-headless session, and the handshake all answer through it, so each of them
-accepts the progress token and the refresh that the handshake declares, and
-each answers the configuration that its declaration names.
+`kvim_lsp::answer_server` holds these answers. The editor session, the headless
+session, and the handshake all answer through it. So each of them accepts the
+progress token and the refresh that the handshake declares. Each also answers
+the configuration that its declaration names.
 
 A headless session also reads its server between two requests. It answers each
 request, it records a refresh and a server status for the next request, and it
@@ -1690,9 +1759,9 @@ resynchronization.
 The mirror records the start of each line, so one conversion costs the length of
 its line and never a walk over the document. One list of diagnostics therefore
 stays linear in the text that it marks. Each open document stays below the
-maximum file size of [`text-model.md`](text-model.md), and
-the buffer list of the editor bounds the documents, so the mirrors of one
-session stay bounded. The same two bounds hold for the mirror of a full session.
+maximum file size of [`text-model.md`](text-model.md). The buffer list of the
+editor bounds the documents. So the mirrors of one session stay bounded. The
+same two bounds hold for the mirror of a full session.
 
 The conversion covers both directions.
 
@@ -1707,9 +1776,9 @@ convert.
 Two rules bound a column that its line does not hold. A column above the end of
 its line becomes the end of that line, which is the rule that the protocol
 defines. A column inside a character is a typed failure, because an edit at such
-a column would split that character and corrupt the buffer. kvim publishes no
-partial result, so one rejected position rejects the complete answer that
-carries it.
+a column would split that character and corrupt the buffer. So kvim publishes no
+partial result. One rejected position rejects the complete answer that carries
+it.
 
 A received line behind the document means the end of the document, as in
 Neovim. `fish-lsp` names the whole document with the end
@@ -1722,7 +1791,7 @@ A definition target can name a document that the session does not hold open. No
 mirrored text then holds the line that the column indexes, so the target keeps
 the line and the column that the server sent. The line stays exact, because no
 encoding changes a line index, and the column stays exact for a line of ASCII
-text. The target moves the cursor and changes no buffer content, so a line with
+text. The target moves the cursor and changes no buffer content. So a line with
 text above the Basic Multilingual Plane can place the cursor a few columns away.
 
 One backward step of the jump list opens a document through this same path. The
@@ -1731,11 +1800,11 @@ because the answer describes the document that the server read. A recorded
 position of the jump list clamps into the loaded document, because the file can
 shrink after the editor records it. See [`windows.md`](windows.md).
 
-A definition or a hover answer acts only while the window that asked holds the
-focus, shows the buffer that asked, and that buffer has the revision of the
-question. Any other answer is obsolete, and kvim drops it without a message. The
-jump target of another file belongs to the open request, so a failed open drops
-it.
+A definition or a hover answer acts only under three conditions. The window that
+asked holds the focus. It shows the buffer that asked. That buffer has the
+revision of the question. Any other answer is obsolete, and kvim drops it
+without a message. The jump target of another file belongs to the open request,
+so a failed open drops it.
 
 ## Workspace Root Markers
 
@@ -1755,14 +1824,14 @@ directory is therefore outside the project, and it decides nothing.
 
 An empty marker table names no marker, so its server always starts. Only the
 `eslint` declaration of JavaScript, of TypeScript, and of TSX names markers
-today, and it names the twelve file names that can hold an eslint
-configuration. Every other declaration of the registry names none. `clangd`,
-`glsl_analyzer`, `gopls`, `zls`, and `asm-lsp` each serve a single file as well
-as a complete project. `typescript-language-server`,
-`vscode-html-language-server`, `vscode-css-language-server`, `lemminx`, `sqls`,
-`tofu-ls`, and `yaml-language-server` do the same. The lookup also reads the
-workspace root alone. A marker would therefore stop such a server in an
-ordinary subdirectory layout.
+today. It names the twelve file names that can hold an eslint configuration.
+Every other declaration of the registry names none. `clangd`, `glsl_analyzer`,
+`gopls`, `zls`, and `asm-lsp` each serve a single file as well as a complete
+project. `typescript-language-server`, `vscode-html-language-server`,
+`vscode-css-language-server`, `lemminx`, `sqls`, `tofu-ls`, and
+`yaml-language-server` do the same. The lookup also reads the workspace root
+alone. A marker would therefore stop such a server in an ordinary subdirectory
+layout.
 
 The headless project probes all bounded distinct markers once during project
 creation. The probe runs off the host event loop and asks for one path for each
@@ -1798,13 +1867,22 @@ profile's stable language identity and every applicable server declaration in
 source order. Several declarations for one language remain several servers.
 
 Project realization validates the workspace root as `WorkspaceRoot`. For each
-declaration it publishes stable language and server identity, fallback
-diagnostic source, program, ordered arguments, protocol language identifier,
-root markers, typed gate outcome, realized initialization options, realized
-workspace settings, and declared `CompletionPolicy`. The neutral server IDs
-used by `DiagnosticsHub` and the project declaration map back to the same
-published identities. Source fallback and merge order therefore remain stable
-across requests and restarts.
+declaration it publishes these facts:
+
+- stable language and server identity
+- fallback diagnostic source
+- program
+- ordered arguments
+- protocol language identifier
+- root markers
+- typed gate outcome
+- realized initialization options
+- realized workspace settings
+- declared `CompletionPolicy`
+
+The neutral server IDs used by `DiagnosticsHub` and the project declaration map
+back to the same published identities. Source fallback and merge order therefore
+remain stable across requests and restarts.
 
 Realization does not start a runtime, detach a task, or execute a driver. The
 host owns the runtime, runs the project driver, and can cache the owning project
@@ -1836,10 +1914,10 @@ prefix, because the prefix would then repeat on every row without telling the
 reader anything.
 
 The count reads the names, not the servers. One server reports under more than
-one name when it separates its own tools: rust-analyzer names `rustc` for a
-compiler diagnostic and `clippy` for a lint of the same buffer. The reader needs
-both names, although one server sent them. A name that is empty names nothing,
-so it never turns the other names on.
+one name when it separates its own tools. For example, rust-analyzer names
+`rustc` for a compiler diagnostic and `clippy` for a lint of the same buffer.
+The reader needs both names, although one server sent them. A name that is empty
+names nothing, so it never turns the other names on.
 
 The rule reads the complete buffer, not the cursor position. Every diagnostic of
 one buffer therefore names its producer, or none of them does, and one
@@ -1892,12 +1970,11 @@ Tokio `AsyncRead` and `AsyncWrite`; the protocol reader must own a partial frame
 across cancellation. The existing envelope queue and protocol byte limits bound
 data after transport.
 
-The default launcher starts each server in a process group of its own. A
-forced end sends `SIGKILL` to the group, so a program that the server started,
-such as `cargo` or the `node` process behind a wrapper script, ends with it.
-The handshake sends the process number of kvim, so a server can also end
-itself when kvim is gone. An injected launcher owns the same duty for its own
-processes.
+The default launcher starts each server in a process group of its own. A forced
+end sends `SIGKILL` to the group. So a program that the server started ends with
+it. Examples are `cargo` and the `node` process behind a wrapper script. The
+handshake sends the process number of kvim, so a server can also end itself when
+kvim is gone. An injected launcher owns the same duty for its own processes.
 
 A language-server session owns a long-lived child process through the supplied
 process spawner. One session serves each declared server in use, and the system refuses a
@@ -1915,7 +1992,7 @@ every other result uses. No code above the session parses protocol text.
 
 Every report carries the generation of the session attempt that produced it. A
 restart raises the generation, because the new server assigns its own tokens.
-The editor drops every report below the generation that it already accepted, so
+The editor drops every report below the generation that it already accepted. So
 a report of a server that no longer runs never changes visible state.
 
 Only a `begin` report creates an item. A `report` or an `end` for a token that
@@ -1932,16 +2009,16 @@ bottom right corner of the body band, above the statusline. It is decoration: it
 moves no cursor, it changes no buffer text, and it paints over the buffer.
 
 The overlay holds one group for each language server. A group shows its items
-and then its own title row, which names the server and carries the spinner while
-one item of the group runs. An item shows its state, its message, and the
+and then its own title row. That row names the server and carries the spinner
+while one item of the group runs. An item shows its state, its message, and the
 completion that the server reported. A finished item shows the done icon and
 leaves after its lifetime.
 
 The overlay carries language server progress alone. Every other report of the
-editor, such as a completed save, a clipboard notice, or a failed file
-operation, stays on the message line and the statusline. The reference
+editor stays on the message line and the statusline. Examples are a completed
+save, a clipboard notice, and a failed file operation. The reference
 `fidget.nvim` configuration also routes the editor notifications onto its
-surface, and kvim does not: a second surface for those reports repeats what the
+surface. But kvim does not. A second surface for those reports repeats what the
 message line already shows. An editor with no server activity therefore paints
 no overlay and reports no deadline for one.
 
@@ -1954,9 +2031,9 @@ places the text where the reference places it. It keeps no row above or below
 its text.
 
 [`settings.md`](settings.md) owns the row bound, the spinner period, and the
-lifetime of a finished item. [`responsiveness.md`](responsiveness.md) owns the
-deadline path that advances the spinner, because the renderer draws only after a
-visible state change and runs no frame loop.
+lifetime of a finished item. The file [`responsiveness.md`](responsiveness.md)
+owns the deadline path that advances the spinner. This is because the renderer
+draws only after a visible state change and runs no frame loop.
 
 ## Diagnostics
 
@@ -1969,10 +2046,10 @@ The diagnostic float shows every diagnostic of the cursor position, not the
 first one alone. One blank row separates two diagnostics, so a reader sees where
 one message ends and the next one starts.
 
-kvim holds the newest set of each server of one buffer, and it merges the sets
-into the ordered list that the float and the navigation read. A new set of one
-server replaces the previous set of that server alone. The section above owns
-the merge rule and the producer name.
+kvim holds the newest set of each server of one buffer. It merges the sets into
+the ordered list that the float and the navigation read. A new set of one server
+replaces the previous set of that server alone. The section above owns the merge
+rule and the producer name.
 
 [`input-actions.md`](input-actions.md) owns the diagnostic keys.
 
@@ -2000,7 +2077,7 @@ The float bounds both dimensions. A long message wraps at `FLOAT_COLUMNS_MAX`
 terminal cells, or at the window width when the window is narrower. The wrap
 counts terminal cells, so it never splits a wide character. The float shows at
 most `FLOAT_ROWS_MAX` rows and replaces the last row with `...` as soon as it
-holds more, so no row disappears without a note.
+holds more. So no row disappears without a note.
 
 The float is decoration. It changes no buffer text, no line mapping, and no
 cursor position, and the next key closes it. See [`windows.md`](windows.md) for
@@ -2011,9 +2088,9 @@ the overlay layering.
 The float holds one plain text or one markup document. A hover answer becomes a
 document only while every server answer of it names markdown, and the float then
 joins the document of each answer. One answer of plain text therefore decides
-the whole float, because a markdown parse of a plain text removes the characters
-that mark up a document. A diagnostic message is plain text as well, so it
-reaches the float unchanged.
+the whole float. That holds because a markdown parse of a plain text removes the
+characters that mark up a document. A diagnostic message is plain text as well,
+so it reaches the float unchanged.
 
 The float parses nothing. `kvim-language` names every block, every role, and
 every highlight span before the answer reaches this layer, so the terminal event
@@ -2035,9 +2112,10 @@ Each row starts with the prefix of the containers of its block.
 Every list container of one document occupies the same field, so a row that
 continues an item stands under the text of that item. The widest marker of the
 document decides that field, and `FLOAT_LIST_FIELD_CELLS_MAX` bounds it. A
-marker that is wider than the field loses its end, because a list that keeps one
-left edge reads better than one marker that keeps every digit. An unordered item
-takes the marker `•`, and an ordered item takes its number and a full stop.
+marker that is wider than the field loses its end. This is because a list that
+keeps one left edge reads better than one marker that keeps every digit. An
+unordered item takes the marker `•`, and an ordered item takes its number and a
+full stop.
 
 The body of a block decides the rest of the row.
 
@@ -2048,9 +2126,9 @@ The body of a block decides the rest of the row.
 | Code | One row for each source line. Each highlight span takes its own syntax role, and the rest of the line takes the code role. | A code line must not wrap, so a line that is wider than the float loses its end, and the spans of the part that survives stay aligned to it. |
 | Rule | One row of `─` | The break is as wide as the widest other row of the float, so a short answer keeps a narrow float. |
 
-A document that reports itself as clipped ends with the `...` note of the float,
-exactly as a float that holds more rows than it shows. The reader therefore sees
-one note for every part of an answer that the float hides.
+A document that reports itself as clipped ends with the `...` note of the float.
+A float that holds more rows than it shows ends the same way. The reader
+therefore sees one note for every part of an answer that the float hides.
 
 ## Formatting
 
@@ -2079,9 +2157,9 @@ one undo reverses a complete format. It rejects an answer whose buffer revision
 is obsolete, including an equal edit version from an older generation. It never
 applies a change that was computed against different content.
 
-A format belongs to the buffer that asked for it. kvim applies the answer to that
-buffer also when it is hidden or unfocused, and the save that waits for the answer
-writes that buffer.
+A format belongs to the buffer that asked for it. The answer goes to that buffer
+also when it is hidden or unfocused. The save that waits for the answer writes
+that buffer.
 
 Neither formatter has a deadline (D-023). The wait notice names `Ctrl-C`.
 
@@ -2101,16 +2179,16 @@ argument is a literal text, or the place of the document path. A formatter that
 reads its rules from the file name needs that place. `prettier` takes the
 document on standard input, and it selects its parser from the path that this
 argument carries. `clang-format` reads the same kind of path in the argument
-that follows its `--assume-filename` flag, and it selects its style and its
-language from that path.
+that follows its `--assume-filename` flag. It selects its style and its language
+from that path.
 
 A formatter that reads the format from the extension of that path needs one more
 argument as soon as its adapter owns a file name. A file name key exists exactly
-because the extension of that file names no format, so the program infers no
+because the extension of that file names no format. So the program infers no
 format from it and refuses the document. The declaration of such an adapter
-therefore names the format itself, and it keeps the document path beside that
-name for the configuration of the project. The JSON adapter shows the rule: it
-owns `flake.lock`, so it names `--parser json` beside `--stdin-filepath`.
+therefore names the format itself. It keeps the document path beside that name
+for the configuration of the project. The JSON adapter shows the rule: it owns
+`flake.lock`, so it names `--parser json` beside `--stdin-filepath`.
 
 kvim writes the exact buffer text to the standard input of the program, and it
 reads the formatted document from the standard output. The program runs on the
@@ -2133,42 +2211,47 @@ kvim also rejects a formatted document above the maximum file size of
 [`text-model.md`](text-model.md), because that document would build a buffer
 that kvim refuses to load.
 
-kvim rejects the answer of a program that reports a non-zero exit code, that
-writes no text although the buffer holds text, or that writes bytes that are not
-UTF-8. No branch reads the message text of the standard error.
+kvim rejects the answer of a program in three cases. The program reports a
+non-zero exit code. Or it writes no text although the buffer holds text. Or it
+writes bytes that are not UTF-8. No branch reads the message text of the
+standard error.
 
 An external formatter runs in the workspace root. A program that receives no
 path, such as `yamlfmt -`, finds the configuration of the project from its
-working directory, and the project keeps that configuration in its root. The
-user's Neovim runs its formatters there too. The formatter of a file outside
-the workspace runs in the directory of that file, because the workspace does
-not describe it. `FormatterRequest::in_directory` names the directory, and a
-host that names none keeps the directory of its process.
+working directory. The project keeps that configuration in its root. The user's
+Neovim runs its formatters there too. The formatter of a file outside the
+workspace runs in the directory of that file, because the workspace does not
+describe it. `FormatterRequest::in_directory` names the directory, and a host
+that names none keeps the directory of its process.
 
 ### Format On Save
 
 Format-on-save is enabled for each new buffer. The default belongs to
 `EditorSettings`. The toggle is per buffer, so a change affects only the active
-buffer and does not change the default for other buffers. kvim reports the
-current state on the message line after each toggle. The statusline also shows
-the state of the focused buffer, so a window focus change reports the state of
+buffer and does not change the default for other buffers. After each toggle,
+kvim reports the current state on the message line. The statusline also shows
+the state of the focused buffer. So a window focus change reports the state of
 the buffer that the new window shows. See [`windows.md`](windows.md).
 
-A buffer formats only while its language adapter declares a formatter. A buffer
-without a file name, a path that no adapter owns, and an adapter that declares
-neither an external formatter nor a formatting server therefore have no
-formatter. kvim shows no format-on-save state for such a buffer, and the toggle
-reports the missing formatter instead of changing a state that no save can act
-on. A save of such a buffer also starts no format request, because no formatter
-can answer one.
+A buffer formats only while its language adapter declares a formatter. These
+cases therefore have no formatter:
+
+- a buffer without a file name
+- a path that no adapter owns
+- an adapter that declares neither an external formatter nor a formatting server
+
+For such a buffer, kvim shows no format-on-save state. The toggle reports the
+missing formatter instead of changing a state that no save can act on. A save of
+such a buffer also starts no format request, because no formatter can answer
+one.
 
 The absent request and the remembered state are two different things. The save
 sends no request, and it changes no state. The per-buffer state itself stays
-unchanged, so a buffer keeps the state that the user chose if a later release
+unchanged. So a buffer keeps the state that the user chose if a later release
 declares a formatter for its language.
 
 The rule reads adapter data alone. An installed, missing, gated, or stopped
-server is a runtime state that the reports of the sections above own, and a
+server is a runtime state that the reports of the sections above own. A
 formatter program that the host does not hold is the same kind of state. A
 buffer whose adapter declares a formatter therefore keeps its format-on-save
 state while that formatter is absent.
@@ -2177,9 +2260,9 @@ A format-on-save failure or timeout does not cancel the save. kvim saves the
 unformatted buffer content.
 
 The save report names that state. The save writes the message line after the
-format, so a format that wrote its own message would lose it to the save report,
-and the user would read only that the file was written. The format therefore
-hands its state to the save, and the save names the state beside its own result.
+format. So a format that wrote its own message would lose it to the save report.
+The user would read only that the file was written. The format therefore hands
+its state to the save, and the save names the state beside its own result.
 
 The rule gives the user three readable outcomes:
 
