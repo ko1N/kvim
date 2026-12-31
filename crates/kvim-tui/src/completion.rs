@@ -38,6 +38,7 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::Rect;
@@ -46,6 +47,7 @@ use kvim_fuzzy::rank;
 use kvim_input::{CommandLineCommand, escape_path, expand_path};
 use kvim_ui::ListViewport;
 use kvim_workspace::Candidate;
+use tokio_util::sync::CancellationToken;
 
 use super::cells::{text_cells, truncate_cells_left};
 use super::overlay::{OVERFLOW_NOTE, fill};
@@ -487,7 +489,27 @@ fn completion_first_row(candidates: usize, selected: usize, shown: usize) -> usi
     first.min(last_start)
 }
 
-/// Returns the completion candidates of one command line.
+/// Returns the candidates of one answer, and ranks on the calling thread when
+/// the answer needs a rank.
+pub(super) fn ready_candidates(ask: CompletionAsk) -> Vec<String> {
+    match ask {
+        CompletionAsk::Ready(candidates) => candidates,
+        CompletionAsk::Rank(rank) => rank.run(&CancellationToken::new()).candidates,
+    }
+}
+
+/// What one completion key of the command line needs.
+#[derive(Debug)]
+pub(crate) enum CompletionAsk {
+    /// The candidates are known at once: command names, or no path at all.
+    Ready(Vec<String>),
+    /// The walked files need a rank. A whole walk is too long for the event
+    /// loop, so the rank runs on the worker service.
+    Rank(PathRank),
+}
+
+/// Returns what the completion of one command line needs: its candidates, or
+/// the rank that finds them.
 ///
 /// The candidates name kvim's own commands and the files of kvim's own
 /// workspace, so this producer stays inside the crate. A host holds neither
@@ -508,39 +530,109 @@ fn completion_first_row(candidates: usize, selected: usize, shown: usize) -> usi
 /// cancelled or timed out walk, so the completion then offers no path and the
 /// command line stays usable. Every file comes from a walk of the workspace
 /// root, so no candidate reaches outside that root. See `docs/files.md`.
-pub(super) fn command_line_candidates(
+pub(super) fn command_line_ask(
     line: &str,
-    files: &[Candidate],
+    files: &Arc<[Candidate]>,
     paths: Option<&PathContext>,
-) -> Vec<String> {
+    cycle: CompletionCycle,
+) -> CompletionAsk {
     let Some(argument) = CommandLineCommand::path_argument(line) else {
-        return CommandLineCommand::names_matching(line);
+        return CompletionAsk::Ready(CommandLineCommand::names_matching(line));
     };
-    let typed = match paths {
+    if files.is_empty() {
+        return CompletionAsk::Ready(Vec::new());
+    }
+    let query = match paths {
         Some(paths) => match paths.query(argument.typed) {
             Some(query) => query,
-            None => return Vec::new(),
+            None => return CompletionAsk::Ready(Vec::new()),
         },
         None => argument.typed.to_owned(),
     };
-    rank(
-        &typed,
-        files
-            .iter()
-            .map(|candidate| (candidate.name(), candidate.directory())),
-    )
-    .into_iter()
-    .filter_map(|index| files.get(index))
-    .map(|candidate| {
-        let path = candidate.relative_path().display().to_string();
-        // A candidate that the command expands must still name its file.
-        let path = match paths {
-            Some(_) => escape_path(&path),
-            None => path,
-        };
-        format!("{} {path}", argument.name)
+    CompletionAsk::Rank(PathRank {
+        id: 0,
+        line: line.to_owned(),
+        command: argument.name.to_owned(),
+        query,
+        escape: paths.is_some(),
+        files: Arc::clone(files),
+        cycle,
     })
-    .collect()
+}
+
+/// One rank of the walked files against the typed path of one command line.
+///
+/// The event loop builds it, and the worker service runs it. The identity and
+/// the line let the prompt reject an obsolete answer. See `docs/files.md`.
+#[derive(Debug)]
+pub struct PathRank {
+    /// The identity that the prompt gave the rank.
+    pub(crate) id: u64,
+    /// The line that asked, which the answer must still match.
+    line: String,
+    /// The command name that each candidate keeps.
+    command: String,
+    /// The search text of the typed path.
+    query: String,
+    /// Whether the command expands its path, so a candidate is escaped.
+    escape: bool,
+    /// The files of the walk.
+    files: Arc<[Candidate]>,
+    /// The direction of the key that asked.
+    cycle: CompletionCycle,
+}
+
+/// The candidates that one [`PathRank`] found.
+#[derive(Debug)]
+pub struct PathRanked {
+    /// The identity of the rank.
+    pub(crate) id: u64,
+    /// The line that asked.
+    pub(crate) line: String,
+    /// The direction of the key that asked.
+    pub(crate) cycle: CompletionCycle,
+    /// The completed lines, with the best first.
+    pub(crate) candidates: Vec<String>,
+}
+
+impl PathRank {
+    /// Ranks every walked file and writes one completed line for each match.
+    ///
+    /// The call blocks. Run it on the worker service only. A cancelled rank
+    /// returns no candidate.
+    #[must_use]
+    pub fn run(self, cancellation: &CancellationToken) -> PathRanked {
+        let ranked = if cancellation.is_cancelled() {
+            Vec::new()
+        } else {
+            rank(
+                &self.query,
+                self.files
+                    .iter()
+                    .map(|candidate| (candidate.name(), candidate.directory())),
+            )
+        };
+        let candidates = ranked
+            .into_iter()
+            .filter_map(|index| self.files.get(index))
+            .map(|candidate| {
+                let path = candidate.relative_path().display().to_string();
+                // A candidate that the command expands must still name its file.
+                let path = if self.escape {
+                    escape_path(&path)
+                } else {
+                    path
+                };
+                format!("{} {path}", self.command)
+            })
+            .collect();
+        PathRanked {
+            id: self.id,
+            line: self.line,
+            cycle: self.cycle,
+            candidates,
+        }
+    }
 }
 
 /// The values that a typed path expands with.
@@ -580,4 +672,4 @@ impl PathContext {
 
 #[cfg(test)]
 #[path = "completion_tests.rs"]
-mod tests;
+pub(super) mod tests;

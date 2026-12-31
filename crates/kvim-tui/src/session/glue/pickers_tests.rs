@@ -65,15 +65,15 @@ fn the_command_line_completes_a_path_with_the_ranking_of_the_picker() {
     // complete path as the picker does. The two names hold the same score and
     // the same width, so the source order decides between them.
     assert_eq!(
-        crate::completion::command_line_candidates("e src/m", &walked_files(), None),
+        crate::completion::tests::command_line_candidates("e src/m", &walked_files(), None),
         ["e src/main.rs", "e src/mode.rs"],
         "the completion applies the shared fuzzy ranking"
     );
 
-    press_code(&mut session, KeyCode::Tab);
+    press_completion(&mut session, KeyCode::Tab);
     assert_eq!(prompt_text(&session), "e src/main.rs");
     assert_eq!(completion_outcome(&session), CompletionOutcome::Listed);
-    press_code(&mut session, KeyCode::Tab);
+    press_completion(&mut session, KeyCode::Tab);
     assert_eq!(prompt_text(&session), "e src/mode.rs");
 
     // The completed line keeps the command name that the user typed, and the
@@ -84,7 +84,7 @@ fn the_command_line_completes_a_path_with_the_ranking_of_the_picker() {
     );
 
     // The candidates stay anchored to the typed text, so the cycle wraps.
-    press_code(&mut session, KeyCode::Tab);
+    press_completion(&mut session, KeyCode::Tab);
     assert_eq!(prompt_text(&session), "e src/main.rs");
     press_code(&mut session, KeyCode::Esc);
     assert_eq!(prompt_text(&session), "e src/m");
@@ -98,7 +98,7 @@ fn a_completion_places_the_cursor_after_the_written_candidate() {
     answer_completion_walk(&mut session, walked_files());
 
     // The candidate replaces the whole line, so the reader continues after it.
-    press_code(&mut session, KeyCode::Tab);
+    press_completion(&mut session, KeyCode::Tab);
     assert_eq!(prompt_text(&session), "e src/main.rs");
     assert_eq!(prompt_cursor(&session), 13);
 
@@ -117,14 +117,17 @@ fn the_command_line_offers_no_path_before_the_walk_answers() {
 
     // The walk still waits for the worker service, so the key changes nothing
     // and reports nothing. The event loop never waits for the result.
-    assert_eq!(press_code(&mut session, KeyCode::Tab), Redraw::Skipped);
+    assert_eq!(
+        press_completion(&mut session, KeyCode::Tab),
+        Redraw::Skipped
+    );
     assert_eq!(prompt_text(&session), "e src/ma");
     assert!(!completing(&session));
     assert_eq!(message(&session), "");
 
     // The same key offers the files after the result arrives.
     answer_completion_walk(&mut session, walked_files());
-    assert_eq!(press_code(&mut session, KeyCode::Tab), Redraw::Needed);
+    assert_eq!(press_completion(&mut session, KeyCode::Tab), Redraw::Needed);
     assert_eq!(prompt_text(&session), "e src/main.rs");
 }
 
@@ -134,7 +137,10 @@ fn a_path_without_a_match_and_an_empty_walk_open_no_list() {
     press(&mut session, ':');
     type_keys(&mut session, "e zz");
     answer_completion_walk(&mut session, walked_files());
-    assert_eq!(press_code(&mut session, KeyCode::Tab), Redraw::Skipped);
+    assert_eq!(
+        press_completion(&mut session, KeyCode::Tab),
+        Redraw::Skipped
+    );
     assert_eq!(prompt_text(&session), "e zz");
     assert!(!completing(&session));
     assert_eq!(message(&session), "");
@@ -144,7 +150,10 @@ fn a_path_without_a_match_and_an_empty_walk_open_no_list() {
     press(&mut session, ':');
     type_keys(&mut session, "e src");
     answer_completion_walk(&mut session, Vec::new());
-    assert_eq!(press_code(&mut session, KeyCode::Tab), Redraw::Skipped);
+    assert_eq!(
+        press_completion(&mut session, KeyCode::Tab),
+        Redraw::Skipped
+    );
     assert_eq!(prompt_text(&session), "e src");
     assert!(!completing(&session));
     assert_eq!(message(&session), "");
@@ -159,7 +168,7 @@ fn only_the_path_argument_of_edit_reads_the_workspace_files() {
     // and no walk of the workspace starts.
     type_keys(&mut session, "e");
     assert!(session.take_completion_request().is_none());
-    press_code(&mut session, KeyCode::Tab);
+    press_completion(&mut session, KeyCode::Tab);
     assert_eq!(prompt_text(&session), "edit");
     press_code(&mut session, KeyCode::Esc);
     press_code(&mut session, KeyCode::Esc);
@@ -172,7 +181,10 @@ fn only_the_path_argument_of_edit_reads_the_workspace_files() {
             session.take_completion_request().is_none(),
             "`:{line}` takes no path, so it asks for no walk"
         );
-        assert_eq!(press_code(&mut session, KeyCode::Tab), Redraw::Skipped);
+        assert_eq!(
+            press_completion(&mut session, KeyCode::Tab),
+            Redraw::Skipped
+        );
         assert_eq!(prompt_text(&session), line);
         assert!(!completing(&session));
         press_code(&mut session, KeyCode::Esc);
@@ -223,7 +235,7 @@ fn one_open_command_line_asks_for_one_walk_and_the_next_line_asks_again() {
 
     // The walk that the line asked for still answers it.
     apply_completion_walk(&mut session, walked_files());
-    press_code(&mut session, KeyCode::Tab);
+    press_completion(&mut session, KeyCode::Tab);
     assert_eq!(prompt_text(&session), "e src/main.rs");
 
     // The closed line drops its files, so the next line asks for its own walk.
@@ -231,7 +243,10 @@ fn one_open_command_line_asks_for_one_walk_and_the_next_line_asks_again() {
     press_code(&mut session, KeyCode::Esc);
     press(&mut session, ':');
     type_keys(&mut session, "e src/ma");
-    assert_eq!(press_code(&mut session, KeyCode::Tab), Redraw::Skipped);
+    assert_eq!(
+        press_completion(&mut session, KeyCode::Tab),
+        Redraw::Skipped
+    );
     assert!(session.take_completion_request().is_some());
 }
 
@@ -262,6 +277,68 @@ fn a_walk_that_answers_a_closed_command_line_fills_no_list() {
     press(&mut session, ':');
     type_keys(&mut session, "e src/ma");
     assert!(session.take_completion_request().is_some());
-    assert_eq!(press_code(&mut session, KeyCode::Tab), Redraw::Skipped);
+    assert_eq!(
+        press_completion(&mut session, KeyCode::Tab),
+        Redraw::Skipped
+    );
     assert_eq!(prompt_text(&session), "e src/ma");
+}
+
+#[test]
+fn the_rank_of_an_older_key_or_line_changes_nothing() {
+    let mut session = session(60, 12);
+    press(&mut session, ':');
+    type_keys(&mut session, "e src/m");
+    answer_completion_walk(&mut session, walked_files());
+
+    // The key queues a rank, and the line keeps its state until it answers.
+    assert_eq!(press_code(&mut session, KeyCode::Tab), Redraw::Skipped);
+    assert_eq!(prompt_text(&session), "e src/m");
+    let Some(crate::session::CompletionWork::Rank(older)) = session.take_completion_request()
+    else {
+        panic!("the key asks the worker for a rank");
+    };
+    let older = crate::session::CompletionWork::Rank(older).run(&Default::default());
+
+    // A newer key replaces the older rank, so the older answer is obsolete.
+    assert_eq!(press_code(&mut session, KeyCode::Tab), Redraw::Skipped);
+    assert_eq!(session.apply_completion_work(older), Redraw::Skipped);
+    assert_eq!(prompt_text(&session), "e src/m");
+
+    // A rank of a line that the user changed since is obsolete too.
+    let newer = session
+        .take_completion_request()
+        .expect("the newer key queued a rank")
+        .run(&Default::default());
+    press(&mut session, 'o');
+    assert_eq!(session.apply_completion_work(newer), Redraw::Skipped);
+    assert_eq!(prompt_text(&session), "e src/mo");
+    assert!(!completing(&session));
+
+    // The newest key of the current line completes it.
+    assert_eq!(press_completion(&mut session, KeyCode::Tab), Redraw::Needed);
+    assert_eq!(prompt_text(&session), "e src/mode.rs");
+}
+
+#[test]
+fn the_completion_ranks_a_walk_of_many_files_on_the_worker() {
+    // More files than the old walk bound of 4096 held.
+    const FILES: usize = 20_000;
+    let root = test_root(workspace_root());
+    let files = (0..FILES)
+        .map(|index| {
+            let relative = format!("d{}/file{index}.rs", index % 100);
+            Candidate::file(
+                &root,
+                kvim_path::WorktreeRelativePath::new(relative).expect("the fixture path is valid"),
+            )
+        })
+        .collect();
+    let mut session = session(60, 12);
+    press(&mut session, ':');
+    type_keys(&mut session, "e file19999");
+    answer_completion_walk(&mut session, files);
+
+    assert_eq!(press_completion(&mut session, KeyCode::Tab), Redraw::Needed);
+    assert_eq!(prompt_text(&session), "e d99/file19999.rs");
 }

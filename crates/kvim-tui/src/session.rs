@@ -196,6 +196,7 @@ mod close;
 mod command_line;
 mod commit_marks;
 mod completion_walk;
+pub use completion_walk::{CompletionDone, CompletionWork};
 mod confirm;
 mod dispatch;
 mod editing;

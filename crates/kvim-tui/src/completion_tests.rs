@@ -338,3 +338,17 @@ fn a_typed_path_completes_after_its_expansion() {
         );
     }
 }
+
+/// Returns the candidates of one line, and ranks at once as the worker does.
+pub(crate) fn command_line_candidates(
+    line: &str,
+    files: &[Candidate],
+    paths: Option<&PathContext>,
+) -> Vec<String> {
+    ready_candidates(command_line_ask(
+        line,
+        &Arc::from(files),
+        paths,
+        CompletionCycle::Next,
+    ))
+}

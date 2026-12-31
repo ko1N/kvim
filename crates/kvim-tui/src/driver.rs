@@ -46,14 +46,14 @@ use super::clipboard::{command_failure, refused_submission};
 use super::embed::EditorInstanceId;
 use super::language::{LanguageRequest, dispatch_request};
 use super::session::{
-    AnalysisResult, CommitDifferenceResult, CommitTextResult, FileRequestFailure, HELD_INPUTS_MAX,
-    HostProbeFailure, JOB_ANALYSIS, JOB_OBSOLETE, JOB_REFUSED, JOB_WALK, MessageLevel,
-    RecoveryLane, RecoverySubmissionFailure, Redraw, Session, StoppedWork,
+    AnalysisResult, CommitDifferenceResult, CommitTextResult, CompletionDone, FileRequestFailure,
+    HELD_INPUTS_MAX, HostProbeFailure, JOB_ANALYSIS, JOB_OBSOLETE, JOB_REFUSED, JOB_WALK,
+    MessageLevel, RecoveryLane, RecoverySubmissionFailure, Redraw, Session, StoppedWork,
 };
 use git::{git_failure, submit_commit_work, submit_git_work};
 #[cfg(test)]
 use pickers::PICKER_DISPATCH_MAX;
-use pickers::{picker_failure, submit_picker_work};
+use pickers::{picker_failure, submit_completion_work, submit_picker_work};
 
 /// One completed background operation of one editor instance.
 ///
@@ -745,6 +745,11 @@ const FORMAT_SLOT: RequestSlot = RequestSlot::new(8);
 /// See `docs/files.md`.
 const COMPLETION_SLOT: RequestSlot = RequestSlot::new(9);
 
+/// The publication slot of the rank of the walked files for one completion key.
+///
+/// A newer key cancels the older rank, and the gate rejects its answer.
+const COMPLETION_RANK_SLOT: RequestSlot = RequestSlot::new(13);
+
 /// The publication slot of the host probe of the `:diagnostics` command.
 ///
 /// One command starts one probe, and the session starts no second probe while
@@ -789,7 +794,7 @@ impl SlotOwner {
             CLIPBOARD_SLOT => Some(Self::Clipboard),
             GIT_SLOT => Some(Self::Git),
             FORMAT_SLOT => Some(Self::Format),
-            COMPLETION_SLOT => Some(Self::Completion),
+            COMPLETION_SLOT | COMPLETION_RANK_SLOT => Some(Self::Completion),
             DIAGNOSTICS_SLOT => Some(Self::HostReport),
             COMMIT_TEXT_SLOT => Some(Self::CommitText),
             COMMIT_DIFFERENCE_SLOT => Some(Self::CommitDifference),
@@ -838,7 +843,7 @@ enum WorkResult {
     /// One picker operation finished.
     Picker(PickerResult),
     /// The workspace walk of the command-line completion finished.
-    Completion(PickerResult),
+    Completion(CompletionDone),
     /// One system clipboard command finished.
     Clipboard(ProcessOutput),
     /// One Git status read of the workspace finished.
@@ -1129,35 +1134,6 @@ fn submit_clipboard_work(
     Redraw::Skipped
 }
 
-/// Hands the workspace walk of the command-line completion to the worker.
-///
-/// The walk is the same job that the file picker submits, so one walk serves
-/// both. The command line reads no directory and waits for no result, so a
-/// refused submission leaves it without a path list and reports nothing. See
-/// `docs/files.md`.
-fn submit_completion_work(
-    editor: &mut Session,
-    spawner: &Runtime<EditorWork>,
-    gate: &PublicationGate,
-    awaiting_worker: &mut bool,
-) -> Redraw {
-    // The walk of a completion waits for a free worker, as a file request does.
-    if !spawner.has_free_worker() {
-        *awaiting_worker = true;
-        return Redraw::Skipped;
-    }
-    let Some(request) = editor.take_completion_request() else {
-        return Redraw::Skipped;
-    };
-    let handle = gate.begin(COMPLETION_SLOT, &spawner.cancellation_root());
-    // A refusal leaves the completion in the state that it already holds, so
-    // the editor has nothing to clear and nothing to report.
-    let _refused = spawner.submit_worker(handle, None, move |cancellation| {
-        EditorWork(WorkResult::Completion(request.run(&cancellation)))
-    });
-    Redraw::Skipped
-}
-
 /// Hands the queued host probe to the bounded worker service.
 ///
 /// The probe reads the executable search path once for each declared program,
@@ -1441,7 +1417,7 @@ fn publish_result(editor: &mut Session, result: WorkResult) -> Redraw {
         WorkResult::Analysis(result) => editor.apply_analysis_result(result),
         WorkResult::Workspace(result) => editor.apply_workspace_result(result),
         WorkResult::Picker(result) => editor.apply_picker_result(result),
-        WorkResult::Completion(result) => editor.apply_completion_result(result),
+        WorkResult::Completion(done) => editor.apply_completion_work(done),
         WorkResult::Clipboard(output) => editor.apply_clipboard_result(Ok(output)),
         WorkResult::Git(result) => editor.apply_git_result(result),
         WorkResult::CommitText(result) => editor.apply_commit_text(result),

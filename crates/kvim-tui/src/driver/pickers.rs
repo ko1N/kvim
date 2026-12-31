@@ -1,4 +1,5 @@
-//! The picker work of the editor driver: the walk, the search, and the preview.
+//! The picker work of the editor driver: the walk, the search, the rank, and
+//! the preview, and the walk and the rank of the command-line completion.
 //!
 //! A walk and a preview read the filesystem, and a search runs `rg`, so none
 //! of them runs on the event loop. See `docs/files.md`.
@@ -7,8 +8,11 @@ use kvim_runtime::{PublicationGate, RequestSlot, Runtime, RuntimeError, SubmitEr
 use kvim_workspace::{PickerSlot, RIPGREP_PART_BYTES};
 
 use super::super::picker::PickerFailure;
+use super::super::session::CompletionWork;
 use super::super::session::{Redraw, Session};
-use super::{EditorWork, PICKER_SLOT, PREVIEW_SLOT, WorkResult};
+use super::{
+    COMPLETION_RANK_SLOT, COMPLETION_SLOT, EditorWork, PICKER_SLOT, PREVIEW_SLOT, WorkResult,
+};
 
 /// The picker requests that one loop iteration submits.
 ///
@@ -88,4 +92,38 @@ pub(super) const fn picker_failure(error: &RuntimeError) -> PickerFailure {
         | RuntimeError::ProcessWrite(_)
         | RuntimeError::OutputLimit { .. } => PickerFailure::Cancelled,
     }
+}
+
+/// Hands the workspace walk of the command-line completion to the worker.
+///
+/// The walk is the same job that the file picker submits, so one walk serves
+/// both. The command line reads no directory and waits for no result, so a
+/// refused submission leaves it without a path list and reports nothing. See
+/// `docs/files.md`.
+pub(super) fn submit_completion_work(
+    editor: &mut Session,
+    spawner: &Runtime<EditorWork>,
+    gate: &PublicationGate,
+    awaiting_worker: &mut bool,
+) -> Redraw {
+    // The walk of a completion waits for a free worker, as a file request does.
+    if !spawner.has_free_worker() {
+        *awaiting_worker = true;
+        return Redraw::Skipped;
+    }
+    let Some(request) = editor.take_completion_request() else {
+        return Redraw::Skipped;
+    };
+    // A rank has its own slot, so a newer key cancels only the older rank.
+    let slot = match request {
+        CompletionWork::Rank(_) => COMPLETION_RANK_SLOT,
+        CompletionWork::Walk(_) | CompletionWork::HostWalk { .. } => COMPLETION_SLOT,
+    };
+    let handle = gate.begin(slot, &spawner.cancellation_root());
+    // A refusal leaves the completion in the state that it already holds, so
+    // the editor has nothing to clear and nothing to report.
+    let _refused = spawner.submit_worker(handle, None, move |cancellation| {
+        EditorWork(WorkResult::Completion(request.run(&cancellation)))
+    });
+    Redraw::Skipped
 }

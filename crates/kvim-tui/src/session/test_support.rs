@@ -444,10 +444,32 @@ pub(super) fn answer_completion_walk(session: &mut Session, files: Vec<Candidate
         .take_completion_request()
         .expect("the open command line asks for one walk");
     assert!(
-        matches!(&request, PickerRequest::Files { root } if root.as_path() == workspace_root()),
+        matches!(
+            &request,
+            crate::session::CompletionWork::Walk(PickerRequest::Files { root })
+                if root.as_path() == workspace_root()
+        ),
         "the walk starts at the workspace root, so no candidate leaves it"
     );
     apply_completion_walk(session, files);
+}
+
+/// Presses one completion key and plays the worker for the rank that it asks.
+///
+/// The answer joins the frame of the key, so a test reads one result.
+pub(super) fn press_completion(session: &mut Session, code: KeyCode) -> Redraw {
+    let pressed = press_code(session, code);
+    pressed.or(answer_completion_rank(session))
+}
+
+/// Runs the rank that the last completion key queued, as the worker does.
+pub(super) fn answer_completion_rank(session: &mut Session) -> Redraw {
+    // A walk that still waits for the event loop stays queued.
+    let Some(rank) = session.prompt.ranks.take() else {
+        return Redraw::Skipped;
+    };
+    let work = crate::session::CompletionWork::Rank(rank);
+    session.apply_completion_work(work.run(&CancellationToken::new()))
 }
 
 /// Hands the collected files of one taken walk back to the session.

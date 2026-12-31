@@ -18,7 +18,6 @@ use super::completion_walk::CompletionWalk;
 use super::messages::MessageLevel;
 use super::out::Sinks;
 use super::types::HostProbeFailure;
-use crate::completion::command_line_candidates;
 use crate::diagnostics::{HostReportRequest, HostWorkspace};
 
 /// The report that the message line shows while one host probe runs.
@@ -161,24 +160,23 @@ impl HostCommandLine {
     ///
     /// Any other walk stays as it was.
     pub(super) fn take_completion(walk: &mut CompletionWalk) -> Option<(u64, u64, Vec<String>)> {
-        let CompletionWalk::HostTaken { files: Some(_), .. } = walk else {
+        let CompletionWalk::HostTaken {
+            candidates: Some(_),
+            ..
+        } = walk
+        else {
             return None;
         };
         let CompletionWalk::HostTaken {
             session,
             request,
-            line,
-            files: Some(files),
+            candidates: Some(candidates),
+            ..
         } = mem::replace(walk, CompletionWalk::Unasked)
         else {
             unreachable!("the preceding match validates a finished host completion");
         };
-        // The line of a host is no typed text, so nothing in it expands.
-        Some((
-            session,
-            request,
-            command_line_candidates(&line, &files, None),
-        ))
+        Some((session, request, candidates))
     }
 
     /// Queues one host probe, unless one already waits, and names the wait.

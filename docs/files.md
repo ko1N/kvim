@@ -1802,9 +1802,8 @@ start no walk. The parser owns the rule that names the commands that take a
 path, so the parser and the
 completion can never disagree about it.
 
-One open command line asks for exactly one walk, and the completion filters the
-result while the user types. Every later character of that line asks for no
-second walk. A walk for each typed character would repeat the cost of the start,
+One open command line asks for exactly one walk. Every later character of that
+line asks for no second walk. A walk for each typed character would repeat the cost of the start,
 so the completion never starts one.
 
 The walk runs on the bounded worker service, and the event loop never waits for
@@ -1816,6 +1815,12 @@ same usable state. See [`input-actions.md`](input-actions.md) and
 One publication slot holds the walk of the command line. A newer command line
 therefore cancels the walk of the line that it replaces, and the gate rejects
 the obsolete result. A result that reaches a closed command line fills no list.
+
+A completion key ranks the walk on the worker service too, because a walk has no
+file bound. The line keeps its state until the rank answers. Each rank carries an
+identity, and a newer key cancels the older rank in its own slot. An answer of an
+older key, of a changed line, or of a closed line changes nothing. A host line
+walks and ranks in one worker job.
 
 The walk starts at the workspace root and reaches no file above it, so no
 candidate leaves that root.

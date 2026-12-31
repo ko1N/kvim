@@ -10,6 +10,11 @@ use std::sync::Arc;
 use kvim_input::{CommandLineCommand, PromptKind};
 use kvim_path::WorktreeRoot;
 use kvim_workspace::{Candidate, PickerRequest, PickerResult};
+use tokio_util::sync::CancellationToken;
+
+use crate::completion::{
+    CompletionCycle, PathRank, PathRanked, command_line_ask, ready_candidates,
+};
 
 use super::prompt::PromptLine;
 use super::types::Redraw;
@@ -34,8 +39,7 @@ pub(super) enum CompletionWalk {
     HostTaken {
         session: u64,
         request: u64,
-        line: String,
-        files: Option<Arc<[Candidate]>>,
+        candidates: Option<Vec<String>>,
     },
     /// The line asked for the walk, and the request waits for the event loop.
     Queued(PickerRequest),
@@ -48,12 +52,14 @@ pub(super) enum CompletionWalk {
 }
 
 impl CompletionWalk {
-    /// Returns the workspace files that the finished walk collected.
-    pub(super) fn files(&self) -> &[Candidate] {
+    /// Returns the workspace files that the finished walk of the line
+    /// collected.
+    pub(super) fn files(&self) -> Arc<[Candidate]> {
         match self {
-            Self::Unasked | Self::Queued(_) | Self::HostQueued { .. } => &[],
-            Self::Taken(files) => files,
-            Self::HostTaken { files, .. } => files.as_deref().unwrap_or(&[]),
+            Self::Taken(files) => Arc::clone(files),
+            Self::Unasked | Self::Queued(_) | Self::HostQueued { .. } | Self::HostTaken { .. } => {
+                Arc::new([])
+            }
         }
     }
 
@@ -61,9 +67,9 @@ impl CompletionWalk {
     ///
     /// The recorded state outlives the request, so the next character of the
     /// same line queues no second walk.
-    pub(super) fn take_request(&mut self) -> Option<PickerRequest> {
+    pub(super) fn take_request(&mut self) -> Option<CompletionWork> {
         match mem::replace(self, Self::Taken(Arc::new([]))) {
-            Self::Queued(request) => Some(request),
+            Self::Queued(request) => Some(CompletionWork::Walk(request)),
             Self::HostQueued {
                 session,
                 request,
@@ -73,10 +79,10 @@ impl CompletionWalk {
                 *self = Self::HostTaken {
                     session,
                     request,
-                    line,
-                    files: None,
+                    candidates: None,
                 };
-                Some(work)
+                // The host line is known, so one worker job walks and ranks.
+                Some(CompletionWork::HostWalk { walk: work, line })
             }
             // The line asked for no walk, or the event loop already took the
             // request, so the state stays as it was.
@@ -129,8 +135,8 @@ impl CompletionWalk {
             );
             return Redraw::Skipped;
         };
-        if let Self::HostTaken { files, .. } = self {
-            *files = Some(candidates);
+        if matches!(self, Self::HostTaken { .. }) {
+            debug_assert!(false, "a host walk answers with its ranked candidates");
             return Redraw::Skipped;
         }
         // A host request that waits for a free worker replaces the walk that
@@ -145,5 +151,95 @@ impl CompletionWalk {
         };
         *files = candidates;
         Redraw::Skipped
+    }
+
+    /// Applies the ranked candidates of a host walk.
+    pub(super) fn apply_host(&mut self, ranked: Vec<String>) -> Redraw {
+        if let Self::HostTaken { candidates, .. } = self {
+            *candidates = Some(ranked);
+        }
+        Redraw::Skipped
+    }
+}
+
+/// One completion job of the worker service.
+#[derive(Debug)]
+pub enum CompletionWork {
+    /// The walk of the open command line.
+    Walk(PickerRequest),
+    /// The walk of a host line and the rank of its candidates.
+    HostWalk {
+        /// The walk of the workspace.
+        walk: PickerRequest,
+        /// The line of the host, which the rank completes.
+        line: String,
+    },
+    /// The rank of the typed path of the open command line.
+    Rank(PathRank),
+}
+
+/// The answer of one [`CompletionWork`].
+#[derive(Debug)]
+pub enum CompletionDone {
+    /// The files of the walk of the open command line.
+    Walk(PickerResult),
+    /// The candidates of a host line.
+    HostWalk(Vec<String>),
+    /// The candidates of one rank of the open command line.
+    Rank(PathRanked),
+}
+
+impl CompletionWork {
+    /// Runs the job. The call blocks, so run it on the worker service only.
+    #[must_use]
+    pub fn run(self, cancellation: &CancellationToken) -> CompletionDone {
+        match self {
+            Self::Walk(walk) => CompletionDone::Walk(walk.run(cancellation)),
+            Self::HostWalk { walk, line } => {
+                let PickerResult::Candidates { candidates, .. } = walk.run(cancellation) else {
+                    return CompletionDone::HostWalk(Vec::new());
+                };
+                // The line of a host is no typed text, so nothing in it
+                // expands. The job runs on the worker, so it ranks here.
+                let ask = command_line_ask(&line, &candidates, None, CompletionCycle::Next);
+                CompletionDone::HostWalk(ready_candidates(ask))
+            }
+            Self::Rank(rank) => CompletionDone::Rank(rank.run(cancellation)),
+        }
+    }
+}
+
+/// The ranks of the open command line: the newest identity and the queued job.
+///
+/// A newer completion key replaces the queued rank, and the event loop cancels
+/// the running one. An answer of an older identity changes nothing.
+#[derive(Debug, Default)]
+pub(super) struct PathRanks {
+    /// The identity of the newest rank, which the next answer must carry.
+    pub(super) waiting: Option<u64>,
+    /// The last identity that a rank received.
+    issued: u64,
+    /// The rank that waits for the event loop.
+    queued: Option<PathRank>,
+}
+
+impl PathRanks {
+    /// Queues one rank under a new identity.
+    pub(super) fn queue(&mut self, mut rank: PathRank) {
+        self.issued = self.issued.wrapping_add(1);
+        rank.id = self.issued;
+        self.waiting = Some(self.issued);
+        self.queued = Some(rank);
+    }
+
+    /// Takes the queued rank.
+    pub(super) const fn take(&mut self) -> Option<PathRank> {
+        self.queued.take()
+    }
+
+    /// Forgets every rank, because the line that asked closed.
+    pub(super) fn clear(&mut self) {
+        self.waiting = None;
+        self.queued = None;
     }
 }

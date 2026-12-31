@@ -10,11 +10,12 @@ use kvim_input::{EditedLine, LineChange, PromptEdit, PromptKind, TreePrompt};
 use kvim_path::WORKTREE_PATH_BYTES_MAX;
 use kvim_ui::{ListItem, ListViewport};
 
-use super::completion_walk::CompletionWalk;
+use super::completion_walk::{CompletionWalk, PathRanks};
 use super::effect::{Effects, Step};
 use super::types::Redraw;
 use crate::completion::{
-    CompletionCycle, CompletionOutcome, LineCompletion, PathContext, command_line_candidates,
+    CompletionAsk, CompletionCycle, CompletionOutcome, LineCompletion, PathContext, PathRanked,
+    command_line_ask,
 };
 use crate::tree::TREE_NAME_BYTES_MAX;
 
@@ -30,6 +31,9 @@ pub(super) struct PromptState {
     /// the bounded worker service. The completion then filters the collected
     /// files while the user types. See `docs/files.md`.
     pub(super) walk: CompletionWalk,
+    /// The ranks of the walked files that the completion keys asked for. A
+    /// whole walk is too long for the event loop, so a worker ranks it.
+    pub(super) ranks: PathRanks,
 }
 
 impl Default for PromptState {
@@ -37,6 +41,7 @@ impl Default for PromptState {
         Self {
             line: None,
             walk: CompletionWalk::Unasked,
+            ranks: PathRanks::default(),
         }
     }
 }
@@ -274,6 +279,7 @@ impl PromptState {
     pub(super) fn open(&mut self, kind: PromptKind, seed: PromptSeed) -> Step<PromptEffect> {
         self.line = Some(PromptLine::opened(kind, seed));
         self.walk = CompletionWalk::Unasked;
+        self.ranks.clear();
         Step {
             redraw: Redraw::Needed,
             effects: Effects::one(PromptEffect::ContextChanged),
@@ -376,6 +382,7 @@ impl PromptState {
         let Self {
             line,
             walk: completion_walk,
+            ranks,
         } = self;
         let Some(prompt) = line.as_mut() else {
             debug_assert!(
@@ -387,16 +394,49 @@ impl PromptState {
         if prompt.kind != PromptKind::CommandLine {
             return Step::done(Redraw::Skipped);
         }
-        let outcome = prompt.complete(
-            |line| command_line_candidates(line, completion_walk.files(), paths),
-            cycle,
-        );
+        let outcome = if prompt.completion.is_some() {
+            // An open list cycles and asks for nothing.
+            prompt.complete(|_| Vec::new(), cycle)
+        } else {
+            match command_line_ask(prompt.line.text(), &completion_walk.files(), paths, cycle) {
+                CompletionAsk::Ready(candidates) => prompt.complete(|_| candidates, cycle),
+                CompletionAsk::Rank(rank) => {
+                    // The line keeps its state until the worker answers.
+                    ranks.queue(rank);
+                    return Step::done(Redraw::Skipped);
+                }
+            }
+        };
         match outcome {
             // A line that names no command, and a path that the collected files
             // do not hold, are both normal states of a line that the user still
             // types, so the miss reports nothing.
             CompletionOutcome::Missed => Step::done(Redraw::Skipped),
             CompletionOutcome::Completed | CompletionOutcome::Listed => Step::done(Redraw::Needed),
+        }
+    }
+
+    /// Applies the answer of one rank of the walked files.
+    ///
+    /// Only the newest rank of the line that asked counts, and only while the
+    /// line holds no open list. Any other answer is obsolete.
+    pub(super) fn apply_rank(&mut self, ranked: PathRanked) -> Redraw {
+        if self.ranks.waiting != Some(ranked.id) {
+            return Redraw::Skipped;
+        }
+        self.ranks.waiting = None;
+        let Some(prompt) = self.line.as_mut() else {
+            return Redraw::Skipped;
+        };
+        if prompt.kind != PromptKind::CommandLine
+            || prompt.line.text() != ranked.line
+            || prompt.completion.is_some()
+        {
+            return Redraw::Skipped;
+        }
+        match prompt.complete(|_| ranked.candidates, ranked.cycle) {
+            CompletionOutcome::Missed => Redraw::Skipped,
+            CompletionOutcome::Completed | CompletionOutcome::Listed => Redraw::Needed,
         }
     }
 
@@ -410,6 +450,7 @@ impl PromptState {
             return Step::done(Redraw::Skipped);
         };
         self.walk = CompletionWalk::Unasked;
+        self.ranks.clear();
         Step {
             redraw: Redraw::Skipped,
             effects: Effects::one(PromptEffect::Accepted {
@@ -426,6 +467,7 @@ impl PromptState {
     fn close(&mut self) -> Step<PromptEffect> {
         self.line = None;
         self.walk = CompletionWalk::Unasked;
+        self.ranks.clear();
         Step {
             redraw: Redraw::Needed,
             effects: Effects::one(PromptEffect::Cancelled),
