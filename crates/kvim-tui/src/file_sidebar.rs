@@ -151,11 +151,9 @@ impl FileRowKind {
 
 /// The recorded Git state of one file-sidebar row.
 ///
-/// The variants rise in the same severity order as the source that scans the
-/// repository, so a derived comparison ranks two states the way a reader
-/// ranks them. A row that carries no state, and a row of a workspace that no
-/// read has covered yet, publish `None` from [`FileRow::git`] instead of a
-/// variant of this enum.
+/// This is [`kvim_workspace::GitStatus`], the one owner of the vocabulary. A
+/// row that carries no state, and a row of a workspace that no read has
+/// covered yet, publish `None` from [`FileRow::git`] instead of a variant.
 ///
 /// # Examples
 ///
@@ -165,45 +163,7 @@ impl FileRowKind {
 /// assert!(FileRowGit::Conflicted > FileRowGit::Modified);
 /// assert_eq!(FileRowGit::Staged.glyph(), "■");
 /// ```
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum FileRowGit {
-    /// The Git ignore rules name the entry.
-    Ignored,
-    /// kvim does not know whether the working tree holds a change, because the
-    /// file uses a filter or kvim cannot check the submodule.
-    NotChecked,
-    /// The repository tracks no entry of this path.
-    Untracked,
-    /// The index holds a change that the last commit does not hold.
-    Staged,
-    /// The working tree holds a change that the index does not hold.
-    Modified,
-    /// The index and the working tree each hold a change.
-    StagedAndModified,
-    /// The entry holds an unresolved merge conflict.
-    Conflicted,
-}
-
-impl FileRowGit {
-    /// Returns the mark that kvim's own file tree draws for this state.
-    ///
-    /// A host that reproduces the look of kvim draws this glyph behind the
-    /// row. A host that draws its own marks matches on the state instead and
-    /// never reads this method.
-    #[inline]
-    #[must_use]
-    pub const fn glyph(self) -> &'static str {
-        match self {
-            Self::Staged => "■",
-            Self::Modified => "●",
-            Self::StagedAndModified => "◆",
-            Self::Untracked => "□",
-            Self::Ignored => "☑",
-            Self::NotChecked => "?",
-            Self::Conflicted => "▲",
-        }
-    }
-}
+pub type FileRowGit = kvim_workspace::GitStatus;
 
 /// Why one file-sidebar entry uses kvim's dimmed row style.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

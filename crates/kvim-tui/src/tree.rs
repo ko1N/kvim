@@ -42,7 +42,7 @@ use kvim_workspace::{
 
 use super::buffer_view::{RegionFocus, ScrollbarView, paint_scrollbar};
 use super::file_sidebar::{
-    FileRow, FileRowGit, FileRowIdentity, FileRowKind, FileRowNoticeKind, FileSidebarInput,
+    FileRow, FileRowIdentity, FileRowKind, FileRowNoticeKind, FileSidebarInput,
     FileSidebarOutcome, LabelMatch, draw_file_row, label_offset_cells,
 };
 use super::icons::{directory_icon, row_icon};
@@ -1172,7 +1172,7 @@ impl TreeSidebar {
                 state,
             )
             .with_selected(selected)
-            .with_git(git.map(host_git_state))
+            .with_git(git)
             .with_symlink(is_symlink)
             .with_icon(icon)
             .with_matched(matched),
@@ -1512,24 +1512,6 @@ fn host_row_kind(row: &TreeRow) -> FileRowKind {
             Expansion::Pending => FileRowKind::LoadingDirectory,
         },
         RowContent::Notice(_) => FileRowKind::Note,
-    }
-}
-
-/// Returns what one recorded Git state reaches an embedded host as.
-///
-/// The variant order mirrors [`GitStatus`], so the two never disagree about
-/// the severity of one state. This is the one conversion between the two
-/// vocabularies: the theme, the marks, and the published rows all name
-/// [`FileRowGit`] from here on.
-pub(super) const fn host_git_state(status: GitStatus) -> FileRowGit {
-    match status {
-        GitStatus::Ignored => FileRowGit::Ignored,
-        GitStatus::NotChecked => FileRowGit::NotChecked,
-        GitStatus::Untracked => FileRowGit::Untracked,
-        GitStatus::Staged => FileRowGit::Staged,
-        GitStatus::Modified => FileRowGit::Modified,
-        GitStatus::StagedAndModified => FileRowGit::StagedAndModified,
-        GitStatus::Conflicted => FileRowGit::Conflicted,
     }
 }
 

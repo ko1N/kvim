@@ -233,6 +233,23 @@ impl GitStatus {
         }
     }
 
+    /// Returns the mark that kvim's own file tree draws for this state.
+    ///
+    /// A host that reproduces the look of kvim draws this glyph behind the
+    /// row. A host that draws its own marks matches on the state instead.
+    #[must_use]
+    pub const fn glyph(self) -> &'static str {
+        match self {
+            Self::Staged => "■",
+            Self::Modified => "●",
+            Self::StagedAndModified => "◆",
+            Self::Untracked => "□",
+            Self::Ignored => "☑",
+            Self::NotChecked => "?",
+            Self::Conflicted => "▲",
+        }
+    }
+
     /// Reports whether the index holds a change of this entry.
     const fn holds_staged_change(self) -> bool {
         matches!(self, Self::Staged | Self::StagedAndModified)
