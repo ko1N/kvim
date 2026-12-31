@@ -383,7 +383,7 @@ impl MemoryEditor {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn open_dialog(&mut self, request: DialogRequest) -> Result<(), DialogOpenError> {
-        dialog::validate_dialog_body(&request, self.area)?;
+        request.validate_body(self.area)?;
         self.dialog.open(request)
     }
 
@@ -689,7 +689,7 @@ impl MemoryEditor {
                 buffer: cells.area,
             });
         }
-        let outcome = render_editor(self, cells)?;
+        let outcome = self.render_text(cells)?;
         self.dialog
             .render(cells)
             .expect("dialog request and accepted resize keep render geometry valid");
@@ -890,103 +890,101 @@ fn contains_rect(outer: Rect, inner: Rect) -> bool {
         && inner.bottom() <= outer.bottom()
 }
 
-fn render_editor(
-    editor: &MemoryEditor,
-    cells: &mut Buffer,
-) -> Result<RenderOutcome, MemoryEditorError> {
-    let area = editor.area;
-    // A host can pass the buffer of the frame before. Every cell of the area
-    // is reset, so no row below the end of the text keeps old content.
-    for position in area.positions() {
-        cells[position].reset();
-    }
-    let viewport = editor.window.viewport();
-    let cursor = editor.window.cursor();
-    let geometry = text_surface_geometry(area, &editor.buffer, &editor.settings);
-    let gutter_width = geometry.gutter;
-
-    for row in 0..area.height {
-        let line_number = viewport.first_line() + usize::from(row);
-        if line_number >= editor.buffer.line_count() {
-            break;
+impl MemoryEditor {
+    /// Draws the text, the gutter, and the scrollbar of the self.
+    fn render_text(&self, cells: &mut Buffer) -> Result<RenderOutcome, MemoryEditorError> {
+        let area = self.area;
+        // A host can pass the buffer of the frame before. Every cell of the area
+        // is reset, so no row below the end of the text keeps old content.
+        for position in area.positions() {
+            cells[position].reset();
         }
-        let y = area.y + row;
-        if gutter_width > 0 {
-            let shown =
-                if editor.settings.display.relative_number && line_number != cursor.line().get() {
+        let viewport = self.window.viewport();
+        let cursor = self.window.cursor();
+        let geometry = text_surface_geometry(area, &self.buffer, &self.settings);
+        let gutter_width = geometry.gutter;
+
+        for row in 0..area.height {
+            let line_number = viewport.first_line() + usize::from(row);
+            if line_number >= self.buffer.line_count() {
+                break;
+            }
+            let y = area.y + row;
+            if gutter_width > 0 {
+                let shown = if self.settings.display.relative_number
+                    && line_number != cursor.line().get()
+                {
                     line_number.abs_diff(cursor.line().get()).to_string()
                 } else {
                     (line_number + 1).to_string()
                 };
-            let number_width = gutter_width.saturating_sub(1);
-            let label = format!("{shown:>number_width$} ");
-            cells.set_stringn(
-                area.x,
-                y,
-                label,
-                gutter_width,
-                Style::default().fg(Color::DarkGray),
-            );
+                let number_width = gutter_width.saturating_sub(1);
+                let label = format!("{shown:>number_width$} ");
+                cells.set_stringn(
+                    area.x,
+                    y,
+                    label,
+                    gutter_width,
+                    Style::default().fg(Color::DarkGray),
+                );
+            }
+            let text_x = geometry.text_x();
+            let text_width = usize::from(geometry.text_width().get());
+            if text_width == 0 {
+                continue;
+            }
+            let line = self
+                .buffer
+                .line_index(line_number)
+                .expect("the render loop bounds the line index");
+            let text = self.buffer.line_text(line);
+            let tab_width = usize::from(self.settings.indent.tab_width.get());
+            let first_cell = terminal_column(&text, tab_width, viewport.left_column());
+            let row = layout_row(&text, tab_width, first_cell, text_width);
+            let mut scratch = String::new();
+            for (offset, cell) in row.into_iter().enumerate() {
+                let symbol = match cell.symbol {
+                    RowSymbol::Char(value) => {
+                        scratch.clear();
+                        scratch.push(value);
+                        scratch.as_str()
+                    }
+                    RowSymbol::WideTail => "",
+                    RowSymbol::Blank => " ",
+                };
+                cells[(text_x + u16::try_from(offset).unwrap_or(u16::MAX), y)].set_symbol(symbol);
+            }
         }
+
+        if let Some(x) = geometry.scrollbar_x {
+            let (thumb_start, thumb_len) =
+                scrollbar_thumb(area.height, self.buffer.line_count(), viewport.first_line())
+                    .unwrap_or((u16::MAX, 0));
+            for row in 0..area.height {
+                let thumb = row >= thumb_start && row < thumb_start.saturating_add(thumb_len);
+                let cell = &mut cells[(x, area.y.saturating_add(row))];
+                cell.set_symbol(if thumb { "┃" } else { "│" });
+                cell.set_fg(if thumb { Color::Gray } else { Color::DarkGray });
+            }
+        }
+
+        let cursor_y = area.y
+            + u16::try_from(cursor.line().get().saturating_sub(viewport.first_line()))
+                .unwrap_or(u16::MAX);
+        let cursor_text = self.buffer.line_text(cursor.line());
+        let tab_width = usize::from(self.settings.indent.tab_width.get());
+        let first_cell = terminal_column(&cursor_text, tab_width, viewport.left_column());
+        let cursor_cell = terminal_column(&cursor_text, tab_width, cursor.column().get());
+        let cursor_offset = cursor_cell.saturating_sub(first_cell);
         let text_x = geometry.text_x();
-        let text_width = usize::from(geometry.text_width().get());
-        if text_width == 0 {
-            continue;
-        }
-        let line = editor
-            .buffer
-            .line_index(line_number)
-            .expect("the render loop bounds the line index");
-        let text = editor.buffer.line_text(line);
-        let tab_width = usize::from(editor.settings.indent.tab_width.get());
-        let first_cell = terminal_column(&text, tab_width, viewport.left_column());
-        let row = layout_row(&text, tab_width, first_cell, text_width);
-        let mut scratch = String::new();
-        for (offset, cell) in row.into_iter().enumerate() {
-            let symbol = match cell.symbol {
-                RowSymbol::Char(value) => {
-                    scratch.clear();
-                    scratch.push(value);
-                    scratch.as_str()
-                }
-                RowSymbol::WideTail => "",
-                RowSymbol::Blank => " ",
-            };
-            cells[(text_x + u16::try_from(offset).unwrap_or(u16::MAX), y)].set_symbol(symbol);
-        }
+        let cursor_x = text_x.saturating_add(u16::try_from(cursor_offset).unwrap_or(u16::MAX));
+        let cursor = Position::new(
+            cursor_x.min(area.right() - 1),
+            cursor_y.min(area.bottom() - 1),
+        );
+        cells[cursor].set_style(Style::default().add_modifier(Modifier::REVERSED));
+        Ok(RenderOutcome { cursor })
     }
-
-    if let Some(x) = geometry.scrollbar_x {
-        let (thumb_start, thumb_len) = scrollbar_thumb(
-            area.height,
-            editor.buffer.line_count(),
-            viewport.first_line(),
-        )
-        .unwrap_or((u16::MAX, 0));
-        for row in 0..area.height {
-            let thumb = row >= thumb_start && row < thumb_start.saturating_add(thumb_len);
-            let cell = &mut cells[(x, area.y.saturating_add(row))];
-            cell.set_symbol(if thumb { "┃" } else { "│" });
-            cell.set_fg(if thumb { Color::Gray } else { Color::DarkGray });
-        }
-    }
-
-    let cursor_y = area.y
-        + u16::try_from(cursor.line().get().saturating_sub(viewport.first_line()))
-            .unwrap_or(u16::MAX);
-    let cursor_text = editor.buffer.line_text(cursor.line());
-    let tab_width = usize::from(editor.settings.indent.tab_width.get());
-    let first_cell = terminal_column(&cursor_text, tab_width, viewport.left_column());
-    let cursor_cell = terminal_column(&cursor_text, tab_width, cursor.column().get());
-    let cursor_offset = cursor_cell.saturating_sub(first_cell);
-    let text_x = geometry.text_x();
-    let cursor_x = text_x.saturating_add(u16::try_from(cursor_offset).unwrap_or(u16::MAX));
-    let cursor = Position::new(
-        cursor_x.min(area.right() - 1),
-        cursor_y.min(area.bottom() - 1),
-    );
-    cells[cursor].set_style(Style::default().add_modifier(Modifier::REVERSED));
-    Ok(RenderOutcome { cursor })
 }
 
 #[cfg(test)]

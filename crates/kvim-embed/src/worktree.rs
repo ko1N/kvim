@@ -3326,7 +3326,7 @@ impl WorktreeEditor {
 
     /// Opens one validated host dialog above this editor.
     pub fn open_dialog(&mut self, request: DialogRequest) -> Result<(), DialogOpenError> {
-        dialog::validate_dialog_body(&request, self.area())?;
+        request.validate_body(self.area())?;
         self.dialog.open(request)
     }
 
@@ -3368,7 +3368,7 @@ impl WorktreeEditor {
         }
         if let FileSidebarCommand::Select(id) = command {
             let before = self.inner().file_rows();
-            let input = TuiFileSidebarInput::Select(convert_file_sidebar_identity(&id));
+            let input = TuiFileSidebarInput::Select(id.to_tui());
             return match self.inner_mut().file_sidebar(input) {
                 TuiFileSidebarOutcome::NotSelected => FileSidebarOutcome::NotSelected(id),
                 TuiFileSidebarOutcome::Applied => {
@@ -4441,17 +4441,20 @@ fn convert_source_refusal(refusal: TuiSourcePresentationRefusal) -> SourcePresen
     }
 }
 
-fn convert_file_sidebar_identity(id: &FileSidebarRowId) -> TuiFileRowIdentity {
-    match &id.0 {
-        FileSidebarRowIdentity::Entry(path) => TuiFileRowIdentity::Entry(path.clone()),
-        FileSidebarRowIdentity::Notice { parent, kind } => TuiFileRowIdentity::Notice {
-            parent: parent.clone(),
-            kind: match kind {
-                FileSidebarNoticeKind::Truncated => TuiFileRowNoticeKind::Truncated,
-                FileSidebarNoticeKind::Unreadable => TuiFileRowNoticeKind::Unreadable,
-                FileSidebarNoticeKind::Hidden => TuiFileRowNoticeKind::Hidden,
+impl FileSidebarRowId {
+    /// Returns the identity that the private editor row carries.
+    fn to_tui(&self) -> TuiFileRowIdentity {
+        match &self.0 {
+            FileSidebarRowIdentity::Entry(path) => TuiFileRowIdentity::Entry(path.clone()),
+            FileSidebarRowIdentity::Notice { parent, kind } => TuiFileRowIdentity::Notice {
+                parent: parent.clone(),
+                kind: match kind {
+                    FileSidebarNoticeKind::Truncated => TuiFileRowNoticeKind::Truncated,
+                    FileSidebarNoticeKind::Unreadable => TuiFileRowNoticeKind::Unreadable,
+                    FileSidebarNoticeKind::Hidden => TuiFileRowNoticeKind::Hidden,
+                },
             },
-        },
+        }
     }
 }
 

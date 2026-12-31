@@ -132,6 +132,18 @@ pub struct DialogRequest {
 }
 
 impl DialogRequest {
+    /// Checks that the body lies inside the accepted editor rectangle.
+    pub(crate) fn validate_body(&self, accepted: Rect) -> Result<(), DialogOpenError> {
+        let body = self.body_area;
+        if !rect_contains(accepted, body) {
+            return Err(DialogOpenError::Invalid(UiError::TargetArea {
+                body,
+                buffer: accepted,
+            }));
+        }
+        Ok(())
+    }
+
     /// Validates all dialog content and geometry before opening live state.
     pub fn new<B, C>(
         question: impl Into<String>,
@@ -459,20 +471,6 @@ impl DialogHost {
     fn advance(&mut self) {
         self.generation = self.generation.advanced();
     }
-}
-
-pub(crate) fn validate_dialog_body(
-    request: &DialogRequest,
-    accepted: Rect,
-) -> Result<(), DialogOpenError> {
-    let body = request.body_area;
-    if !rect_contains(accepted, body) {
-        return Err(DialogOpenError::Invalid(UiError::TargetArea {
-            body,
-            buffer: accepted,
-        }));
-    }
-    Ok(())
 }
 
 fn rect_contains(outer: Rect, inner: Rect) -> bool {
