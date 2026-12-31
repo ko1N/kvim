@@ -1,13 +1,19 @@
 //! Tests for the clipboard unit without a session.
 
-use kvim_clipboard::ClipboardFailure;
-use kvim_editor::RegisterValue;
-use kvim_settings::FileSettings;
+use std::num::NonZeroU16;
+
+use ratatui::layout::Rect;
+
+use kvim_clipboard::{ClipboardFailure, NoClipboard};
+use kvim_editor::{RegisterValue, Viewport};
+use kvim_runtime::OutputBound;
+use kvim_settings::{FileSettings, WindowSettings};
 use kvim_workspace::FileBuffer;
 
 use super::*;
 use crate::clipboard::SessionClipboard;
 use crate::session::test_unit::{message_of, sinks};
+use crate::window::Windows;
 
 fn buffers() -> (Buffers, BufferId) {
     Buffers::new(FileBuffer::scratch(&FileSettings::default()))
@@ -98,4 +104,51 @@ fn an_abandoned_paste_without_a_target_applies_nothing() {
     // A paste without a target has nothing to apply and reports nothing.
     assert!(step.effects.is_empty());
     assert!(matches!(unit.activity, ClipboardActivity::Idle));
+}
+
+#[test]
+fn a_copy_that_displaces_a_paste_reports_after_the_paste() {
+    let mut unit = state();
+    let mut registers = Registers::default();
+    let (buffers, active) = buffers();
+    let mut out = sinks();
+    let mut cx = ClipboardCx {
+        registers: &mut registers,
+        buffers: &buffers,
+        active,
+        out: &mut out,
+    };
+    let windows = Windows::new(active, Rect::new(0, 0, 80, 24), WindowSettings::default());
+    let target = PasteTarget {
+        origin: Origin {
+            buffer: active,
+            window: windows.focused_window(),
+            revision: buffers
+                .get(active)
+                .expect("the active buffer")
+                .text()
+                .revision(),
+        },
+        view: WindowState::new(Viewport::new(NonZeroU16::MIN, NonZeroU16::MIN)),
+        editing: EditingState::new(),
+    };
+    unit.activity.queue(
+        ProcessRequest::new("read", OutputBound::Unbounded, OutputBound::Unbounded),
+        ClipboardWork::Paste(PendingPaste {
+            target: Some(target),
+            ..paste()
+        }),
+    );
+    // A clipboard without a command finishes the copy at once, so its report
+    // waits behind the displaced paste.
+    unit.system = SessionClipboard::over(Box::new(NoClipboard));
+    let step = unit.start(copy_work(), &mut cx);
+    let effects: Vec<_> = step.effects.drain().collect();
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [ClipboardEffect::Paste { .. }, ClipboardEffect::Notice(_)]
+        ),
+        "{effects:?}"
+    );
 }
