@@ -6,7 +6,7 @@
 //! current code reports its offenders; it is never weakened to fit them.
 #![cfg_attr(test, allow(clippy::absolute_paths))]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -409,6 +409,390 @@ fn every_supported_package_ships_a_runnable_example() {
     }
     assert_none(
         "a supported package lacks the example that AGENTS.md requires",
+        &offenders,
+    );
+}
+
+/// Returns the code lines of one source: no comment line and no doc line.
+fn code_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.lines()
+        .enumerate()
+        .map(|(index, line)| (index + 1, line))
+        .filter(|(_, line)| !line.trim_start().starts_with("//"))
+}
+
+/// Returns the production sources of the named crates.
+fn production_sources(crates: &[&str]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for name in crates {
+        files(
+            &root().join("crates").join(name).join("src"),
+            "rs",
+            0,
+            &mut found,
+        );
+    }
+    found.retain(|path| {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        !(name == "tests.rs" || name.ends_with("_tests.rs") || name == "test_support.rs")
+    });
+    assert!(
+        !found.is_empty(),
+        "the sweep found the sources of {crates:?}"
+    );
+    found
+}
+
+/// Returns every line of the sources that names one of the words.
+fn lines_naming(sources: &[PathBuf], words: &[&str]) -> Vec<String> {
+    let mut offenders = Vec::new();
+    for path in sources {
+        for (line, text) in code_lines(&read(path)) {
+            if let Some(word) = words.iter().find(|word| text.contains(**word)) {
+                offenders.push(format!("{}:{line}: {word}", shown(path)));
+            }
+        }
+    }
+    offenders
+}
+
+#[test]
+fn the_terminal_event_loop_and_its_presentation_do_no_blocking_work() {
+    // `docs/architecture.md`: the loop and the state that it owns do no
+    // filesystem, process, Git, language-server, formatting, or Tree-sitter work.
+    // Those jobs leave through the bounded worker service as inert requests.
+    let words = [
+        "std::fs",
+        "tokio::fs",
+        "std::process",
+        "tokio::process",
+        "Command::new",
+        "tree_sitter",
+        "kvim_syntax",
+        "kvim_lsp",
+        "kvim_workspace::git",
+        "std::thread::sleep",
+        "rustix",
+    ];
+    let mut sources = production_sources(&["kvim-ui", "kvim-tui"]);
+    sources.push(root().join("crates/kvim/src/editor.rs"));
+    assert_none(
+        "the loop or the presentation names a blocking API",
+        &lines_naming(&sources, &words),
+    );
+}
+
+#[test]
+fn the_pure_crates_read_no_clock_environment_file_or_process() {
+    // `docs/architecture.md`: the core crates are deterministic. The caller
+    // passes time, text, and settings in as values.
+    let words = [
+        "std::fs",
+        "std::env",
+        "std::process",
+        "std::net",
+        "std::thread",
+        "Instant",
+        "SystemTime",
+        "tokio",
+    ];
+    let sources = production_sources(&[
+        "kvim-core",
+        "kvim-editor",
+        "kvim-fuzzy",
+        "kvim-input",
+        "kvim-keymap",
+        "kvim-settings",
+    ]);
+    assert_none(
+        "a pure crate names a clock, the environment, a file, or a process",
+        &lines_naming(&sources, &words),
+    );
+}
+
+/// Collects the right-hand side of every named constant of the production code.
+fn constant_expressions() -> BTreeMap<String, String> {
+    let names: Vec<String> = crate_directories()
+        .iter()
+        .filter_map(|directory| directory.file_name()?.to_str().map(str::to_owned))
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut found = BTreeMap::new();
+    for path in production_sources(&names) {
+        let text = read(&path);
+        let mut lines = text.lines();
+        while let Some(line) = lines.next() {
+            let line = line.trim_start();
+            let Some(rest) = line
+                .strip_prefix("pub const ")
+                .or_else(|| line.strip_prefix("pub(crate) const "))
+                .or_else(|| line.strip_prefix("pub(super) const "))
+                .or_else(|| line.strip_prefix("const "))
+            else {
+                continue;
+            };
+            let Some((name, tail)) = rest.split_once(':') else {
+                continue;
+            };
+            let Some((_, first)) = tail.split_once('=') else {
+                continue;
+            };
+            let mut expression = first.trim().to_owned();
+            while !expression.ends_with(';') {
+                let Some(next) = lines.next() else {
+                    break;
+                };
+                expression.push(' ');
+                expression.push_str(next.trim());
+            }
+            found.insert(
+                name.trim().to_owned(),
+                expression.trim_end_matches(';').trim().to_owned(),
+            );
+        }
+    }
+    found
+}
+
+/// Evaluates the small constant expressions of the workspace.
+///
+/// The value of a duration is its length in milliseconds. A name, a product, a
+/// sum, a difference, a power of two by shift, and a cast evaluate. Anything
+/// else returns `None`, and the caller reports the constant as not checkable.
+fn evaluate(expression: &str, constants: &BTreeMap<String, String>, depth: usize) -> Option<u128> {
+    if depth > 8 {
+        return None;
+    }
+    let mut text = expression.to_owned();
+    for cast in [" as u64", " as usize", " as u32", " as u16", " as u8"] {
+        text = text.replace(cast, "");
+    }
+    text = text
+        .replace("Duration::from_millis(", "(")
+        .replace("Duration::from_secs(", "(1000 * ");
+    let tokens: Vec<String> = {
+        let mut tokens = Vec::new();
+        let mut current = String::new();
+        for character in text.chars() {
+            if character.is_alphanumeric() || character == '_' || character == ':' {
+                current.push(character);
+            } else {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+                if !character.is_whitespace() {
+                    tokens.push(character.to_string());
+                }
+            }
+        }
+        if !current.is_empty() {
+            tokens.push(current);
+        }
+        tokens
+    };
+    let mut position = 0;
+    let value = sum(&tokens, &mut position, constants, depth)?;
+    (position == tokens.len()).then_some(value)
+}
+
+fn sum(
+    tokens: &[String],
+    position: &mut usize,
+    constants: &BTreeMap<String, String>,
+    depth: usize,
+) -> Option<u128> {
+    let mut value = product(tokens, position, constants, depth)?;
+    while let Some(operator) = tokens
+        .get(*position)
+        .filter(|token| *token == "+" || *token == "-")
+    {
+        let operator = operator.clone();
+        *position += 1;
+        let right = product(tokens, position, constants, depth)?;
+        value = if operator == "+" {
+            value.checked_add(right)?
+        } else {
+            value.checked_sub(right)?
+        };
+    }
+    Some(value)
+}
+
+fn product(
+    tokens: &[String],
+    position: &mut usize,
+    constants: &BTreeMap<String, String>,
+    depth: usize,
+) -> Option<u128> {
+    let mut value = atom(tokens, position, constants, depth)?;
+    while tokens.get(*position).is_some_and(|token| token == "*") {
+        *position += 1;
+        value = value.checked_mul(atom(tokens, position, constants, depth)?)?;
+    }
+    Some(value)
+}
+
+fn atom(
+    tokens: &[String],
+    position: &mut usize,
+    constants: &BTreeMap<String, String>,
+    depth: usize,
+) -> Option<u128> {
+    let token = tokens.get(*position)?.clone();
+    *position += 1;
+    if token == "(" {
+        let value = sum(tokens, position, constants, depth)?;
+        if tokens.get(*position)? != ")" {
+            return None;
+        }
+        *position += 1;
+        return Some(value);
+    }
+    let digits: String = token
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '_')
+        .collect();
+    if !digits.is_empty() && token.starts_with(|c: char| c.is_ascii_digit()) {
+        let suffix = &token[digits.len()..];
+        if !["", "u8", "u16", "u32", "u64", "usize", "u128"].contains(&suffix) {
+            return None;
+        }
+        return digits.replace('_', "").parse().ok();
+    }
+    let expression = constants.get(token.rsplit("::").next()?)?;
+    evaluate(expression, constants, depth + 1)
+}
+
+/// Parses the value cell of a documentation table row.
+///
+/// Returns the number of bytes, or of milliseconds for a unit of time. A cell
+/// with any other text names no value, and this check skips it.
+fn documented_value(cell: &str) -> Option<u128> {
+    let cell = cell.trim().trim_matches('`').replace(',', "");
+    let mut parts = cell.split_whitespace();
+    let number: u128 = parts.next()?.parse().ok()?;
+    let factor = match parts.next() {
+        None => 1,
+        Some("KiB") => 1024,
+        Some("MiB") => 1024 * 1024,
+        Some("ms") => 1,
+        Some("s") => 1000,
+        Some(_) => return None,
+    };
+    parts.next().is_none().then_some(number * factor)
+}
+
+#[test]
+fn a_documented_constant_value_equals_the_constant() {
+    // A table row of the form `| subject | `NAME` | value | reason |` states one
+    // constant. The value and the constant must agree.
+    let constants = constant_expressions();
+    let mut documents = Vec::new();
+    files(&root().join("docs"), "md", 0, &mut documents);
+    let (mut checked, mut offenders) = (0_usize, Vec::new());
+    for document in documents {
+        for (index, line) in read(&document).lines().enumerate() {
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            if cells.len() < 5 || !cells[0].is_empty() {
+                continue;
+            }
+            let name = cells[2].trim_matches('`');
+            let Some(documented) = documented_value(cells[3]) else {
+                continue;
+            };
+            if name.is_empty()
+                || !name
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+            {
+                continue;
+            }
+            let place = format!("{}:{}", shown(&document), index + 1);
+            let Some(expression) = constants.get(name) else {
+                offenders.push(format!("{place}: {name} names no constant"));
+                continue;
+            };
+            match evaluate(expression, &constants, 0) {
+                Some(actual) if actual == documented => checked += 1,
+                Some(actual) => offenders.push(format!(
+                    "{place}: {name} is {actual}, the document says {documented}"
+                )),
+                None => offenders.push(format!(
+                    "{place}: {name} = {expression} cannot be evaluated"
+                )),
+            }
+        }
+    }
+    assert!(
+        checked > 10,
+        "the sweep checked the documented constants ({checked})"
+    );
+    assert_none(
+        "a document states a constant value that the code does not hold",
+        &offenders,
+    );
+}
+
+/// Collects the Markdown documents of the repository, `AGENTS.md` aside.
+fn documents() -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    files(&root().join("docs"), "md", 0, &mut found);
+    assert!(!found.is_empty(), "the sweep found the documents");
+    found
+}
+
+#[test]
+fn every_path_that_a_document_names_exists() {
+    let mut offenders = Vec::new();
+    for document in documents() {
+        for (index, line) in read(&document).lines().enumerate() {
+            for part in line.split('`').skip(1).step_by(2) {
+                let part = part.trim_end_matches(['.', ',', ':', ';']);
+                let named = part.starts_with("crates/") || part.starts_with("scripts/");
+                if !named || part.contains(['*', '<', '{', ' ', '#']) || !part.contains('/') {
+                    continue;
+                }
+                if !root().join(part).exists() {
+                    offenders.push(format!("{}:{}: {part}", shown(&document), index + 1));
+                }
+            }
+        }
+    }
+    assert_none("a document names a path that does not exist", &offenders);
+}
+
+#[test]
+fn every_external_dependency_is_recorded_in_a_document() {
+    // `docs/architecture.md`: record every new dependency in the ledger, or in
+    // the more specific owning document, before the code uses it.
+    let manifest = read(&root().join("Cargo.toml"));
+    let text: String = documents().iter().map(|path| read(path)).collect();
+    let mut inside = false;
+    let mut offenders = Vec::new();
+    for line in manifest.lines() {
+        if line.starts_with('[') {
+            inside = line.trim() == "[workspace.dependencies]";
+            continue;
+        }
+        let Some((name, _)) = line.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        if inside && !name.starts_with('#') && !name.starts_with("kvim-") {
+            let recorded = text.contains(&format!("`{name}`"))
+                || text.contains(&format!("`{name} "))
+                // The grammar crates share one ledger entry, so one name covers them.
+                || (name.starts_with("tree-sitter-") && text.contains("tree-sitter-"));
+            if !recorded {
+                offenders.push(name.to_owned());
+            }
+        }
+    }
+    assert_none(
+        "a workspace dependency has no entry in the documents",
         &offenders,
     );
 }

@@ -1172,6 +1172,19 @@ does not hold.
   - Version reason: the 1.x line implements the current Unicode text
     segmentation annex and carries no further dependency.
 
+### Case Mapping
+
+This dependency runs inside `kvim-editor`, because the case commands change text
+and `kvim-core` holds no case table.
+
+- `icu_casemap` 2.3
+  - Replaces: a local Unicode case mapping table and the rules of special
+    cases, for example the sharp s and the final sigma.
+  - May run: in `kvim-editor` only, over the text of one case command, which
+    the buffer limit bounds.
+  - Cost: compile time and the embedded case data of `icu_casemap_data`, which
+    its default features add to the binary.
+
 ### The Worker Service
 
 These dependencies run only on the bounded worker service.

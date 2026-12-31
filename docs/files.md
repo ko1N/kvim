@@ -1829,7 +1829,7 @@ query and a completion list have no size bound.
 | Candidates of one picker | `PICKER_CANDIDATES_MAX` | 4096 | One reader never inspects more rows, and the bound keeps one keystroke inside the latency budget. The value equals `SELECTOR_CANDIDATES_MAX` of `kvim-ui`, because the picker holds its candidates inside one `Selector`. |
 | Characters of one matched line | `PICKER_MATCH_CHARS_MAX` | 65,535 | The widest row that a terminal reports (`u16`). A longer line shows its start and a mark. |
 | Files of one walk | `WALK_FILES_MAX` | 4096 | The value is `PICKER_CANDIDATES_MAX`, so the walk collects no file that the picker drops. |
-| Bytes of one ignore file | `IGNORE_FILE_BYTES_MAX` | 64 KiB | An ignore file is a short list of names. A larger file applies no rule, and the picker message names it. |
+| Bytes of one ignore file | `IGNORE_FILE_BYTES_MAX` | 4 MiB | The value is `FILE_BYTES_MAX`, the bound of one file that the editor loads. A larger file applies no rule, and the picker message names it. |
 | Matches of one search | `RIPGREP_MATCHES_MAX` | 1024 | A reader refines the query instead of reading more rows. |
 | Columns of one matched line | `RIPGREP_COLUMNS_MAX` | 65,535 | The value is `PICKER_MATCH_CHARS_MAX`. `rg --max-columns-preview` sends the start of a longer line instead of omitting it. |
 | Output of one search | `RIPGREP_OUTPUT_BYTES_MAX` | 1 MiB | The process service stops a flood early. A larger output keeps its first part and reports the truncation. |

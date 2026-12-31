@@ -489,7 +489,7 @@ patterns of its own crate, because one grammar reads both dialects.
 
 The HCL grammar crate ships no query at all, so Terraform would highlight
 nothing. kvim therefore keeps one vendored query file beside the adapter
-sources, at `crates/kvim-language/queries/hcl/highlights.scm`. The file carries
+sources, at `crates/kvim-syntax/queries/hcl/highlights.scm`. The file carries
 the origin, the upstream project, and the Apache 2.0 license of its text in its
 own header, and the Terraform module document repeats them. The adapter
 includes the file at compile time, so the single binary still needs no parser

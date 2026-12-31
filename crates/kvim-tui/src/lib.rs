@@ -27,8 +27,10 @@
 //! example. The default `editor` feature publishes the complete editor API.
 #![cfg_attr(test, allow(clippy::absolute_paths))]
 
-// The crate is one supported external package. Every published item names
-// its own contract, so no implementation API can reach a consumer by accident.
+// The crate is an internal presentation implementation, not a supported
+// external package. Its hidden adapter module exists for `kvim-embed` alone
+// (`docs/architecture.md`). Every published item names its own contract, so no
+// implementation API reaches a consumer by accident.
 
 #[cfg(feature = "editor")]
 mod buffer_view;
