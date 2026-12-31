@@ -86,12 +86,15 @@ Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
 
 ### Marks
 
-- [ ] Slice 6: Keep and paint the incoming highlights
+- [x] Slice 6: Keep and paint the incoming highlights
   Goal: The unit `changes.rs` holds the ranges of a buffer and moves them with each edit. The renderer paints them with the incoming role and the conflict role.
   Acceptance: An outside change highlights its lines in every window of the buffer. A cursor move of the user onto a range ends it. An edit moves the ranges, and a deleted range ends. `ChangeSettings` in `EditorSettings` turns the layer off.
   Verification: Unit tests of the model, and render tests for the roles in a focused and an unfocused window.
   Depends on: 4
   Parallel: yes with 7 - `changes.rs`, the theme, and the renderer
+  Done. `changes.rs` holds the runs of each buffer generation and moves them by the line splices of each edit.
+  The role `SourceChangeEmphasis` became `Incoming`, and `Conflict` joined it. A conflict stays until its resolution.
+  `ChangeSettings` holds the three settings. `changes.commit_marks` off starts no commit job.
 
 - [x] Slice 7: Read the committed text and paint the commit marks
   Goal: A guarded `git cat-file` read returns the text of one path at `HEAD`. A worker job computes the difference to the buffer, and the number column shows it.
