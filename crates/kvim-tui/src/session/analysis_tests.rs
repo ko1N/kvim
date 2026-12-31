@@ -47,14 +47,17 @@ fn an_accepted_analysis_reaches_the_view_and_an_obsolete_one_is_rejected() {
 
 #[test]
 fn a_failed_analysis_is_not_asked_for_again_until_the_text_changes() {
-    // 100,001 lines pass the line bound of one analysis (TUI-6).
-    let (_directory, mut session) = opened("main.rs", &"fn f() {}\n".repeat(100_001));
+    let (_directory, mut session) = opened("main.rs", "fn f() {}\n");
 
     let request = session
         .take_analysis_request()
         .expect("the Rust buffer asks for one analysis");
+    // The parser returned no tree, which is a failure of this text and no
+    // cancellation.
+    let mut failed = request.run(&CancellationToken::new());
+    failed.outcome = Err(kvim_language::AnalysisError::ParseFailure);
     assert_eq!(
-        session.apply_analysis_result(request.run(&CancellationToken::new())),
+        session.apply_analysis_result(failed),
         Redraw::Skipped,
         "the failure paints nothing"
     );
@@ -72,7 +75,9 @@ fn a_failed_analysis_is_not_asked_for_again_until_the_text_changes() {
     let request = session
         .take_analysis_request()
         .expect("the changed buffer asks for one analysis");
-    let _ = session.apply_analysis_result(request.run(&CancellationToken::new()));
+    let mut failed = request.run(&CancellationToken::new());
+    failed.outcome = Err(kvim_language::AnalysisError::ParseFailure);
+    let _ = session.apply_analysis_result(failed);
     assert!(session.take_analysis_request().is_none());
 }
 
