@@ -475,6 +475,8 @@ assert_eq!(profile.id(), "rust");
 
 ## Syntax Highlighting
 
+[`large-files.md`](large-files.md#the-color-engine) owns the rule that picks between Tree-sitter and `syntect` (D-046).
+
 `SyntaxHighlighter` owns a bounded query cache. Dropping it releases that
 state. Its `highlight` operation accepts source text, a language hint,
 explicit bounds, and cancellation. It returns zero-based byte ranges and

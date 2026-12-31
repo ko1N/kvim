@@ -1,7 +1,7 @@
 # Large Files Design
 
-Status: Draft for the user (design round of 2026-12-31). Nothing here is binding yet.
-Binding document after the approval: [`docs/text-model.md`](../docs/text-model.md) and [`docs/files.md`](../docs/files.md)
+Status: Approved by the user on 2026-12-31 (D-046)
+Binding document: [`docs/large-files.md`](../docs/large-files.md); it wins where the two differ
 Design lead: Fable (D-031)
 Slice plan: [`003-large-files.md`](003-large-files.md)
 
@@ -96,7 +96,7 @@ My recommendation is **20 MiB**. The anchor is the published threshold of VS Cod
 the point where the editor stops its normal tokens. It does not depend on one machine (D-022).
 The measurement agrees with it: at 22 MiB the tree costs 642 MiB and a keystroke 174 ms of parse.
 At 128 MiB the tree costs about 4 GiB, the first colors need 25 seconds, and a keystroke needs up to 1.6 seconds.
-Question 1 asks the user. The design below writes `T` for the chosen value.
+The user chose 20 MiB (D-046). The design below writes `T` for it.
 
 ## Behavior
 
@@ -334,7 +334,7 @@ Every setting lives in `EditorSettings`. The page size and the cache size are co
 
 | Value | Bound | Anchor |
 |---|---|---|
-| Threshold `T` | question 1; 20 MiB recommended | The user's choice. Recommended source: the large-file threshold of VS Code. |
+| Threshold `T` | 20 MiB | The large-file threshold of VS Code (D-046). |
 | Size of a large file | none | The disk. Hard limit: a file offset is a signed 64-bit value of the system (2^63 - 1). |
 | Lines and characters of a buffer | none | 64-bit counts. |
 | Page | 64 KiB | A buffer size, not a limit. It is a multiple of the 4 KiB and 16 KiB pages of both systems. |
@@ -398,8 +398,8 @@ Conclusions:
 
 - The engine fits the task: line states, a pure Rust path, and no new duplicate.
 - It is slow. kvim can color the visible lines and never a whole large file. The design does exactly that.
-- It fails the supply-chain policy today through `bincode`. Question 6 asks the user.
-- Ten of our languages have no syntax in the default set. Question 7 asks the user.
+- It fails the supply-chain policy today through `bincode`. The user accepted one named exception (answer 6).
+- Ten of our languages have no syntax in the default set. They show plain text in this plan (answer 7).
 
 ## What Stays Limited
 
@@ -434,44 +434,19 @@ Conclusions:
 - **Both.** No memory map is used. A positioned read needs no shared file position, so workers read one descriptor in parallel.
   The user runs the macOS chain at the closeout, as for plan 002.
 
-## Open Questions
+## Answered Questions
 
-1. **The threshold.** Which size separates a whole file from a large file?
-   - Recommended: 20 MiB. Anchor: VS Code stops its normal tokens there. Measured: the syntax tree of 22 MiB needs 642 MiB and 4 seconds.
-   - Alternative: 50 MiB. Anchor: VS Code gives no text to a language server above it. The tree needs about 1.5 GiB.
-   - Alternative: 128 MiB, your first value. The tree needs about 4 GiB, the first colors 25 seconds, and one keystroke up to 1.6 seconds of parse.
-2. **A file that crosses the threshold by editing.** A 19 MiB file grows to 21 MiB, or a large file shrinks.
-   - Recommended: the storage is fixed at the open. The colors and the language servers follow the present size, in both directions.
-   - Alternative: everything is fixed at the open, until the next open of the file.
-   - Alternative: the storage also changes, at the next save.
-3. **Language servers above the threshold.**
-   - Recommended: none. The notice at the open says so.
-   - Alternative: none, plus a command that starts the servers for this buffer when the text fits in memory.
-4. **A jump behind the loaded part while the load runs** (`G`, `:5000000`).
-   - Recommended: the command waits with the progress notice, and `Ctrl-C` stops it. Line numbers are always exact.
-   - Alternative: `G` shows the end at once, without line numbers until the load reaches it, as `less` does. This costs a second position model.
-5. **Keep the page index for the next open.** A 100 GiB file needs one full read before `G` works.
-   - Recommended: yes. kvim stores the index in the state directory, as it stores undo files. The file identity and one checksum validate it.
-   - Alternative: no. Each open reads the file again; nothing about the file stays on disk.
-6. **`syntect` and the `bincode` advisory.** The supply-chain check of D-011 fails today.
-   - Recommended: one named exception in `deny.toml` for `bincode` 1.3.3, removed with the next `syntect` release. The crate only decodes data that kvim ships.
-   - Alternative: wait for that release. Large files then start with plain text.
-   - Alternative: write the line engine in kvim. This is months of work, and I do not recommend it.
-7. **Languages without a `syntect` syntax** (assembly, fish, GLSL, Nix, SCSS, Terraform, TOML, TSX, TypeScript, Zig).
-   - Recommended: plain text for them in this plan. A later slice adds syntax files, each with a license check.
-   - Alternative: add them in this plan. It needs a second exception (`yaml-rust`) or a packed file that a tool builds.
-8. **The syntax files of Sublime Text.** Their license text is permissive, but it is no license of the D-011 list.
-   - Recommended: accept them, and record the text in the dependency ledger.
-   - Alternative: ship only syntaxes with a listed license. I have not counted how many remain.
-9. **A file that is not UTF-8** above the threshold. Logs often hold a few invalid bytes.
-   - Recommended: the valid part opens read-only, and a message names the offset. The text model stays strict.
-   - Alternative: show each invalid byte as a replacement character and keep the buffer read-only as a whole.
-10. **A save needs free space of the file size.**
-    - Recommended: accept it. The save is atomic, and Linux file systems with shared extents copy nothing.
-    - Alternative: add a save in place that writes only the changed pages when the size is equal. A crash during it can damage the file.
-11. **Colors while a slow Tree-sitter parse runs** in a whole file.
-    - Recommended: `syntect` steps in after 1 second without colors. The colors can shift a little when Tree-sitter takes over.
-    - Alternative: plain text until Tree-sitter is ready, as today.
-12. **The order of the work.** The plan holds large files, the lists, and the scrolling float.
-    - Recommended: large files first, then lists and floats, in one plan with one closeout.
-    - Alternative: split lists and floats into their own plan, so large files close earlier.
+On 2026-12-31 the user took the recommended answer for each of the twelve questions (D-046).
+
+1. The threshold is 20 MiB. The anchor is the large-file threshold of VS Code, and the measurement confirms it.
+2. The storage is fixed at the open. The colors and the language servers follow the present size, in both directions.
+3. A large file gets no language server. The notice at the open says so.
+4. A jump behind the loaded part waits with the progress notice, and `Ctrl-C` stops it. Line numbers are always exact.
+5. kvim stores the page index in the state directory. The file identity and one checksum validate it.
+6. `deny.toml` gets one named exception for `bincode` 1.3.3. It ends with the next `syntect` release.
+7. The ten languages without a `syntect` syntax show plain text in this plan. A later slice adds syntax files.
+8. kvim accepts the syntax files of Sublime Text and records their license text in the dependency ledger.
+9. The valid part of a file that is not UTF-8 opens read-only, and a message names the offset.
+10. A save needs free space of the file size. No save in place for changed pages exists.
+11. `syntect` steps in after 1 second without Tree-sitter colors in a whole file.
+12. Large files come first, then lists and floats, in one plan with one closeout.

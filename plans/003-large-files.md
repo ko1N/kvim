@@ -1,6 +1,6 @@
 # Large Files And The Remaining Limits
 
-Status: Draft, pending the answers of the user to the twelve questions of the design
+Status: Approved
 Target workflow: agent-orchestration
 Design: [`003-large-files-design.md`](003-large-files-design.md)
 
@@ -10,13 +10,14 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
 - "for very large files we should not load the complete file but rather stream it (mem mapped file maybe) like sublime did."
 - "We should handle much bigger datasets with sublimes streaming approach": no size cap; the disk bounds the size.
 - One threshold: a file below it loads completely with Tree-sitter colors; a file above it streams with `syntect` colors.
-- The threshold has an anchor in the real world (D-022). The user chooses its value (question 1).
+- The threshold has an anchor in the real world (D-022). The user chose 20 MiB (D-046).
 - Lists load more rows while the user scrolls. Recovery and undo files store only changes.
 
 ## Constraints
 
 - `docs/decisions.md` and `docs/neovim-parity.md` are binding.
-- The user approves the design before slice 1 starts. The slices below can change with the answers.
+- The user approved the design on 2026-12-31 and took each recommended answer (D-046).
+  `docs/large-files.md` is the binding document.
 - The plan runs on the branch `large-files`. Nobody pushes it without a request.
 - Each limit has an anchor, or the design has no limit (D-022). The design holds the table.
 - The event loop reads no file and scans no text that is not resident.
@@ -28,7 +29,8 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
 
 - A language server, a formatter, a merge, or commit marks for a large file.
 - Files that are not UTF-8, compressed files, and a hex view.
-- A save in place that writes only changed pages (question 10).
+- A save in place that writes only changed pages (D-046).
+- Syntax files for the ten languages without a `syntect` syntax.
 - The Maschine integration (D-031).
 
 ## Relevant Context
@@ -46,12 +48,14 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
 
 ### Foundations
 
-- [ ] Slice 1: Record the design and decide `syntect`
-  Goal: `docs/text-model.md` and `docs/files.md` hold the approved design. `docs/decisions.md` records each answer. The D-011 review of `syntect` ends with the user's answer to questions 6 to 8.
+- [x] Slice 1: Record the design and decide `syntect`
+  Goal: `docs/large-files.md` holds the approved design as a binding document. `docs/decisions.md` records each answer. The D-011 review of `syntect` ends with the user's answers 6 to 8.
   Acceptance: `responsiveness.md`, `language-services.md`, `changes.md`, `settings.md`, and `embedding.md` link to the new sections. The threshold constant names its anchor.
   Verification: `cargo nextest run -p kvim --test source_rules`, and the supply-chain check when a crate enters the manifest.
   Depends on: the approval of the user
   Parallel: no - every later slice reads it
+  Done. D-046 records the twelve answers, and D-026 names 20 MiB. Nine documents link to `docs/large-files.md`.
+  `syntect` 5.3.0 passed the review with one exception for `bincode` 1.3.3. Slice 17 adds the crate, the exception in `deny.toml`, and the ledger row together, because `cargo deny` refuses an exception that matches no crate.
 
 - [ ] Slice 2: Make the text reads of `kvim-core` fallible
   Goal: Each read of buffer text returns a result with the typed value `NotResident`. The rope storage gets pinned ranges, and a read outside them fails on the loop side.
@@ -111,7 +115,7 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   Depends on: 8
   Parallel: yes with 10 - new unit `paged/`
 
-- [ ] Slice 10: Keep the page index for the next open (question 5)
+- [ ] Slice 10: Keep the page index for the next open
   Goal: The index is written to the state directory and validated by the file identity and one checksum.
   Acceptance: A second open of an unchanged file reads no page for the index. A changed file ignores the stored index. The file has mode 0600.
   Verification: Workspace tests for a hit, a changed file, and a damaged index file.
@@ -163,9 +167,9 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
 ### Colors and language services
 
 - [ ] Slice 17: Add the `syntect` engine to `kvim-syntax`
-  Goal: A feature that is off by default adds the engine. It parses lines from a kept state and returns `SyntaxRole` spans.
+  Goal: A feature that is off by default adds the engine. The manifest, `deny.toml`, and the dependency ledger gain `syntect` with its license note. It parses lines from a kept state and returns `SyntaxRole` spans.
   Acceptance: The scope table gives each role. A line above 65,535 characters returns no span and a fresh state. The no-grammar, `grammar-rust`, and `all-grammars` builds pass with and without the feature.
-  Verification: Unit tests of the scope table and the states; the feature builds; `cargo deny check`.
+  Verification: Unit tests of the scope table and the states; the feature builds; `cargo deny check` with the one exception for `bincode` 1.3.3 (D-046).
   Depends on: 1
   Parallel: yes with 8 to 16 - `kvim-syntax` only
 
@@ -231,10 +235,10 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
 
 ## Risks And Questions
 
-- The design holds twelve open questions. Questions 1, 5, 6, 7, and 12 change this slice list.
+- The user answered the twelve questions of the design with the recommended answers (D-046). No question is open.
 - Slices 2 to 4 change how every command reads text. They get the most careful review, before any paged code exists.
 - Slice 8 is the correctness core. Its random test compares both storages.
-- `syntect` 5.3.0 fails the supply-chain check through `bincode` 1.3.3 (question 6).
+- `syntect` 5.3.0 needs the exception for `bincode` 1.3.3. Slice 17 adds it.
 - Slices 14 and 16 touch the paths that protect unsaved work.
 - The terminal runs with files of many GiB need disk space on the test machine. No test of the suite creates such a file.
 
@@ -248,7 +252,6 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
 
 ## Open Items / Follow-ups
 
-- The answers of the user to the twelve questions.
 - The macOS chain after the closeout, with the watcher tests for a growing file.
-- Syntax files for the ten languages without one (question 7).
-- A `syntect` release without `bincode` removes the exception of question 6.
+- Syntax files for the ten languages without one (D-046).
+- A `syntect` release without `bincode` removes the exception in `deny.toml`.

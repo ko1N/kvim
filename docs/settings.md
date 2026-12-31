@@ -119,6 +119,8 @@ the icon table.
 
 ## Files
 
+[`large-files.md`](large-files.md#settings) owns the target settings for a file above the threshold (D-046).
+
 | Field | Default |
 |---|---|
 | Persistent undo file | Enabled |

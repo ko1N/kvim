@@ -13,6 +13,8 @@ outside a transaction.
 
 ## Text Storage
 
+A file above the threshold gets a paged storage, which [`large-files.md`](large-files.md#the-text-model) owns (D-046).
+
 kvim stores buffer text in a `ropey` 1.6 rope. The rope converts between byte
 offsets, character positions, and line indexes natively, so the five coordinate
 types below convert without a local index. It keeps insertion and deletion cost
@@ -219,6 +221,9 @@ line ending in the buffer text. Every planned edit keeps the terminator of the
 last line.
 
 ## Size Limits
+
+[`large-files.md`](large-files.md) owns the target (D-046): a threshold of 20 MiB and a paged storage above it.
+The 4 MiB bound below is temporary and holds until the code has that storage.
 
 `TextBuffer` owns a validated byte limit. The limit is a persistent buffer
 invariant, not broad editor configuration. Construction, transactions, undo,

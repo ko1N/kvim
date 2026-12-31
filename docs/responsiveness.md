@@ -335,6 +335,8 @@ value. Such an entry would name no outcome that a reader can act on.
 
 ## Buffer Search
 
+[`large-files.md`](large-files.md#residency) owns the target: a search of far text runs on a worker (D-046).
+
 The search keeps no list of matches, as in Neovim. An edit therefore costs no
 search work, and no bound hides a match.
 

@@ -266,7 +266,39 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   streaming path, and `syntect` colors it. The user named "128 megs or something" and
   asked for a better value with an anchor in the real world (D-022). The design round
   proposes the value, and the user chooses it.
-- Owning architecture section: [Text Model](text-model.md)
+- Amendment (2026-12-31, user): The threshold is 20 MiB, not 128 MiB (D-046).
+- Owning architecture section: [Large Files](large-files.md)
+
+**D-046 - The design of large files**
+- Status: Accepted
+- Decision: `docs/large-files.md` is the approved design. The user took these answers:
+  - The threshold is 20 MiB. Its anchor is the large-file threshold of VS Code (D-022).
+    A measurement confirms it: the syntax tree of a 22 MiB file needs 642 MiB.
+  - The storage is fixed at the open. The colors and the language servers follow the
+    present size of the buffer, in both directions.
+  - A large file gets no language server. The notice at the open says so.
+  - A jump behind the loaded part waits with the progress notice, and `Ctrl-C` stops it.
+  - kvim stores the page index in the state directory for the next open.
+  - `deny.toml` gets one named exception for `bincode` 1.3.3 (RUSTSEC-2025-0141). It
+    enters with `syntect` and ends with the next `syntect` release (D-011).
+  - A language without a `syntect` syntax shows plain text in a large file.
+  - kvim accepts the syntax files of Sublime Text. The dependency ledger records their
+    license text, which is no license of the D-011 list.
+  - The valid part of a large file that is not UTF-8 opens read-only.
+  - A save of a large file needs free space of the file size. No save in place for
+    changed pages exists.
+  - `syntect` colors a whole file after 1 second without Tree-sitter colors.
+  - Large files come first, then lists and floats, in one plan with one closeout.
+- Alternatives considered: A threshold of 50 MiB or 128 MiB. A memory map. A view of the
+  file end before its line numbers exist. A line engine of kvim's own.
+- Rationale: On 2026-12-31 the user approved the design and took each recommended
+  answer. The storage reads pages with plain positioned reads, so a shortened file ends
+  no process (D-026). Sublime Text loads the whole file, so kvim takes its behavior
+  during the load and its line engine, and not its storage.
+- Consequences/constraints: Each text read of `kvim-core` can report text that is not in
+  memory. `files.max_file_bytes` and the error `TooLarge` end for a host.
+  `syntect` 5.3.0 passed the D-011 review with the one exception above.
+- Owning architecture section: [Large Files](large-files.md)
 
 **D-027 - kvim opens and saves every file that the user names**
 - Status: Accepted

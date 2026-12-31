@@ -120,6 +120,8 @@ the run, and the message names that directory.
 
 ## Opening A File
 
+[`large-files.md`](large-files.md#opening-a-large-file) owns the open of a file above the threshold (D-046).
+
 A repository or the user can name a path that is no regular file. A plain open
 of a named pipe without a peer waits without an end. Each open of such a path
 therefore passes `O_NONBLOCK`, checks the kind on the open descriptor, and then
@@ -688,6 +690,9 @@ active. `:e!` discards the change without a question. `:e <path>` keeps its own
 meaning and opens another file.
 
 ## Persistent Undo Files
+
+[`large-files.md`](large-files.md#state-files) owns the target format, which stores changes only (D-046).
+The format and the bounds below are temporary.
 
 kvim writes a persistent undo file for each saved buffer, so undo history
 survives a restart.
@@ -1841,6 +1846,9 @@ the analysis job. The same document owns the slot that the job shares with the
 buffer highlight.
 
 ### Picker Bounds
+
+[`large-files.md`](large-files.md#lists-and-floats) owns the target: lists that load rows while the user scrolls (D-046).
+The candidate and output bounds below are temporary.
 
 kvim stops at the first limit, shows the first part of the result, and reports
 the truncated state above the result list. A walk, a search, and a preview have

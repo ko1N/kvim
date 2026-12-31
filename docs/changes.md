@@ -205,6 +205,8 @@ A check that started after the report and found no change ends it.
 
 ## Limits And Anchors (D-022)
 
+[`large-files.md`](large-files.md#outside-changes) owns the outside change of a file above the threshold (D-046).
+
 | Value | Bound | Anchor |
 |---|---|---|
 | Changed files of one burst | none | Structure: each entry names one file of a watched directory. |

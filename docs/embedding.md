@@ -179,6 +179,8 @@ placement stay in `kvim-ui`; the supported facade lifecycle stays in
 
 ### File Reach
 
+[`large-files.md`](large-files.md#the-facade) owns the target of the facade for a file above the threshold (D-046).
+
 `WorktreeEditorBuilder::file_reach` states which files the file commands reach
 (D-027).
 
