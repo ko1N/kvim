@@ -954,7 +954,7 @@ impl Session {
         }
         redraw = redraw.or(self.reconcile_recovery_question());
         if redraw == Redraw::Needed {
-            self.events.request_redraw();
+            self.reduction.events.request_redraw();
         }
         redraw
     }
@@ -1032,7 +1032,7 @@ impl Session {
             return Redraw::Skipped;
         };
         self.settle_decision(&deciding.identity, Err(RecoveryRefused::Failed));
-        self.events.request_redraw();
+        self.reduction.events.request_redraw();
         Redraw::Needed
     }
 
@@ -1094,7 +1094,7 @@ impl Session {
             else {
                 continue;
             };
-            self.events.note_recovery(identity, status);
+            self.reduction.events.note_recovery(identity, status);
             candidate.event_pending = false;
         }
     }
@@ -1133,6 +1133,7 @@ impl Session {
             .get_mut(&RecoveryLane::Buffer(identity.buffer))
             .ok_or(RecoveryDecisionError::Stale)?;
         let slot = self
+            .reduction
             .events
             .reserve()
             .map_err(|_| RecoveryDecisionError::Saturated)?;
@@ -1145,7 +1146,7 @@ impl Session {
             Ask::Due { .. } | Ask::Discarding { .. } | Ask::Done => Ask::Done,
         };
         if decision == RecoveryDecision::Defer {
-            self.events.commit(
+            self.reduction.events.commit(
                 slot,
                 EditorEvent::RecoveryDecided {
                     identity: identity.clone(),
@@ -1157,7 +1158,7 @@ impl Session {
                 format!("the recovery record of {name} is kept; use :recover to decide"),
                 MessageLevel::Info,
             );
-            self.events.request_redraw();
+            self.reduction.events.request_redraw();
             return Ok(());
         }
         candidate.deciding = Some(slot);
@@ -1285,7 +1286,7 @@ impl Session {
         if list.is_empty() {
             self.recovery.candidates.remove(&identity.buffer);
         }
-        self.events.commit(
+        self.reduction.events.commit(
             slot,
             EditorEvent::RecoveryDecided {
                 identity: identity.clone(),

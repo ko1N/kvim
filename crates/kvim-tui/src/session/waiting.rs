@@ -538,7 +538,7 @@ impl Session {
                 .get(*buffer)
                 .and_then(|file| file.target())
                 .map(FileTarget::location);
-            let slot = self.write_slot.take();
+            let slot = self.reduction.write_slot.take();
             match path {
                 Some(path) => self.publish_save_reconciliation(slot, path),
                 None => self.release_slot(slot),

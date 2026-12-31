@@ -236,9 +236,9 @@ impl Session {
     /// `docs/embedding.md`.
     pub(crate) fn publish_unreturned_request(&mut self) {
         if let ReductionOutcome::Request(request) =
-            mem::replace(&mut self.outcome, ReductionOutcome::Applied)
+            mem::replace(&mut self.reduction.outcome, ReductionOutcome::Applied)
         {
-            self.events.note_request(request);
+            self.reduction.events.note_request(request);
         }
     }
 
@@ -274,19 +274,19 @@ impl Session {
                 register,
             } => {
                 let reduction = self.apply_command(command, count, register, now);
-                self.outcome = reduction.outcome;
+                self.reduction.outcome = reduction.outcome;
             }
             HeldInput::Dispatch(dispatch) => {
                 let reduction = self.apply_semantic_dispatch(dispatch, now);
-                self.outcome = reduction.outcome;
+                self.reduction.outcome = reduction.outcome;
             }
             HeldInput::Literal(text) => {
                 let reduction = self.insert_literal(text.as_str(), now);
-                self.outcome = reduction.outcome;
+                self.reduction.outcome = reduction.outcome;
             }
             HeldInput::Paste(text) => {
                 let reduction = self.paste(&text, now);
-                self.outcome = reduction.outcome;
+                self.reduction.outcome = reduction.outcome;
             }
             HeldInput::CommandLine(command) => {
                 let _ = self.run_command_line_command(command);

@@ -146,7 +146,7 @@ impl Session {
         {
             return self.start_tree_change(change, overwrite);
         }
-        if !self.events.has_free_slot() {
+        if !self.reduction.events.has_free_slot() {
             return Err(TreeMutationQueueRefusal::Saturated);
         }
         if self.waiting.blocking.is_some() {
@@ -165,6 +165,7 @@ impl Session {
         // The mutation owns the slot of its `WorkspaceChanged` fact before the
         // filesystem sees it. See `docs/embedding.md`.
         let slot = self
+            .reduction
             .events
             .reserve()
             .map_err(|_| TreeMutationQueueRefusal::Saturated)?;
@@ -181,14 +182,14 @@ impl Session {
             .tree
             .start_mutation(change, overwrite, buffers, notice.clone())
         {
-            self.events.release(slot);
+            self.reduction.events.release(slot);
             return Err(TreeMutationQueueRefusal::Tree(refusal));
         }
         assert!(
-            self.mutation_slot.is_none(),
+            self.reduction.mutation_slot.is_none(),
             "the busy check prevents replacing a live mutation reservation"
         );
-        self.mutation_slot = Some(slot);
+        self.reduction.mutation_slot = Some(slot);
         self.file_pending = Some(PendingFile::TreeChange {
             kind,
             name,
@@ -250,17 +251,17 @@ impl Session {
     /// Publishes that a change has no known result, because the editor ends
     /// while it runs.
     pub(super) fn abandon_tree_change(&mut self) {
-        let Some(slot) = self.mutation_slot.take() else {
+        let Some(slot) = self.reduction.mutation_slot.take() else {
             return;
         };
         match self.tree.pending_mutation() {
             Some(operation) => {
-                self.events.commit(
+                self.reduction.events.commit(
                     slot,
                     EditorEvent::WorkspaceReconciliationRequired { operation },
                 );
             }
-            None => self.events.release(slot),
+            None => self.reduction.events.release(slot),
         }
     }
 

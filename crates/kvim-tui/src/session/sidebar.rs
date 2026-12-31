@@ -623,7 +623,7 @@ impl Session {
             self.set_message(failure.message(), MessageLevel::Error);
             return Redraw::Needed;
         }
-        let slot = self.mutation_slot.take();
+        let slot = self.reduction.mutation_slot.take();
         self.release_slot(slot);
         self.tree.abandon_request();
         self.end_tree_change();
@@ -639,7 +639,7 @@ impl Session {
         &mut self,
         outcome: DurableOutcome<MutationOutcome, MutationError>,
     ) -> Redraw {
-        let slot = self.mutation_slot.take();
+        let slot = self.reduction.mutation_slot.take();
         // The pending operation names what the workspace performed, so the
         // fact reads it before the tree releases its request.
         let operation = self.tree.pending_mutation();
@@ -658,7 +658,7 @@ impl Session {
             DurableOutcome::Indeterminate(report) => {
                 match (slot, operation) {
                     (Some(slot), Some(operation)) => {
-                        self.events.commit(
+                        self.reduction.events.commit(
                             slot,
                             EditorEvent::WorkspaceReconciliationRequired { operation },
                         );
@@ -679,7 +679,8 @@ impl Session {
             // The workspace changed, so its mandatory fact publishes through
             // the slot that the mutation reserved. See `docs/embedding.md`.
             (Some(slot), Some(operation)) => {
-                self.events
+                self.reduction
+                    .events
                     .commit(slot, EditorEvent::WorkspaceChanged { operation });
             }
             (slot, _) => {

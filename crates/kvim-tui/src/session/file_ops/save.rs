@@ -387,7 +387,7 @@ impl Session {
         pending: Option<PendingFile>,
     ) -> Redraw {
         // The save wrote nothing, so it frees the slot of its file fact.
-        let slot = self.write_slot.take();
+        let slot = self.reduction.write_slot.take();
         self.release_slot(slot);
         let Some(PendingFile::Save {
             then,
@@ -455,7 +455,7 @@ impl Session {
         // A save can format first, so the capacity check runs here, before the
         // operation starts. The write itself reserves the slot that publishes
         // its fact. See `docs/embedding.md`.
-        if !self.events.has_free_slot() {
+        if !self.reduction.events.has_free_slot() {
             return Some(self.refuse(Refusal::Saturated));
         }
         match then {
@@ -691,10 +691,10 @@ impl Session {
             };
         }
         debug_assert!(
-            self.write_slot.is_none(),
+            self.reduction.write_slot.is_none(),
             "the editor runs one file operation at a time"
         );
-        let Ok(slot) = self.events.reserve() else {
+        let Ok(slot) = self.reduction.events.reserve() else {
             let redraw = self.refuse(Refusal::Saturated);
             return self.fail_start(buffer, Refusal::Saturated.note(), run, redraw);
         };
@@ -711,7 +711,7 @@ impl Session {
                 revision,
             },
         );
-        self.write_slot = Some(slot);
+        self.reduction.write_slot = Some(slot);
         redraw
     }
 
@@ -928,7 +928,7 @@ impl Session {
         run: Option<SaveAllRun>,
         goal: SaveGoal,
     ) -> Redraw {
-        let slot = self.write_slot.take();
+        let slot = self.reduction.write_slot.take();
         let saved = match outcome {
             DurableOutcome::Committed(saved) => saved,
             DurableOutcome::Unchanged(error) => {

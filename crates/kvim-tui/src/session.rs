@@ -57,8 +57,8 @@ use super::buffer_view::text_surface_geometry;
 use super::chrome::shell_areas;
 use super::clipboard::{ClipboardAccess, SessionClipboard};
 use super::embed::{
-    CursorRequest, CursorShape, EditorAccess, EditorInstanceId, EditorOutbox, EditorPresentation,
-    EventReservation, GeometryError, InputRequest, Reduction, ReductionOutcome, Refusal, fits,
+    CursorRequest, CursorShape, EditorAccess, EditorInstanceId, EditorPresentation, GeometryError,
+    InputRequest, Reduction, ReductionOutcome, Refusal, fits,
 };
 use super::jumps::JumpDirection;
 use super::language::{AfterSave, DiagnosticJump, Float, LanguageRequest, LanguageState};
@@ -146,22 +146,8 @@ pub struct Session {
     instance: EditorInstanceId,
     /// What the host granted this editor.
     access: EditorAccess,
-    /// The bounded facts that the host still has to read.
-    events: EditorOutbox,
-    /// What the running input reduction reports to the host.
-    ///
-    /// A focus boundary, a close request, and a refusal leave the editor with
-    /// the answer of the input that produced them, so none of them needs a
-    /// queue slot. See `docs/embedding.md`.
-    outcome: ReductionOutcome,
-    /// The outbox slot that the running save owns.
-    ///
-    /// The editor runs one file operation at a time, so one slot covers every
-    /// save. The reservation exists before the write starts, so a completed
-    /// write always owns the slot of its `FileWritten` fact.
-    write_slot: Option<EventReservation>,
-    /// The outbox slot that the running workspace mutation owns.
-    mutation_slot: Option<EventReservation>,
+    /// The outbox, the outcome, and the slots of the running reduction.
+    reduction: ReductionState,
     area: Rect,
     presentation: EditorPresentation,
     settings: EditorSettings,
@@ -393,10 +379,7 @@ impl Session {
         let mut session = Self {
             instance,
             access: EditorAccess::ReadWrite,
-            events: EditorOutbox::new(instance),
-            outcome: ReductionOutcome::Applied,
-            write_slot: None,
-            mutation_slot: None,
+            reduction: ReductionState::new(instance),
             area,
             presentation,
             settings,
@@ -1650,6 +1633,7 @@ mod question;
 mod recovery;
 mod recovery_question;
 mod reduction;
+use self::reduction::ReductionState;
 mod search;
 mod sidebar;
 mod source_view;

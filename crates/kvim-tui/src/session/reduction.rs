@@ -15,9 +15,41 @@ use super::held_input::HeldInput;
 use super::messages::MessageLevel;
 use super::types::Redraw;
 use crate::embed::{
-    EditorEvent, EventReservation, InputRequest, PublishedEvent, Reduction, ReductionOutcome,
-    Refusal,
+    EditorEvent, EditorInstanceId, EditorOutbox, EventReservation, InputRequest, PublishedEvent,
+    Reduction, ReductionOutcome, Refusal,
 };
+
+/// The state that one input reduction reads and writes.
+pub(super) struct ReductionState {
+    /// The bounded facts that the host still has to read.
+    pub(super) events: EditorOutbox,
+    /// What the running input reduction reports to the host.
+    ///
+    /// A focus boundary, a close request, and a refusal leave the editor with
+    /// the answer of the input that produced them, so none of them needs a
+    /// queue slot. See `docs/embedding.md`.
+    pub(super) outcome: ReductionOutcome,
+    /// The outbox slot that the running save owns.
+    ///
+    /// The editor runs one file operation at a time, so one slot covers every
+    /// save. The reservation exists before the write starts, so a completed
+    /// write always owns the slot of its `FileWritten` fact.
+    pub(super) write_slot: Option<EventReservation>,
+    /// The outbox slot that the running workspace mutation owns.
+    pub(super) mutation_slot: Option<EventReservation>,
+}
+
+impl ReductionState {
+    /// Creates the state of an editor that has reduced no input.
+    pub(super) fn new(instance: EditorInstanceId) -> Self {
+        Self {
+            events: EditorOutbox::new(instance),
+            outcome: ReductionOutcome::Applied,
+            write_slot: None,
+            mutation_slot: None,
+        }
+    }
+}
 
 impl Session {
     /// Takes the next fact or request that the host must read.
@@ -53,7 +85,7 @@ impl Session {
     #[must_use]
     pub fn take_event(&mut self) -> Option<PublishedEvent> {
         self.publish_pending_recovery_events();
-        let event = self.events.take();
+        let event = self.reduction.events.take();
         self.publish_pending_recovery_events();
         event
     }
@@ -61,7 +93,7 @@ impl Session {
     /// Starts one input reduction.
     pub(super) fn begin_input(&mut self, now: Duration) {
         self.advance_clock(now);
-        self.outcome = ReductionOutcome::Applied;
+        self.reduction.outcome = ReductionOutcome::Applied;
     }
 
     /// Settles the editor and reports what the input produced.
@@ -75,7 +107,7 @@ impl Session {
     pub(super) fn finish_reduction(&mut self) -> Reduction {
         Reduction {
             instance: self.instance,
-            outcome: mem::replace(&mut self.outcome, ReductionOutcome::Applied),
+            outcome: mem::replace(&mut self.reduction.outcome, ReductionOutcome::Applied),
         }
     }
 
@@ -88,7 +120,7 @@ impl Session {
     /// Latches the redraw request of one transition.
     pub(super) fn note_redraw(&mut self, redraw: Redraw) {
         if redraw == Redraw::Needed {
-            self.events.request_redraw();
+            self.reduction.events.request_redraw();
         }
     }
 
@@ -98,20 +130,23 @@ impl Session {
     /// line, so no durable change ever fails without a report. See
     /// `docs/embedding.md`.
     pub(super) fn refuse(&mut self, refusal: Refusal) -> Redraw {
-        self.outcome = ReductionOutcome::Refused(refusal);
+        self.reduction.outcome = ReductionOutcome::Refused(refusal);
         self.set_message(refusal.note(), MessageLevel::Warning);
         Redraw::Needed
     }
 
     /// Records the one request that this input hands to the host.
     pub(super) fn note_request(&mut self, request: InputRequest) {
-        self.outcome = ReductionOutcome::Request(request);
+        self.reduction.outcome = ReductionOutcome::Request(request);
     }
 
     /// Publishes the mandatory fact of one completed write.
     pub(super) fn publish_write(&mut self, slot: Option<EventReservation>, path: FileLocation) {
         match slot {
-            Some(slot) => self.events.commit(slot, EditorEvent::FileWritten { path }),
+            Some(slot) => self
+                .reduction
+                .events
+                .commit(slot, EditorEvent::FileWritten { path }),
             None => debug_assert!(
                 false,
                 "every save reserves its slot before the write starts"
@@ -127,6 +162,7 @@ impl Session {
     ) {
         match slot {
             Some(slot) => self
+                .reduction
                 .events
                 .commit(slot, EditorEvent::SaveReconciliationRequired { path }),
             None => debug_assert!(
@@ -139,7 +175,7 @@ impl Session {
     /// Returns the slot of one operation that produced no durable change.
     pub(super) fn release_slot(&mut self, slot: Option<EventReservation>) {
         if let Some(slot) = slot {
-            self.events.release(slot);
+            self.reduction.events.release(slot);
         }
     }
 }

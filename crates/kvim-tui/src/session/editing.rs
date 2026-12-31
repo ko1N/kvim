@@ -88,7 +88,7 @@ impl Session {
             .get(buffer)
             .and_then(FileBuffer::target)
             .map(FileTarget::location);
-        self.events.note_active_file(path);
+        self.reduction.events.note_active_file(path);
 
         // The search belongs to the previous buffer.
         self.search = None;

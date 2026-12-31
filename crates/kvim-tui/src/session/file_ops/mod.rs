@@ -441,7 +441,7 @@ impl Session {
     #[must_use]
     pub fn abandon_file_request(&mut self, failure: FileRequestFailure) -> Redraw {
         let pending = self.file_pending.take();
-        let slot = self.write_slot.take();
+        let slot = self.reduction.write_slot.take();
         self.release_slot(slot);
         self.file_outbox = None;
         let background = matches!(

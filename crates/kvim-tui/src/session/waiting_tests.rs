@@ -882,7 +882,7 @@ fn a_write_of_all_counts_a_save_that_cannot_start() {
         (
             |session| {
                 for _ in 0..EDITOR_EVENTS_MAX {
-                    let Ok(_slot) = session.events.reserve() else {
+                    let Ok(_slot) = session.reduction.events.reserve() else {
                         return;
                     };
                 }
