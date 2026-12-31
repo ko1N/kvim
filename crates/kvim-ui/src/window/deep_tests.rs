@@ -6,9 +6,12 @@ use crate::layout::compute_layout;
 /// The nesting depth of the linear walks: drop, clone, compare, and search.
 const DEPTH: u32 = 10_000;
 
-/// The nesting depth of the layout, which also reads the minimum extent of
+/// The nesting depth of the layout, which measures every subtree once.
+const LAYOUT_DEPTH: u32 = 10_000;
+
+/// The nesting depth of the resize, which still reads the minimum extent of
 /// each subtree at each level.
-const LAYOUT_DEPTH: u32 = 2_000;
+const RESIZE_DEPTH: u32 = 1_500;
 
 /// The stack that each test thread gets. A recursion of this depth needs far
 /// more than this.
@@ -98,15 +101,21 @@ fn a_deep_tree_splits_and_closes_without_a_call_stack() {
 }
 
 #[test]
-fn a_deep_tree_lays_out_and_resizes_without_a_call_stack() {
+fn a_deep_tree_lays_out_in_one_pass_without_a_call_stack() {
     on_small_stack(|| {
-        let mut tree = chain(LAYOUT_DEPTH);
+        let tree = chain(LAYOUT_DEPTH);
         let limits = WindowLimits::new(NonZeroU16::MIN, NonZeroU16::MIN);
         let area = Rect::new(0, 0, 40_000, 3);
         let layout = compute_layout(&tree, WindowId(0), None, None, area, limits);
         assert_eq!(layout.window_count(), LAYOUT_DEPTH as usize + 1);
         assert_eq!(layout.fit(), LayoutFit::Complete);
+    });
+}
 
+#[test]
+fn a_deep_tree_resizes_without_a_call_stack() {
+    on_small_stack(|| {
+        let mut tree = chain(RESIZE_DEPTH);
         // The extent of the whole tree moves one cell at its right end.
         let moved = move_edge(
             &mut tree,

@@ -8,11 +8,13 @@
 //! The calculation is deterministic. An equal tree, equal weights, and an equal
 //! host size produce equal rectangles.
 
+use std::collections::HashMap;
+
 use ratatui::layout::Rect;
 
 use crate::window::{
     Direction, LayoutFit, Node, Orientation, SPLIT_WEIGHT_TOTAL, Sidebar, SidebarSide, SplitId,
-    WindowId, WindowLimits, axis_extent, child_minima,
+    WindowId, WindowLimits, axis_extent,
 };
 
 /// The opaque identity of one visible layout border.
@@ -400,6 +402,74 @@ fn carve_sidebar(
     })
 }
 
+/// The smallest extent of every subtree, along both axes.
+///
+/// One post-order pass fills the table, so the layout reads each minimum once
+/// instead of walking a subtree at each level. The key is the address of the
+/// node, which stays fixed while the layout borrows the tree.
+struct Minima<S> {
+    table: HashMap<*const Node<S>, [u16; 2]>,
+}
+
+impl<S> Minima<S> {
+    /// Measures every subtree of `root` for both axes.
+    fn of(root: &Node<S>, limits: WindowLimits) -> Self {
+        let mut table = HashMap::new();
+        let mut work = vec![(root, false)];
+        while let Some((node, joined)) = work.pop() {
+            match node {
+                Node::Leaf(_) => {
+                    table.insert(
+                        std::ptr::from_ref(node),
+                        AXES.map(|axis| limits.axis_minimum(axis)),
+                    );
+                }
+                Node::Split {
+                    orientation,
+                    first,
+                    second,
+                    ..
+                } => {
+                    if joined {
+                        let first_minima = table[&std::ptr::from_ref::<Node<S>>(first)];
+                        let second_minima = table[&std::ptr::from_ref::<Node<S>>(second)];
+                        let mut minima = [0; 2];
+                        for (slot, axis) in AXES.iter().enumerate() {
+                            minima[slot] = if axis == orientation {
+                                first_minima[slot].saturating_add(second_minima[slot])
+                            } else {
+                                first_minima[slot].max(second_minima[slot])
+                            };
+                        }
+                        table.insert(std::ptr::from_ref(node), minima);
+                    } else {
+                        work.push((node, true));
+                        work.push((second, false));
+                        work.push((first, false));
+                    }
+                }
+            }
+        }
+        Self { table }
+    }
+
+    /// Returns the smallest extent of one subtree along one axis.
+    fn of_node(&self, node: &Node<S>, orientation: Orientation) -> u16 {
+        self.table[&std::ptr::from_ref(node)][axis_slot(orientation)]
+    }
+}
+
+/// The two axes, in the order of the minima.
+const AXES: [Orientation; 2] = [Orientation::Vertical, Orientation::Horizontal];
+
+/// Returns the position of one axis in the minima.
+const fn axis_slot(orientation: Orientation) -> usize {
+    match orientation {
+        Orientation::Vertical => 0,
+        Orientation::Horizontal => 1,
+    }
+}
+
 /// Places one subtree inside one rectangle.
 ///
 /// A work list replaces the recursion, so the depth of the tree costs no call
@@ -412,6 +482,7 @@ fn layout_node<S>(
     limits: WindowLimits,
     layout: &mut WindowLayout,
 ) {
+    let minima = Minima::of(root, limits);
     let mut pending = vec![(root, root_area)];
     while let Some((node, area)) = pending.pop() {
         if area.is_empty() {
@@ -432,8 +503,8 @@ fn layout_node<S>(
                 second,
             } => {
                 let extent = axis_extent(*orientation, area);
-                let minimum = limits.axis_minimum(*orientation);
-                let (first_min, second_min) = child_minima(first, second, *orientation, minimum);
+                let first_min = minima.of_node(first, *orientation);
+                let second_min = minima.of_node(second, *orientation);
                 if extent < first_min.saturating_add(second_min) {
                     // The rectangle cannot hold both subtrees. Keep the subtree
                     // that holds the focused window, so the focus stays visible.
