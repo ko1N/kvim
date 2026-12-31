@@ -2,6 +2,7 @@
 
 ## Repo Facts
 
+- The goal of kvim is to replicate Neovim and the user's Neovim configuration closely in one Rust program (D-007).
 - This repository is the standalone kvim terminal editor.
 - The project uses one Cargo workspace. Every module charter is one library crate under `crates/`: `kvim-clipboard`, `kvim-core`, `kvim-editor`, `kvim-embed`, `kvim-fuzzy`, `kvim-input`, `kvim-keymap`, `kvim-language`, `kvim-lsp`, `kvim-path`, `kvim-runtime`, `kvim-settings`, `kvim-syntax`, `kvim-terminal`, `kvim-tui`, `kvim-ui`, and `kvim-workspace`. The `crates/kvim` binary crate produces the `kvim` executable.
 - The supported external packages are `kvim-path`, `kvim-fuzzy`, `kvim-core`, `kvim-settings`, `kvim-keymap`, `kvim-input`, `kvim-editor`, `kvim-syntax`, `kvim-lsp`, `kvim-language`, `kvim-ui`, and `kvim-embed`. `kvim-language` supports grammar-free profiles and headless diagnostics with default features disabled. `kvim-embed` is the supported high-level editor facade. `docs/architecture.md` owns the public feature matrix and the stability policy.

@@ -2,6 +2,9 @@
 
 ## Purpose
 
+The goal of kvim is to replicate Neovim and the user's Neovim configuration
+closely in one Rust program (D-007). Every choice below serves that goal.
+
 This document owns the workspace shape, the crate boundaries, the dependency
 direction, state ownership, and the dependency ledger for kvim.
 

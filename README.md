@@ -1,8 +1,10 @@
 # kvim
 
+The goal of kvim is to replicate Neovim and one user's Neovim configuration
+closely in one Rust program.
+
 kvim is an embeddable editor platform and standalone modal terminal editor for
-macOS and Linux. It
-provides Vim-style editing, workspace navigation, fuzzy search, Tree-sitter
+macOS and Linux. It provides Vim-style editing, workspace navigation, fuzzy search, Tree-sitter
 highlighting, language-aware editing, and format-on-save in one executable.
 
 ![kvim editor showing a Rust workspace](docs/screenshot.png)
