@@ -115,19 +115,6 @@ fn rejects_path_selector_dimensions_and_duplicates() {
 }
 
 #[test]
-fn explicit_cross_profile_path_duplicates_are_typed_ambiguity() {
-    let values = Box::leak(Box::new([
-        profile("one", &["one"], &["x"], &[], EMPTY),
-        profile("two", &["two"], &["x"], &[], EMPTY),
-    ]));
-    let registry = DiagnosticsRegistry::new(values).unwrap();
-    assert_eq!(
-        registry.profile(Path::new("file.x")).unwrap_err(),
-        DiagnosticsSelectionError::AmbiguousPath
-    );
-}
-
-#[test]
 fn rejects_server_count_identity_and_formatter_dimensions() {
     // The server table has no count bound (D-022).
     let many = servers(

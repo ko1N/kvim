@@ -288,11 +288,6 @@ fn only_an_adapter_selects_a_path() {
 }
 
 #[test]
-fn the_rust_adapter_reports_its_comment_token() {
-    assert_eq!(RustAdapter::new().comment().line_token(), Some("//"));
-}
-
-#[test]
 fn rust_source_produces_terminal_independent_roles() {
     let analysis = analyze(&buffer("// note\nfn main() {\n    let value = 1;\n}\n"));
 

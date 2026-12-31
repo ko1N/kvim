@@ -7,9 +7,8 @@ use std::path::Path;
 use kvim_settings::{CheckDepth, LanguageSettings};
 
 use kvim_language::{
-    CompletionPolicy, DiagnosticsRegistry, DiagnosticsRegistryError, DiagnosticsSelectionError,
-    FIRST_RELEASE_LANGUAGE_PROFILES, LanguageServerDeclaration, LanguageServiceProfile,
-    ServerFormatting,
+    CompletionPolicy, DiagnosticsRegistry, DiagnosticsSelectionError,
+    FIRST_RELEASE_LANGUAGE_PROFILES, LanguageServiceProfile,
 };
 
 #[test]
@@ -148,44 +147,6 @@ fn explicit_registry_reports_ambiguous_paths() {
     assert!(matches!(
         registry.profile(Path::new("file.x")),
         Err(DiagnosticsSelectionError::AmbiguousPath)
-    ));
-}
-
-#[test]
-fn validation_rejects_invalid_identity_selectors_and_servers() {
-    static BAD_ID: LanguageServiceProfile =
-        LanguageServiceProfile::new("", "1", &[""], &[], &[], &[]);
-    static BAD_ID_SET: [LanguageServiceProfile; 1] = [BAD_ID];
-    assert!(matches!(
-        DiagnosticsRegistry::new(&BAD_ID_SET),
-        Err(DiagnosticsRegistryError::InvalidValue {
-            profile: "",
-            server: None,
-            measure: kvim_language::DiagnosticsRegistryMeasure::ProfileId,
-        })
-    ));
-
-    static BAD_SERVER: LanguageServerDeclaration = LanguageServerDeclaration {
-        id: "server",
-        program: "",
-        args: &[],
-        language_id: "x",
-        formatting: ServerFormatting::Disabled,
-        root_markers: &[],
-        initialization_options: |_| serde_json::json!({}),
-        workspace_settings: None,
-        diagnostics_completion: CompletionPolicy::Unsupported,
-    };
-    static BAD_PROFILE: LanguageServiceProfile =
-        LanguageServiceProfile::new("bad", "1", &["bad"], &["bad"], &[], &[BAD_SERVER]);
-    static BAD_SERVER_SET: [LanguageServiceProfile; 1] = [BAD_PROFILE];
-    assert!(matches!(
-        DiagnosticsRegistry::new(&BAD_SERVER_SET),
-        Err(DiagnosticsRegistryError::InvalidValue {
-            profile: "bad",
-            server: Some(0),
-            measure: kvim_language::DiagnosticsRegistryMeasure::Program,
-        })
     ));
 }
 

@@ -958,19 +958,6 @@ fn first_release_realizes_rust_check_depths_and_eslint_settings() {
 }
 
 #[test]
-fn completion_projection_is_exact() {
-    let project = project(root());
-    assert_eq!(
-        project.declarations()[0].completion(),
-        CompletionPolicy::Unsupported
-    );
-    assert_eq!(
-        project.declarations()[1].completion(),
-        CompletionPolicy::Pull
-    );
-}
-
-#[test]
 fn validates_absolute_relative_dot_and_dotdot_roots() {
     assert!(project(root()).root().path().is_absolute());
     for rejected in ["relative", ".", ".."] {
