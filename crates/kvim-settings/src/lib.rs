@@ -21,7 +21,11 @@ pub const FILE_BYTES_MAX: u64 = 4 * 1024 * 1024;
 pub const RECOVERY_BYTES_MAX: u64 = FILE_BYTES_MAX;
 
 /// The largest count that the input resolver accepts before one command.
-pub const COUNT_MAX: u32 = 9_999;
+///
+/// A larger count runs as this value. Neovim holds counts of this size, and
+/// every consumer of a count stops at its first step that changes nothing,
+/// reduces a cycle, or refuses by the buffer limit before it works.
+pub const COUNT_MAX: u32 = 999_999_999;
 
 /// The default maximum time between two sidebar clicks that activate one row.
 ///

@@ -267,7 +267,13 @@ fn a_count_past_a_buffer_limit_stops_at_the_limit() {
     for (command, place) in expected {
         let mut state = EditingState::new();
         let mut view = window(10, 80);
-        apply(&mut text, &mut state, &mut view, *command, count(9_999));
+        apply(
+            &mut text,
+            &mut state,
+            &mut view,
+            *command,
+            count(super::MOTION_COUNT_MAX as u32),
+        );
         assert_eq!(position(&view), *place, "{command}");
     }
 
@@ -286,7 +292,7 @@ fn a_count_past_a_buffer_limit_stops_at_the_limit() {
         &mut state,
         &mut view,
         Command::MoveUp,
-        count(9_999),
+        count(super::MOTION_COUNT_MAX as u32),
     );
     assert_eq!(position(&view), (0, 0));
     apply(
@@ -294,7 +300,7 @@ fn a_count_past_a_buffer_limit_stops_at_the_limit() {
         &mut state,
         &mut view,
         Command::MoveLeft,
-        count(9_999),
+        count(super::MOTION_COUNT_MAX as u32),
     );
     assert_eq!(position(&view), (0, 0));
 }
@@ -469,7 +475,7 @@ fn a_count_before_the_last_non_blank_motion_names_a_later_line() {
         &mut state,
         &mut view,
         Command::MoveLastNonBlank,
-        count(9_999),
+        count(super::MOTION_COUNT_MAX as u32),
     );
     assert_eq!(position(&view), (3, 4));
 }

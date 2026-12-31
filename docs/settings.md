@@ -139,7 +139,7 @@ See [`language-services.md`](language-services.md).
 | Field | Default |
 |---|---|
 | Which-key delay | 500 ms |
-| Count maximum | 9,999 |
+| Count maximum | 999,999,999 |
 | Pending keys maximum | 50 keys |
 
 The pending keys maximum is the length of the longest key sequence that one

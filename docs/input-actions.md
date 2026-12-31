@@ -718,7 +718,7 @@ scope declares `UnboundInput::Cancels`, so any input that its text fallback does
 not take ends the selection. A printable key that names no register ends it too,
 because the reducer validates the name that the text fallback delivered.
 
-The count maximum is 9,999. Count composition saturates: a count above the
+The count maximum is 999,999,999. Count composition saturates: a count above the
 maximum runs as the maximum, and no digit is dropped, as Neovim clamps its count.
 
 Count digits, register selection, operator start, and text-object start are

@@ -781,3 +781,17 @@ fn a_paste_above_the_buffer_limit_is_refused_with_a_message() {
     assert_eq!(session.buffer().to_string(), "one\n");
     assert_ne!(message(&session), "", "the refusal names the buffer limit");
 }
+
+#[test]
+fn a_count_of_nine_digits_runs_without_a_hang() {
+    let (_directory, _path, mut session) = opened_file("session-huge-count", "main.rs", "one\n");
+    type_keys(&mut session, "999999999ix");
+    press_code(&mut session, KeyCode::Esc);
+    assert_eq!(
+        session.buffer().to_string(),
+        "xone\n",
+        "the repeats were refused"
+    );
+    type_keys(&mut session, "999999999l");
+    assert_eq!(session.status().cursor.column().get(), 3);
+}
