@@ -206,8 +206,7 @@ pub use kvim_lsp::{
     SourceSpan, TextEdit, WorkspaceRoot,
 };
 pub use kvim_syntax::{
-    Grammar, HighlightLimits, HighlightSpan, Highlighted, LanguageCatalogEntry, LimitKind,
-    SyntaxHighlighter, SyntaxRole, Truncation,
+    Grammar, HighlightSpan, Highlighted, LanguageCatalogEntry, SyntaxHighlighter, SyntaxRole,
 };
 #[cfg(feature = "grammar-lua")]
 pub use lua::LuaAdapter;
@@ -264,13 +263,6 @@ pub const ANALYSIS_NODES_MAX: usize = 1_000_000;
 /// The largest number of ancestors that the indent query walks.
 pub const ANALYSIS_DEPTH_MAX: usize = 128;
 
-/// The largest number of highlight spans that one analysis publishes.
-///
-/// The densest measured real source produces one span for each 5.8 bytes, so
-/// [`ANALYSIS_SOURCE_BYTES_MAX`] produces about 727000 spans. One span holds 16
-/// bytes, so this bound retains 12 MB for one buffer.
-pub const ANALYSIS_HIGHLIGHT_SPANS_MAX: usize = 750_000;
-
 /// The deadline of one analysis on the bounded worker service.
 pub const ANALYSIS_DEADLINE: Duration = Duration::from_secs(2);
 
@@ -285,8 +277,6 @@ pub enum BoundMeasure {
     Nodes,
     /// The number of ancestors that one query walks.
     Depth,
-    /// The number of highlight spans.
-    HighlightSpans,
 }
 
 /// A typed registry, parser, cancellation, or bounds failure.
@@ -371,11 +361,6 @@ impl From<kvim_syntax::HighlightFailure> for AnalysisError {
     fn from(failure: kvim_syntax::HighlightFailure) -> Self {
         match failure {
             kvim_syntax::HighlightFailure::UnsupportedLanguage => Self::UnsupportedPath,
-            kvim_syntax::HighlightFailure::SourceTooLarge { bytes, max_bytes } => Self::Bounds {
-                measure: BoundMeasure::Bytes,
-                limit: max_bytes,
-                actual: bytes,
-            },
             kvim_syntax::HighlightFailure::GrammarSetup => Self::ParserSetup,
             kvim_syntax::HighlightFailure::ParseFailure => Self::ParseFailure,
             kvim_syntax::HighlightFailure::Cancelled => Self::Cancelled,

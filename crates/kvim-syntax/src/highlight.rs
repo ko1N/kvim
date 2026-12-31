@@ -1,15 +1,15 @@
-//! The bounded fragment highlighter.
+//! The fragment highlighter.
 //! Adapted from ReviewGraph (MIT), src/analysis.rs.
 //!
 //! [`SyntaxHighlighter`] owns one compiled query for each language that it has
 //! highlighted. It parses a fragment one time, and it parses nothing for a
-//! caller that passes its own tree to [`SyntaxHighlighter::highlight_tree`]. The cache is bounded, and dropping the
+//! caller that passes its own tree to [`SyntaxHighlighter::highlight_tree`]. The
+//! cache holds at most one query for each bundled language, and dropping the
 //! highlighter releases every compiled query with it.
 //!
 //! [`SyntaxHighlighter::highlight`] is synchronous processor work. It creates
 //! no task, reads no clock, and reaches no runtime. A consumer submits it to a
-//! bounded worker of its own, and that scheduler owns the deadline and the
-//! cancellation signal.
+//! bounded worker of its own, and that scheduler owns the cancellation signal.
 //!
 //! `crates/kvim-syntax/examples/highlight.rs` is the dedicated example of this
 //! feature. It highlights one Rust fragment and prints the role of each range.
@@ -23,28 +23,7 @@ use tree_sitter::{
 };
 
 use crate::catalog::LanguageCatalogEntry;
-use crate::limits::{HighlightLimits, LimitKind};
 use crate::role::{HighlightSpan, SyntaxRole, highlight_role};
-
-/// The largest number of compiled queries that one highlighter retains.
-///
-/// One entry belongs to one language. A consumer that highlights more languages
-/// than this drops the least recently compiled query and compiles it again on
-/// the next request, so the retained memory stays bounded by this value.
-pub const HIGHLIGHT_CACHE_ENTRIES_MAX: usize = 32;
-
-/// Whether the highlighter reported everything that it found.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum Truncation {
-    /// Every span and every syntax error of the fragment is present.
-    #[default]
-    Complete,
-    /// One bound stopped the walk, so the report omits later data.
-    Truncated {
-        /// The bound that stopped the walk.
-        limit: LimitKind,
-    },
-}
 
 /// One place where the grammar could not read the fragment.
 ///
@@ -62,24 +41,22 @@ pub struct SyntaxError {
 
 /// The complete result of one highlight request.
 ///
-/// The value answers three questions at once: which ranges carry which
-/// meaning, where the grammar could not read the fragment, and whether a bound
-/// stopped the walk before its end. A short result is therefore never silent.
+/// The value answers two questions at once: which ranges carry which meaning,
+/// and where the grammar could not read the fragment.
 ///
 /// # Examples
 ///
 /// ```
 /// # #[cfg(feature = "grammar-rust")] {
-/// use kvim_syntax::{HighlightLimits, NeverCancelled, SyntaxHighlighter, Truncation};
+/// use kvim_syntax::{NeverCancelled, SyntaxHighlighter};
 ///
 /// let entry = kvim_syntax::language("rust").expect("the feature bundles Rust");
 /// let highlighted = SyntaxHighlighter::new()
-///     .highlight(entry, "fn main() {}\n", &HighlightLimits::default(), &NeverCancelled)
-///     .expect("the fragment stays inside every bound");
+///     .highlight(entry, "fn main() {}\n", &NeverCancelled)
+///     .expect("the fragment is highlighted");
 ///
 /// assert!(!highlighted.spans().is_empty());
 /// assert!(highlighted.errors().is_empty(), "the grammar read the whole fragment");
-/// assert_eq!(highlighted.truncation(), Truncation::Complete);
 ///
 /// let first = highlighted.spans()[0];
 /// assert!(first.start_byte < first.end_byte, "a span covers at least one byte");
@@ -89,11 +66,10 @@ pub struct SyntaxError {
 pub struct Highlighted {
     spans: Vec<HighlightSpan>,
     errors: Vec<SyntaxError>,
-    truncation: Truncation,
 }
 
 impl Highlighted {
-    /// Returns the bounded highlight spans, in ascending order.
+    /// Returns the highlight spans, in ascending order.
     #[must_use]
     pub fn spans(&self) -> &[HighlightSpan] {
         &self.spans
@@ -106,12 +82,6 @@ impl Highlighted {
     pub fn errors(&self) -> &[SyntaxError] {
         &self.errors
     }
-
-    /// Returns whether one bound stopped the walk.
-    #[must_use]
-    pub const fn truncation(&self) -> Truncation {
-        self.truncation
-    }
 }
 
 /// A refused highlight request.
@@ -123,14 +93,6 @@ pub enum HighlightFailure {
     /// This build bundles no grammar for the language.
     #[error("no bundled grammar supports the language")]
     UnsupportedLanguage,
-    /// The fragment is larger than the source bound of the request.
-    #[error("the fragment holds {bytes} bytes; the limit is {max_bytes} bytes")]
-    SourceTooLarge {
-        /// The size of the rejected fragment, in bytes.
-        bytes: usize,
-        /// The configured bound, in bytes.
-        max_bytes: usize,
-    },
     /// The grammar or its highlight query did not compile.
     #[error("the grammar could not be configured")]
     GrammarSetup,
@@ -140,7 +102,8 @@ pub enum HighlightFailure {
     /// The scheduler cancelled the request.
     #[error("the request was cancelled")]
     Cancelled,
-    /// The grammar reported a range that the fragment does not hold.
+    /// The grammar reported a range that the fragment does not hold, or a
+    /// range that a span cannot name in 32-bit lines and columns.
     #[error("the grammar returned malformed ranges")]
     MalformedRanges,
 }
@@ -191,7 +154,7 @@ impl CancellationSignal for NeverCancelled {
     }
 }
 
-/// One owned highlighter with a bounded query cache.
+/// One owned highlighter with a query cache.
 ///
 /// Compiling one highlight query costs more than one parse, and the result
 /// never changes, so the highlighter keeps the compiled query of each language
@@ -205,12 +168,12 @@ impl CancellationSignal for NeverCancelled {
 ///
 /// ```
 /// # #[cfg(feature = "grammar-rust")] {
-/// use kvim_syntax::{HighlightLimits, NeverCancelled, SyntaxHighlighter};
+/// use kvim_syntax::{NeverCancelled, SyntaxHighlighter};
 ///
 /// let mut highlighter = SyntaxHighlighter::new();
 /// let entry = kvim_syntax::language("rust").expect("the feature bundles Rust");
 /// let highlighted = highlighter
-///     .highlight(entry, "fn main() {}\n", &HighlightLimits::default(), &NeverCancelled)
+///     .highlight(entry, "fn main() {}\n", &NeverCancelled)
 ///     .expect("the fragment stays inside every bound");
 ///
 /// assert!(!highlighted.spans().is_empty());
@@ -220,7 +183,8 @@ impl CancellationSignal for NeverCancelled {
 pub struct SyntaxHighlighter {
     /// The compiled query of each language that this highlighter served.
     ///
-    /// The newest entry stands last, so the eviction drops the first one.
+    /// The cache holds no more than one query for each bundled language, so
+    /// it evicts nothing.
     cache: Vec<(&'static str, Query)>,
 }
 
@@ -270,21 +234,14 @@ impl SyntaxHighlighter {
         &mut self,
         entry: &'static LanguageCatalogEntry,
         source: &str,
-        limits: &HighlightLimits,
         cancellation: &dyn CancellationSignal,
     ) -> Result<Highlighted, HighlightFailure> {
-        if source.len() > limits.source_bytes_max() {
-            return Err(HighlightFailure::SourceTooLarge {
-                bytes: source.len(),
-                max_bytes: limits.source_bytes_max(),
-            });
-        }
         if cancellation.is_cancelled() {
             return Err(HighlightFailure::Cancelled);
         }
 
-        let tree = parse(entry, source, limits, cancellation)?;
-        self.highlight_tree(entry, &tree, source, limits, cancellation)
+        let tree = parse(entry, source, cancellation)?;
+        self.highlight_tree(entry, &tree, source, cancellation)
     }
 
     /// Highlights one fragment that the caller already parsed.
@@ -292,14 +249,13 @@ impl SyntaxHighlighter {
     /// The call parses nothing. A caller that keeps the syntax tree of a text,
     /// for example for an incremental parse after each edit, passes that tree
     /// and pays for the query walk alone. `tree` must be the tree of `source`
-    /// in the grammar of `entry`. The parser bounds of `limits` do not apply,
-    /// because the caller parsed.
+    /// in the grammar of `entry`.
     ///
     /// # Examples
     ///
     /// ```
     /// # #[cfg(feature = "grammar-rust")] {
-    /// use kvim_syntax::{HighlightLimits, NeverCancelled, SyntaxHighlighter};
+    /// use kvim_syntax::{NeverCancelled, SyntaxHighlighter};
     ///
     /// let entry = kvim_syntax::language("rust").expect("the feature bundles Rust");
     /// let source = "fn main() {}\n";
@@ -310,12 +266,11 @@ impl SyntaxHighlighter {
     /// let tree = parser.parse(source, None).expect("the parser returns a tree");
     ///
     /// let mut highlighter = SyntaxHighlighter::new();
-    /// let limits = HighlightLimits::default();
     /// let from_tree = highlighter
-    ///     .highlight_tree(entry, &tree, source, &limits, &NeverCancelled)
+    ///     .highlight_tree(entry, &tree, source, &NeverCancelled)
     ///     .expect("the fragment stays inside every bound");
     /// let from_text = highlighter
-    ///     .highlight(entry, source, &limits, &NeverCancelled)
+    ///     .highlight(entry, source, &NeverCancelled)
     ///     .expect("the fragment stays inside every bound");
     /// assert_eq!(from_tree, from_text);
     /// # }
@@ -331,35 +286,20 @@ impl SyntaxHighlighter {
         entry: &'static LanguageCatalogEntry,
         tree: &Tree,
         source: &str,
-        limits: &HighlightLimits,
         cancellation: &dyn CancellationSignal,
     ) -> Result<Highlighted, HighlightFailure> {
-        if source.len() > limits.source_bytes_max() {
-            return Err(HighlightFailure::SourceTooLarge {
-                bytes: source.len(),
-                max_bytes: limits.source_bytes_max(),
-            });
-        }
         if cancellation.is_cancelled() {
             return Err(HighlightFailure::Cancelled);
         }
         if tree.root_node().end_byte() > source.len() {
             return Err(HighlightFailure::MalformedRanges);
         }
-        let (errors, error_truncation) = collect_errors(tree, source, limits);
+        let errors = collect_errors(tree, source);
 
         let query = self.query(entry)?;
-        let (spans, span_truncation) = collect_spans(query, tree, source, limits, cancellation)?;
+        let spans = collect_spans(query, tree, source, cancellation)?;
 
-        Ok(Highlighted {
-            spans,
-            errors,
-            // The span walk runs after the error walk, so a span bound reports
-            // the later stop of the two.
-            truncation: match (span_truncation, error_truncation) {
-                (Truncation::Complete, other) | (other, _) => other,
-            },
-        })
+        Ok(Highlighted { spans, errors })
     }
 
     /// Returns the compiled query of one language, compiling it when needed.
@@ -368,11 +308,6 @@ impl SyntaxHighlighter {
             return Ok(&self.cache[index].1);
         }
         let query = compile(entry)?;
-        if self.cache.len() >= HIGHLIGHT_CACHE_ENTRIES_MAX {
-            // The cache is bounded, so the oldest entry leaves and its language
-            // compiles again on a later request.
-            self.cache.remove(0);
-        }
         self.cache.push((entry.id(), query));
         let last = self
             .cache
@@ -414,11 +349,10 @@ fn disable_captures_without_a_role(query: &mut Query) {
     }
 }
 
-/// Parses one fragment under the parser bounds of the request.
+/// Parses one fragment.
 fn parse(
     entry: &LanguageCatalogEntry,
     source: &str,
-    limits: &HighlightLimits,
     cancellation: &dyn CancellationSignal,
 ) -> Result<Tree, HighlightFailure> {
     let mut parser = Parser::new();
@@ -426,13 +360,10 @@ fn parse(
         .set_language(&(entry.grammar().language)())
         .map_err(|_| HighlightFailure::GrammarSetup)?;
     // The parser stops as soon as the callback reports a stop, so a superseded
-    // request releases its worker early and a pathological fragment cannot run
-    // without a bound.
-    let mut steps = 0_usize;
-    let work_max = limits.parser_work_max();
+    // request releases its worker early. The cancellation signal alone stops a
+    // parse that runs without an end (D-023).
     let mut progress = |_: &ParseState| {
-        steps = steps.saturating_add(1);
-        if steps > work_max || cancellation.is_cancelled() {
+        if cancellation.is_cancelled() {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
@@ -455,41 +386,21 @@ fn parse(
         })
 }
 
-/// Collects the bounded syntax errors of one parsed fragment.
+/// Collects the syntax errors of one parsed fragment.
 ///
 /// The walk uses an explicit stack, so a deep tree never grows the call stack.
 /// It descends only into a subtree that carries an error, so a fragment without
 /// one costs a single node visit.
-fn collect_errors(
-    tree: &Tree,
-    source: &str,
-    limits: &HighlightLimits,
-) -> (Vec<SyntaxError>, Truncation) {
+fn collect_errors(tree: &Tree, source: &str) -> Vec<SyntaxError> {
     let mut errors = Vec::new();
     let bytes = source.as_bytes();
     let mut lines = LineCursor::default();
-    let mut stack = vec![(tree.root_node(), 0_usize)];
-    while let Some((node, depth)) = stack.pop() {
+    let mut stack = vec![tree.root_node()];
+    while let Some(node) = stack.pop() {
         if !node.has_error() {
             continue;
         }
-        if depth > limits.parse_depth_max() {
-            return (
-                errors,
-                Truncation::Truncated {
-                    limit: LimitKind::ParseDepth,
-                },
-            );
-        }
         if node.is_error() || node.is_missing() {
-            if errors.len() >= limits.syntax_errors_max() {
-                return (
-                    errors,
-                    Truncation::Truncated {
-                        limit: LimitKind::SyntaxErrors,
-                    },
-                );
-            }
             if let Some(error) = syntax_error(bytes, &mut lines, node.start_byte(), node.end_byte())
             {
                 errors.push(error);
@@ -501,10 +412,10 @@ fn collect_errors(
         let mut cursor = node.walk();
         let children: Vec<_> = node.children(&mut cursor).collect();
         for child in children.into_iter().rev() {
-            stack.push((child, depth + 1));
+            stack.push(child);
         }
     }
-    (errors, Truncation::Complete)
+    errors
 }
 
 /// Returns one syntax error with line-relative byte columns.
@@ -588,7 +499,7 @@ impl<'tree> CaptureStream<'_, 'tree, '_, '_> {
     }
 }
 
-/// Collects the bounded highlight spans of one parsed fragment.
+/// Collects the highlight spans of one parsed fragment.
 ///
 /// The walk runs the highlight query over the tree that the caller parsed, so
 /// it parses nothing. The captures arrive in ascending order. A capture stays
@@ -601,9 +512,8 @@ fn collect_spans(
     query: &Query,
     tree: &Tree,
     source: &str,
-    limits: &HighlightLimits,
     cancellation: &dyn CancellationSignal,
-) -> Result<(Vec<HighlightSpan>, Truncation), HighlightFailure> {
+) -> Result<Vec<HighlightSpan>, HighlightFailure> {
     let names = query.capture_names();
     let bytes = source.as_bytes();
     let mut cursor = QueryCursor::new();
@@ -616,7 +526,6 @@ fn collect_spans(
     let mut walk = SpanWalk {
         bytes,
         names,
-        limits,
         spans: Vec::new(),
         active: Vec::new(),
         lines: LineCursor::default(),
@@ -631,9 +540,7 @@ fn collect_spans(
             let Some(end) = walk.active.last().map(|(end, _)| *end) else {
                 break;
             };
-            if walk.paint_to(end)?.is_break() {
-                return Ok(walk.truncated(LimitKind::Spans));
-            }
+            walk.paint_to(end)?;
             walk.active.pop();
             continue;
         };
@@ -641,9 +548,7 @@ fn collect_spans(
         if let Some(end) = walk.active.last().map(|(end, _)| *end)
             && end <= start
         {
-            if walk.paint_to(end)?.is_break() {
-                return Ok(walk.truncated(LimitKind::Spans));
-            }
+            walk.paint_to(end)?;
             walk.active.pop();
             continue;
         }
@@ -658,22 +563,16 @@ fn collect_spans(
             stream.replaced.insert(capture.owner);
             capture = following;
         }
-        if walk.paint_to(start)?.is_break() {
-            return Ok(walk.truncated(LimitKind::Spans));
-        }
-        if walk.active.len() + 1 > limits.capture_depth_max() {
-            return Ok(walk.truncated(LimitKind::CaptureDepth));
-        }
+        walk.paint_to(start)?;
         walk.active.push((capture.node.end_byte(), capture.name));
     }
-    Ok((walk.spans, Truncation::Complete))
+    Ok(walk.spans)
 }
 
 /// The state of one span walk.
 struct SpanWalk<'a> {
     bytes: &'a [u8],
     names: &'a [&'a str],
-    limits: &'a HighlightLimits,
     spans: Vec<HighlightSpan>,
     /// The end byte and the capture name of each active capture, innermost
     /// last.
@@ -687,13 +586,14 @@ impl SpanWalk<'_> {
     /// Paints the range from the painted offset to `end` in the role of the
     /// innermost active capture that carries one.
     ///
-    /// Returns `Break` when the span bound stopped the walk.
-    fn paint_to(&mut self, end: usize) -> Result<ControlFlow<()>, HighlightFailure> {
+    /// Returns [`HighlightFailure::MalformedRanges`] for a range that a span
+    /// cannot name.
+    fn paint_to(&mut self, end: usize) -> Result<(), HighlightFailure> {
         if end > self.bytes.len() {
             return Err(HighlightFailure::MalformedRanges);
         }
         if self.painted >= end {
-            return Ok(ControlFlow::Continue(()));
+            return Ok(());
         }
         let start = self.painted;
         self.painted = end;
@@ -703,31 +603,18 @@ impl SpanWalk<'_> {
                 .get(*name as usize)
                 .and_then(|name| highlight_role(name, text))
         }) else {
-            return Ok(ControlFlow::Continue(()));
+            return Ok(());
         };
-        let pushed = push_spans(
+        push_spans(
             self.bytes,
             &mut self.lines,
             start,
             end,
             role,
-            self.limits,
             &mut self.spans,
-        );
-        Ok(match pushed {
-            Ok(()) => ControlFlow::Continue(()),
-            Err(SpanBoundReached) => ControlFlow::Break(()),
-        })
-    }
-
-    /// Returns the spans that the walk kept and the bound that stopped it.
-    fn truncated(self, limit: LimitKind) -> (Vec<HighlightSpan>, Truncation) {
-        (self.spans, Truncation::Truncated { limit })
+        )
     }
 }
-
-/// Reports that one span bound stopped the walk.
-struct SpanBoundReached;
 
 /// Splits one source range into per-line spans with byte columns.
 fn push_spans(
@@ -736,9 +623,8 @@ fn push_spans(
     start: usize,
     end: usize,
     role: SyntaxRole,
-    limits: &HighlightLimits,
     spans: &mut Vec<HighlightSpan>,
-) -> Result<(), SpanBoundReached> {
+) -> Result<(), HighlightFailure> {
     lines.advance_to(source, start);
     let mut segment_start = start;
     while segment_start < end {
@@ -747,15 +633,12 @@ fn push_spans(
             .position(|byte| *byte == b'\n')
             .map_or(end, |offset| segment_start + offset);
         if segment_start < segment_end {
-            if spans.len() + 1 > limits.spans_max() {
-                return Err(SpanBoundReached);
-            }
             let (Ok(line), Ok(start_byte), Ok(end_byte)) = (
                 u32::try_from(lines.line),
                 u32::try_from(segment_start - lines.line_start),
                 u32::try_from(segment_end - lines.line_start),
             ) else {
-                return Err(SpanBoundReached);
+                return Err(HighlightFailure::MalformedRanges);
             };
             spans.push(HighlightSpan {
                 line,

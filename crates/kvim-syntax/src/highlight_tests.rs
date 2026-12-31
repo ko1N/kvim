@@ -38,7 +38,6 @@ fn reference_spans(entry: &LanguageCatalogEntry, source: &str) -> Vec<HighlightS
     configuration.configure(&names);
 
     let bytes = source.as_bytes();
-    let limits = HighlightLimits::default();
     let mut highlighter = Highlighter::new();
     let events = highlighter
         .highlight(&configuration, bytes, None, None, |_| None)
@@ -61,7 +60,7 @@ fn reference_spans(entry: &LanguageCatalogEntry, source: &str) -> Vec<HighlightS
                     continue;
                 };
                 assert!(
-                    push_spans(bytes, &mut lines, start, end, role, &limits, &mut spans).is_ok(),
+                    push_spans(bytes, &mut lines, start, end, role, &mut spans).is_ok(),
                     "the sample stays below the span bound"
                 );
             }
@@ -177,9 +176,8 @@ fn the_span_walk_equals_the_reference_walk_for_every_bundled_grammar() {
     for entry in bundled() {
         let source = sample(entry.id());
         let highlighted = highlighter
-            .highlight(entry, source, &HighlightLimits::default(), &NeverCancelled)
-            .expect("the sample stays inside every bound");
-        assert_eq!(highlighted.truncation(), Truncation::Complete);
+            .highlight(entry, source, &NeverCancelled)
+            .expect("the sample is highlighted");
         assert!(
             !highlighted.spans().is_empty(),
             "the {} sample has spans",
@@ -202,31 +200,23 @@ fn the_span_walk_equals_the_reference_walk_for_every_bundled_grammar() {
 
 #[cfg(feature = "grammar-rust")]
 #[test]
-fn a_highlight_of_a_parsed_tree_parses_nothing_and_equals_the_highlight_of_the_text() {
+fn a_highlight_of_a_parsed_tree_equals_the_highlight_of_the_text() {
     let entry = crate::language("rust").expect("the test build enables the Rust feature");
     let source = include_str!("highlight.rs");
-    let limits = HighlightLimits::default();
-    let tree = parse(entry, source, &limits, &NeverCancelled).expect("the parser returns a tree");
+    let tree = parse(entry, source, &NeverCancelled).expect("the parser returns a tree");
 
     let mut highlighter = SyntaxHighlighter::new();
-    // A parser work bound of one step stops each parse of this source, so the
-    // result proves that the call parsed nothing.
-    let no_parse = limits.with_parser_work_max(1);
-    assert_eq!(
-        highlighter.highlight(entry, source, &no_parse, &NeverCancelled),
-        Err(HighlightFailure::ParseFailure)
-    );
     let from_tree = highlighter
-        .highlight_tree(entry, &tree, source, &no_parse, &NeverCancelled)
+        .highlight_tree(entry, &tree, source, &NeverCancelled)
         .expect("the walk needs no parse");
     let from_text = highlighter
-        .highlight(entry, source, &limits, &NeverCancelled)
-        .expect("the source stays inside every bound");
+        .highlight(entry, source, &NeverCancelled)
+        .expect("the source is highlighted");
     assert_eq!(from_tree, from_text);
 
     // The walk asks the signal, so a cancelled request stops.
     assert_eq!(
-        highlighter.highlight_tree(entry, &tree, source, &limits, &|| true),
+        highlighter.highlight_tree(entry, &tree, source, &|| true),
         Err(HighlightFailure::Cancelled)
     );
 }

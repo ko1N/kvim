@@ -457,9 +457,12 @@ node. A test compares the spans of both walks for each bundled grammar. The walk
 reads no injection query and no local-variable query, and no bundled grammar
 carries one.
 
-The result distinguishes unsupported language, malformed syntax, cancellation,
-and truncation. A malformed fragment can return useful spans and bounded syntax
-errors. Every truncated result reports which bound stopped work.
+The result distinguishes unsupported language, malformed syntax, and
+cancellation. A malformed fragment can return useful spans and syntax errors.
+The highlighter has no size bound of its own (D-022): the text bounds the tree
+and the spans, the caller holds the fragment, and a newer request cancels an
+older one. The cancellation signal alone stops a parse that runs without an end
+(D-023).
 
 Highlighting is synchronous bounded processor work. It creates no task and
 reads no runtime or clock. The scheduler owns the deadline and cancellation
@@ -616,11 +619,8 @@ the user indents a continuation of that list.
 ## Analysis Limits
 
 Analysis enforces explicit limits on buffer bytes, buffer lines, syntax nodes,
-traversal depth, parser work, captures, highlight spans, and syntax errors. The
-public syntax facade reports truncation and can return its bounded useful
-prefix. The standalone editor can choose plain text instead of publishing a
-truncated buffer analysis. The owning syntax configuration validates every
-limit against its fixed safety cap.
+and traversal depth. The public syntax facade has no limit of its own and
+reports no truncation.
 
 | Bound | Constant | Value | Rationale |
 |---|---|---|---|
@@ -628,15 +628,15 @@ limit against its fixed safety cap.
 | Source lines | `ANALYSIS_SOURCE_LINES_MAX` | 100000 lines | A source file of this length already exceeds normal practice. The check runs before the parse, so a generated one-line-per-byte file fails early. |
 | Syntax nodes | `ANALYSIS_NODES_MAX` | 1000000 nodes | The densest measured source produces one node for each 5.6 bytes, so the byte limit produces about 750000 nodes. A larger tree means a pathological grammar result, not source that a reader edits. |
 | Traversal depth | `ANALYSIS_DEPTH_MAX` | 128 levels | The indent query walks ancestors, and the highlight walk stacks captures. The bound measures syntax-tree depth, not source indentation, and a generated header reaches far more levels than a reader expects. |
-| Highlight spans | `ANALYSIS_HIGHLIGHT_SPANS_MAX` | 750000 spans | The densest measured real source produces one span for each 5.8 bytes, so the byte limit produces about 727000 spans. One span holds 16 bytes, so the bound retains 12 MB for one buffer, and the syntax tree of that source costs more. |
 | Analysis deadline | `ANALYSIS_DEADLINE` | 2 s | An incremental reparse and a highlight of a bounded file finish far below this value. Two seconds reports a runaway job, and highlighting is optional decoration, so a shorter deadline than the general worker deadline is safe. |
 
 The deadline belongs to the request, and the bounded worker service enforces it.
 See [`responsiveness.md`](responsiveness.md) for the worker bounds.
 
 The bounds above were sized for five small grammars. A measurement over large
-real files of the heavy grammars confirms two of them, and a second measurement
-raised the highlight-span bound.
+real files of the heavy grammars confirms two of them. A second measurement
+showed that a span bound hid the highlighting of real files, and slice 29
+removed that bound.
 
 The node bound and the depth bound hold. The densest measured file is a 7.97
 MiB C++ header with one node for each 5.6 bytes, so the source-byte limit
@@ -652,7 +652,7 @@ the parser, and each one renders plain text. A generated table of one value for
 each line is the shape that reaches this bound. The bound keeps its present
 value, because a change of it is behavior and not reconciliation.
 
-The first highlight-span bound of 100000 spans was too small. Three real files
+The first highlight-span bound of 100000 spans was too small, and no bound replaces it. Three real files
 above 1.6 MiB exceeded it and rendered plain text. The measurement below counts
 the spans of large real files of nine grammars, and it sets the present bound.
 

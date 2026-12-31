@@ -45,7 +45,7 @@
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Parser, Tag, TagEnd};
 
-use kvim_syntax::{HighlightLimits, NeverCancelled, SyntaxHighlighter, Truncation};
+use kvim_syntax::{NeverCancelled, SyntaxHighlighter};
 
 use crate::{HighlightSpan, LanguageRegistry};
 
@@ -467,9 +467,6 @@ impl MarkupDocument {
         // The bounds below hold this pass under one frame, and the caller runs
         // it off the terminal event loop, so it needs no cancellation owner of
         // its own.
-        let limits = HighlightLimits::default()
-            .with_source_bytes_max(MARKUP_FENCE_SOURCE_BYTES_MAX)
-            .with_spans_max(MARKUP_FENCE_SPANS_MAX);
         let mut fences = 0_usize;
 
         for block in &mut self.blocks {
@@ -495,18 +492,18 @@ impl MarkupDocument {
             fences += 1;
             // A failed parse, a malformed span, and a fence above the span
             // bound all leave the fence plain, exactly as an unknown language
-            // does. kvim publishes no partial result, so a truncated fence
-            // carries no span at all.
+            // does. kvim publishes no partial result, so a fence above the
+            // bound carries no span at all.
             if let Ok(highlighted) =
-                highlighter.highlight(adapter.catalog(), &source, &limits, &NeverCancelled)
-                && highlighted.truncation() == Truncation::Complete
+                highlighter.highlight(adapter.catalog(), &source, &NeverCancelled)
+                && highlighted.spans().len() <= MARKUP_FENCE_SPANS_MAX
             {
                 *highlights = highlighted.spans().to_vec();
             }
 
             debug_assert!(
                 highlights.len() <= MARKUP_FENCE_SPANS_MAX,
-                "the highlighter stops at the bound that this pass gives it"
+                "a fence keeps its spans only inside the bound of this pass"
             );
         }
 

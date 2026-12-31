@@ -23,11 +23,11 @@ use crate::server::declarations_are_valid;
 use kvim_syntax::NeverCancelled;
 
 use super::{
-    ANALYSIS_DEADLINE, ANALYSIS_DEPTH_MAX, ANALYSIS_HIGHLIGHT_SPANS_MAX, ANALYSIS_SOURCE_BYTES_MAX,
+    ANALYSIS_DEADLINE, ANALYSIS_DEPTH_MAX, ANALYSIS_SOURCE_BYTES_MAX,
     ANALYSIS_SOURCE_LINES_MAX, Analysis, AnalysisError, AnalysisInput, BoundMeasure, BufferSyntax,
     CommentStyle, FORMATTER_ARGS_MAX, FORMATTER_OUTPUT_BYTES_MAX, FormatEdits, FormattedDocument,
     FormatterArgument, FormatterDeclaration, FormatterFailure, FormatterFault, FormatterRequest,
-    Grammar, HighlightLimits, IndentRule, IndentScope, JsonAdapter, LanguageAdapter,
+    Grammar, IndentRule, IndentScope, JsonAdapter, LanguageAdapter,
     LanguageCatalogEntry, LanguageFormatter, LanguageRegistry, MarkdownAdapter, NixAdapter,
     Publication, RegistryError, RustAdapter, SyntaxHighlighter, SyntaxRole, SyntaxTree,
     buffer_position, buffer_span, document_position,
@@ -517,20 +517,6 @@ fn dense_list(elements: usize) -> String {
 }
 
 #[test]
-fn a_source_with_too_many_spans_is_rejected_as_a_complete_result() {
-    let source = dense_list(ANALYSIS_HIGHLIGHT_SPANS_MAX / 2 + 1024);
-
-    assert!(matches!(
-        analysis_error(&source),
-        AnalysisError::Bounds {
-            measure: BoundMeasure::HighlightSpans,
-            limit: ANALYSIS_HIGHLIGHT_SPANS_MAX,
-            ..
-        }
-    ));
-}
-
-#[test]
 fn a_source_above_the_first_span_bound_keeps_its_highlighting() {
     // The first bound of 100000 spans made three real files above 1.6 MiB
     // render plain text. A denser result now returns a complete analysis.
@@ -814,7 +800,7 @@ fn every_registered_adapter_highlights_through_its_catalog_entry() {
         // Every grammar reads an empty fragment, so the sweep compiles the
         // query of each language without depending on its syntax.
         highlighter
-            .highlight(entry, "", &HighlightLimits::default(), &NeverCancelled)
+            .highlight(entry, "", &NeverCancelled)
             .unwrap_or_else(|failure| {
                 panic!("the {id} grammar compiles its highlight query: {failure}")
             });

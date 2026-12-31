@@ -10,7 +10,7 @@
 //!     --no-default-features --features grammar-rust
 //! ```
 
-use kvim_syntax::{HighlightLimits, NeverCancelled, SyntaxHighlighter, Truncation};
+use kvim_syntax::{NeverCancelled, SyntaxHighlighter};
 
 /// The fragment that the example highlights.
 const FRAGMENT: &str = "\
@@ -27,16 +27,10 @@ fn main() {
         return;
     };
 
-    // One chat fragment is small, so the request names small bounds. The
-    // defaults suit an editor buffer instead.
-    let limits = HighlightLimits::default()
-        .with_source_bytes_max(64 * 1024)
-        .with_spans_max(4_000);
-
     let mut highlighter = SyntaxHighlighter::new();
     // The call is synchronous processor work. A consumer with a scheduler runs
-    // it on a bounded worker and passes its own cancellation signal here.
-    let highlighted = match highlighter.highlight(entry, FRAGMENT, &limits, &NeverCancelled) {
+    // it on a worker and passes its own cancellation signal here.
+    let highlighted = match highlighter.highlight(entry, FRAGMENT, &NeverCancelled) {
         Ok(highlighted) => highlighted,
         Err(failure) => {
             eprintln!("the fragment stays plain text: {failure}");
@@ -56,10 +50,5 @@ fn main() {
 
     for error in highlighted.errors() {
         println!("  the grammar could not read line {}", error.line);
-    }
-
-    match highlighted.truncation() {
-        Truncation::Complete => println!("the report holds every span"),
-        Truncation::Truncated { limit } => println!("one bound stopped the walk: {limit:?}"),
     }
 }

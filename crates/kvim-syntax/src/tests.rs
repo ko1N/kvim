@@ -1,14 +1,13 @@
-//! Tests for stable grammar selection, the bounded highlighter, and its outcomes.
+//! Tests for stable grammar selection, the highlighter, and its outcomes.
 //!
 //! Every test runs with the grammar features that the build enables. The tests
 //! that need one concrete grammar name the Rust feature, which the verification
 //! command of this crate enables.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{
-    BUNDLED_LANGUAGES_MAX, HighlightLimits, LimitKind, NeverCancelled, SyntaxHighlighter,
-    Truncation, bundled,
+    NeverCancelled, SyntaxHighlighter, bundled,
 };
 
 #[test]
@@ -27,7 +26,6 @@ fn every_bundled_language_has_a_unique_stable_identifier() {
             "each bundled grammar selects by its stable identifier",
         );
     }
-    assert!(bundled().len() <= BUNDLED_LANGUAGES_MAX);
 }
 
 #[test]
@@ -38,8 +36,7 @@ fn an_identifier_that_no_feature_bundles_selects_nothing() {
 #[cfg(feature = "grammar-rust")]
 mod rust {
     use super::{
-        AtomicBool, HighlightLimits, LimitKind, NeverCancelled, Ordering, SyntaxHighlighter,
-        Truncation,
+        AtomicBool, AtomicUsize, NeverCancelled, Ordering, SyntaxHighlighter,
     };
     use crate::{HighlightFailure, SyntaxRole};
 
@@ -65,12 +62,10 @@ mod rust {
             .highlight(
                 rust(),
                 "fn main() {\n    let value = 1;\n}\n",
-                &HighlightLimits::default(),
                 &NeverCancelled,
             )
             .expect("the fragment stays inside every bound");
 
-        assert_eq!(highlighted.truncation(), Truncation::Complete);
         assert!(highlighted.errors().is_empty());
         let roles: Vec<SyntaxRole> = highlighted.spans().iter().map(|span| span.role).collect();
         assert!(roles.contains(&SyntaxRole::Keyword), "{roles:?}");
@@ -89,7 +84,6 @@ mod rust {
             .highlight(
                 rust(),
                 "fn main( {\n    let value = ;\n",
-                &HighlightLimits::default(),
                 &NeverCancelled,
             )
             .expect("a malformed fragment is no failure");
@@ -113,7 +107,6 @@ mod rust {
                 .highlight(
                     rust(),
                     "fn main() {}\n",
-                    &HighlightLimits::default(),
                     &NeverCancelled,
                 )
                 .expect("the fragment stays inside every bound");
@@ -122,53 +115,6 @@ mod rust {
             highlighter.cached_languages(),
             1,
             "the cache holds one compiled query for the one language that ran",
-        );
-    }
-
-    #[test]
-    fn a_fragment_above_the_source_bound_is_refused_without_a_parse() {
-        let mut highlighter = SyntaxHighlighter::new();
-        let error = highlighter
-            .highlight(
-                rust(),
-                "fn main() {}\n",
-                &HighlightLimits::default().with_source_bytes_max(4),
-                &NeverCancelled,
-            )
-            .expect_err("the fragment passes the source bound");
-
-        assert_eq!(
-            error,
-            HighlightFailure::SourceTooLarge {
-                bytes: 13,
-                max_bytes: 4,
-            },
-        );
-        assert_eq!(
-            highlighter.cached_languages(),
-            0,
-            "a refused request compiles no query",
-        );
-    }
-
-    #[test]
-    fn the_span_bound_truncates_the_report_and_names_itself() {
-        let mut highlighter = SyntaxHighlighter::new();
-        let highlighted = highlighter
-            .highlight(
-                rust(),
-                "fn main() {\n    let value = 1;\n}\n",
-                &HighlightLimits::default().with_spans_max(2),
-                &NeverCancelled,
-            )
-            .expect("a bound truncates the report instead of failing");
-
-        assert_eq!(highlighted.spans().len(), 2);
-        assert_eq!(
-            highlighted.truncation(),
-            Truncation::Truncated {
-                limit: LimitKind::Spans,
-            },
         );
     }
 
@@ -182,7 +128,6 @@ mod rust {
             .highlight(
                 rust(),
                 "fn main() {}\n",
-                &HighlightLimits::default(),
                 &signal,
             )
             .expect_err("a cancelled request publishes nothing");
@@ -195,7 +140,6 @@ mod rust {
             .highlight(
                 rust(),
                 "fn main() {}\n",
-                &HighlightLimits::default(),
                 &signal,
             )
             .expect("the second request runs to its end");
@@ -203,19 +147,18 @@ mod rust {
     }
 
     #[test]
-    fn the_parser_work_bound_stops_a_request_that_would_run_without_an_end() {
+    fn a_signal_that_turns_true_during_the_parse_stops_the_parser() {
         let mut highlighter = SyntaxHighlighter::new();
-        // One progress step is fewer than any real parse needs, so the parser
-        // stops at the bound and returns no tree.
-        let error = highlighter
-            .highlight(
-                rust(),
-                &"fn main() {}\n".repeat(2_000),
-                &HighlightLimits::default().with_parser_work_max(1),
-                &NeverCancelled,
-            )
-            .expect_err("the parser stops at its work bound");
+        // The first ask is the check before the parse. Every later ask comes
+        // from the progress callback of the parser, so the cancellation alone
+        // stops a parse that would run without an end (D-023).
+        let asks = AtomicUsize::new(0);
+        let signal = || asks.fetch_add(1, Ordering::Relaxed) >= 1;
 
-        assert_eq!(error, HighlightFailure::ParseFailure);
+        let error = highlighter
+            .highlight(rust(), &"fn main() {}\n".repeat(2_000), &signal)
+            .expect_err("the parser stops at the signal");
+
+        assert_eq!(error, HighlightFailure::Cancelled);
     }
 }

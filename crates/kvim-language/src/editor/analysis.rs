@@ -7,7 +7,7 @@
 //! and no change here.
 //!
 //! The highlight walk itself belongs to `kvim-syntax`, which owns the grammar
-//! catalog and the bounded highlighter. This file keeps the parse, because the
+//! catalog and the highlighter. This file keeps the parse, because the
 //! editor also needs the syntax tree for the indent query and for the reuse
 //! input of the next parse.
 
@@ -16,30 +16,16 @@ use std::ops::ControlFlow;
 use tokio_util::sync::CancellationToken;
 use tree_sitter::{Node, ParseOptions, ParseState, Parser, Tree};
 
-use kvim_syntax::{
-    Grammar, HighlightLimits, Highlighted, LimitKind, SyntaxHighlighter, Truncation,
-};
+use kvim_syntax::{Grammar, SyntaxHighlighter};
 
 use super::LanguageAdapter;
 use super::{
-    ANALYSIS_DEPTH_MAX, ANALYSIS_HIGHLIGHT_SPANS_MAX, ANALYSIS_NODES_MAX,
-    ANALYSIS_SOURCE_BYTES_MAX, Analysis, AnalysisError, AnalysisInput, BoundMeasure, IndentLevel,
+    ANALYSIS_DEPTH_MAX, ANALYSIS_NODES_MAX,
+    Analysis, AnalysisError, AnalysisInput, BoundMeasure, IndentLevel,
     IndentRule, IndentScope, IndentSpan, analysis, enforce_count, previous_tree, validate_source,
 };
 
-/// Returns the bounds that one buffer analysis gives the highlighter.
-///
-/// The values repeat the analysis bounds of this crate, so a buffer keeps the
-/// limits that `docs/language-services.md` records.
-pub(super) fn buffer_limits() -> HighlightLimits {
-    HighlightLimits::default()
-        .with_source_bytes_max(ANALYSIS_SOURCE_BYTES_MAX)
-        .with_parse_depth_max(ANALYSIS_DEPTH_MAX)
-        .with_capture_depth_max(ANALYSIS_DEPTH_MAX)
-        .with_spans_max(ANALYSIS_HIGHLIGHT_SPANS_MAX)
-}
-
-/// Parses one buffer version and collects its bounded highlight spans.
+/// Parses one buffer version and collects its highlight spans.
 ///
 /// The parse reuses the moved tree of the previous version when the caller
 /// supplies one, so a small change does not reparse the complete buffer. The
@@ -77,48 +63,14 @@ where
     // The highlighter reads the tree of the parse above, so one analysis
     // parses one time, and a small change parses only what it touched.
     let highlighted = highlighter
-        .highlight_tree(entry, &tree, source, &buffer_limits(), &|| {
-            cancellation.is_cancelled()
-        })
+        .highlight_tree(entry, &tree, source, &|| cancellation.is_cancelled())
         .map_err(AnalysisError::from)?;
-    // The public facade truncates and names the bound that stopped it. The
-    // editor publishes no partial buffer analysis, so a truncated result
-    // renders plain text instead of highlighting the head of a file and
-    // leaving its tail bare. See `docs/language-services.md`.
-    if let Some(bounds) = rejected_truncation(&highlighted) {
-        return Err(bounds);
-    }
     Ok(analysis(
         input,
         tree,
         highlighted.spans().to_vec(),
         adapter.indent_rule(),
     ))
-}
-
-/// Returns the bounds failure of one truncated buffer analysis.
-///
-/// A buffer analysis carries spans alone, so a bound that stops the walk of the
-/// syntax errors changes no published value and keeps the result. That walk
-/// alone reports the parse depth.
-fn rejected_truncation(highlighted: &Highlighted) -> Option<AnalysisError> {
-    let Truncation::Truncated { limit } = highlighted.truncation() else {
-        return None;
-    };
-    let (measure, bound) = match limit {
-        LimitKind::Spans => (BoundMeasure::HighlightSpans, ANALYSIS_HIGHLIGHT_SPANS_MAX),
-        LimitKind::CaptureDepth => (BoundMeasure::Depth, ANALYSIS_DEPTH_MAX),
-        LimitKind::SourceBytes => (BoundMeasure::Bytes, ANALYSIS_SOURCE_BYTES_MAX),
-        LimitKind::ParseDepth | LimitKind::ParserWork | LimitKind::SyntaxErrors => return None,
-        _ => return None,
-    };
-    Some(AnalysisError::Bounds {
-        measure,
-        limit: bound,
-        // The walk stopped at the bound, so the kept count names what the
-        // analysis would have published.
-        actual: highlighted.spans().len(),
-    })
 }
 
 /// Parses the source with the grammar of one adapter.

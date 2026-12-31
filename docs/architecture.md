@@ -822,6 +822,19 @@ patch release must not intentionally break a documented public facade.
   - `kvim_keymap::PointerModifiers::new` is gone. Start from
     `PointerModifiers::NONE` and call `with_control`, `with_alt`, or
     `with_super_key`.
+- Slice 29 removes the language limits that no anchor supported. A consumer that
+  named a removed item drops the use:
+  - `kvim_syntax`: `HighlightLimits`, `LimitKind`, `Truncation`,
+    `Highlighted::truncation`, `HighlightFailure::SourceTooLarge`, the constants
+    `SOURCE_BYTES_DEFAULT`, `PARSE_DEPTH_DEFAULT`, `PARSER_WORK_DEFAULT`,
+    `CAPTURE_DEPTH_DEFAULT`, `SPANS_DEFAULT`, `SYNTAX_ERRORS_DEFAULT`,
+    `BUNDLED_LANGUAGES_MAX`, and `HIGHLIGHT_CACHE_ENTRIES_MAX`.
+    `SyntaxHighlighter::highlight` and `highlight_tree` lose their `limits`
+    argument. A highlight returns every span and every syntax error, and only
+    the cancellation signal stops it.
+  - `kvim_language`: `ANALYSIS_HIGHLIGHT_SPANS_MAX`,
+    `BoundMeasure::HighlightSpans`, and the re-exports of the removed
+    `kvim_syntax` items.
 
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays
@@ -830,9 +843,9 @@ that holds a growing vocabulary carries `#[non_exhaustive]`, because a host
 binds the members it wants and ignoring a new member is the correct answer.
 `WorktreeEvent` and `Dispatch` are of the first kind. `kvim_input::Command` is of
 the second: it names every editor command, a host binds the ones it publishes,
-and a new command breaks nothing. `kvim_syntax::SyntaxRole` and
-`kvim_syntax::LimitKind` are of the second kind for the same reason, so the
-three carry `#[non_exhaustive]` and are no exception to reconcile.
+and a new command breaks nothing. `kvim_syntax::SyntaxRole` is of the second
+kind for the same reason, so the two carry `#[non_exhaustive]` and are no
+exception to reconcile.
 `kvim_input::PromptEdit` is of the first kind, although it lives beside
 `kvim_input::Command`. A host that draws its own prompt line must answer every
 edit, and a host that absorbed a cursor motion into a wildcard arm would drop

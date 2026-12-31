@@ -44,13 +44,6 @@ use std::sync::OnceLock;
 use crate::catalog::Grammar;
 use crate::catalog::LanguageCatalogEntry;
 
-/// The largest number of languages that one build bundles.
-///
-/// The bound is the size of the complete catalog, so a build that enables every
-/// feature still fits, and a future entry that passes it fails the sweep test
-/// instead of growing the registry without notice.
-pub const BUNDLED_LANGUAGES_MAX: usize = 32;
-
 /// Returns the catalog entries that the enabled features bundle.
 ///
 /// The list is empty in a build without a grammar feature, which is the
@@ -61,7 +54,7 @@ pub const BUNDLED_LANGUAGES_MAX: usize = 32;
 ///
 /// ```
 /// // A build without a grammar feature bundles nothing at all.
-/// assert!(kvim_syntax::bundled().len() <= kvim_syntax::BUNDLED_LANGUAGES_MAX);
+/// let _catalog = kvim_syntax::bundled();
 ///
 /// # #[cfg(feature = "grammar-rust")] {
 /// let rust = kvim_syntax::bundled()
@@ -127,10 +120,6 @@ pub fn bundled() -> &'static [&'static LanguageCatalogEntry] {
             &ZIG_GRAMMAR,
         ]
         .to_vec();
-        debug_assert!(
-            entries.len() <= BUNDLED_LANGUAGES_MAX,
-            "the catalog holds at most BUNDLED_LANGUAGES_MAX languages",
-        );
         entries
     })
 }

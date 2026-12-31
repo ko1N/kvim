@@ -1,4 +1,4 @@
-//! Bounded syntax highlighting for one fragment of source.
+//! Syntax highlighting for one fragment of source.
 //!
 //! The crate answers one question: which ranges of this text carry which
 //! meaning? It names no editor, no language server, no terminal, and no
@@ -11,16 +11,16 @@
 //! named `grammar-<language>`, and `all-grammars` enables every one of them, so
 //! a consumer compiles only what it needs.
 //!
-//! # Bounds and cancellation
+//! # Cancellation
 //!
-//! Every request carries [`HighlightLimits`]. A walk that reaches a bound stops
-//! and reports [`Truncation`] with the bound that stopped it, so no result is
-//! silently short. The caller also supplies a [`CancellationSignal`], which the
-//! highlighter asks during parser and query work.
+//! A request carries no size bound: the text bounds the tree and the spans, and
+//! the caller holds the fragment. The caller supplies a [`CancellationSignal`],
+//! which the highlighter asks during parser and query work, so a newer request
+//! stops an older one.
 //!
 //! [`SyntaxHighlighter::highlight`] is synchronous processor work. It creates
 //! no task and reads no clock. A consumer submits it to a bounded worker of its
-//! own, and that scheduler owns the deadline and the cancellation signal. No
+//! own, and that scheduler owns the cancellation signal. No
 //! host event loop calls it directly.
 //!
 //! # Examples
@@ -35,13 +35,13 @@
 //!
 //! ```
 //! # #[cfg(feature = "grammar-rust")] {
-//! use kvim_syntax::{HighlightLimits, NeverCancelled, SyntaxHighlighter};
+//! use kvim_syntax::{NeverCancelled, SyntaxHighlighter};
 //!
 //! let entry = kvim_syntax::language("rust").expect("the feature bundles Rust");
 //! let mut highlighter = SyntaxHighlighter::new();
 //! let highlighted = highlighter
-//!     .highlight(entry, "fn main() {}\n", &HighlightLimits::default(), &NeverCancelled)
-//!     .expect("the fragment stays inside every bound");
+//!     .highlight(entry, "fn main() {}\n", &NeverCancelled)
+//!     .expect("the fragment is highlighted");
 //!
 //! assert!(!highlighted.spans().is_empty());
 //! assert!(highlighted.errors().is_empty());
@@ -55,21 +55,16 @@
 mod catalog;
 mod grammars;
 mod highlight;
-mod limits;
 mod role;
 
 #[cfg(test)]
 mod tests;
 
 pub use catalog::{Grammar, LanguageCatalogEntry};
-pub use grammars::{BUNDLED_LANGUAGES_MAX, bundled};
+pub use grammars::bundled;
 pub use highlight::{
-    CancellationSignal, HIGHLIGHT_CACHE_ENTRIES_MAX, HighlightFailure, Highlighted, NeverCancelled,
-    SyntaxError, SyntaxHighlighter, Truncation,
-};
-pub use limits::{
-    CAPTURE_DEPTH_DEFAULT, HighlightLimits, LimitKind, PARSE_DEPTH_DEFAULT, PARSER_WORK_DEFAULT,
-    SOURCE_BYTES_DEFAULT, SPANS_DEFAULT, SYNTAX_ERRORS_DEFAULT,
+    CancellationSignal, HighlightFailure, Highlighted, NeverCancelled, SyntaxError,
+    SyntaxHighlighter,
 };
 pub use role::{HighlightSpan, SyntaxRole};
 
