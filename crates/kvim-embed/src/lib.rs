@@ -41,29 +41,27 @@ pub use composition::{
 #[cfg(feature = "worktree")]
 pub use worktree::{
     AddressedEditorCommand, CancelPendingProposal, CancelPendingResume, CapacityError,
-    EDITOR_COMMAND_DESCRIPTORS_MAX, EVENT_CAPACITY_MAX, EditorCommandArguments,
-    EditorCommandAvailability, EditorCommandCatalog, EditorCommandCompletion,
-    EditorCommandDescriptor, EditorCommandExecutionError, EditorCommandId,
-    EditorCommandNameCompletion, EditorCommandPathCompletion, EditorCommandRequestId,
-    EditorCommandSessionError, EditorCommandSessionId, EditorCursorPosition,
-    EditorDiagnosticSummary, EditorFormatterState, EditorStatusSnapshot, FILE_SIDEBAR_DEPTH_MAX,
-    FILE_SIDEBAR_ROOT_LABEL_BYTES_MAX, FileSidebarClipboardOperation, FileSidebarClipboardOutcome,
-    FileSidebarClipboardRefusal, FileSidebarCommand, FileSidebarDimming, FileSidebarGitState,
-    FileSidebarIconRole, FileSidebarLabelMatch, FileSidebarNoticeKind, FileSidebarOperationError,
-    FileSidebarOutcome, FileSidebarRow, FileSidebarRowId, FileSidebarRowKind, FileSidebarSearchId,
-    FileSidebarSearchOutcome, FileSidebarSnapshot, FileSidebarSymlinkState,
-    SOURCE_ANNOTATION_MESSAGE_CHARS_MAX, SOURCE_ANNOTATIONS_MAX, SOURCE_CHANGE_RANGES_MAX,
-    SOURCE_LINE_MAX, ServicePolicy, SourceAnnotation, SourceChangeEmphasis,
-    SourceChangeEmphasisBuildError, SourceChangeEmphasisError, SourceChangeEmphasisOutcome,
-    SourceChangeEmphasisSnapshot, SourceLineRange, SourcePresentation,
-    SourcePresentationBuildError, SourcePresentationError, SourcePresentationOutcome,
-    SourcePresentationSnapshot, SurfaceOwnership, WAIT_NOTICE_DELAY, WorkspaceEntryKind,
-    WorkspaceOperation, WorkspaceOperationKind, WorkspaceTransfer, WorktreeAccess,
-    WorktreeApplyError, WorktreeApplyErrorKind, WorktreeBindingContext, WorktreeBindingMode,
-    WorktreeCapabilities, WorktreeCapacity, WorktreeCommandError, WorktreeCommandSurface,
-    WorktreeCompletion, WorktreeCursor, WorktreeCursorShape, WorktreeDispatchDecision,
-    WorktreeDispatchError, WorktreeDispatchOutcome, WorktreeDrain, WorktreeEditor,
-    WorktreeEditorBuilder, WorktreeEvent, WorktreeFileReach, WorktreeGeometryError,
+    EDITOR_COMMAND_DESCRIPTORS_MAX, EditorCommandArguments, EditorCommandAvailability,
+    EditorCommandCatalog, EditorCommandCompletion, EditorCommandDescriptor,
+    EditorCommandExecutionError, EditorCommandId, EditorCommandNameCompletion,
+    EditorCommandPathCompletion, EditorCommandRequestId, EditorCommandSessionError,
+    EditorCommandSessionId, EditorCursorPosition, EditorDiagnosticSummary, EditorFormatterState,
+    EditorStatusSnapshot, FILE_SIDEBAR_DEPTH_MAX, FILE_SIDEBAR_ROOT_LABEL_BYTES_MAX,
+    FileSidebarClipboardOperation, FileSidebarClipboardOutcome, FileSidebarClipboardRefusal,
+    FileSidebarCommand, FileSidebarDimming, FileSidebarGitState, FileSidebarIconRole,
+    FileSidebarLabelMatch, FileSidebarNoticeKind, FileSidebarOperationError, FileSidebarOutcome,
+    FileSidebarRow, FileSidebarRowId, FileSidebarRowKind, FileSidebarSearchId,
+    FileSidebarSearchOutcome, FileSidebarSnapshot, FileSidebarSymlinkState, SOURCE_LINE_MAX,
+    ServicePolicy, SourceAnnotation, SourceChangeEmphasis, SourceChangeEmphasisBuildError,
+    SourceChangeEmphasisError, SourceChangeEmphasisOutcome, SourceChangeEmphasisSnapshot,
+    SourceLineRange, SourcePresentation, SourcePresentationBuildError, SourcePresentationError,
+    SourcePresentationOutcome, SourcePresentationSnapshot, SurfaceOwnership, WAIT_NOTICE_DELAY,
+    WorkspaceEntryKind, WorkspaceOperation, WorkspaceOperationKind, WorkspaceTransfer,
+    WorktreeAccess, WorktreeApplyError, WorktreeApplyErrorKind, WorktreeBindingContext,
+    WorktreeBindingMode, WorktreeCapabilities, WorktreeCapacity, WorktreeCommandError,
+    WorktreeCommandSurface, WorktreeCompletion, WorktreeCursor, WorktreeCursorShape,
+    WorktreeDispatchDecision, WorktreeDispatchError, WorktreeDispatchOutcome, WorktreeDrain,
+    WorktreeEditor, WorktreeEditorBuilder, WorktreeEvent, WorktreeFileReach, WorktreeGeometryError,
     WorktreeHostReportRequest, WorktreeHostWorkspace, WorktreeInput, WorktreeInputError,
     WorktreeInputOutcome, WorktreeInputRequest, WorktreeInstanceId, WorktreeOpenError,
     WorktreeOpenErrorKind, WorktreePresentation, WorktreeRecoveryCandidate,
@@ -88,8 +86,6 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use thiserror::Error;
 use unicode_width::UnicodeWidthChar;
-
-const ROW_SCAN_CHARS_MAX: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PointerDragState {
@@ -791,7 +787,7 @@ fn measure(value: char, cell: usize, tab_width: usize) -> (usize, Option<char>) 
 
 fn terminal_column(text: &str, tab_width: usize, column: usize) -> usize {
     let mut cell = 0usize;
-    for (index, value) in text.chars().take(ROW_SCAN_CHARS_MAX).enumerate() {
+    for (index, value) in text.chars().enumerate() {
         if index >= column {
             break;
         }
@@ -805,7 +801,7 @@ fn layout_row(text: &str, tab_width: usize, first_cell: usize, width: usize) -> 
     let mut cells = Vec::with_capacity(width);
     let mut cell = 0usize;
     let mut column = 0usize;
-    for value in text.chars().take(ROW_SCAN_CHARS_MAX) {
+    for value in text.chars() {
         if cell >= end {
             break;
         }

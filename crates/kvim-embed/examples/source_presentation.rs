@@ -26,8 +26,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let request = SourcePresentation::new(
         WorktreeRelativePath::new("sample.rs")?,
         vec![
-            SourceAnnotation::new(SourceLineRange::new(1, 1)?, "First declaration")?,
-            SourceAnnotation::new(SourceLineRange::new(2, 2)?, "Second declaration")?,
+            SourceAnnotation::new(SourceLineRange::new(1, 1)?, "First declaration"),
+            SourceAnnotation::new(SourceLineRange::new(2, 2)?, "Second declaration"),
         ],
     )?;
     assert_eq!(

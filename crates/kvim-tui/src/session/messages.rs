@@ -13,12 +13,6 @@ use super::Session;
 use super::types::Redraw;
 use crate::log::{LOG_BUFFER_NAME, LogSource};
 
-/// The largest message that the message line keeps, in characters.
-///
-/// Every message comes from a bounded label or from a typed error, so the bound
-/// only protects the line against an unexpectedly long path.
-pub const MESSAGE_CHARS_MAX: usize = 512;
-
 /// The severity of one message-line entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MessageLevel {
@@ -28,15 +22,6 @@ pub enum MessageLevel {
     Warning,
     /// The message reports a normal result.
     Info,
-}
-
-/// Clips one text to the [`MESSAGE_CHARS_MAX`] characters accepted internally.
-pub(super) fn clip_message_line(text: impl Into<String>) -> String {
-    let text = text.into();
-    if text.chars().count() <= MESSAGE_CHARS_MAX {
-        return text;
-    }
-    text.chars().take(MESSAGE_CHARS_MAX).collect()
 }
 
 /// Returns the report of one failed file operation.
@@ -65,7 +50,8 @@ pub(super) fn file_counts(text: &TextBuffer) -> (usize, usize) {
 /// One message-line entry.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Message {
-    /// The text of the message, bounded by [`MESSAGE_CHARS_MAX`].
+    /// The text of the message. It has no length bound: the message line wraps
+    /// it and ends a full screen with a mark that names `:logs` (D-016).
     pub(crate) text: String,
     /// The severity of the message.
     pub(crate) level: MessageLevel,
@@ -79,10 +65,10 @@ pub struct Message {
 }
 
 impl Message {
-    /// Creates a message and clips it to [`MESSAGE_CHARS_MAX`] characters.
+    /// Creates a message.
     fn new(text: impl Into<String>, level: MessageLevel) -> Self {
         Self {
-            text: clip_message_line(text),
+            text: text.into(),
             level,
             save_report: false,
             unread: level == MessageLevel::Error,

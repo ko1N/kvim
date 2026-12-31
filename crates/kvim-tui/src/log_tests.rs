@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use super::super::session::MessageLevel;
-use super::{EditorLog, LOG_ENTRIES_MAX, LOG_ENTRY_CHARS_MAX, LogSource};
+use super::{EditorLog, LOG_ENTRIES_MAX, LogSource};
 
 /// Records one message-line report at a whole number of seconds.
 fn record(log: &mut EditorLog, seconds: u64, text: &str) {
@@ -69,10 +69,10 @@ fn the_log_drops_the_oldest_entry_at_its_bound() {
 }
 
 #[test]
-fn one_entry_stays_one_bounded_line() {
+fn one_entry_stays_one_line() {
     let mut log = EditorLog::default();
     record(&mut log, 0, "first\nsecond\tthird\r\n");
-    record(&mut log, 0, &"x".repeat(LOG_ENTRY_CHARS_MAX + 64));
+    record(&mut log, 0, &"x".repeat(5_000));
     let snapshot = log.snapshot();
     let rows: Vec<&str> = snapshot.lines().collect();
     assert_eq!(rows.len(), 2, "one report is one row");
@@ -83,8 +83,8 @@ fn one_entry_stays_one_bounded_line() {
     );
     assert_eq!(
         rows[1].chars().filter(|value| *value == 'x').count(),
-        LOG_ENTRY_CHARS_MAX,
-        "one long report is clipped to the entry bound"
+        5_000,
+        "one long report keeps every character"
     );
 }
 

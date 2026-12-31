@@ -646,6 +646,16 @@ patch release must not intentionally break a documented public facade.
     `DIALOG_DIRECT_KEYS_MAX` constants. `kvim_embed` also drops its re-exports of the
     `DIALOG_*` ones, and `kvim_embed` and `kvim_tui` drop `FILE_SIDEBAR_ROWS_MAX` and
     `FILE_SIDEBAR_LABEL_CHARS_MAX`.
+  - `kvim_tui` and `kvim_embed`: `EDITOR_EVENTS_MAX`, `EVENT_CAPACITY_MAX`, `ROW_SCAN_CHARS_MAX`
+    (never public), `MESSAGE_CHARS_MAX`, `FILE_SIDEBAR_ROWS_MAX`, and
+    `FILE_SIDEBAR_LABEL_CHARS_MAX`. The event queue has no fixed size, so the `Saturated`
+    variants of `kvim_tui::Refusal`, `FileSidebarClipboardRefusal`, `WorktreeRefusal`,
+    `WorktreeRecoveryError`, and the recovery decision error are gone, and no save,
+    mutation, or paste is refused for a full queue. `SOURCE_CHANGE_RANGES_MAX`,
+    `SOURCE_ANNOTATIONS_MAX`, `SOURCE_ANNOTATION_MESSAGE_CHARS_MAX`, and the `TooMany`
+    and `Message` variants of the source build errors are gone, `SourceAnnotation::new`
+    returns `Self`, and `SOURCE_LINE_MAX` is 2,147,483,647. A row, a message, and a log
+    entry keep every character, and the log keeps 500 entries.
   - `kvim_ui` errors: `SplitError::WindowLimit` and `DepthLimit`; `TabError` (the type: `TabStrip::open` returns `()`, and a label above `TAB_LABEL_CHARS_MAX` keeps its start and ends in the new `TAB_LABEL_CLIP_MARK`);
     `BandError` (the type); `WhichKeyError::Hints`, `Text`, and `Legend`;
     `SidebarError::Rows`, `RowHeight`, `Depth`, `Sections`, `Label`, and `VisibleOutput`;

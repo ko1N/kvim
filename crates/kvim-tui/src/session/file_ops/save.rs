@@ -452,12 +452,9 @@ impl Session {
         if self.access == EditorAccess::ViewOnly {
             return Some(self.refuse(Refusal::ViewOnly));
         }
-        // A save can format first, so the capacity check runs here, before the
-        // operation starts. The write itself reserves the slot that publishes
-        // its fact. See `docs/embedding.md`.
-        if !self.reduction.events.has_free_slot() {
-            return Some(self.refuse(Refusal::Saturated));
-        }
+        // The write itself reserves the slot that publishes its fact. The queue
+        // has no fixed size, so no capacity check runs here. See
+        // `docs/embedding.md`.
         match then {
             AfterSave::Stay if self.save_behind_format().is_some() => {
                 self.set_message("one save is already running", MessageLevel::Warning);
@@ -694,10 +691,7 @@ impl Session {
             self.reduction.write_slot.is_none(),
             "the editor runs one file operation at a time"
         );
-        let Ok(slot) = self.reduction.events.reserve() else {
-            let redraw = self.refuse(Refusal::Saturated);
-            return self.fail_start(buffer, Refusal::Saturated.note(), run, redraw);
-        };
+        let slot = self.reduction.events.reserve();
         let redraw = self.start_file_request(
             request,
             PendingFile::Save {

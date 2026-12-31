@@ -1649,7 +1649,7 @@ pub(crate) use held_input::HELD_INPUTS_MAX;
 use held_input::{HeldInput, InputHold};
 use host_command::HostProbe;
 use language_wait::{OlderFindings, PositionQuestion};
-pub use messages::{MESSAGE_CHARS_MAX, Message, MessageLevel};
+pub use messages::{Message, MessageLevel};
 use pickers::CompletionWalk;
 use pointer::{PointerScrollTarget, PointerState, SidebarClickState};
 pub(crate) use prompt::PromptLine;

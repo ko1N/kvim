@@ -273,8 +273,8 @@ These reconciliation requests use optional result capacity because the
 mandatory outcome is already recorded. A later read alone can establish
 agreement.
 
-`RedrawRequested` uses one coalesced latch. A full component event queue returns
-a typed `Saturated` outcome. It never silently drops the oldest or newest event.
+`RedrawRequested` uses one coalesced latch. The component event queue has no
+fixed size, and it never silently drops the oldest or newest event.
 [`embedding.md`](embedding.md) owns the complete event lifecycle.
 
 ### Recorded Outcomes

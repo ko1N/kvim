@@ -375,8 +375,6 @@ pub enum RecoveryDecisionError {
     Stale,
     /// Another decision of this buffer waits for its file work.
     Busy,
-    /// The event queue has no room for the outcome.
-    Saturated,
 }
 
 /// What an accepted decision did.
@@ -1136,11 +1134,7 @@ impl Session {
             .lanes
             .get_mut(&RecoveryLane::Buffer(identity.buffer))
             .ok_or(RecoveryDecisionError::Stale)?;
-        let slot = self
-            .reduction
-            .events
-            .reserve()
-            .map_err(|_| RecoveryDecisionError::Saturated)?;
+        let slot = self.reduction.events.reserve();
         // A decision ends the question of this buffer. A successful discard
         // asks again about the next record.
         listing.ask = match listing.ask {

@@ -11,27 +11,16 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use super::session::{MESSAGE_CHARS_MAX, MessageLevel};
+use super::session::MessageLevel;
 
 /// The largest number of entries that the editor log keeps.
 ///
 /// A reader opens the log after one failure and looks for the reports around
-/// it. This number holds every report of a normal session, and it still holds
-/// several groups of reports from a component that fails and starts again. That
-/// case is the one that a reader opens the log for, and its first report usually
-/// names the cause. See `docs/windows.md`.
-pub(super) const LOG_ENTRIES_MAX: usize = 256;
-
-/// The largest text that one log entry keeps, in characters.
-///
-/// The bound keeps one long report from filling the log. The message line clips
-/// at the same number of characters, so an entry of that source loses no
-/// character that the message line showed.
-///
-/// The bound counts the text of the entry alone. [`LogEntry::row`] adds the
-/// time, the severity, the source, and the count, so one rendered row can be
-/// longer than this number. See `docs/windows.md`.
-pub(super) const LOG_ENTRY_CHARS_MAX: usize = MESSAGE_CHARS_MAX;
+/// it. The value is 500, a round number above every report of a normal session,
+/// and it still holds several groups of reports from a component that fails and
+/// starts again. That case is the one that a reader opens the log for, and its
+/// first report usually names the cause. See `docs/windows.md`.
+pub(super) const LOG_ENTRIES_MAX: usize = 500;
 
 /// The name of the buffer that holds one snapshot of the log.
 pub(super) const LOG_BUFFER_NAME: &str = "[Logs]";
@@ -92,8 +81,7 @@ struct LogEntry {
     level: MessageLevel,
     /// The part of the editor that made the report.
     source: LogSource,
-    /// The text of the report, as one line of at most
-    /// [`LOG_ENTRY_CHARS_MAX`] characters.
+    /// The text of the report, as one line.
     text: String,
     /// The number of reports that this entry collapses, at least one.
     ///
@@ -109,7 +97,7 @@ impl LogEntry {
             at,
             level,
             source,
-            text: one_bounded_line(text),
+            text: one_line(text),
             count: 1,
         }
     }
@@ -130,9 +118,7 @@ impl LogEntry {
 
     /// Returns the entry as one row of the log buffer.
     ///
-    /// The row holds the fields around the text and a count above one, so it
-    /// can be longer than [`LOG_ENTRY_CHARS_MAX`]. That bound holds the text
-    /// alone.
+    /// The row holds the fields around the text and a count above one.
     fn row(&self) -> String {
         debug_assert!(self.count >= 1, "every entry holds at least one report");
         let seconds = self.at.as_secs();
@@ -152,14 +138,13 @@ impl LogEntry {
     }
 }
 
-/// Returns `text` as one line of at most [`LOG_ENTRY_CHARS_MAX`] characters.
+/// Returns `text` as one line.
 ///
 /// A report may hold a line break or a tab. One entry is one row of the log
 /// buffer, so every control character becomes one blank and a search reaches
 /// every entry.
-fn one_bounded_line(text: &str) -> String {
+fn one_line(text: &str) -> String {
     text.chars()
-        .take(LOG_ENTRY_CHARS_MAX)
         .map(|value| if value.is_control() { ' ' } else { value })
         .collect()
 }

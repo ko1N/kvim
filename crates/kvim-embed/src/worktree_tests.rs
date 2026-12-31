@@ -2288,16 +2288,13 @@ async fn the_sidebar_header_shortens_the_home_directory_of_the_host() {
 }
 
 #[test]
-fn source_change_constructors_enforce_published_bounds() {
+fn source_change_constructors_take_any_number_of_ranges() {
     assert_eq!(
         SourceChangeEmphasis::new(WorktreeRelativePath::new("a.rs").unwrap(), vec![]),
         Err(SourceChangeEmphasisBuildError::Empty)
     );
-    let ranges = vec![SourceLineRange::new(1, 1).unwrap(); SOURCE_CHANGE_RANGES_MAX + 1];
-    assert_eq!(
-        SourceChangeEmphasis::new(WorktreeRelativePath::new("a.rs").unwrap(), ranges),
-        Err(SourceChangeEmphasisBuildError::TooMany)
-    );
+    let ranges = vec![SourceLineRange::new(1, 1).unwrap(); 1_000];
+    assert!(SourceChangeEmphasis::new(WorktreeRelativePath::new("a.rs").unwrap(), ranges).is_ok());
 }
 
 fn source_change_request(path: &str, ranges: &[(u32, u32)]) -> SourceChangeEmphasis {
@@ -2488,11 +2485,9 @@ fn source_presentation_constructors_enforce_published_bounds() {
         SourcePresentation::new(WorktreeRelativePath::new("a.rs").unwrap(), vec![]),
         Err(SourcePresentationBuildError::Empty)
     );
-    let long = "x".repeat(SOURCE_ANNOTATION_MESSAGE_CHARS_MAX + 1);
-    assert_eq!(
-        SourceAnnotation::new(SourceLineRange::new(1, 1).unwrap(), long),
-        Err(SourcePresentationBuildError::Message)
-    );
+    let long = "x".repeat(100_000);
+    let annotation = SourceAnnotation::new(SourceLineRange::new(1, 1).unwrap(), long);
+    assert_eq!(annotation.message().len(), 100_000);
 }
 
 fn source_request(path: &str, ranges: &[(u32, u32, &str)]) -> SourcePresentation {
@@ -2502,7 +2497,6 @@ fn source_request(path: &str, ranges: &[(u32, u32, &str)]) -> SourcePresentation
             .iter()
             .map(|(first, last, message)| {
                 SourceAnnotation::new(SourceLineRange::new(*first, *last).unwrap(), *message)
-                    .unwrap()
             })
             .collect(),
     )

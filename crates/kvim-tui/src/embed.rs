@@ -64,12 +64,6 @@ use super::session::{
 use super::source_change_emphasis::{SourceChangeEmphasis, SourceChangeEmphasisRefusal};
 use super::source_presentation::{SourcePresentation, SourcePresentationRefusal};
 
-/// The largest number of editor facts that one instance queues at a time.
-///
-/// A reserved slot counts against this bound, so a saturated outbox refuses
-/// the next durable operation instead of losing its mandatory event.
-pub const EDITOR_EVENTS_MAX: usize = 64;
-
 /// The next instance number that [`EditorInstanceId::allocate`] hands out.
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -158,9 +152,6 @@ pub enum EditorAccess {
 pub enum Refusal {
     /// The host granted [`EditorAccess::ViewOnly`].
     ViewOnly,
-    /// The bounded event queue holds no slot for the mandatory event of the
-    /// operation, so the editor refused it before its side effect started.
-    Saturated,
 }
 
 impl Refusal {
@@ -170,15 +161,9 @@ impl Refusal {
     pub const fn note(self) -> &'static str {
         match self {
             Self::ViewOnly => "the host granted read-only access",
-            Self::Saturated => "the editor event queue is full; read the events first",
         }
     }
 }
-
-/// The bounded event queue of one instance holds no free slot.
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
-#[error("the editor event queue is full")]
-pub struct Saturated;
 
 /// One request that a synchronous input reduction hands to the host.
 ///
@@ -454,34 +439,17 @@ impl EditorOutbox {
         }
     }
 
-    /// Returns the number of slots that neither a queued event nor a running
-    /// operation holds.
-    fn free(&self) -> usize {
-        EDITOR_EVENTS_MAX
-            .saturating_sub(self.queued.len())
-            .saturating_sub(self.reserved)
-    }
-
-    /// Reports whether one durable operation can still reserve a slot.
-    pub(super) fn has_free_slot(&self) -> bool {
-        self.free() > 0
-    }
-
     /// Takes one slot for a durable operation that has not started yet.
     ///
-    /// # Errors
-    ///
-    /// Returns [`Saturated`] while the queue and the running operations hold
-    /// every slot. The caller must then refuse its operation before it starts
-    /// the side effect.
-    pub(super) fn reserve(&mut self) -> Result<EventReservation, Saturated> {
-        if self.free() == 0 {
-            return Err(Saturated);
-        }
+    /// The queue has no fixed size: it holds one mandatory event for each
+    /// operation that the host started and did not drain yet, so a reservation
+    /// never fails and the editor refuses no operation for want of room. The
+    /// reservation keeps the event of its operation from being lost.
+    pub(super) fn reserve(&mut self) -> EventReservation {
         self.reserved += 1;
-        Ok(EventReservation {
+        EventReservation {
             instance: self.instance,
-        })
+        }
     }
 
     /// Publishes the mandatory event of one committed operation.
@@ -498,10 +466,6 @@ impl EditorOutbox {
             "every live reservation counts against the bound until it commits"
         );
         self.reserved = self.reserved.saturating_sub(1);
-        debug_assert!(
-            self.queued.len() < EDITOR_EVENTS_MAX,
-            "a reserved slot keeps room for the event of its operation"
-        );
         self.queued.push_back(event);
     }
 

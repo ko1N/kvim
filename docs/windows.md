@@ -600,8 +600,9 @@ publishes clipped visible row placements. A host callback renders each placement
 inside its clipped rectangle, so one row can use several lines, arbitrary cells,
 styled spans, markers, and host semantic state.
 
-Sidebar row, height, line, cell, label, action, and output counts are bounded.
-A full component event queue returns `Saturated` and drops no event silently.
+A sidebar has no bound on its rows, heights, lines, labels, actions, or draws:
+it clips at its own width and height. The component event queue has no fixed
+size and drops no event silently.
 
 A sidebar is a fixed-width region at the edge of the terminal. The right-side
 file tree is a sidebar. A sidebar is not an ordinary editor window:

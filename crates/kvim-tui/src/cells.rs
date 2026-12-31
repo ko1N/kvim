@@ -19,13 +19,6 @@ use kvim_ui::LineInput;
 /// The glyph that marks a text whose start does not fit the available cells.
 pub(super) const TRUNCATION_MARKER: &str = "<";
 
-/// The largest number of source characters that one rendered row reads.
-///
-/// One terminal row shows far fewer characters than this bound. The bound keeps
-/// the horizontal scan finite for a single line that holds a whole file, and it
-/// clips such a line deterministically.
-pub(super) const ROW_SCAN_CHARS_MAX: usize = 64 * 1024;
-
 /// The text that one rendered cell shows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RowSymbol {
@@ -110,7 +103,7 @@ fn char_cells(value: char) -> usize {
 /// character occupies one blank cell. The text carries no tab, because a tab
 /// stop belongs to one rendered buffer line.
 pub(super) fn text_cells(text: &str) -> usize {
-    text.chars().take(ROW_SCAN_CHARS_MAX).map(char_cells).sum()
+    text.chars().map(char_cells).sum()
 }
 
 /// Shortens one text on the left so that it occupies at most `cells` cells.
@@ -129,7 +122,7 @@ pub(super) fn truncate_cells_left(text: &str, cells: usize) -> Cow<'_, str> {
     };
     let mut used = 0;
     let mut start = text.len();
-    for (index, value) in text.char_indices().rev().take(ROW_SCAN_CHARS_MAX) {
+    for (index, value) in text.char_indices().rev() {
         let width = char_cells(value);
         if used + width > budget {
             break;
@@ -171,8 +164,8 @@ pub(super) fn clip_cells(text: &str, cells: usize) -> &str {
 /// renderer then clips it. [`wrap_cells`] drops such a character instead,
 /// because it answers text and a text row must fit its cells.
 ///
-/// The scan reads at most [`ROW_SCAN_CHARS_MAX`] characters, so one
-/// pathological text produces a finite number of rows.
+/// The scan reads the whole text once, so the number of rows follows the
+/// length of the text.
 pub(super) fn wrap_ranges(text: &str, cells: usize) -> Vec<Range<usize>> {
     debug_assert!(cells >= 1, "the caller reserves at least one cell for text");
     let mut rows: Vec<Range<usize>> = Vec::new();
@@ -183,7 +176,7 @@ pub(super) fn wrap_ranges(text: &str, cells: usize) -> Vec<Range<usize>> {
     // the row holds no space that a break may use.
     let mut after_space: Option<usize> = None;
 
-    for (index, value) in text.char_indices().take(ROW_SCAN_CHARS_MAX) {
+    for (index, value) in text.char_indices() {
         let width = char_cells(value);
         if used + width > cells && index > start {
             // A break at the last space keeps the word whole, but only while it
@@ -227,7 +220,7 @@ pub(super) fn wrap_ranges(text: &str, cells: usize) -> Vec<Range<usize>> {
 /// character that is wider than a complete row fits no row at all, so this wrap
 /// drops it.
 pub(super) fn wrap_cells(text: &str, cells: usize) -> Vec<String> {
-    let scan = text.chars().take(ROW_SCAN_CHARS_MAX);
+    let scan = text.chars();
     let kept: Cow<'_, str> = if scan.clone().any(|value| char_cells(value) > cells) {
         Cow::Owned(scan.filter(|value| char_cells(*value) <= cells).collect())
     } else {
@@ -297,11 +290,11 @@ pub(super) fn filled_rows(text: &str, cells: usize, height: usize) -> (Vec<Strin
 
 /// Returns the terminal column of one source column inside one line.
 ///
-/// The scan stops after [`ROW_SCAN_CHARS_MAX`] characters, so the result of a
-/// pathological line stays finite and deterministic.
+/// The scan stops at the character of `column`, so it reads no more of the line
+/// than the cursor needs.
 pub(super) fn terminal_column(text: &str, tab_width: usize, column: usize) -> TerminalColumn {
     let mut cell = 0;
-    for (index, value) in text.chars().take(ROW_SCAN_CHARS_MAX).enumerate() {
+    for (index, value) in text.chars().enumerate() {
         if index >= column {
             break;
         }
@@ -328,7 +321,7 @@ pub(super) fn layout_row(
     let mut cell = 0;
     let mut column = 0;
 
-    for value in text.chars().take(ROW_SCAN_CHARS_MAX) {
+    for value in text.chars() {
         if cell >= end {
             break;
         }

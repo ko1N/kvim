@@ -14,7 +14,7 @@ use kvim_workspace::{DurableOutcome, FileRequest, FileResult, SaveError};
 use ratatui::layout::Rect;
 
 use super::*;
-use crate::embed::{EDITOR_EVENTS_MAX, EditorAccess};
+use crate::embed::EditorAccess;
 use crate::session::test_support::*;
 use crate::session::{ConfirmedAction, RunState, Session, UnconfirmedWrite, test_root};
 
@@ -878,22 +878,10 @@ fn a_write_of_all_reports_every_buffer_that_it_did_not_write() {
 
 #[test]
 fn a_write_of_all_counts_a_save_that_cannot_start() {
-    let cases: [(fn(&mut Session), &str); 2] = [
-        (
-            |session| {
-                for _ in 0..EDITOR_EVENTS_MAX {
-                    let Ok(_slot) = session.reduction.events.reserve() else {
-                        return;
-                    };
-                }
-            },
-            "1 buffer written; cannot save: ",
-        ),
-        (
-            |session| session.access = EditorAccess::ViewOnly,
-            "1 buffer written; cannot save: ",
-        ),
-    ];
+    let cases: [(fn(&mut Session), &str); 1] = [(
+        |session| session.access = EditorAccess::ViewOnly,
+        "1 buffer written; cannot save: ",
+    )];
     for (refuse, report) in cases {
         let (directory, mut session) = workspace("wait-wa-refused", &["a", "b", "c"]);
         modify(&mut session, &directory, &["a", "b", "c"]);

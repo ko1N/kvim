@@ -1006,9 +1006,10 @@ event, never through both. The three events are coalesced latches beside the
 queue. The editor holds one current command session and one focus, so a newer
 unread request of a kind replaces the older one. `CloseRequested` leaves behind
 every other event of the editor. `WorktreeEditor::run_state` reports the same
-end as a state. A refused operation performs no side effect. A
-full event queue returns a typed `Saturated` refusal and drops no event
-silently.
+end as a state. A refused operation performs no side effect. The
+event queue has no fixed size: it holds one mandatory event for each operation
+that the host started and did not drain yet, so no operation is refused for want
+of room and no event is dropped.
 
 ## Slow Work And The End Of An Editor
 
@@ -1045,10 +1046,10 @@ A successful durable side effect has one mandatory event:
 | Save | `FileWritten` |
 | Create, delete, rename, copy, or move | `WorkspaceChanged` |
 
-The driver reserves one bounded outbox slot before it accepts an operation with
-a side effect. If no slot is available, it returns `Saturated` before starting
-the side effect. A save can format first, so the save entry point checks the
-capacity before that format starts and the write itself holds the reservation.
+The driver reserves one outbox slot before it accepts an operation with a side
+effect, so the mandatory event of the operation cannot be lost. The queue has no
+fixed size, so the reservation never fails. A save can format first, and the
+write itself holds the reservation.
 
 Every accepted operation follows this state sequence:
 

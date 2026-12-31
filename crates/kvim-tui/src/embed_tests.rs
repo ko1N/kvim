@@ -27,11 +27,8 @@ use kvim_workspace::{
 };
 
 use crate::embed::{
-    CursorShape, EDITOR_EVENTS_MAX, EditorAccess, EditorCapacity, EditorEvent, EditorOpenError,
-    EditorShutdown, EmbeddedEditor, GeometryError, InputRequest, PublishedEvent, Refusal,
-};
-use crate::file_sidebar::{
-    FileSidebarClipboardOperation, FileSidebarClipboardOutcome, FileSidebarClipboardRefusal,
+    CursorShape, EditorAccess, EditorCapacity, EditorEvent, EditorOpenError, EditorShutdown,
+    EmbeddedEditor, GeometryError, InputRequest, PublishedEvent, Refusal,
 };
 use crate::session::{Redraw, RunState, Session, test_root};
 
@@ -85,10 +82,6 @@ fn settle(session: &mut Session) {
 fn drain_events(session: &mut Session) -> Vec<PublishedEvent> {
     let mut events = Vec::new();
     while let Some(event) = session.take_event() {
-        assert!(
-            events.len() < EDITOR_EVENTS_MAX + 2,
-            "the outbox is bounded, so a drain always ends"
-        );
         events.push(event);
     }
     events
@@ -326,113 +319,6 @@ fn read_write_access_keeps_the_editing_and_saving_behavior() {
     assert_eq!(
         std::fs::read_to_string(&path).expect("the save wrote the file"),
         "new one\n"
-    );
-}
-
-/// Fills the bounded outbox with the facts of completed writes.
-///
-/// The host reads no event, so every completed write keeps its slot. The
-/// editor then holds no free slot for the next durable operation.
-fn saturate(session: &mut Session) {
-    for _ in 0..EDITOR_EVENTS_MAX {
-        let reduction = session.apply_command(Command::SaveBuffer, None, None, NOW);
-        assert_eq!(reduction.refusal(), None, "the outbox still holds one slot");
-        settle(session);
-    }
-}
-
-#[test]
-fn a_saturated_outbox_refuses_a_save_before_the_write_starts() {
-    let directory = TempDir::new("embed-saturated-save");
-    let path = directory.write("main.rs", "one\n");
-    let mut session = editor(&directory.path);
-    session.open_path(path);
-    settle(&mut session);
-    saturate(&mut session);
-
-    let reduction = session.apply_command(Command::SaveBuffer, None, None, NOW);
-    assert_eq!(reduction.refusal(), Some(Refusal::Saturated));
-    assert!(
-        session.take_file_request().is_none(),
-        "a refused save starts no write"
-    );
-
-    // One read frees one slot, so the next save runs and publishes its fact.
-    let first = session.take_event().expect("the outbox holds every fact");
-    assert!(matches!(
-        first.event,
-        EditorEvent::FileWritten { .. } | EditorEvent::RedrawRequested
-    ));
-    assert_eq!(
-        session
-            .apply_command(Command::SaveBuffer, None, None, NOW)
-            .refusal(),
-        None
-    );
-}
-
-#[test]
-fn a_saturated_outbox_refuses_a_workspace_mutation_before_it_starts() {
-    let directory = TempDir::new("embed-saturated-mutation");
-    directory.file("README.md", "kvim\n");
-    let path = directory.write("main.rs", "one\n");
-    let mut session = editor(&directory.path);
-    session.open_path(path);
-    settle(&mut session);
-    reveal_tree(&mut session);
-    saturate(&mut session);
-
-    let _ = session.apply_command(Command::TreeAddFile, None, None, NOW);
-    for value in "added.rs".chars() {
-        let _ = session.insert_literal(&value.to_string(), NOW);
-    }
-    let reduction = session.apply_command(Command::PromptAccept, None, None, NOW);
-    assert_eq!(reduction.refusal(), Some(Refusal::Saturated));
-    while let Some(request) = session.take_workspace_request() {
-        assert!(
-            !matches!(request, WorkspaceRequest::Mutate(_)),
-            "a refused mutation reaches no worker"
-        );
-        let _ = session.apply_workspace_result(request.run());
-    }
-    assert!(
-        !directory.path.join("added.rs").exists(),
-        "a refused mutation creates no entry"
-    );
-}
-
-#[test]
-fn a_saturated_outbox_refuses_a_typed_paste_without_consuming_the_hold() {
-    let directory = TempDir::new("embed-saturated-typed-paste");
-    directory.file("README.md", "kvim\n");
-    let path = directory.write("main.rs", "one\n");
-    let mut session = editor(&directory.path);
-    session.open_path(path);
-    settle(&mut session);
-    reveal_tree(&mut session);
-
-    select_named(&mut session, "README.md");
-    assert_eq!(
-        session.operate_file_sidebar_clipboard(FileSidebarClipboardOperation::Copy),
-        FileSidebarClipboardOutcome::Applied
-    );
-    saturate(&mut session);
-    assert_eq!(
-        session.operate_file_sidebar_clipboard(FileSidebarClipboardOperation::Paste),
-        FileSidebarClipboardOutcome::Refused(FileSidebarClipboardRefusal::Saturated)
-    );
-    assert!(
-        session.take_workspace_request().is_none(),
-        "a saturated typed paste reaches no worker"
-    );
-
-    let _ = session
-        .take_event()
-        .expect("the outbox holds completed saves");
-    assert_eq!(
-        session.operate_file_sidebar_clipboard(FileSidebarClipboardOperation::Paste),
-        FileSidebarClipboardOutcome::Applied,
-        "the saturated refusal preserves the hold for a retry"
     );
 }
 
@@ -940,49 +826,6 @@ fn an_accepted_area_change_reports_one_frame() {
     );
 }
 
-#[test]
-fn a_saturated_editor_leaves_the_outbox_of_its_neighbour_free() {
-    let directory = TempDir::new("embed-saturated-neighbour");
-    let first_path = directory.write("first.rs", "one\n");
-    let second_path = directory.write("second.rs", "two\n");
-    let mut first = editor(&directory.path);
-    let mut second = editor(&directory.path);
-    assert_ne!(
-        first.instance(),
-        second.instance(),
-        "two editors of one process never share an identity"
-    );
-    first.open_path(first_path);
-    settle(&mut first);
-    second.open_path(second_path);
-    settle(&mut second);
-
-    saturate(&mut first);
-    assert_eq!(
-        first
-            .apply_command(Command::SaveBuffer, None, None, NOW)
-            .refusal(),
-        Some(Refusal::Saturated)
-    );
-
-    // The queue of the second editor holds every slot of its own bound, so the
-    // saturated neighbour refuses nothing here.
-    let reduction = second.apply_command(Command::SaveBuffer, None, None, NOW);
-    assert_eq!(reduction.refusal(), None);
-    settle(&mut second);
-    let written = relative("second.rs");
-    assert!(
-        drain_events(&mut second).iter().any(|published| {
-            published.instance == second.instance()
-                && published.event
-                    == EditorEvent::FileWritten {
-                        path: FileLocation::Contained(written.clone()),
-                    }
-        }),
-        "the neighbour publishes the fact of its own completed write"
-    );
-}
-
 /// The steps that one embedded test loop runs before it reports a defect.
 ///
 /// One step hands every queued request to the spawner and applies one result,
@@ -1370,4 +1213,28 @@ async fn a_close_that_waited_for_its_save_asks_the_host_to_close() {
         std::fs::read_to_string(directory.path.join("main.rs")).expect("the file exists"),
         ""
     );
+}
+
+#[test]
+fn an_unread_outbox_refuses_no_operation_and_loses_no_fact() {
+    const SAVES: usize = 200;
+    let directory = TempDir::new("embed-unread-outbox");
+    let path = directory.write("main.rs", "one\n");
+    let mut session = editor(&directory.path);
+    session.open_path(path);
+    settle(&mut session);
+
+    // The host reads no event, so every completed write keeps its fact. The
+    // queue has no fixed size, so no save is refused for want of room.
+    for _ in 0..SAVES {
+        let reduction = session.apply_command(Command::SaveBuffer, None, None, NOW);
+        assert_eq!(reduction.refusal(), None);
+        settle(&mut session);
+    }
+
+    let written = drain_events(&mut session)
+        .iter()
+        .filter(|published| matches!(published.event, EditorEvent::FileWritten { .. }))
+        .count();
+    assert_eq!(written, SAVES, "every committed write publishes its fact");
 }

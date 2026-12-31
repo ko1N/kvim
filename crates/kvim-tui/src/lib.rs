@@ -103,9 +103,9 @@ pub mod __private {
     pub use crate::diagnostics::{HostReportRequest, HostWorkspace};
     pub use crate::driver::{Completed, EditorDriver, EditorWork};
     pub use crate::embed::{
-        CursorShape, EDITOR_EVENTS_MAX, EditorAccess, EditorCapacity, EditorDrain, EditorEvent,
-        EditorInstanceId, EditorOpenError, EditorPresentation, EditorShutdown, EmbeddedEditor,
-        GeometryError, InputRequest, PublishedEvent, Reduction, ReductionOutcome, Refusal,
+        CursorShape, EditorAccess, EditorCapacity, EditorDrain, EditorEvent, EditorInstanceId,
+        EditorOpenError, EditorPresentation, EditorShutdown, EmbeddedEditor, GeometryError,
+        InputRequest, PublishedEvent, Reduction, ReductionOutcome, Refusal,
     };
     pub use crate::file_sidebar::{
         FileRow, FileRowDimming, FileRowGit, FileRowIdentity, FileRowKind, FileRowNoticeKind,
@@ -163,9 +163,8 @@ pub use language::{
 pub use picker::PickerFailure;
 #[cfg(feature = "editor")]
 pub use session::{
-    AnalysisRequest, AnalysisResult, FileReach, FileRequestFailure, HostProbeFailure,
-    MESSAGE_CHARS_MAX, Message, MessageLevel, Redraw, RunState, Session, UnconfirmedWrite,
-    WAIT_NOTICE_DELAY,
+    AnalysisRequest, AnalysisResult, FileReach, FileRequestFailure, HostProbeFailure, Message,
+    MessageLevel, Redraw, RunState, Session, UnconfirmedWrite, WAIT_NOTICE_DELAY,
 };
 #[cfg(feature = "editor")]
 pub use theme::{IconRole, Theme, ThemeRole};

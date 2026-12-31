@@ -1016,8 +1016,6 @@ pub enum FileSidebarClipboardRefusal {
     Busy,
     /// The editor has view-only access.
     ViewOnly,
-    /// A bounded event queue has no remaining capacity.
-    Saturated,
 }
 
 /// Result of one host-owned file-sidebar clipboard operation.

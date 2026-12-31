@@ -59,9 +59,6 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use thiserror::Error;
 
-/// The maximum ranges in one source-change emphasis request.
-pub const SOURCE_CHANGE_RANGES_MAX: usize = 256;
-
 /// One contained path and nonempty ordered set of settled source changes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SourceChangeEmphasis {
@@ -70,16 +67,16 @@ pub struct SourceChangeEmphasis {
 }
 
 impl SourceChangeEmphasis {
-    /// Creates one bounded generic source-change emphasis request.
+    /// Creates one generic source-change emphasis request.
+    ///
+    /// The ranges have no bound of their own: the host holds its own list, and the
+    /// draw checks the ranges against the visible lines alone.
     pub fn new(
         path: WorktreeRelativePath,
         ranges: Vec<SourceLineRange>,
     ) -> Result<Self, SourceChangeEmphasisBuildError> {
         if ranges.is_empty() {
             return Err(SourceChangeEmphasisBuildError::Empty);
-        }
-        if ranges.len() > SOURCE_CHANGE_RANGES_MAX {
-            return Err(SourceChangeEmphasisBuildError::TooMany);
         }
         Ok(Self { path, ranges })
     }
@@ -103,9 +100,6 @@ pub enum SourceChangeEmphasisBuildError {
     /// The range set is empty.
     #[error("source-change emphasis requires a range")]
     Empty,
-    /// The range set exceeds its published bound.
-    #[error("source-change emphasis has too many ranges")]
-    TooMany,
 }
 
 /// The accepted state of a source-change emphasis request.
@@ -177,12 +171,11 @@ impl<'a> SourceChangeEmphasisSnapshot<'a> {
     }
 }
 
-/// The maximum annotations in one generic source presentation.
-pub const SOURCE_ANNOTATIONS_MAX: usize = 256;
-/// The maximum Unicode scalar values in one annotation message.
-pub const SOURCE_ANNOTATION_MESSAGE_CHARS_MAX: usize = 4_096;
 /// The maximum one-based source line accepted before a buffer is known.
-pub const SOURCE_LINE_MAX: u32 = 1_000_000;
+///
+/// The value is the largest line number of the language server protocol, a
+/// signed 32-bit integer (Neovim and the protocol agree).
+pub const SOURCE_LINE_MAX: u32 = 2_147_483_647;
 
 /// One validated one-based inclusive source line range.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -227,16 +220,13 @@ pub struct SourceAnnotation {
 }
 
 impl SourceAnnotation {
-    /// Creates one annotation with a bounded message.
-    pub fn new(
-        range: SourceLineRange,
-        message: impl Into<String>,
-    ) -> Result<Self, SourcePresentationBuildError> {
-        let message = message.into();
-        if message.chars().count() > SOURCE_ANNOTATION_MESSAGE_CHARS_MAX {
-            return Err(SourcePresentationBuildError::Message);
+    /// Creates one annotation. The message has no length bound: the message
+    /// line wraps it.
+    pub fn new(range: SourceLineRange, message: impl Into<String>) -> Self {
+        Self {
+            range,
+            message: message.into(),
         }
-        Ok(Self { range, message })
     }
 
     /// Returns the inclusive line range.
@@ -260,16 +250,14 @@ pub struct SourcePresentation {
 }
 
 impl SourcePresentation {
-    /// Creates one bounded generic presentation.
+    /// Creates one generic presentation. The annotations have no bound of their
+    /// own: the host holds its own list.
     pub fn new(
         path: WorktreeRelativePath,
         annotations: Vec<SourceAnnotation>,
     ) -> Result<Self, SourcePresentationBuildError> {
         if annotations.is_empty() {
             return Err(SourcePresentationBuildError::Empty);
-        }
-        if annotations.len() > SOURCE_ANNOTATIONS_MAX {
-            return Err(SourcePresentationBuildError::TooMany);
         }
         Ok(Self { path, annotations })
     }
@@ -293,15 +281,9 @@ pub enum SourcePresentationBuildError {
     /// A range is zero, reversed, or above the published bound.
     #[error("the source line range is outside its published bounds")]
     Range,
-    /// An annotation message exceeds its bound.
-    #[error("the source annotation message exceeds its published bound")]
-    Message,
     /// The annotation set is empty.
     #[error("a source presentation requires an annotation")]
     Empty,
-    /// The annotation set exceeds its bound.
-    #[error("the source presentation has too many annotations")]
-    TooMany,
 }
 
 /// The accepted state of a source-presentation request.
@@ -382,9 +364,6 @@ pub enum SourcePresentationError {
     #[error("the source file could not be opened")]
     OpenFailed,
 }
-
-/// The maximum number of queued editor events.
-pub const EVENT_CAPACITY_MAX: usize = kvim_tui::__private::EDITOR_EVENTS_MAX;
 
 /// Validated bounded execution capacity for one editor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -800,8 +779,6 @@ pub enum FileSidebarClipboardRefusal {
     Busy,
     /// The editor has view-only access.
     ViewOnly,
-    /// A bounded event queue has no remaining capacity.
-    Saturated,
 }
 
 /// Result of one host-owned file-sidebar clipboard operation.
@@ -1924,8 +1901,6 @@ pub enum WorktreeInputError {
 pub enum WorktreeRefusal {
     /// The host granted view-only access.
     ViewOnly,
-    /// A bounded internal queue has no capacity.
-    Saturated,
 }
 
 /// A synchronous host request produced by input.
@@ -2086,9 +2061,6 @@ pub enum WorktreeRecoveryError {
     /// Another decision of this buffer waits for its file work.
     #[error("another recovery decision of this buffer is not finished")]
     Busy,
-    /// The event queue has no room for the outcome.
-    #[error("the event queue is full; read an event first")]
-    Saturated,
 }
 
 /// One facade-owned editor fact or host request.
@@ -2992,7 +2964,7 @@ impl WorktreeEditor {
     /// let root = std::env::temp_dir().join("kvim-source-presentation-doctest");
     /// std::fs::create_dir_all(&root)?;
     /// let mut editor = WorktreeEditor::builder(&root, Rect::new(0, 0, 40, 6)).open()?;
-    /// let annotation = SourceAnnotation::new(SourceLineRange::new(1, 1)?, "entry")?;
+    /// let annotation = SourceAnnotation::new(SourceLineRange::new(1, 1)?, "entry");
     /// let request = SourcePresentation::new(WorktreeRelativePath::new("note.txt")?, vec![annotation])?;
     /// let _ = editor.present_source(request)?;
     /// # std::fs::remove_dir_all(root)?;
@@ -3153,9 +3125,6 @@ impl WorktreeEditor {
                         TuiFileSidebarClipboardRefusal::Busy => FileSidebarClipboardRefusal::Busy,
                         TuiFileSidebarClipboardRefusal::ViewOnly => {
                             FileSidebarClipboardRefusal::ViewOnly
-                        }
-                        TuiFileSidebarClipboardRefusal::Saturated => {
-                            FileSidebarClipboardRefusal::Saturated
                         }
                     })
                 }
@@ -4316,7 +4285,6 @@ impl WorktreeEditor {
                 TuiRecoveryDecisionError::WrongInstance => WorktreeRecoveryError::WrongInstance,
                 TuiRecoveryDecisionError::Stale => WorktreeRecoveryError::Stale,
                 TuiRecoveryDecisionError::Busy => WorktreeRecoveryError::Busy,
-                TuiRecoveryDecisionError::Saturated => WorktreeRecoveryError::Saturated,
             })
     }
 
@@ -4690,7 +4658,6 @@ fn convert_reduction(reduction: TuiReduction) -> WorktreeInputOutcome {
         }),
         TuiReductionOutcome::Refused(refusal) => WorktreeInputOutcome::Refused(match refusal {
             TuiRefusal::ViewOnly => WorktreeRefusal::ViewOnly,
-            TuiRefusal::Saturated => WorktreeRefusal::Saturated,
         }),
     }
 }

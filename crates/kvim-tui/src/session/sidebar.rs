@@ -903,7 +903,6 @@ pub(crate) fn watch_coverage_note(coverage: WatchCoverage, setting: Option<&str>
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum TreeMutationQueueRefusal {
     ViewOnly,
-    Saturated,
     Tree(TreeRefusal),
 }
 
@@ -942,7 +941,6 @@ pub(super) fn file_sidebar_queue_refusal(
 ) -> FileSidebarClipboardRefusal {
     match refusal {
         TreeMutationQueueRefusal::ViewOnly => FileSidebarClipboardRefusal::ViewOnly,
-        TreeMutationQueueRefusal::Saturated => FileSidebarClipboardRefusal::Saturated,
         TreeMutationQueueRefusal::Tree(TreeRefusal::Busy) => FileSidebarClipboardRefusal::Busy,
         TreeMutationQueueRefusal::Tree(refusal) => {
             unreachable!("queuing a staged paste cannot produce {refusal:?}")

@@ -17,7 +17,6 @@ use kvim_workspace::{BufferId, FileIdentity, NamedEntry, TakenDestination};
 use super::Session;
 use super::file_ops::reload::UnsavedText;
 use super::file_ops::save::{FormatBeforeSave, SaveAllRun, SaveGoal, SaveRun};
-use super::messages::clip_message_line;
 use super::question::{Answers, QuestionFace, QuestionInput};
 use super::recovery_question::RecoveryQuestion;
 use super::types::Redraw;
@@ -250,7 +249,7 @@ impl Session {
         if self.confirmation.is_some() {
             return ConfirmationRequest::Refused;
         }
-        let question = clip_message_line(question);
+        let question: String = question.into();
         // The question of a changed file names its answers itself.
         let text = match action {
             ConfirmedAction::OverwriteChanged { .. } => question.clone(),

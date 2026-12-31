@@ -425,9 +425,9 @@ A format-on-save applies to the buffer that the user asked to save, also when
 that buffer is hidden. One refused, failed, or abandoned operation of a write of
 every modified buffer ends that run.
 
-An embedded driver reserves event capacity before it accepts a save. A
-successful save publishes `FileWritten` through that reservation. If capacity
-is unavailable, the save returns `Saturated` before it writes. See
+An embedded driver reserves an event slot before it accepts a save. A
+successful save publishes `FileWritten` through that reservation. The queue has
+no fixed size, so the reservation never fails. See
 [`embedding.md`](embedding.md).
 
 The temporary file stays in the directory of the target, so the rename never

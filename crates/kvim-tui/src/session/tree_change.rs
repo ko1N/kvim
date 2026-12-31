@@ -117,7 +117,6 @@ impl Session {
         match self.request_tree_change(change, overwrite) {
             Ok(()) => Redraw::Needed,
             Err(TreeMutationQueueRefusal::ViewOnly) => self.refuse(Refusal::ViewOnly),
-            Err(TreeMutationQueueRefusal::Saturated) => self.refuse(Refusal::Saturated),
             Err(TreeMutationQueueRefusal::Tree(refusal)) => {
                 self.set_message(refusal.message(), MessageLevel::Warning);
                 Redraw::Needed
@@ -146,9 +145,6 @@ impl Session {
         {
             return self.start_tree_change(change, overwrite);
         }
-        if !self.reduction.events.has_free_slot() {
-            return Err(TreeMutationQueueRefusal::Saturated);
-        }
         if self.waiting.blocking.is_some() {
             return busy;
         }
@@ -164,11 +160,7 @@ impl Session {
     ) -> Result<(), TreeMutationQueueRefusal> {
         // The mutation owns the slot of its `WorkspaceChanged` fact before the
         // filesystem sees it. See `docs/embedding.md`.
-        let slot = self
-            .reduction
-            .events
-            .reserve()
-            .map_err(|_| TreeMutationQueueRefusal::Saturated)?;
+        let slot = self.reduction.events.reserve();
         // The worker validates the operation against the loaded buffers, so it
         // receives the complete list with the request.
         let buffers = self.buffers.open_buffers(&self.root);
