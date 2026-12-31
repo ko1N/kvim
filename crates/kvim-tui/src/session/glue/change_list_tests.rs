@@ -234,24 +234,22 @@ fn a_temporary_file_of_an_atomic_write_leaves_the_list_and_the_follow_count() {
 }
 
 #[test]
-fn follow_opens_no_temporary_file_that_a_burst_created() {
-    let (directory, _path, mut session) = opened_file("session-follow-temp", "main.rs", "a\n");
+fn follow_opens_a_new_file_and_skips_a_temporary_file_gone_in_its_burst() {
+    let (directory, _path, mut session) = opened_file("session-follow-new", "main.rs", "a\n");
     let _ = session.toggle_follow();
-    directory.write(".other.rs.tmp", "x\n");
+    directory.write("new.rs", "x\n");
 
-    burst_of(&mut session, &[(".other.rs.tmp", WatchKind::Created)]);
+    burst_of(&mut session, &[("new.rs", WatchKind::Created)]);
     while let Some(request) = session.take_file_request() {
         let _ = session.apply_file_result(request.run());
     }
-    assert!(
-        is_active(&session, "main.rs"),
-        "follow opens no created file"
-    );
+    assert!(is_active(&session, "new.rs"), "follow opens a new file");
 
     directory.write("other.rs", "x\n");
     burst_of(
         &mut session,
         &[
+            (".other.rs.tmp", WatchKind::Created),
             (".other.rs.tmp", WatchKind::RenamedFrom),
             ("other.rs", WatchKind::RenamedTo),
         ],
@@ -259,5 +257,8 @@ fn follow_opens_no_temporary_file_that_a_burst_created() {
     while let Some(request) = session.take_file_request() {
         let _ = session.apply_file_result(request.run());
     }
-    assert!(is_active(&session, "other.rs"), "follow opens the target");
+    assert!(
+        is_active(&session, "other.rs"),
+        "follow opens the rename target"
+    );
 }

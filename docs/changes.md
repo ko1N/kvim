@@ -45,7 +45,7 @@ The winbar of that window shows `follow`, or `follow paused`, and the count of i
 While follow is on, each burst of the watcher moves the follow window to the newest incoming change.
 The window opens the file when needed, places its cursor on the first changed line, and scrolls that line into view.
 A burst that names several files shows the file that the watcher named last. The other files enter the change list.
-A file that a burst created and that no buffer holds moves no window, because an atomic write creates a temporary file.
+A new file moves the follow window. A temporary file that a later burst shows gone can open for a moment, and the window then gets its previous view back.
 A later burst that names it again opens it, and a burst that shows it gone drops it from the change list.
 
 A file that follow opened is a **preview buffer**. The next file that follow opens replaces it.

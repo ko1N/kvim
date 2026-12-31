@@ -132,7 +132,7 @@ Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
   An outside change of the active buffer already ends a waiting operator, so only a pending key, a prompt, or a question holds the move.
   A file that follow opens lands on its first line, because the loop reads no file to find its change.
   A temporary file of an atomic write, such as the one of `sed -i`, leaves the change list and the count. The watch burst tells it by the event kinds: a path that a burst created and that a burst then removed or renamed away is gone, and the rename target is the changed file. macOS names no side of a rename, so there a rename counts as the leave of a file only when the same burst created it.
-  Slice 13 closed the last gap: a burst that names only a file that it created moves no window, so follow opens no temporary file.
+  Slice 13 closed the last gap: follow skips a file that its burst shows gone. On 2026-12-31 the user chose that a new file moves the window; a temporary file can open for a moment.
 
 ### Host and closeout
 
@@ -181,6 +181,6 @@ Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
 ## Open Items / Follow-ups
 
 - The user runs the macOS chain after this plan closes, including the watcher tests.
-- A new file that one burst created alone moves no window, because it looks like the temporary file of an atomic write. It stays in the change list.
+- A temporary file that one burst created alone can open in the follow window for a moment. The next burst shows it gone, and the window returns. The user chose this over a new file that moves no window (2026-12-31).
 - The follow of a growing large file belongs to the large-file plan (D-026).
 - The Maschine integration calls `report_source_change`. Its own plan follows this one and the large files (D-031).
