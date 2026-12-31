@@ -18,3 +18,7 @@ ropey.workspace = true
 
 # Line difference
 similar.workspace = true
+
+[dev-dependencies]
+# The seeded simulator of the paged storage
+rand_chacha.workspace = true

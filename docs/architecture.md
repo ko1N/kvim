@@ -151,7 +151,7 @@ quiet time. The rules:
   such as the elapsed time that the `kvim` loop hands to the session, reads
   `std::time::Instant`.
 
-Three seeded simulators check the invariants that example tests cannot reach.
+Four seeded simulators check the invariants that example tests cannot reach.
 Each runs one seed to one exact run. It checks its invariants after every step.
 It prints the failing seed and the last steps. Over all runs of the suite, a
 "sometimes" check proves each fault class:
@@ -161,6 +161,7 @@ It prints the failing seed and the last steps. Over all runs of the suite, a
 | `sim_tests` | `kvim-runtime` | the worker service, with jobs that park until a step releases them | one event for each accepted request, saturation exactly when every permit is held, no value for a cancelled optional job, the gate accepts only the newest request of a slot |
 | `tests` | `kvim-language` | one language session over the in-memory server, which answers late, twice, with an error, or never | one outcome for each query, an applied answer belongs to the newest buffer revision, a stale query never reaches the server |
 | `sim_tests` | `kvim-workspace` | one file on a real directory, with injected write failures and external writes | the disk holds the old text, the new text, or the first bytes of a write in place, a conflict changes nothing, a buffer counts as saved only after a committed save |
+| `paged_simulation` | `kvim-core` | a file of a few pages that loads page by page, with pages that are not resident | the paged text equals the model and the rope in each conversion, a failed read or edit changes nothing, a snapshot keeps its text |
 
 `KVIM_SIM_SEED=<seed>` replays one seed, and `KVIM_SIM_SEEDS=<count>` explores
 the seeds 0 to `count - 1`. A seed that once failed joins the fixed list of its
