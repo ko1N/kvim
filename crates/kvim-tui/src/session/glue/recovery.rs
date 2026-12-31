@@ -12,7 +12,6 @@ use kvim_input::Mode;
 use kvim_workspace::{BufferId, OpenedRecovery, RecoveryRecord};
 
 use super::super::analysis::BufferAnalysis;
-use super::super::confirm::OpenQuestion;
 use super::super::question::QuestionInput;
 use super::super::recovery::{
     JOB_RECOVERY, RecoveryCheckpoint, RecoveryCheckpointResult, RecoveryCx, RecoveryDecision,
@@ -177,18 +176,17 @@ impl Session {
     /// a mode, and while older input waits (D-017).
     pub(crate) fn reconcile_recovery_question(&mut self) -> Redraw {
         let mut redraw = Redraw::Skipped;
-        match &self.confirmation.open {
-            Some(OpenQuestion::Confirm(_)) => return redraw,
-            Some(OpenQuestion::Recovery(question)) => {
-                let identity = question.identity();
-                if identity.buffer == self.active() && self.recovery.asks_about(identity) {
-                    return redraw;
-                }
-                self.confirmation.open = None;
-                self.sync_context();
-                redraw = Redraw::Needed;
+        if self.confirmation.action().is_some() {
+            return redraw;
+        }
+        if let Some(question) = self.confirmation.recovery_question() {
+            let identity = question.identity();
+            if identity.buffer == self.active() && self.recovery.asks_about(identity) {
+                return redraw;
             }
-            None => {}
+            self.confirmation.drop_recovery();
+            self.sync_context();
+            redraw = Redraw::Needed;
         }
         let free = self.env.presentation.recovery_question_embedded()
             && self.run == RunState::Running
@@ -204,7 +202,7 @@ impl Session {
                 self.recovery
                     .next_question(self.active(), &self.env, &self.buffers)
         {
-            self.confirmation.open = Some(OpenQuestion::Recovery(question));
+            self.confirmation.ask_recovery(question);
             self.sync_context();
             redraw = Redraw::Needed;
         }
@@ -222,7 +220,7 @@ impl Session {
             QuestionInput::Moved => return Redraw::Needed,
             QuestionInput::Ignored => return Redraw::Skipped,
         };
-        let Some(OpenQuestion::Recovery(question)) = self.confirmation.open.take() else {
+        let Some(question) = self.confirmation.take_recovery() else {
             debug_assert!(false, "a recovery answer requires the open question");
             return Redraw::Skipped;
         };

@@ -45,8 +45,7 @@ fn confirmation_pointer_uses_the_retained_non_zero_placement() {
     let mut target = CellBuffer::empty(Rect::new(0, 0, 47, 13));
     session
         .confirmation
-        .open
-        .as_ref()
+        .question()
         .expect("the confirmation is open")
         .confirmation()
         .face
@@ -59,8 +58,7 @@ fn confirmation_pointer_uses_the_retained_non_zero_placement() {
         );
     let placement = session
         .confirmation
-        .open
-        .as_ref()
+        .question()
         .and_then(OpenQuestion::placement)
         .expect("a successful frame publishes its exact placement");
 
@@ -94,8 +92,7 @@ fn confirmation_pointer_uses_the_retained_non_zero_placement() {
     session.open_confirmation("Delete one entry", ConfirmedAction::Report);
     session
         .confirmation
-        .open
-        .as_ref()
+        .question()
         .expect("the second confirmation is open")
         .confirmation()
         .face
@@ -108,8 +105,7 @@ fn confirmation_pointer_uses_the_retained_non_zero_placement() {
         );
     let yes = session
         .confirmation
-        .open
-        .as_ref()
+        .question()
         .and_then(OpenQuestion::placement)
         .expect("the second frame publishes a placement")
         .choices
@@ -131,8 +127,7 @@ fn confirmation_pointer_consumes_popup_background_and_outside_input() {
     let _ = draw(&session);
     let placement = session
         .confirmation
-        .open
-        .as_ref()
+        .question()
         .and_then(OpenQuestion::placement)
         .expect("the frame publishes a placement");
     let focused = session.windows.focused_window();
@@ -181,8 +176,7 @@ fn confirmation_pointer_needs_a_current_successful_frame() {
     let _ = draw(&session);
     let choice = session
         .confirmation
-        .open
-        .as_ref()
+        .question()
         .and_then(OpenQuestion::placement)
         .expect("the frame publishes a placement")
         .choices[0]
@@ -200,8 +194,7 @@ fn confirmation_pointer_needs_a_current_successful_frame() {
     assert!(
         session
             .confirmation
-            .open
-            .as_ref()
+            .question()
             .and_then(OpenQuestion::placement)
             .is_none(),
         "resize invalidates the old published placement"
@@ -221,8 +214,7 @@ fn a_too_small_confirmation_frame_publishes_no_pointer_placement() {
     assert!(
         session
             .confirmation
-            .open
-            .as_ref()
+            .question()
             .and_then(OpenQuestion::placement)
             .is_none()
     );

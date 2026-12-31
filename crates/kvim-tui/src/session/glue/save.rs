@@ -21,7 +21,7 @@ use crate::language::{
 use crate::session::Session;
 use crate::session::close::UnsavedChanges;
 use crate::session::command_line::PathSyntax;
-use crate::session::confirm::{Confirmation, ConfirmedAction, OpenQuestion};
+use crate::session::confirm::ConfirmedAction;
 use crate::session::file_ops::{
     BlockingFile, FILE_OPERATION_RUNNING_NOTE, PendingFile, WaitingWrite,
 };
@@ -336,11 +336,8 @@ impl Session {
             }
             _ => false,
         };
-        let asks = match &self.confirmation.open {
-            Some(OpenQuestion::Confirm(Confirmation {
-                action: ConfirmedAction::OverwriteChanged { buffer, run, .. },
-                ..
-            })) => {
+        let asks = match self.confirmation.action() {
+            Some(ConfirmedAction::OverwriteChanged { buffer, run, .. }) => {
                 affects(*buffer)
                     || run
                         .as_ref()

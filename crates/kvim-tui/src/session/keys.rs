@@ -5,7 +5,7 @@ use super::*;
 impl Session {
     /// Resolves one key and applies the command, the prompt edit, or the text.
     pub(super) fn handle_key(&mut self, key: Key, now: Duration) -> Redraw {
-        if self.confirmation.open.is_some() {
+        if self.confirmation.is_open() {
             return self.drive_confirmation_key(dialog_key(key));
         }
         // A float is decoration of one answer, so the next key closes it.
@@ -79,7 +79,7 @@ impl Session {
     /// owner calls it.
     pub(super) fn sync_context(&mut self) {
         let below = self.input_scope().context();
-        let context = if self.confirmation.open.is_some() {
+        let context = if self.confirmation.is_open() {
             below.open_confirmation()
         } else if let Some(prompt) = self.prompt.line.as_ref() {
             below.open_prompt(prompt.kind)

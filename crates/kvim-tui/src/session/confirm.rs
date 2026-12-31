@@ -119,7 +119,7 @@ pub(crate) enum ConfirmedAction {
 #[derive(Debug, Default)]
 pub(super) struct Confirmations {
     /// The question that waits for a named choice, while one is open.
-    pub(super) open: Option<OpenQuestion>,
+    open: Option<OpenQuestion>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -259,6 +259,61 @@ pub(super) enum ConfirmEffect {
 }
 
 impl Confirmations {
+    /// The open question, while one waits.
+    pub(super) fn question(&self) -> Option<&OpenQuestion> {
+        self.open.as_ref()
+    }
+
+    /// Reports whether a question waits for its answer.
+    pub(super) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// The action of the open yes-or-no question.
+    pub(super) fn action(&self) -> Option<&ConfirmedAction> {
+        match &self.open {
+            Some(OpenQuestion::Confirm(confirmation)) => Some(&confirmation.action),
+            _ => None,
+        }
+    }
+
+    /// The open question about a recovery record.
+    pub(super) fn recovery_question(&self) -> Option<&RecoveryQuestion> {
+        match &self.open {
+            Some(OpenQuestion::Recovery(question)) => Some(question),
+            _ => None,
+        }
+    }
+
+    /// Opens the question about one recovery record, while no question waits.
+    pub(super) fn ask_recovery(&mut self, question: RecoveryQuestion) {
+        debug_assert!(self.open.is_none(), "one question waits at a time");
+        self.open = Some(OpenQuestion::Recovery(question));
+    }
+
+    /// Closes the question about a recovery record and returns it.
+    pub(super) fn take_recovery(&mut self) -> Option<RecoveryQuestion> {
+        match self.open.take() {
+            Some(OpenQuestion::Recovery(question)) => Some(question),
+            other => {
+                self.open = other;
+                None
+            }
+        }
+    }
+
+    /// Drops the open question without an answer.
+    pub(super) fn close(&mut self) {
+        self.open = None;
+    }
+
+    /// Makes the open question wait for the next frame that shows it.
+    pub(super) fn invalidate(&self) {
+        if let Some(question) = &self.open {
+            question.invalidate();
+        }
+    }
+
     /// Opens one confirmation, unless another question waits.
     ///
     /// The caller refreshes the input context after [`ConfirmationRequest::Opened`].

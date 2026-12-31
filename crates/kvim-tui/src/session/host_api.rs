@@ -331,11 +331,11 @@ impl Session {
         let mut redraw = Redraw::Skipped;
         // The question owns the keys above the prompt, so it closes first and
         // the prompt below it closes next.
-        match &self.confirmation.open {
+        match self.confirmation.question() {
             // A cancel is not the answer no, which lets a closing save close
             // its window. It drops the question and keeps the file.
             Some(OpenQuestion::Confirm(_)) if self.asks_about_result() => {
-                self.confirmation.open = None;
+                self.confirmation.close();
                 self.sync_context();
                 redraw = self.start_waiting().or(Redraw::Needed);
             }
@@ -515,7 +515,7 @@ impl Session {
             editing: &self.editing,
             search: self.search.active.as_ref(),
             prompt: self.prompt.line.as_ref(),
-            confirmation: self.confirmation.open.as_ref(),
+            confirmation: self.confirmation.question(),
             message: self.out.messages.message.as_ref(),
             float: self.language_wait.float(),
             which_key: self.out.messages.which_key.rows().map(|rows| WhichKeyView {

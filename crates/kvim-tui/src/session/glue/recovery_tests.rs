@@ -967,7 +967,7 @@ fn an_editor_too_small_for_a_question_takes_no_key_until_it_grows() {
         let _ = press_ctrl(&mut session, 'c');
         run_recovery_work(&mut session);
         holds_texts(&directory, &["recovered\n"]);
-        assert!(session.confirmation.open.is_some(), "{columns}x{rows}");
+        assert!(session.confirmation.is_open(), "{columns}x{rows}");
     }
 
     resize(&mut session, 80, 24);

@@ -57,7 +57,7 @@ impl Session {
         pointer: PointerEvent,
         now: Duration,
     ) -> Redraw {
-        if self.confirmation.open.is_some() {
+        if self.confirmation.is_open() {
             return self.drive_confirmation_pointer(dialog_pointer_event(pointer));
         }
         match pointer.action() {

@@ -93,7 +93,7 @@ impl Session {
             // and one undo unit. A float is decoration of one answer, so the
             // paste closes it exactly as a key does.
             TerminalEvent::Paste(text) => {
-                if self.confirmation.open.is_some() {
+                if self.confirmation.is_open() {
                     Redraw::Skipped
                 } else {
                     let closed = self.close_float();
@@ -116,7 +116,7 @@ impl Session {
             // so a rejected chord never runs the binding of its unmodified key.
             TerminalEvent::FocusGained => Redraw::Skipped,
             TerminalEvent::Unsupported => {
-                if self.confirmation.open.is_some() {
+                if self.confirmation.is_open() {
                     Redraw::Skipped
                 } else {
                     let resolution = self.resolver.unsupported();
@@ -189,9 +189,7 @@ impl Session {
             picker.set_preview_rows(usize::from(area.height));
         }
         // No key answers a question before a frame of the new size shows it.
-        if let Some(question) = &self.confirmation.open {
-            question.invalidate();
-        }
+        self.confirmation.invalidate();
         self.windows
             .set_terminal(shell_areas(area, self.env.presentation).body);
         Redraw::Needed

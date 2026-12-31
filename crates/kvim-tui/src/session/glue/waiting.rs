@@ -14,7 +14,6 @@ use kvim_workspace::{BufferId, FileTarget};
 
 use crate::session::clipboard_ops::ClipboardActivity;
 use crate::session::close::QuitScope;
-use crate::session::confirm::OpenQuestion;
 use crate::session::file_ops::BlockingFile;
 use crate::session::file_ops::reload::ReloadOrigin;
 use crate::session::file_ops::save::{FormatBeforeSave, SaveAllRun, SaveGoal, SaveStep};
@@ -62,7 +61,7 @@ impl Session {
     /// Stops the current wait. `None` leaves the `Ctrl-C` to its binding.
     pub(in crate::session) fn stop_waiting_work(&mut self) -> Option<Redraw> {
         // A visible question takes the key, and it answers with the safe choice.
-        if self.confirmation.open.is_some() {
+        if self.confirmation.is_open() {
             return None;
         }
         self.stop_format_or_file_work().or_else(|| {
@@ -479,8 +478,8 @@ impl Session {
                 .map(|name| name.path.absolute(&self.env.root));
             saves.push((buffer, named));
         }
-        if let Some(OpenQuestion::Confirm(confirmation)) = &self.confirmation.open
-            && let ConfirmedAction::OverwriteChanged { buffer, run, .. } = &confirmation.action
+        if let Some(ConfirmedAction::OverwriteChanged { buffer, run, .. }) =
+            self.confirmation.action()
         {
             saves.push((*buffer, None));
             saves.extend(run.iter().flat_map(rest));
@@ -563,7 +562,7 @@ impl Session {
 
     /// Returns what the user waits for, as the notice names it.
     pub(super) fn waiting_notice(&self) -> Option<String> {
-        if self.confirmation.open.is_some() {
+        if self.confirmation.is_open() {
             return None;
         }
         let name = |buffer: BufferId| {
