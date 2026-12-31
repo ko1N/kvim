@@ -12,6 +12,7 @@ use kvim_language::{
 use kvim_settings::EditorSettings;
 use kvim_workspace::ExternalChange;
 
+use super::super::cells::text_cells;
 use super::super::source_change_emphasis::SourceChangeRange;
 use super::super::theme::{Theme, ThemeRole};
 use super::{
@@ -118,7 +119,7 @@ fn row_of(target: &CellBuffer, y: u16) -> String {
             tail -= 1;
             continue;
         }
-        tail = super::text_cells(cell.symbol()).saturating_sub(1);
+        tail = text_cells(cell.symbol()).saturating_sub(1);
         text.push_str(cell.symbol());
     }
     text.trim_end().to_owned()
@@ -178,7 +179,7 @@ fn winbar_of(
 /// The label ends one cell before the right edge of the window, and blanks
 /// fill the cells between the two parts.
 fn expected_row(width: u16, left: &str, label: &str) -> String {
-    let blanks = usize::from(width) - 1 - super::text_cells(left) - super::text_cells(label);
+    let blanks = usize::from(width) - 1 - text_cells(left) - text_cells(label);
     format!("{left}{}{label}", " ".repeat(blanks))
 }
 
