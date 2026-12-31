@@ -1911,7 +1911,7 @@ impl DiagnosticsConversation {
             .as_deref()
             .ok_or(LspError::MalformedResponse)?;
         let published: PublishedDiagnostics =
-            serde_json::from_str(params.get()).map_err(|_| LspError::MalformedResponse)?;
+            serde_json::from_str(params.get()).map_err(LspError::Json)?;
         if published.uri != uri || published.version != Some(job.revision.get()) {
             return Ok(None);
         }
@@ -1931,8 +1931,7 @@ impl DiagnosticsConversation {
         uri: &str,
         result: &RawValue,
     ) -> Result<SlotOutcome, LspError> {
-        let report: PulledReport =
-            serde_json::from_str(result.get()).map_err(|_| LspError::MalformedResponse)?;
+        let report: PulledReport = serde_json::from_str(result.get()).map_err(LspError::Json)?;
         if let Some(result_id) = report.result_id.as_deref() {
             enforce(
                 result_id.len(),
@@ -1960,8 +1959,7 @@ impl DiagnosticsConversation {
         items: &RawValue,
     ) -> Result<SlotOutcome, LspError> {
         // One answer is one bounded message, which bounds the items.
-        let raw: Vec<RawDiagnostic> =
-            serde_json::from_str(items.get()).map_err(|_| LspError::MalformedResponse)?;
+        let raw: Vec<RawDiagnostic> = serde_json::from_str(items.get()).map_err(LspError::Json)?;
         let source = self.shared.source(self.index);
         let mut converted = Vec::with_capacity(raw.len());
         for diagnostic in raw {

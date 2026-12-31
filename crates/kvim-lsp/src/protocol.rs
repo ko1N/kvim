@@ -170,6 +170,11 @@ pub enum LspError {
     /// The message body is not the answer that the protocol requires.
     #[error("the language server response is malformed")]
     MalformedResponse,
+    /// The message body is not valid JSON of the required shape.
+    ///
+    /// The source names the field or the position that the parser refused.
+    #[error("the language server JSON is malformed")]
+    Json(#[source] serde_json::Error),
     /// The server confirmed a position encoding that kvim never offered.
     #[error("the language server confirmed an unknown position encoding")]
     UnsupportedEncoding,
@@ -1018,7 +1023,7 @@ where
     }
 
     async fn write(&mut self, value: &Value) -> Result<(), LspError> {
-        let body = serde_json::to_vec(value).map_err(|_| LspError::MalformedResponse)?;
+        let body = serde_json::to_vec(value).map_err(LspError::Json)?;
         enforce(
             body.len(),
             LSP_MESSAGE_BYTES_MAX,
@@ -1088,8 +1093,7 @@ where
             LSP_OUTPUT_BYTES_MAX,
         )
         .await?;
-        let envelope: RpcEnvelope =
-            serde_json::from_slice(&body).map_err(|_| LspError::MalformedResponse)?;
+        let envelope: RpcEnvelope = serde_json::from_slice(&body).map_err(LspError::Json)?;
         if envelope.jsonrpc != "2.0" {
             return Err(LspError::MalformedResponse);
         }
@@ -1321,10 +1325,8 @@ where
             actual,
         });
     }
-    let values = result.map_err(|_| LspError::MalformedResponse)?;
-    deserializer
-        .end()
-        .map_err(|_| LspError::MalformedResponse)?;
+    let values = result.map_err(LspError::Json)?;
+    deserializer.end().map_err(LspError::Json)?;
     Ok(values.unwrap_or_default())
 }
 

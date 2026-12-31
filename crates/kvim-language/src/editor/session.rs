@@ -1023,7 +1023,7 @@ impl Session<'_> {
         }
         let params = params.ok_or(LspError::MalformedResponse)?;
         let published: PublishedDiagnostics =
-            serde_json::from_str(params.get()).map_err(|_| LspError::MalformedResponse)?;
+            serde_json::from_str(params.get()).map_err(LspError::Json)?;
         // A server may describe a file outside the root, such as the source of
         // a dependency. The editor holds such a document only after a jump
         // into it.
@@ -1045,8 +1045,8 @@ impl Session<'_> {
             return Ok(None);
         }
         // One publication is one bounded message, which bounds the items.
-        let raw: Vec<RawDiagnostic> = serde_json::from_str(published.diagnostics.get())
-            .map_err(|_| LspError::MalformedResponse)?;
+        let raw: Vec<RawDiagnostic> =
+            serde_json::from_str(published.diagnostics.get()).map_err(LspError::Json)?;
         // Every diagnostic records its producer, so a buffer that several
         // servers describe can name the server that found each problem. Every
         // range converts against the text that the server holds.
@@ -1489,15 +1489,11 @@ impl Session<'_> {
         let text = result.get().trim_start();
         let raw = if text.starts_with('[') {
             // One answer is one bounded message, which bounds the locations.
-            serde_json::from_str::<Vec<RawLocation>>(result.get())
-                .map_err(|_| LspError::MalformedResponse)?
+            serde_json::from_str::<Vec<RawLocation>>(result.get()).map_err(LspError::Json)?
         } else if text == "null" {
             Vec::new()
         } else {
-            vec![
-                serde_json::from_str::<RawLocation>(result.get())
-                    .map_err(|_| LspError::MalformedResponse)?,
-            ]
+            vec![serde_json::from_str::<RawLocation>(result.get()).map_err(LspError::Json)?]
         };
         let unmirrored = DocumentMapping::Direct;
         Ok(raw
@@ -1542,8 +1538,7 @@ impl Session<'_> {
         pending: &PendingRequest,
         result: &RawValue,
     ) -> Result<Option<LanguageOutcome>, LspError> {
-        let report: PulledReport =
-            serde_json::from_str(result.get()).map_err(|_| LspError::MalformedResponse)?;
+        let report: PulledReport = serde_json::from_str(result.get()).map_err(LspError::Json)?;
         if let Some(result_id) = report.result_id.as_deref() {
             enforce(
                 result_id.len(),
@@ -1575,7 +1570,7 @@ impl Session<'_> {
             } else {
                 let items = report.items.as_deref().ok_or(LspError::MalformedResponse)?;
                 let raw: Vec<RawDiagnostic> =
-                    serde_json::from_str(items.get()).map_err(|_| LspError::MalformedResponse)?;
+                    serde_json::from_str(items.get()).map_err(LspError::Json)?;
                 // Every diagnostic records its producer, exactly as a published
                 // set does, so a merge names the server that found each problem.
                 let diagnostics = raw
@@ -1863,8 +1858,7 @@ fn hover_markup(
     registry: LanguageRegistry,
     highlighter: &mut SyntaxHighlighter,
 ) -> Result<Option<MarkupText>, LspError> {
-    let value: Value =
-        serde_json::from_str(result.get()).map_err(|_| LspError::MalformedResponse)?;
+    let value: Value = serde_json::from_str(result.get()).map_err(LspError::Json)?;
     let Some(contents) = value.get("contents") else {
         return Ok(None);
     };

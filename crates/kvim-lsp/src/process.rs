@@ -1244,8 +1244,7 @@ async fn negotiate(
         )
         .await?;
     let result = await_response(writer, envelopes, id, declaration.settings).await?;
-    let answer: Value =
-        serde_json::from_str(result.get()).map_err(|_| LspError::MalformedResponse)?;
+    let answer: Value = serde_json::from_str(result.get()).map_err(LspError::Json)?;
     // kvim measures every column in UTF-8 bytes, and the protocol measures one
     // column in UTF-16 code units unless the server confirms UTF-8. The session
     // records the answer and converts every column against it.
