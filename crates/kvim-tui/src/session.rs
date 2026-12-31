@@ -55,7 +55,7 @@ use kvim_workspace::{
 
 use super::buffer_view::text_surface_geometry;
 use super::chrome::shell_areas;
-use super::clipboard::{ClipboardAccess, SessionClipboard};
+use super::clipboard::ClipboardAccess;
 use super::embed::{
     CursorRequest, CursorShape, EditorAccess, EditorInstanceId, EditorPresentation, GeometryError,
     InputRequest, Reduction, ReductionOutcome, Refusal, fits,
@@ -419,7 +419,7 @@ impl Session {
     /// command, so no test reaches the host clipboard.
     #[cfg(test)]
     #[must_use]
-    pub(super) fn with_session_clipboard(mut self, clipboard: SessionClipboard) -> Self {
+    pub(super) fn with_session_clipboard(mut self, clipboard: crate::clipboard::SessionClipboard) -> Self {
         self.clipboard.system = clipboard;
         self
     }
