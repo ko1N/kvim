@@ -25,13 +25,13 @@ const RUNNING_LABEL: &str = "In progress...";
 
 /// The state icon of one finished item.
 ///
-/// The reference `fidget.nvim` configuration names the same icon.
+/// This is a kvim design. The icon comes originally from `fidget.nvim`.
 const DONE_ICON: &str = "✓";
 
 /// The animated spinner of one group that holds a running item.
 ///
-/// The frames are the `dots` pattern of the reference `fidget.nvim`
-/// configuration. One complete cycle takes
+/// This is a kvim design. The frames come originally from the `dots` pattern of
+/// `fidget.nvim`. One complete cycle takes
 /// [`NotificationSettings::spinner_period`].
 const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 

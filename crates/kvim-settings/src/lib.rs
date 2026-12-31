@@ -62,19 +62,19 @@ pub const WHICH_KEY_DELAY_DEFAULT: Duration = Duration::from_millis(500);
 
 /// The largest number of rows that the notification overlay paints.
 ///
-/// The reference `fidget.nvim` configuration uses the same render limit. See
+/// This is a kvim design. The value comes originally from `fidget.nvim`. See
 /// `docs/language-services.md`.
 pub const NOTIFICATION_ROWS_MAX: usize = 16;
 
 /// The default time of one complete spinner cycle of the notification overlay.
 ///
-/// The reference `fidget.nvim` configuration names the same period for its
-/// `dots` pattern.
+/// This is a kvim design. The value comes originally from the `dots` pattern of
+/// `fidget.nvim`.
 pub const NOTIFICATION_SPINNER_PERIOD_DEFAULT: Duration = Duration::from_secs(1);
 
 /// The default time that a finished notification stays visible.
 ///
-/// The reference `fidget.nvim` configuration names the same value.
+/// This is a kvim design. The value comes originally from `fidget.nvim`.
 pub const NOTIFICATION_DONE_TTL_DEFAULT: Duration = Duration::from_secs(2);
 
 /// A field of [`EditorSettings`] did not establish its published resource bound.

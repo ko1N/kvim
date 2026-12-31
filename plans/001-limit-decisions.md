@@ -50,7 +50,7 @@ Already gone from the code (no work left): `CLIPBOARD_BYTES_MAX`, `SEARCH_MATCHE
 | `MOUSE_DOUBLE_CLICK_INTERVAL_DEFAULT`, `MOUSE_SCROLL_ROWS_DEFAULT` (settings) | 500 ms / 3 | Keep | NV | None | none |
 | `MOUSE_DOUBLE_CLICK_INTERVAL_MAX`, `MOUSE_SCROLL_ROWS_MAX` (settings) | 2 s / 100 | Remove | NV accepts each value | None | none |
 | `WHICH_KEY_DELAY_DEFAULT`, `FILE_TREE_WIDTH_CELLS_DEFAULT` (settings) | 500 ms / 40 | 200 ms / 30 | CFG; not limits. The plan requires a capture for the user before the commit | None | docs/input-actions.md, docs/windows.md |
-| `NOTIFICATION_ROWS_MAX`, `NOTIFICATION_SPINNER_PERIOD_DEFAULT`, `NOTIFICATION_DONE_TTL_DEFAULT` (settings) | 16 / 1 s / 2 s | See question Q-1. The comments cite a `fidget.nvim` configuration that the audit did not find in the user's setup | none | Older rows hide; the log keeps each | none |
+| `NOTIFICATION_ROWS_MAX`, `NOTIFICATION_SPINNER_PERIOD_DEFAULT`, `NOTIFICATION_DONE_TTL_DEFAULT` (settings) | 16 / 1 s / 2 s | Keep; kvim design (values from fidget.nvim) | none | Older rows hide; the log keeps each | none |
 | `WAITING_WRITES_MAX` (tui/session.rs) | 2 | Keep | ST | The present refusal | none |
 | `tab_width`, `scrolloff`, split ratio, resize step (settings) | 4, 2/4, 2.5, 6 | Keep; `tab_width` range 1 to 9,999 | NV, CFG | Settings error | none |
 
@@ -244,6 +244,8 @@ Other design changes of that plan (not large files):
 ## Question for the user
 
 Q-1. The progress notices in the corner show up to 16 rows, a finished one stays for 2 seconds, and the spinner turns once a second. The comments say this copies a `fidget.nvim` configuration, but the audit notes say your Neovim setup holds no `fidget.nvim` (I did not re-check). Should this look stay as kvim's own design, or do you name a plugin to copy?
+
+Answer (user): keep the values. They are kvim design, and the values come originally from fidget.nvim.
 
 I found no other limit without an anchor or a limit-free design.
 
