@@ -109,7 +109,7 @@ fn assert_positions_inside(session: &Session, reached: &mut BTreeSet<Reached>) {
             "the view of {window:?} left its text"
         );
     }
-    if let PointerDragState::Dragging { buffer, anchor, .. } = session.pointer.drag {
+    if let PointerDragState::Dragging { buffer, anchor, .. } = session.pointer.drag() {
         reached.insert(Reached::Drag);
         let text = session
             .buffers()

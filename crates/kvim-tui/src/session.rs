@@ -431,10 +431,7 @@ impl Session {
     #[doc(hidden)]
     #[must_use]
     pub fn with_embedded_which_key(mut self, embedded: bool) -> Self {
-        self.messages.embedded_which_key = embedded;
-        if !embedded {
-            self.messages.which_key = None;
-        }
+        self.messages.which_key.set_embedded(embedded);
         self
     }
 
@@ -875,10 +872,11 @@ impl Session {
     pub fn next_deadline(&self) -> Option<Duration> {
         let overlay = self
             .messages
-            .embedded_which_key
+            .which_key
+            .is_embedded()
             .then(|| self.resolver.overlay_deadline())
             .flatten()
-            .filter(|_| self.messages.which_key.is_none());
+            .filter(|_| !self.messages.which_key.is_showing());
         let notifications = self
             .messages
             .notifications
@@ -990,7 +988,7 @@ impl Session {
                 )
         );
         if !preserves_sidebar_click {
-            self.pointer.sidebar_click = SidebarClickState::Idle;
+            self.pointer.set_sidebar_click(SidebarClickState::Idle);
         }
         let redraw = match event {
             TerminalEvent::Key(key) => self.handle_key(key, now),
@@ -1079,7 +1077,7 @@ impl Session {
             confirmation: self.confirmation.open.as_ref(),
             message: self.messages.message.as_ref(),
             float: self.float.as_ref(),
-            which_key: self.messages.which_key.as_deref().map(|rows| WhichKeyView {
+            which_key: self.messages.which_key.rows().map(|rows| WhichKeyView {
                 rows,
                 pending: self.resolver.pending_keys(),
             }),
@@ -1114,13 +1112,13 @@ impl Session {
         let mirrored = mirrored.or(self.reconcile_recovery_question());
         let rows = self
             .messages
-            .embedded_which_key
+            .which_key
+            .is_embedded()
             .then(|| self.resolver.which_key(now))
             .flatten();
-        if rows.as_deref() == self.messages.which_key.as_deref() {
+        if !self.messages.which_key.show(rows) {
             return mirrored.or(advanced);
         }
-        self.messages.which_key = rows;
         Redraw::Needed
     }
 
@@ -1483,6 +1481,7 @@ mod question;
 mod recovery;
 mod recovery_question;
 mod reduction;
+mod which_key;
 use self::reduction::ReductionState;
 use self::source_view::SourceView;
 mod search;

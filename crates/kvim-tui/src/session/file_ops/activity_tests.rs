@@ -19,9 +19,7 @@ fn request() -> FileRequest {
 }
 
 fn slot() -> EventReservation {
-    EditorOutbox::new(EditorInstanceId::allocate())
-        .reserve()
-        .expect("a fresh outbox has room")
+    EditorOutbox::new(EditorInstanceId::allocate()).reserve()
 }
 
 #[test]

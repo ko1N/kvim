@@ -7,11 +7,11 @@ use std::path::Path;
 
 use kvim_core::TextBuffer;
 use kvim_editor::CommandOutcome;
-use kvim_input::WhichKeyRow;
 use kvim_language::{LanguageServerId, ServerReport};
 
 use super::Session;
 use super::types::Redraw;
+use super::which_key::WhichKey;
 use crate::log::EditorLog;
 use crate::log::{LOG_BUFFER_NAME, LogSource};
 use crate::notify::NotificationBoard;
@@ -26,10 +26,8 @@ pub(super) struct Messages {
     /// without this log. `:logs` opens one snapshot of it as a buffer. See
     /// `docs/windows.md`.
     pub(super) log: EditorLog,
-    /// The rows of the private which-key overlay.
-    pub(super) which_key: Option<Vec<WhichKeyRow>>,
-    /// Whether this session derives and paints its private which-key overlay.
-    pub(super) embedded_which_key: bool,
+    /// The private which-key overlay of this session.
+    pub(super) which_key: WhichKey,
     /// The progress of every language server and every mirrored message.
     pub(super) notifications: NotificationBoard,
 }
@@ -40,8 +38,7 @@ impl Messages {
         Self {
             message: None,
             log: EditorLog::default(),
-            which_key: None,
-            embedded_which_key,
+            which_key: WhichKey::new(embedded_which_key),
             notifications: NotificationBoard::default(),
         }
     }
