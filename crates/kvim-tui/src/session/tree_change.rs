@@ -135,20 +135,20 @@ impl Session {
         }
         let busy = Err(TreeMutationQueueRefusal::Tree(TreeRefusal::Busy));
         if self.sidebar.tree.pending_mutation().is_some()
-            || matches!(self.waiting.blocking, Some(BlockingFile::TreeChange { .. }))
+            || matches!(self.files.waiting.blocking, Some(BlockingFile::TreeChange { .. }))
         {
             return busy;
         }
-        if self.file_pending.is_none()
+        if self.files.pending.is_none()
             && self.save_behind_format().is_none()
             && !self.asks_about_result()
         {
             return self.start_tree_change(change, overwrite);
         }
-        if self.waiting.blocking.is_some() {
+        if self.files.waiting.blocking.is_some() {
             return busy;
         }
-        self.waiting.blocking = Some(BlockingFile::TreeChange { change, overwrite });
+        self.files.waiting.blocking = Some(BlockingFile::TreeChange { change, overwrite });
         Ok(())
     }
 
@@ -182,7 +182,7 @@ impl Session {
             "the busy check prevents replacing a live mutation reservation"
         );
         self.reduction.mutation_slot = Some(slot);
-        self.file_pending = Some(PendingFile::TreeChange {
+        self.files.pending = Some(PendingFile::TreeChange {
             kind,
             name,
             path,
@@ -194,8 +194,8 @@ impl Session {
 
     /// Frees the file operation of a change that ended.
     pub(super) fn end_tree_change(&mut self) {
-        if matches!(self.file_pending, Some(PendingFile::TreeChange { .. })) {
-            self.file_pending = None;
+        if matches!(self.files.pending, Some(PendingFile::TreeChange { .. })) {
+            self.files.pending = None;
         }
     }
 
@@ -203,7 +203,7 @@ impl Session {
     pub(super) fn after_tree_change(&mut self) -> Redraw {
         let redraw = self.start_waiting();
         self.start_discards();
-        if self.reload_due {
+        if self.files.reload_due {
             self.start_watch_reload();
         }
         redraw.or(self.reconcile_recovery_question())
@@ -218,7 +218,7 @@ impl Session {
             wait,
             notice,
             ..
-        }) = &mut self.file_pending
+        }) = &mut self.files.pending
         {
             *wait = SaveWait::Released;
             text = Some(if *kind == ChangeKind::Copy {
@@ -265,7 +265,7 @@ impl Session {
     pub(super) fn outstanding_changes(
         &self,
     ) -> (Option<UnconfirmedWrite>, Option<UnconfirmedWrite>) {
-        let running = match &self.file_pending {
+        let running = match &self.files.pending {
             Some(PendingFile::TreeChange {
                 kind, path, notice, ..
             }) => Some(UnconfirmedWrite::change(
@@ -284,7 +284,7 @@ impl Session {
             },
             _ => None,
         };
-        let waiting = match &self.waiting.blocking {
+        let waiting = match &self.files.waiting.blocking {
             Some(BlockingFile::TreeChange { change, .. }) => Some(change),
             _ => asked,
         };

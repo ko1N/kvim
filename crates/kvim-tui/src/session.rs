@@ -38,7 +38,7 @@ use ratatui::Frame;
 use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::Rect;
 
-use kvim_core::{BufferRevision, TextBuffer};
+use kvim_core::TextBuffer;
 use kvim_editor::{EditingState, Registers};
 use kvim_input::{
     BindingScope, Command, CommandAuthority, InputContextSnapshot, Mode, PasteText,
@@ -49,9 +49,7 @@ use kvim_path::WorktreeRoot;
 use kvim_settings::EditorSettings;
 use kvim_terminal::{Key, KeyCode, PointerAction, PointerButton, TerminalEvent};
 use kvim_ui::{RegionKind, WindowId};
-use kvim_workspace::{
-    BufferId, Buffers, FileBuffer, FileRequest, PickerKind, RecoveryLookup, SaveIntent,
-};
+use kvim_workspace::{BufferId, Buffers, FileBuffer, PickerKind, RecoveryLookup, SaveIntent};
 
 use super::buffer_view::text_surface_geometry;
 use super::chrome::shell_areas;
@@ -129,12 +127,8 @@ pub struct Session {
     wait: Option<Wait>,
     /// The findings of an older text that the active buffer shows.
     older_findings: Option<OlderFindings>,
-    /// The file that the running open or reload names.
-    file_subject: String,
     /// The jobs that `Ctrl-C` gave up and the driver has not cancelled yet.
     stopped_work: Vec<StoppedWork>,
-    /// The saves without a confirmed outcome when the editor ended.
-    unconfirmed: Vec<UnconfirmedWrite>,
     /// The identity that every published event of this editor carries.
     instance: EditorInstanceId,
     /// What the host granted this editor.
@@ -147,30 +141,14 @@ pub struct Session {
     theme: Theme,
     root: Arc<WorktreeRoot>,
     buffers: Buffers,
+    /// The file operation that runs, the ones that wait, and their bookkeeping.
+    files: FileOps,
     /// The buffer that the session last followed to the focused window.
     follow: FocusFollow,
     /// The loaded buffers in use order, which picks the buffer that follows an
     /// unload (D-001). Its size follows the buffer list itself, a structural
     /// bound and not a tunable limit.
     recent: RecentBuffers,
-    /// The file operation that waits for the bounded worker service.
-    file_outbox: Option<FileRequest>,
-    /// The file operation that the editor waits for.
-    file_pending: Option<PendingFile>,
-    /// The user file operations that wait for the running one.
-    ///
-    /// A value exists only while something blocks it, because every end of a
-    /// file operation and of a format calls [`Session::start_waiting`].
-    waiting: Waiting,
-    /// Reports whether a workspace change still needs its reload check.
-    ///
-    /// The editor runs one file operation at a time, so a burst that arrives
-    /// during a save waits for that save instead of displacing it.
-    reload_due: bool,
-    /// The buffers whose unsaved changes `:q!` discarded and whose files the
-    /// editor still has to read, each with the revision that the user discarded.
-    /// The list holds one entry for each loaded buffer at most.
-    discards: BTreeMap<BufferId, BufferRevision>,
     windows: Windows,
     /// The file-tree sidebar, its region, and its once-only reports.
     sidebar: SidebarState,
@@ -208,7 +186,6 @@ pub struct Session {
     variables: fn(&str) -> Option<OsString>,
     /// The home directory, for a `~` in a typed path.
     home_directory: Option<PathBuf>,
-    file_reach: FileReach,
     /// The host-owned command line session and the host probe of `:diagnostics`.
     host: HostCommandLine,
     /// The message line, the log, the which-key rows, and the notifications.
@@ -294,16 +271,10 @@ impl Session {
                 recent.touch(active);
                 recent
             },
-            file_outbox: None,
-            file_pending: None,
-            waiting: Waiting::default(),
-            reload_due: false,
-            discards: BTreeMap::new(),
+            files: FileOps::default(),
             wait: None,
             older_findings: None,
-            file_subject: String::new(),
             stopped_work: Vec::new(),
-            unconfirmed: Vec::new(),
             windows: Windows::new(
                 active,
                 shell_areas(area, presentation).body,
@@ -325,7 +296,6 @@ impl Session {
             confirmation: Confirmations::default(),
             variables: no_variable,
             home_directory: None,
-            file_reach: FileReach::default(),
             host: HostCommandLine::new(),
             messages: Messages::new(presentation.which_key_embedded()),
             float: None,
@@ -1531,7 +1501,7 @@ pub(crate) use confirm::ConfirmedAction;
 use confirm::{Confirmations, OpenQuestion, YesNo, dialog_key};
 pub use file_ops::open::FileReach;
 use file_ops::save::RunEnd;
-use file_ops::{PendingFile, Waiting, WaitingWrite};
+use file_ops::{FileOps, PendingFile, WaitingWrite};
 use focus_follow::FocusFollow;
 pub(crate) use held_input::HELD_INPUTS_MAX;
 use held_input::{HeldInput, InputHold};

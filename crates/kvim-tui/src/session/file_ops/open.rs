@@ -34,14 +34,14 @@ impl Session {
     /// Sets which files the file commands reach.
     #[must_use]
     pub fn with_file_reach(mut self, reach: FileReach) -> Self {
-        self.file_reach = reach;
+        self.files.reach = reach;
         self
     }
 
     /// Returns the request path of one typed path, or the reason why the border
     /// of the editor refuses it.
     pub(super) fn file_path(&self, typed: &Path) -> Result<FilePath, String> {
-        if self.file_reach == FileReach::AnyPath {
+        if self.files.reach == FileReach::AnyPath {
             return Ok(FilePath::Named(typed.to_path_buf()));
         }
         let relative = if typed.is_absolute() {
@@ -66,7 +66,7 @@ impl Session {
     /// Returns the request path of one contained path, such as a row of the file
     /// tree. A link there leads outside the root only as far as the reach goes.
     pub(super) fn reached_path(&self, path: WorktreeRelativePath) -> FilePath {
-        match self.file_reach {
+        match self.files.reach {
             FileReach::Workspace => FilePath::Contained(path),
             FileReach::AnyPath => FilePath::Named(path.as_path().to_path_buf()),
         }
@@ -257,7 +257,7 @@ impl Session {
             self.note_redraw(redraw);
             return redraw;
         }
-        if self.file_pending.is_some() {
+        if self.files.pending.is_some() {
             return self.wait_blocking(BlockingFile::Open { path, target });
         }
         let pending = match target {

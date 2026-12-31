@@ -130,10 +130,10 @@ impl Session {
             return Some(InputWait::ClipboardPaste);
         }
         // The read of a `:q!` discard can wait behind another file operation.
-        if !self.discards.is_empty() {
+        if !self.files.discards.is_empty() {
             return Some(InputWait::FileLoad);
         }
-        match &self.waiting.blocking {
+        match &self.files.waiting.blocking {
             Some(BlockingFile::TreeChange { .. }) => return Some(InputWait::TreeChange),
             Some(BlockingFile::Open { .. } | BlockingFile::Reload { .. }) => {
                 return Some(InputWait::FileLoad);
@@ -145,10 +145,10 @@ impl Session {
                 | BlockingFile::RemoveBuffer { .. },
             ) => return Some(InputWait::ClosingSave),
             // A plain write makes no input wait.
-            None if self.waiting.write_quits() => return Some(InputWait::ClosingSave),
+            None if self.files.waiting.write_quits() => return Some(InputWait::ClosingSave),
             None => {}
         }
-        let save = match &self.file_pending {
+        let save = match &self.files.pending {
             Some(PendingFile::TreeChange {
                 wait: SaveWait::Attached,
                 ..

@@ -5,7 +5,7 @@
 //! hands it to the worker and returns the typed result here. `save.rs`,
 //! `reload.rs`, and `open.rs` hold the commands. See `docs/files.md`.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
 use kvim_core::BufferRevision;
@@ -16,16 +16,46 @@ use kvim_workspace::{
 
 use crate::language::{AfterSave, OwnSave, PendingPosition};
 use crate::session::close::LastBuffer;
+use crate::session::file_ops::open::FileReach;
 use crate::session::file_ops::reload::{PendingReload, ReloadOrigin};
 use crate::session::file_ops::save::{FormatBeforeSave, SaveAllRun, SaveGoal, SaveStep};
 use crate::session::messages::MessageLevel;
 use crate::session::messages::failure_text;
 use crate::session::types::{FileRequestFailure, Redraw, file_name_of};
-use crate::session::waiting::SaveWait;
+use crate::session::waiting::{SaveWait, UnconfirmedWrite};
 use crate::session::{RunEnd, Session, UnsavedChanges, tree_change};
 use crate::source_change_emphasis::{SourceChangeEmphasis, SourceChangeEmphasisRefusal};
 use crate::source_presentation::{SourcePresentation, SourcePresentationRefusal};
 use crate::tree::TreeChange;
+
+/// The state of the file operations of one session.
+#[derive(Debug, Default)]
+pub(super) struct FileOps {
+    /// The file operation that waits for the bounded worker service.
+    pub(in crate::session) outbox: Option<FileRequest>,
+    /// The file operation that the editor waits for.
+    pub(in crate::session) pending: Option<PendingFile>,
+    /// The user file operations that wait for the running one.
+    ///
+    /// A value exists only while something blocks it, because every end of a
+    /// file operation and of a format calls [`Session::start_waiting`].
+    pub(in crate::session) waiting: Waiting,
+    /// Reports whether a workspace change still needs its reload check.
+    ///
+    /// The editor runs one file operation at a time, so a burst that arrives
+    /// during a save waits for that save instead of displacing it.
+    pub(in crate::session) reload_due: bool,
+    /// The buffers whose unsaved changes `:q!` discarded and whose files the
+    /// editor still has to read, each with the revision that the user discarded.
+    /// The list holds one entry for each loaded buffer at most.
+    pub(in crate::session) discards: BTreeMap<BufferId, BufferRevision>,
+    /// The file that the running open or reload names.
+    pub(in crate::session) subject: String,
+    /// The saves without a confirmed outcome when the editor ended.
+    pub(in crate::session) unconfirmed: Vec<UnconfirmedWrite>,
+    /// The paths that the editor opens.
+    pub(in crate::session) reach: FileReach,
+}
 
 /// The file operation that the editor waits for.
 ///
@@ -220,7 +250,7 @@ impl Session {
     /// The session never runs the request itself, so the event loop stays free
     /// from filesystem work.
     pub fn take_file_request(&mut self) -> Option<FileRequest> {
-        self.file_outbox.take()
+        self.files.outbox.take()
     }
 
     /// Applies one completed file operation as one state transition.
@@ -230,7 +260,7 @@ impl Session {
         // The operations of the user run before every background operation.
         redraw = self.start_waiting().or(redraw);
         self.start_discards();
-        if self.reload_due {
+        if self.files.reload_due {
             self.start_watch_reload();
         }
         redraw.or(self.reconcile_recovery_question())
@@ -238,7 +268,7 @@ impl Session {
 
     /// Publishes one completed file operation.
     fn publish_file_result(&mut self, result: FileResult) -> Redraw {
-        let pending = self.file_pending.take();
+        let pending = self.files.pending.take();
         match result {
             FileResult::Opened { requested, outcome } => match (pending, outcome) {
                 (
@@ -440,10 +470,10 @@ impl Session {
     /// operation.
     #[must_use]
     pub fn abandon_file_request(&mut self, failure: FileRequestFailure) -> Redraw {
-        let pending = self.file_pending.take();
+        let pending = self.files.pending.take();
         let slot = self.reduction.write_slot.take();
         self.release_slot(slot);
-        self.file_outbox = None;
+        self.files.outbox = None;
         let background = matches!(
             &pending,
             Some(PendingFile::Reload {
@@ -483,7 +513,7 @@ impl Session {
         // The operations of the user run before every background operation.
         let saved = self.start_waiting();
         self.start_discards();
-        if self.reload_due {
+        if self.files.reload_due {
             self.start_watch_reload();
         }
         if background {
@@ -519,12 +549,12 @@ impl Session {
     /// It waits for the running file operation, and also for the format of an
     /// earlier save, because one format runs at a time.
     pub(in crate::session) fn closing_save_blocked(&self) -> bool {
-        self.file_pending.is_some() || self.save_behind_format().is_some()
+        self.files.pending.is_some() || self.save_behind_format().is_some()
     }
 
     /// Reports whether a write already waits.
     pub(in crate::session) fn write_waits(&self) -> bool {
-        !self.waiting.writes.is_empty()
+        !self.files.waiting.writes.is_empty()
     }
 
     /// Holds one write until the running file operation ends.
@@ -534,7 +564,7 @@ impl Session {
     /// refuse a second plain write of one buffer.
     pub(in crate::session) fn wait_write(&mut self, write: WaitingWrite) -> Redraw {
         if matches!(write, WaitingWrite::All { .. }) {
-            self.waiting.writes.retain(|waiting| {
+            self.files.waiting.writes.retain(|waiting| {
                 matches!(
                     waiting,
                     WaitingWrite::Buffer {
@@ -544,7 +574,7 @@ impl Session {
                 )
             });
         }
-        self.waiting.writes.push_back(write);
+        self.files.waiting.writes.push_back(write);
         Redraw::Skipped
     }
 
@@ -555,11 +585,11 @@ impl Session {
     pub(in crate::session) fn wait_blocking(&mut self, operation: BlockingFile) -> Redraw {
         // `Ctrl-C` keeps the write of a closing save, so the writes need room.
         let no_room = matches!(operation, BlockingFile::CloseSave { .. })
-            && self.waiting.writes.len() >= WAITING_WRITES_MAX;
-        if self.waiting.blocking.is_some() || no_room {
+            && self.files.waiting.writes.len() >= WAITING_WRITES_MAX;
+        if self.files.waiting.blocking.is_some() || no_room {
             return self.refuse_running_file_operation();
         }
-        self.waiting.blocking = Some(operation);
+        self.files.waiting.blocking = Some(operation);
         Redraw::Skipped
     }
 
@@ -568,31 +598,31 @@ impl Session {
     /// The write of every modified buffer queues its next save before this
     /// call, so it finishes completely first.
     pub(in crate::session) fn start_waiting(&mut self) -> Redraw {
-        let needs_format_slot = match self.waiting.writes.front() {
+        let needs_format_slot = match self.files.waiting.writes.front() {
             Some(WaitingWrite::Buffer {
                 step: SaveStep::Format(_),
                 ..
             }) => true,
             Some(_) => false,
             None => matches!(
-                self.waiting.blocking,
+                self.files.waiting.blocking,
                 Some(BlockingFile::CloseSave { .. } | BlockingFile::TreeChange { .. })
             ),
         };
         // A save that asks about a changed file is not finished.
         if self.asks_about_result()
-            || self.file_pending.is_some()
+            || self.files.pending.is_some()
             || (needs_format_slot && self.closing_save_blocked())
         {
             return Redraw::Skipped;
         }
-        if let Some(write) = self.waiting.writes.pop_front() {
+        if let Some(write) = self.files.waiting.writes.pop_front() {
             let redraw = self.start_write(write);
             // A refused write runs nothing, so the next step follows now. Each
             // call takes one step out of the queue, which bounds the depth.
             return self.start_waiting().or(redraw);
         }
-        match self.waiting.blocking.take() {
+        match self.files.waiting.blocking.take() {
             Some(operation) => self.start_blocking(operation),
             None => Redraw::Skipped,
         }
@@ -661,14 +691,14 @@ impl Session {
         pending: PendingFile,
     ) {
         debug_assert!(
-            self.file_pending.is_none(),
+            self.files.pending.is_none(),
             "the editor runs one file operation at a time"
         );
         debug_assert!(
-            self.file_outbox.is_none(),
+            self.files.outbox.is_none(),
             "the event loop takes the queued request before the next command runs"
         );
-        self.file_subject = match &request {
+        self.files.subject = match &request {
             FileRequest::Open(open) => file_name_of(open.path.as_path()),
             FileRequest::Reload(reload) => reload
                 .targets
@@ -676,8 +706,8 @@ impl Session {
                 .map_or_else(String::new, |first| file_name_of(first.target.as_path())),
             FileRequest::Save(_) | FileRequest::SaveAs(_) => String::new(),
         };
-        self.file_outbox = Some(request);
-        self.file_pending = Some(pending);
+        self.files.outbox = Some(request);
+        self.files.pending = Some(pending);
     }
 }
 

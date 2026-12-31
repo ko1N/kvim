@@ -649,7 +649,7 @@ impl Session {
             }
         };
         self.reconcile_tree();
-        if self.reload_due {
+        if self.files.reload_due {
             self.start_watch_reload();
         }
         redraw
@@ -710,7 +710,7 @@ impl Session {
                 }
                 self.sidebar.tree.abandon_request();
                 self.sidebar.tree.refresh_all();
-                self.reload_due = true;
+                self.files.reload_due = true;
                 self.set_message(
                     format!("workspace change is uncertain: {report}"),
                     MessageLevel::Error,

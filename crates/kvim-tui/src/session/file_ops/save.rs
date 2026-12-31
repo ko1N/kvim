@@ -291,7 +291,7 @@ impl Session {
         // The editor accepted this save already, so a running file operation
         // never refuses it.
         if save.then == AfterSave::Stay
-            && self.file_pending.is_some()
+            && self.files.pending.is_some()
             && self.buffers.get(buffer).is_some()
         {
             return self.wait_write(WaitingWrite::Buffer {
@@ -463,7 +463,7 @@ impl Session {
             AfterSave::Stay if self.write_waits() => Some(self.refuse_running_file_operation()),
             // No part of a save, its format included, runs beside a tree change.
             AfterSave::Stay
-                if matches!(self.file_pending, Some(PendingFile::TreeChange { .. })) =>
+                if matches!(self.files.pending, Some(PendingFile::TreeChange { .. })) =>
             {
                 Some(self.wait_write(WaitingWrite::Buffer {
                     buffer: self.active(),
@@ -506,7 +506,7 @@ impl Session {
         let formats = self
             .save_behind_format()
             .is_some_and(|(saved, _)| affects(saved));
-        let writes = match &self.file_pending {
+        let writes = match &self.files.pending {
             Some(PendingFile::Save { buffer, run, .. }) => {
                 affects(*buffer)
                     || run
@@ -527,11 +527,11 @@ impl Session {
             }
             _ => false,
         };
-        let waits = self.waiting.writes.iter().any(|write| match write {
+        let waits = self.files.waiting.writes.iter().any(|write| match write {
             WaitingWrite::Buffer { buffer, .. } => affects(*buffer),
             WaitingWrite::All { .. } => true,
         }) || matches!(
-            &self.waiting.blocking,
+            &self.files.waiting.blocking,
             Some(BlockingFile::CloseSave { buffer, .. }) if affects(*buffer)
         );
         formats || writes || waits || asks
@@ -661,7 +661,7 @@ impl Session {
         // starts, so a completed write can never lose that fact. A saturated
         // outbox refuses the save before the filesystem sees it. See
         // `docs/embedding.md`.
-        if let Some(running) = &self.file_pending {
+        if let Some(running) = &self.files.pending {
             // A save waits behind a write that `Ctrl-C` released.
             let writes = matches!(
                 running,
@@ -817,7 +817,7 @@ impl Session {
         if self.access == EditorAccess::ViewOnly {
             return self.refuse(Refusal::ViewOnly);
         }
-        if self.file_pending.is_some() {
+        if self.files.pending.is_some() {
             return self.wait_write(WaitingWrite::All { intent, end });
         }
         let (queued, unnamed): (Vec<BufferId>, Vec<BufferId>) = self
@@ -948,7 +948,7 @@ impl Session {
                     None => self.release_slot(slot),
                 }
                 self.sidebar.tree.refresh_all();
-                self.reload_due = true;
+                self.files.reload_due = true;
                 let text = match report.primary() {
                     // The file on disk is damaged, and the text names the way back.
                     SaveError::Partial { backup, .. } => format!(

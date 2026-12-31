@@ -559,9 +559,9 @@ pub(super) fn refuse_language_requests_with(session: &mut Session, state: impl F
 ///
 /// No key can do that (D-017), so the helper hides the save from the hold.
 pub(super) fn edit_behind_save(session: &mut Session, edit: impl FnOnce(&mut Session)) {
-    let pending = session.file_pending.take();
+    let pending = session.files.pending.take();
     edit(session);
-    session.file_pending = pending;
+    session.files.pending = pending;
 }
 
 /// Moves the focus by something other than a key, which the hold would keep.

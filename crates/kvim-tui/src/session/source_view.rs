@@ -76,7 +76,7 @@ impl Session {
             return Err(SourceChangeEmphasisRefusal::NoEditor);
         }
         let generation = self.source.change_generation.allocate()?;
-        if self.file_pending.is_some() {
+        if self.files.pending.is_some() {
             return Err(SourceChangeEmphasisRefusal::Busy);
         }
         let requested = self.root.as_path().join(emphasis.path().as_path());
@@ -200,7 +200,7 @@ impl Session {
             self.install_source_presentation(presentation);
             return Ok(redraw.or(Redraw::Needed));
         }
-        if self.file_pending.is_some() {
+        if self.files.pending.is_some() {
             return Err(SourcePresentationRefusal::Busy);
         }
         let path = presentation.path().clone();

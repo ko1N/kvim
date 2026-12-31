@@ -135,7 +135,7 @@ impl Session {
             return Redraw::Needed;
         };
         let revision = file.text().revision();
-        if self.file_pending.is_some() {
+        if self.files.pending.is_some() {
             let unsaved = match unsaved {
                 UnsavedText::Keep => UnsavedChanges::Protect,
                 UnsavedText::Discard => UnsavedChanges::Discard,
@@ -173,13 +173,13 @@ impl Session {
     /// holds unsaved changes is compared and never read, so no reload can
     /// replace work that no file holds.
     pub(in crate::session) fn start_watch_reload(&mut self) {
-        if self.file_pending.is_some() {
+        if self.files.pending.is_some() {
             // The editor runs one file operation at a time, so the check
             // follows the operation that already runs.
-            self.reload_due = true;
+            self.files.reload_due = true;
             return;
         }
-        self.reload_due = false;
+        self.files.reload_due = false;
         let ids = self.buffers.ids();
         let mut targets = Vec::new();
         let mut pending = Vec::new();

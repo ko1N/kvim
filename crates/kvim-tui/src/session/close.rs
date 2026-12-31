@@ -297,7 +297,8 @@ impl Session {
             .find(|id| {
                 !excluded.contains(id)
                     && self.buffers.get(*id).is_some_and(|file| {
-                        file.is_modified() && self.discards.get(id) != Some(&file.text().revision())
+                        file.is_modified()
+                            && self.files.discards.get(id) != Some(&file.text().revision())
                     })
             })
     }
@@ -381,7 +382,7 @@ impl Session {
             self.discard_to_empty(buffer);
             return;
         }
-        self.discards.insert(buffer, file.text().revision());
+        self.files.discards.insert(buffer, file.text().revision());
         self.start_discards();
     }
 
@@ -404,12 +405,12 @@ impl Session {
 
     /// Reads the files of the pending discards when no file operation runs.
     pub(super) fn start_discards(&mut self) {
-        if self.file_pending.is_some() {
+        if self.files.pending.is_some() {
             return;
         }
         let mut targets = Vec::new();
         let mut pending = Vec::new();
-        for (&buffer, &revision) in &self.discards {
+        for (&buffer, &revision) in &self.files.discards {
             let Some(file) = self.buffers.get(buffer) else {
                 continue;
             };
@@ -430,7 +431,7 @@ impl Session {
             });
         }
         if targets.is_empty() {
-            self.discards.clear();
+            self.files.discards.clear();
             return;
         }
         self.queue_file_request(
@@ -452,8 +453,8 @@ impl Session {
     /// shows as saved.
     pub(super) fn finish_discards(&mut self, targets: &[PendingReload]) {
         for target in targets {
-            if self.discards.get(&target.buffer) == Some(&target.revision) {
-                self.discards.remove(&target.buffer);
+            if self.files.discards.get(&target.buffer) == Some(&target.revision) {
+                self.files.discards.remove(&target.buffer);
             }
         }
     }
@@ -572,7 +573,7 @@ impl Session {
         self.close_recovery(id);
         self.buffers.remove(id);
         self.recent.forget(id);
-        self.discards.remove(&id);
+        self.files.discards.remove(&id);
         self.language.forget(id);
         self.analysis.buffers.remove(&id);
     }

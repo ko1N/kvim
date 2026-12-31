@@ -483,7 +483,7 @@ fn the_end_of_the_editor_names_no_waiting_save_of_an_unchanged_buffer() {
     session.open_path(directory.path.join("b.txt"));
     run_command(&mut session, "wa");
     assert_eq!(
-        session.waiting.writes.len(),
+        session.files.waiting.writes.len(),
         1,
         "the write of all buffers waits"
     );

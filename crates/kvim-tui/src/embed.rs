@@ -973,7 +973,7 @@ impl EmbeddedEditorBuilder {
     #[doc(hidden)]
     #[must_use]
     pub fn file_reach(mut self, reach: FileReach) -> Self {
-        self.file_reach = reach;
+        self.files.reach = reach;
         self
     }
 
