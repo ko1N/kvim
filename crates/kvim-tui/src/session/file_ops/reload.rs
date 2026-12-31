@@ -135,7 +135,7 @@ impl Session {
             return Redraw::Needed;
         };
         let revision = file.text().revision();
-        if self.files.pending.is_some() {
+        if self.files.activity.is_busy() {
             let unsaved = match unsaved {
                 UnsavedText::Keep => UnsavedChanges::Protect,
                 UnsavedText::Discard => UnsavedChanges::Discard,
@@ -173,7 +173,7 @@ impl Session {
     /// holds unsaved changes is compared and never read, so no reload can
     /// replace work that no file holds.
     pub(in crate::session) fn start_watch_reload(&mut self) {
-        if self.files.pending.is_some() {
+        if self.files.activity.is_busy() {
             // The editor runs one file operation at a time, so the check
             // follows the operation that already runs.
             self.files.reload_due = true;

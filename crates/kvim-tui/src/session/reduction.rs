@@ -29,12 +29,6 @@ pub(super) struct ReductionState {
     /// the answer of the input that produced them, so none of them needs a
     /// queue slot. See `docs/embedding.md`.
     pub(super) outcome: ReductionOutcome,
-    /// The outbox slot that the running save owns.
-    ///
-    /// The editor runs one file operation at a time, so one slot covers every
-    /// save. The reservation exists before the write starts, so a completed
-    /// write always owns the slot of its `FileWritten` fact.
-    pub(super) write_slot: Option<EventReservation>,
     /// The outbox slot that the running workspace mutation owns.
     pub(super) mutation_slot: Option<EventReservation>,
 }
@@ -45,7 +39,6 @@ impl ReductionState {
         Self {
             events: EditorOutbox::new(instance),
             outcome: ReductionOutcome::Applied,
-            write_slot: None,
             mutation_slot: None,
         }
     }

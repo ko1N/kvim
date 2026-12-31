@@ -435,7 +435,10 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
             }
         }
         // A tree change and a save never run at once.
-        if matches!(session.files.pending, Some(PendingFile::TreeChange { .. })) {
+        if matches!(
+            session.files.activity.pending(),
+            Some(PendingFile::TreeChange { .. })
+        ) {
             if !session.files.waiting.writes.is_empty() {
                 reached.insert(Reached::SaveDuringTreeChange);
             }
@@ -448,8 +451,10 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
         if matches!(
             session.files.waiting.blocking,
             Some(BlockingFile::TreeChange { .. })
-        ) && matches!(session.files.pending, Some(PendingFile::Save { .. }))
-        {
+        ) && matches!(
+            session.files.activity.pending(),
+            Some(PendingFile::Save { .. })
+        ) {
             reached.insert(Reached::TreeChangeDuringSave);
         }
         let mut paths = BTreeSet::new();

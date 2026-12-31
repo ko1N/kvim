@@ -142,7 +142,7 @@ impl Session {
         {
             return busy;
         }
-        if self.files.pending.is_none()
+        if !self.files.activity.is_busy()
             && self.save_behind_format().is_none()
             && !self.asks_about_result()
         {
@@ -186,7 +186,7 @@ impl Session {
             "the busy check prevents replacing a live mutation reservation"
         );
         self.reduction.mutation_slot = Some(slot);
-        self.files.pending = Some(PendingFile::TreeChange {
+        self.files.activity.begin(PendingFile::TreeChange {
             kind,
             name,
             path,
@@ -198,8 +198,11 @@ impl Session {
 
     /// Frees the file operation of a change that ended.
     pub(super) fn end_tree_change(&mut self) {
-        if matches!(self.files.pending, Some(PendingFile::TreeChange { .. })) {
-            self.files.pending = None;
+        if matches!(
+            self.files.activity.pending(),
+            Some(PendingFile::TreeChange { .. })
+        ) {
+            self.files.activity.end();
         }
     }
 
@@ -222,7 +225,7 @@ impl Session {
             wait,
             notice,
             ..
-        }) = &mut self.files.pending
+        }) = self.files.activity.pending_mut()
         {
             *wait = SaveWait::Released;
             text = Some(if *kind == ChangeKind::Copy {
@@ -269,7 +272,7 @@ impl Session {
     pub(super) fn outstanding_changes(
         &self,
     ) -> (Option<UnconfirmedWrite>, Option<UnconfirmedWrite>) {
-        let running = match &self.files.pending {
+        let running = match self.files.activity.pending() {
             Some(PendingFile::TreeChange {
                 kind, path, notice, ..
             }) => Some(UnconfirmedWrite::change(

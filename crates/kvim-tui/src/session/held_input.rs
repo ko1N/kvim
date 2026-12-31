@@ -148,7 +148,7 @@ impl Session {
             None if self.files.waiting.write_quits() => return Some(InputWait::ClosingSave),
             None => {}
         }
-        let save = match &self.files.pending {
+        let save = match self.files.activity.pending() {
             Some(PendingFile::TreeChange {
                 wait: SaveWait::Attached,
                 ..

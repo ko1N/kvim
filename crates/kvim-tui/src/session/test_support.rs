@@ -563,9 +563,9 @@ pub(super) fn refuse_language_requests_with(session: &mut Session, state: impl F
 ///
 /// No key can do that (D-017), so the helper hides the save from the hold.
 pub(super) fn edit_behind_save(session: &mut Session, edit: impl FnOnce(&mut Session)) {
-    let pending = session.files.pending.take();
+    let hidden = std::mem::take(&mut session.files.activity);
     edit(session);
-    session.files.pending = pending;
+    session.files.activity = hidden;
 }
 
 /// Moves the focus by something other than a key, which the hold would keep.

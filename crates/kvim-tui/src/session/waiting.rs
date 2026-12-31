@@ -224,7 +224,7 @@ impl Session {
             }
             return Some(Redraw::Needed);
         }
-        match &self.files.pending {
+        match self.files.activity.pending() {
             // A tree change that runs cannot be taken back. `Ctrl-C` drops
             // what follows it (D-023), and a quit ends the editor (D-024).
             Some(PendingFile::TreeChange { .. }) => {
@@ -350,7 +350,7 @@ impl Session {
     /// Reports whether a step or held input waits for the running save.
     fn save_is_waited_for(&self) -> bool {
         let attached = matches!(
-            &self.files.pending,
+            self.files.activity.pending(),
             Some(
                 PendingFile::Save {
                     then: AfterSave::CloseWindow(_),
@@ -373,7 +373,7 @@ impl Session {
     /// Reports whether the editor ends after the running save and what waits.
     fn quit_waits(&self) -> bool {
         let last_window = self.windows.window_count() == 1;
-        let running = match &self.files.pending {
+        let running = match self.files.activity.pending() {
             Some(PendingFile::Save {
                 then, run, buffer, ..
             }) => {
@@ -402,7 +402,7 @@ impl Session {
             buffer,
             goal,
             ..
-        }) = &mut self.files.pending
+        }) = self.files.activity.pending_mut()
         {
             *then = AfterSave::Stay;
             *wait = SaveWait::Released;
@@ -453,7 +453,7 @@ impl Session {
             goal,
             revision,
             ..
-        }) = &self.files.pending
+        }) = self.files.activity.pending()
         {
             // An edit after the write started is not part of the write.
             let holds_the_text = self
@@ -521,7 +521,7 @@ impl Session {
     fn quit_without_saves(&mut self) -> Redraw {
         let saves = self.buffers_of_the_quit();
         if let Some((blocker, scope)) = self.blocker_of_the_quit(&saves) {
-            let redraw = match self.files.pending {
+            let redraw = match self.files.activity.pending() {
                 Some(PendingFile::TreeChange { .. }) => self.release_tree_change(),
                 _ => self.release_save(),
             };
@@ -529,27 +529,26 @@ impl Session {
             return redraw;
         }
         let mut unsaved = saves;
-        if let Some(PendingFile::Save { buffer, .. }) = &self.files.pending {
+        if let Some(PendingFile::Save { buffer, .. }) = self.files.activity.pending() {
             // The running write has no confirmed outcome in any case.
             unsaved.insert(*buffer);
         }
         self.files.unconfirmed = self.outstanding_writes();
         // The write may or may not commit, so the host must look at the file.
-        if let Some(PendingFile::Save { buffer, .. }) = &self.files.pending {
+        if let Some(PendingFile::Save { buffer, .. }) = self.files.activity.pending() {
             let path = self
                 .buffers
                 .get(*buffer)
                 .and_then(|file| file.target())
                 .map(FileTarget::location);
-            let slot = self.reduction.write_slot.take();
+            let slot = self.files.activity.take_slot();
             match path {
                 Some(path) => self.publish_save_reconciliation(slot, path),
                 None => self.release_slot(slot),
             }
         }
         self.abandon_tree_change();
-        self.files.pending = None;
-        self.files.outbox = None;
+        self.files.activity.end();
         self.files.waiting = Default::default();
         self.files.discards.clear();
         self.drop_held_input();
@@ -575,14 +574,14 @@ impl Session {
     fn outstanding_saves(&self) -> Vec<UnconfirmedSave> {
         let mut saves = Vec::new();
         // The running write, unless its request still waits for the driver.
-        let running = match &self.files.pending {
+        let running = match self.files.activity.pending() {
             Some(PendingFile::Save {
                 buffer,
                 goal,
                 notice,
                 revision,
                 ..
-            }) if self.files.outbox.is_none() => Some((*buffer, goal, notice, *revision)),
+            }) if !self.files.activity.is_queued() => Some((*buffer, goal, notice, *revision)),
             _ => None,
         };
         let holding = running.and_then(|(buffer, goal, notice, revision)| {
@@ -656,9 +655,9 @@ impl Session {
         };
         if let Some(PendingFile::Save {
             buffer, goal, run, ..
-        }) = &self.files.pending
+        }) = self.files.activity.pending()
         {
-            if self.files.outbox.is_some() {
+            if self.files.activity.is_queued() {
                 saves.push((*buffer, self.other_path(*buffer, goal)));
             }
             saves.extend(run.iter().flat_map(rest));
@@ -736,7 +735,7 @@ impl Session {
     /// A save that waited behind it starts now, because the operation was the
     /// only obstacle.
     fn stop_file_work(&mut self) -> Redraw {
-        let what = match &self.files.pending {
+        let what = match self.files.activity.pending() {
             Some(PendingFile::Reload {
                 origin: ReloadOrigin::Watch,
                 ..
@@ -815,7 +814,7 @@ impl Session {
 
     /// Returns the notice of the file work that the user waits for.
     fn file_notice(&self, holds: bool, stops: bool) -> Option<String> {
-        let what = match self.files.pending.as_ref()? {
+        let what = match self.files.activity.pending()? {
             PendingFile::TreeChange { kind, name, .. } => {
                 let what = format!("{} {name}", kind.progressive());
                 if !holds {

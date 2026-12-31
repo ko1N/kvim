@@ -405,7 +405,7 @@ impl Session {
 
     /// Reads the files of the pending discards when no file operation runs.
     pub(super) fn start_discards(&mut self) {
-        if self.files.pending.is_some() {
+        if self.files.activity.is_busy() {
             return;
         }
         let mut targets = Vec::new();

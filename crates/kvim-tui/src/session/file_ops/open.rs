@@ -257,7 +257,7 @@ impl Session {
             self.note_redraw(redraw);
             return redraw;
         }
-        if self.files.pending.is_some() {
+        if self.files.activity.is_busy() {
             return self.wait_blocking(BlockingFile::Open { path, target });
         }
         let pending = match target {

@@ -16,6 +16,7 @@ use kvim_workspace::{
 
 use crate::language::{AfterSave, OwnSave, PendingPosition};
 use crate::session::close::LastBuffer;
+use crate::session::file_ops::activity::FileActivity;
 use crate::session::file_ops::open::FileReach;
 use crate::session::file_ops::reload::{PendingReload, ReloadOrigin};
 use crate::session::file_ops::save::{FormatBeforeSave, SaveAllRun, SaveGoal, SaveStep};
@@ -31,10 +32,8 @@ use crate::tree::TreeChange;
 /// The state of the file operations of one session.
 #[derive(Debug, Default)]
 pub(super) struct FileOps {
-    /// The file operation that waits for the bounded worker service.
-    pub(in crate::session) outbox: Option<FileRequest>,
-    /// The file operation that the editor waits for.
-    pub(in crate::session) pending: Option<PendingFile>,
+    /// The one file operation, from its queued request to its slot.
+    pub(in crate::session) activity: FileActivity,
     /// The user file operations that wait for the running one.
     ///
     /// A value exists only while something blocks it, because every end of a
@@ -250,7 +249,7 @@ impl Session {
     /// The session never runs the request itself, so the event loop stays free
     /// from filesystem work.
     pub fn take_file_request(&mut self) -> Option<FileRequest> {
-        self.files.outbox.take()
+        self.files.activity.take_request()
     }
 
     /// Applies one completed file operation as one state transition.
@@ -268,7 +267,7 @@ impl Session {
 
     /// Publishes one completed file operation.
     fn publish_file_result(&mut self, result: FileResult) -> Redraw {
-        let pending = self.files.pending.take();
+        let pending = self.files.activity.take_pending();
         match result {
             FileResult::Opened { requested, outcome } => match (pending, outcome) {
                 (
@@ -470,10 +469,9 @@ impl Session {
     /// operation.
     #[must_use]
     pub fn abandon_file_request(&mut self, failure: FileRequestFailure) -> Redraw {
-        let pending = self.files.pending.take();
-        let slot = self.reduction.write_slot.take();
+        let pending = self.files.activity.take_pending();
+        let slot = self.files.activity.take_slot();
         self.release_slot(slot);
-        self.files.outbox = None;
         let background = matches!(
             &pending,
             Some(PendingFile::Reload {
@@ -549,7 +547,7 @@ impl Session {
     /// It waits for the running file operation, and also for the format of an
     /// earlier save, because one format runs at a time.
     pub(in crate::session) fn closing_save_blocked(&self) -> bool {
-        self.files.pending.is_some() || self.save_behind_format().is_some()
+        self.files.activity.is_busy() || self.save_behind_format().is_some()
     }
 
     /// Reports whether a write already waits.
@@ -611,7 +609,7 @@ impl Session {
         };
         // A save that asks about a changed file is not finished.
         if self.asks_about_result()
-            || self.files.pending.is_some()
+            || self.files.activity.is_busy()
             || (needs_format_slot && self.closing_save_blocked())
         {
             return Redraw::Skipped;
@@ -691,11 +689,11 @@ impl Session {
         pending: PendingFile,
     ) {
         debug_assert!(
-            self.files.pending.is_none(),
+            !self.files.activity.is_busy(),
             "the editor runs one file operation at a time"
         );
         debug_assert!(
-            self.files.outbox.is_none(),
+            !self.files.activity.is_queued(),
             "the event loop takes the queued request before the next command runs"
         );
         self.files.subject = match &request {
@@ -706,13 +704,13 @@ impl Session {
                 .map_or_else(String::new, |first| file_name_of(first.target.as_path())),
             FileRequest::Save(_) | FileRequest::SaveAs(_) => String::new(),
         };
-        self.files.outbox = Some(request);
-        self.files.pending = Some(pending);
+        self.files.activity.queue(request, pending);
     }
 }
 
 /// The refusal of an operation that cannot wait behind the running one.
 pub(super) const FILE_OPERATION_RUNNING_NOTE: &str = "one file operation is already running";
+pub(in crate::session) mod activity;
 pub(in crate::session) mod open;
 pub(in crate::session) mod reload;
 pub(in crate::session) mod save;

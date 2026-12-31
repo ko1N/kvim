@@ -291,7 +291,7 @@ impl Session {
         // The editor accepted this save already, so a running file operation
         // never refuses it.
         if save.then == AfterSave::Stay
-            && self.files.pending.is_some()
+            && self.files.activity.is_busy()
             && self.buffers.get(buffer).is_some()
         {
             return self.wait_write(WaitingWrite::Buffer {
@@ -387,7 +387,7 @@ impl Session {
         pending: Option<PendingFile>,
     ) -> Redraw {
         // The save wrote nothing, so it frees the slot of its file fact.
-        let slot = self.reduction.write_slot.take();
+        let slot = self.files.activity.take_slot();
         self.release_slot(slot);
         let Some(PendingFile::Save {
             then,
@@ -463,7 +463,10 @@ impl Session {
             AfterSave::Stay if self.write_waits() => Some(self.refuse_running_file_operation()),
             // No part of a save, its format included, runs beside a tree change.
             AfterSave::Stay
-                if matches!(self.files.pending, Some(PendingFile::TreeChange { .. })) =>
+                if matches!(
+                    self.files.activity.pending(),
+                    Some(PendingFile::TreeChange { .. })
+                ) =>
             {
                 Some(self.wait_write(WaitingWrite::Buffer {
                     buffer: self.active(),
@@ -506,7 +509,7 @@ impl Session {
         let formats = self
             .save_behind_format()
             .is_some_and(|(saved, _)| affects(saved));
-        let writes = match &self.files.pending {
+        let writes = match self.files.activity.pending() {
             Some(PendingFile::Save { buffer, run, .. }) => {
                 affects(*buffer)
                     || run
@@ -661,7 +664,7 @@ impl Session {
         // starts, so a completed write can never lose that fact. A saturated
         // outbox refuses the save before the filesystem sees it. See
         // `docs/embedding.md`.
-        if let Some(running) = &self.files.pending {
+        if let Some(running) = self.files.activity.pending() {
             // A save waits behind a write that `Ctrl-C` released.
             let writes = matches!(
                 running,
@@ -688,7 +691,7 @@ impl Session {
             };
         }
         debug_assert!(
-            self.reduction.write_slot.is_none(),
+            !self.files.activity.holds_slot(),
             "the editor runs one file operation at a time"
         );
         let slot = self.reduction.events.reserve();
@@ -705,7 +708,7 @@ impl Session {
                 revision,
             },
         );
-        self.reduction.write_slot = Some(slot);
+        self.files.activity.hold_slot(slot);
         redraw
     }
 
@@ -817,7 +820,7 @@ impl Session {
         if self.access == EditorAccess::ViewOnly {
             return self.refuse(Refusal::ViewOnly);
         }
-        if self.files.pending.is_some() {
+        if self.files.activity.is_busy() {
             return self.wait_write(WaitingWrite::All { intent, end });
         }
         let (queued, unnamed): (Vec<BufferId>, Vec<BufferId>) = self
@@ -922,7 +925,7 @@ impl Session {
         run: Option<SaveAllRun>,
         goal: SaveGoal,
     ) -> Redraw {
-        let slot = self.reduction.write_slot.take();
+        let slot = self.files.activity.take_slot();
         let saved = match outcome {
             DurableOutcome::Committed(saved) => saved,
             DurableOutcome::Unchanged(error) => {
