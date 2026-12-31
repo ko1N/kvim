@@ -22,10 +22,10 @@ changes the process current directory.
 
 The policy disables optional locks, external diff, text conversion, pagers,
 prompts, filesystem monitors, and hooks. It also drops every inherited helper
-variable that names a program or redirects the read to another repository,
-another index, another attribute source, or another configuration.
-Command-line configuration outranks the repository and the host. With the three
-rules below, neither can start another program during a Git read.
+variable that names a program. It also drops every one that redirects the read
+to another repository, another index, another attribute source, or another
+configuration. Command-line configuration outranks the repository and the host.
+With the three rules below, neither can start another program during a Git read.
 
 ### No Filter
 
@@ -94,15 +94,15 @@ read is a refusal of Git and not a missing command.
 
 The first command proves which repository and which worktree Git reads. Kvim
 continues only while the answer is exactly the directory of the submodule. It
-stops at an invalid `.git` directory, where Git would read the repository above,
-and at a `core.worktree` setting or a symbolic link that names another place.
-Git applies its ownership rule (`safe.directory`) to this command, so a
+stops at an invalid `.git` directory, where Git would read the repository above.
+It also stops at a `core.worktree` setting or a symbolic link that names another
+place. Git applies its ownership rule (`safe.directory`) to this command. So a
 repository of another user stops here too, although plain `git status` reads
 such a submodule. Every later command names `--work-tree=.`, so a setting that
 changes during the read cannot move the read out of the submodule.
 
 The Git directory of a submodule can lie anywhere. It lies outside the workspace
-whenever the workspace root sits below the top level of its repository, and the
+whenever the workspace root sits below the top level of its repository. The
 protection does not depend on its place.
 
 The walk needs no limit of its own. Each nested path is longer than the path
@@ -197,7 +197,7 @@ kvim reads the message text of `git`, of any other command, or of any error.
 
 Git records the staged half and the worktree half of one change separately, and
 both halves can hold a change at one time. The combined state is therefore one
-variant, never two flags, so no value of the editor can report a change of a
+variant, never two flags. So no value of the editor can report a change of a
 half that Git did not report.
 
 `NotChecked` covers two cases:
@@ -218,9 +218,9 @@ A filter attribute without a configured driver converts nothing, so such a file
 keeps the state that Git reports.
 
 The variants rise by severity, so a comparison ranks two states the way a reader
-ranks them. The marks are presentation data beside the icon table, so
-`kvim-tui` owns the glyphs and the theme owns every color.
-[`files.md`](files.md) owns the icon table and the row layout.
+ranks them. The marks are presentation data beside the icon table. So `kvim-tui`
+owns the glyphs and the theme owns every color. [`files.md`](files.md) owns the
+icon table and the row layout.
 
 ## The Roll-Up
 
@@ -247,7 +247,7 @@ Git named no record for it.
 ## Ignored Entries
 
 `--ignored=matching` lists every ignored file. One Rust workspace holds tens of
-thousands of files under `target`, so that mode would cost a very large listing
+thousands of files under `target`. So that mode would cost a very large listing
 for one directory that the reader already knows about.
 
 kvim uses `--ignored=traditional` instead. Git then names the ignored
@@ -256,7 +256,7 @@ ignored build directory is one record. An ignored file inside a directory that
 is not ignored still receives its own record, and that set is small.
 
 The limit of this choice: kvim learns nothing about an ignored file below an
-ignored directory that Git did not name, and it does not need to, because the
+ignored directory that Git did not name. It does not need to, because the
 inherited state already answers every row.
 
 ## Ignored Entries And The Generated Names
@@ -265,12 +265,12 @@ The file tree already dims a fixed list of names as generated content:
 `.direnv`, `.git`, `__pycache__`, `node_modules`, and `target`. That list is
 presentation data and explicitly not a Git rule. See [`files.md`](files.md).
 
-The two rules **extend** each other and never disagree: an entry that Git
+The two rules **extend** each other and never disagree. An entry that Git
 ignores takes the same row state as a generated name, so both dim in exactly one
-way. The fixed list stays the answer for a workspace that is no repository, for
-a host without `git`, and for the time before the first status read answers. An
-ignored entry additionally carries the `☑` mark, which the fixed list never
-adds, so the reader can still tell which rule spoke.
+way. The fixed list stays the answer for a workspace that is no repository and
+for a host without `git`. It also stays the answer for the time before the first
+status read answers. An ignored entry additionally carries the `☑` mark, which
+the fixed list never adds, so the reader can still tell which rule spoke.
 
 ## Refresh
 
@@ -283,13 +283,12 @@ One read runs at a time. The sidebar holds one queued request, so a newer
 trigger replaces a request that did not start yet. A trigger during a read does
 not start that read again. One read takes several commands, and more for each
 submodule. Continuous file events, for example from a build, arrive faster than
-one read, so a restart at each event would keep the marks old without an end.
+one read. So a restart at each event would keep the marks old without an end.
 The read that runs finishes and publishes its marks. One further read then
 follows it, whatever the number of triggers during the first one. The marks are
 therefore at most one read behind the newest event. The publication gate rejects
-the result of an obsolete read.
-The sidebar rejects a snapshot a second time from its visible state, by the
-workspace root that the snapshot names.
+the result of an obsolete read. The sidebar rejects a snapshot a second time
+from its visible state, by the workspace root that the snapshot names.
 
 ## Failure
 
@@ -314,10 +313,11 @@ marks of the last successful read.
 | Output of the prefix read | `GIT_PREFIX_OUTPUT_BYTES_MAX` | `WORKTREE_PATH_BYTES_MAX` + 1 | The answer is one line: a suffix of the worktree root. |
 | Deadline of one status command | none | none | A newer request, `Ctrl-C`, or the exit ends the read (D-023). |
 
-The parser is pure and defensive. It drops a record that names no known type, a
-record with too few fields, a record whose path holds a root component or a
-parent step, a record whose path leaves the workspace root, and the last record
-when the output bound stopped inside it. A malformed record is never a panic.
+The parser is pure and defensive. It drops a record that names no known type and
+a record with too few fields. It drops a record whose path holds a root
+component or a parent step and a record whose path leaves the workspace root. It
+drops the last record when the output bound stopped inside it. A malformed
+record is never a panic.
 
 ## Tests
 
@@ -328,12 +328,12 @@ bytes. They are deterministic, they need no external command, and they cover
 every record type, every malformed shape, and every bound.
 
 A small set runs the real command end to end through the bounded process
-service. Only a real invocation proves that the flags are right: a recorded
+service. Only a real invocation proves that the flags are right. A recorded
 output cannot show that `--ignored=traditional` still names one directory
-instead of every file below it, or that `--porcelain=v2` still writes the format
-that the parser reads. Three facts need one real read each: every state of one
-repository, explicit worktree-root execution, and a directory that is no
-repository.
+instead of every file below it. It cannot show that `--porcelain=v2` still
+writes the format that the parser reads. Three facts need one real read each:
+every state of one repository, explicit worktree-root execution, and a directory
+that is no repository.
 
 `TempRepository` in the `test-support` module of `kvim-workspace` builds each
 such repository. The development shell and the build sandbox both provide `git`,
@@ -342,12 +342,12 @@ so these tests run everywhere the test suite runs.
 A test must never pass or fail by the configuration of the host, which
 [`architecture.md`](architecture.md) binds. Three rules hold:
 
-- Every setup command states its own author, because the build sandbox names
-  none, and neutralizes the system file and the global file through the
+-  Every setup command states its own author, because the build sandbox names
+  none. It neutralizes the system file and the global file through the
   environment of the child.
-- Every repository sets its own empty `core.excludesFile`. The status read runs
+-  Every repository sets its own empty `core.excludesFile`. The status read runs
   through the process service and inherits the settings of the editor, not those
-  of the setup commands, so only a value inside the repository can keep a global
+  of the setup commands. So only a value inside the repository can keep a global
   ignore file of the developer out of the result. The local value wins over
   every other one.
 - Every repository names its initial branch, so a Git release that changes its
