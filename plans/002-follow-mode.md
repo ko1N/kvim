@@ -131,7 +131,8 @@ Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
   Done. `session/follow.rs` holds the model, and `session/glue/follow.rs` moves the window. The winbar moved to `buffer_view/winbar.rs`.
   An outside change of the active buffer already ends a waiting operator, so only a pending key, a prompt, or a question holds the move.
   A file that follow opens lands on its first line, because the loop reads no file to find its change.
-  The count includes the temporary files of a writer such as `sed -i`, because the change list cannot tell a deleted file yet.
+  A temporary file of an atomic write, such as the one of `sed -i`, leaves the change list and the count. The watch burst tells it by the event kinds: a path that a burst created and that a burst then removed or renamed away is gone, and the rename target is the changed file. macOS names no side of a rename, so there a rename counts as the leave of a file only when the same burst created it.
+  A burst that names only the temporary file still lets follow open it, because `session/follow.rs` records the last named file; the next burst names the target.
 
 ### Host and closeout
 
