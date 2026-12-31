@@ -13,7 +13,7 @@ use kvim_workspace::temp::TempDir;
 use super::*;
 use crate::clipboard::SessionClipboard;
 use crate::embed::EditorEvent;
-use crate::session::{RunState, test_root};
+use crate::session::{RunState, WAIT_NOTICE_DELAY, test_root};
 use crate::tree::GENERATED_NAMES;
 
 /// The publication slot of the parked job of one shutdown test.
@@ -981,5 +981,100 @@ fn the_session_builds_the_analysis_request_and_never_runs_it() {
         owner.matches("AnalysisRequest::run").count(),
         0,
         "the session builds the request and never runs it"
+    );
+}
+
+/// Parks the one worker of a driver, and returns the channel that releases it.
+async fn park_the_worker(driver: &EditorDriver) -> std::sync::mpsc::Sender<()> {
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let parked = driver
+        .gate
+        .begin(PARKED_SLOT, &driver.spawner.cancellation_root());
+    driver
+        .spawner
+        .submit_worker(parked, None, move |_| {
+            entered_tx.send(()).unwrap();
+            let _released = release_rx.recv();
+            EditorWork(WorkResult::HostReport(String::new()))
+        })
+        .unwrap();
+    entered_rx.await.unwrap();
+    release_tx
+}
+
+/// A session that queued the open of one file, and a driver with one worker.
+fn session_with_a_queued_open(name: &str) -> (TempDir, Session, EditorDriver) {
+    let directory = TempDir::new(name);
+    let path = directory.write("main.rs", ORIGINAL);
+    let mut editor = Session::new(
+        Rect::new(0, 0, 80, 24),
+        EditorSettings::default(),
+        test_root(directory.path.clone()),
+    );
+    let (runtime, results) = Runtime::<EditorWork>::with_limits(RuntimeLimits::new(1, 1).unwrap());
+    let driver = EditorDriver::new(editor.instance(), runtime, results);
+    // The first tree read of the editor is not under test.
+    let _ = editor.take_workspace_request();
+    let _ = editor.open_path(path);
+    (directory, editor, driver)
+}
+
+#[tokio::test]
+async fn a_queued_open_waits_for_a_worker_names_its_wait_and_then_runs() {
+    let (_directory, mut editor, mut driver) = session_with_a_queued_open("driver-queued-open");
+    let release = park_the_worker(&driver).await;
+
+    let _ = driver.dispatch(&mut editor).unwrap();
+    assert!(
+        driver.awaiting_worker,
+        "the open stays queued while the worker is busy"
+    );
+    let _ = editor.tick(WAIT_NOTICE_DELAY);
+    assert_eq!(
+        editor.message().map(|message| message.text.as_str()),
+        Some("opening main.rs; Ctrl-C stops waiting"),
+        "the wait names the open after the delay, as a running open does"
+    );
+
+    release.send(()).unwrap();
+    // The next result frees the worker, and the dispatch after it submits the
+    // open. The loop ends when the open finished.
+    for _ in 0..8 {
+        let completed = timeout(REGISTRATION_WAIT, driver.recv())
+            .await
+            .expect("a free worker or a result arrives");
+        let _ = driver.apply(&mut editor, completed, NOW).unwrap();
+        let _ = driver.dispatch(&mut editor).unwrap();
+        if editor.active_buffer().target().is_some() {
+            break;
+        }
+    }
+    assert!(
+        editor.active_buffer().target().is_some(),
+        "the waiting open ran after the worker became free"
+    );
+}
+
+#[tokio::test]
+async fn ctrl_c_stops_a_queued_open_and_a_free_worker_never_runs_it() {
+    let (_directory, mut editor, mut driver) = session_with_a_queued_open("driver-stopped-open");
+    let release = park_the_worker(&driver).await;
+    let _ = driver.dispatch(&mut editor).unwrap();
+    assert!(driver.awaiting_worker);
+
+    let _ = editor.stop_waiting(NOW);
+    let _ = driver.dispatch(&mut editor).unwrap();
+
+    release.send(()).unwrap();
+    // The parked job ends, and its result and the free worker each arrive once.
+    // Every later wait stays pending, because the stopped open queued no work.
+    while let Ok(completed) = timeout(PARKED_WAIT, driver.recv()).await {
+        let _ = driver.apply(&mut editor, completed, NOW).unwrap();
+        let _ = driver.dispatch(&mut editor).unwrap();
+    }
+    assert!(
+        editor.active_buffer().target().is_none(),
+        "a free worker never runs the stopped open"
     );
 }

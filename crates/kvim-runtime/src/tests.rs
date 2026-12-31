@@ -956,6 +956,7 @@ async fn the_wait_for_a_worker_ends_when_a_job_ends() {
         })
         .unwrap();
 
+    assert!(!runtime.has_free_worker(), "the one worker is taken");
     {
         let mut wait = std::pin::pin!(runtime.worker_available());
         assert!(
@@ -965,6 +966,7 @@ async fn the_wait_for_a_worker_ends_when_a_job_ends() {
         release.send(()).unwrap();
         wait.await;
     }
+    assert!(runtime.has_free_worker(), "the ended job freed its worker");
     assert!(
         runtime
             .submit_worker(gate.begin(RequestSlot::new(2), &root), None, |_| ())
