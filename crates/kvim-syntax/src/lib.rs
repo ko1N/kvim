@@ -11,6 +11,13 @@
 //! named `grammar-<language>`, and `all-grammars` enables every one of them, so
 //! a consumer compiles only what it needs.
 //!
+//! # Line Engine
+//!
+//! The feature `engine-syntect`, off by default, adds `LineSyntaxes`: the
+//! `syntect` engine, which colors one line from the kept state of the line
+//! before it and returns the same [`SyntaxRole`] spans. It colors the visible
+//! lines of a large file (`docs/large-files.md`).
+//!
 //! # Cancellation
 //!
 //! A request carries no size bound: the text bounds the tree and the spans, and
@@ -55,7 +62,11 @@
 mod catalog;
 mod grammars;
 mod highlight;
+#[cfg(feature = "engine-syntect")]
+mod line_engine;
 mod role;
+#[cfg(feature = "engine-syntect")]
+mod scope_role;
 
 #[cfg(test)]
 mod tests;
@@ -66,6 +77,8 @@ pub use highlight::{
     CancellationSignal, HighlightFailure, Highlighted, NeverCancelled, SyntaxError,
     SyntaxHighlighter,
 };
+#[cfg(feature = "engine-syntect")]
+pub use line_engine::{LINE_CHARS_MAX, LineState, LineSyntax, LineSyntaxes};
 pub use role::{HighlightSpan, SyntaxRole};
 
 /// Returns the bundled grammar with one stable identity.

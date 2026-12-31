@@ -1364,6 +1364,23 @@ These dependencies run only on the bounded worker service.
     [`language-services.md`](language-services.md) records the vendored query
     and its license.
 
+- `syntect` 5.3
+  - Replaces: a local line-based regex highlighter for large files.
+  - May run: in `kvim-syntax` behind its feature `engine-syntect`, which is off
+    by default, on the bounded worker of the consumer.
+    [`large-files.md`](large-files.md#the-color-engine-crate) owns the rule.
+  - Cost: compile time, a packed syntax set of 75 syntaxes in the binary, and
+    10 further crates. Only the `parsing`, `default-syntaxes`, and `regex-fancy`
+    features are enabled, so no C code, no theme, and no loader enter.
+  - License: the crate is MIT. The syntax files come from the Sublime Text
+    packages, whose own permissive license text is no SPDX license and which
+    `cargo deny` does not see. The user accepted that text (D-046).
+  - Review (D-011): release 5.3.0 is older than 14 days. It needs `bincode`
+    1.3.3, which has the unmaintained advisory RUSTSEC-2025-0141, so
+    `deny.toml` names one exception. The exception ends with the first
+    `syntect` release without `bincode`. The crate decodes only the data that
+    it ships.
+
 ### The Language-Server Task
 
 These dependencies run only in the bounded language-server task.

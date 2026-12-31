@@ -16,6 +16,10 @@ thiserror.workspace = true
 # Parsing
 tree-sitter.workspace = true
 
+# The line engine. It stays off by default, because only the colors of large
+# files need it (D-046).
+syntect = { workspace = true, optional = true }
+
 # Grammars. Each one belongs to the feature of its language, so a consumer
 # compiles only the languages that it enables.
 tree-sitter-asm = { workspace = true, optional = true }
@@ -51,6 +55,9 @@ tree-sitter-highlight.workspace = true
 # No grammar is bundled by default, so a consumer pays for the languages that
 # it names and for nothing else.
 default = []
+
+# The `syntect` line engine with its packed syntax set.
+engine-syntect = ["dep:syntect"]
 
 grammar-asm = ["dep:tree-sitter-asm"]
 grammar-bash = ["dep:tree-sitter-bash"]
@@ -113,3 +120,7 @@ all-grammars = [
 [[example]]
 name = "highlight"
 required-features = ["grammar-rust"]
+
+[[example]]
+name = "line_colors"
+required-features = ["engine-syntect"]

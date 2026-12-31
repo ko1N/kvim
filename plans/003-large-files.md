@@ -166,12 +166,13 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
 
 ### Colors and language services
 
-- [ ] Slice 17: Add the `syntect` engine to `kvim-syntax`
+- [x] Slice 17: Add the `syntect` engine to `kvim-syntax`
   Goal: A feature that is off by default adds the engine. The manifest, `deny.toml`, and the dependency ledger gain `syntect` with its license note. It parses lines from a kept state and returns `SyntaxRole` spans.
   Acceptance: The scope table gives each role. A line above 65,535 characters returns no span and a fresh state. The no-grammar, `grammar-rust`, and `all-grammars` builds pass with and without the feature.
   Verification: Unit tests of the scope table and the states; the feature builds; `cargo deny check` with the one exception for `bincode` 1.3.3 (D-046).
   Depends on: 1
   Parallel: yes with 8 to 16 - `kvim-syntax` only
+  Done. `LineSyntaxes` and `LineSyntax::color_line` live in `line_engine.rs`, and the scope table in `scope_role.rs`. The syntaxes scope `let` and `u32` alike as `storage.type`, so a short list of declaration words takes the keyword role.
 
 - [ ] Slice 18: Apply the engine rule
   Goal: `kvim-language` colors a large file, and a whole file whose first analysis is late, with `syntect` jobs for the visible lines.
