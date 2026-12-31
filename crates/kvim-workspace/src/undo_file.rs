@@ -89,10 +89,17 @@ impl UndoRecord {
     #[must_use]
     pub fn capture(buffer: &TextBuffer) -> Self {
         let mut history = buffer.clone();
+        // The walk reads each complete state, so the copy holds every line.
+        history.pin_all();
+        let content = |history: &TextBuffer| {
+            history
+                .file_content()
+                .expect("every line of the copy is resident")
+        };
         let mut newer = history.to_string();
         // The base keeps an empty text for a state without a line, so a
         // restored undo to it writes no byte again.
-        let mut base = history.file_content();
+        let mut base = content(&history);
         let mut steps = Vec::new();
         let mut bytes = 0;
         while steps.len() < UNDO_FILE_STEPS_MAX {
@@ -112,7 +119,7 @@ impl UndoRecord {
                 inserted,
             });
             newer = older;
-            base = history.file_content();
+            base = content(&history);
         }
         steps.reverse();
         Self { base, steps }

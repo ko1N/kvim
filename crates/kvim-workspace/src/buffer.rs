@@ -337,9 +337,8 @@ impl FileBuffer {
             self.base = TextBuffer::from_text(saved_content, self.text.bytes_max()).ok();
             return SaveApplyOutcome::Stale;
         }
-        debug_assert_eq!(
-            render_content(&self.text),
-            saved_content,
+        debug_assert!(
+            render_content(&self.text).is_ok_and(|content| content == saved_content),
             "a current save result carries the content of its buffer revision"
         );
         self.history_baseline = HistoryBaseline::Current;
@@ -392,7 +391,7 @@ impl FileBuffer {
         self.identity = identity;
         self.history_baseline = HistoryBaseline::Current;
         self.recovery_baseline = self.identity.map_or(RecoveryBaseline::Missing, |_| {
-            RecoveryBaseline::saved(&loaded_content(&self.text))
+            RecoveryBaseline::saved(&loaded_content(file))
         });
         self.external = None;
         self.base = Some(self.text.snapshot());
@@ -439,8 +438,10 @@ impl FileBuffer {
 ///
 /// A save writes a last line ending that the file can lack, so the recovery
 /// baseline must leave out the ending that the load added.
+///
+/// A loaded text holds no pin, so the read reaches every line.
 fn loaded_content(text: &TextBuffer) -> String {
-    let mut content = render_content(text);
+    let mut content = render_content(text).expect("a loaded text holds every line");
     if let Some(ending) = text.added_line_ending() {
         content.truncate(content.len() - ending.as_str().len());
     }

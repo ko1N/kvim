@@ -97,7 +97,7 @@ use tokio_util::sync::CancellationToken;
 use tree_sitter::{InputEdit, Point, Tree};
 
 use kvim_core::{
-    BufferRevision, BufferVersion, CharPosition, EditTransaction, TextBuffer, TextChange,
+    BufferRevision, BufferVersion, CharPosition, EditTransaction, TextBuffer, TextChange, TextRead,
 };
 
 mod analysis;
@@ -559,14 +559,13 @@ impl SyntaxTree {
     /// The caller passes the buffer as it was before the transaction, because
     /// the tree describes that text. The moved tree is the reuse input of the
     /// next parse, so a small change does not reparse the complete buffer.
-    #[must_use]
-    pub fn edited(mut self, before: &TextBuffer, transaction: &EditTransaction) -> Self {
+    pub fn edited(mut self, before: &TextBuffer, tx: &EditTransaction) -> TextRead<Self> {
         // The changes ascend, so the edits run backward. Every remaining change
         // then keeps the coordinates that the tree still holds.
-        for change in transaction.changes().iter().rev() {
-            self.0.edit(&input_edit(before, change));
+        for change in tx.changes().iter().rev() {
+            self.0.edit(&input_edit(before, change)?);
         }
-        self
+        Ok(self)
     }
 
     /// Returns the number of nodes in the tree.
@@ -1307,27 +1306,28 @@ impl AnalysisInput {
 }
 
 /// Converts one change into the edit that moves the tree.
-fn input_edit(before: &TextBuffer, change: &TextChange) -> InputEdit {
+fn input_edit(before: &TextBuffer, change: &TextChange) -> TextRead<InputEdit> {
     let start = change.range().start();
     let end = change.range().end();
-    let start_byte = before.char_to_byte(start).get();
-    let start_position = point(before, start);
+    let start_byte = before.char_to_byte(start)?.get();
+    let start_position = point(before, start)?;
     let replacement = change.replacement();
-    InputEdit {
+    Ok(InputEdit {
         start_byte,
-        old_end_byte: before.char_to_byte(end).get(),
+        old_end_byte: before.char_to_byte(end)?.get(),
         new_end_byte: start_byte + replacement.len(),
         start_position,
-        old_end_position: point(before, end),
+        old_end_position: point(before, end)?,
         new_end_position: advanced(start_position, replacement),
-    }
+    })
 }
 
 /// Returns the row and the byte column of one character position.
-fn point(buffer: &TextBuffer, position: CharPosition) -> Point {
-    let line = buffer.char_to_line(position);
-    let line_start = buffer.char_to_byte(buffer.line_start(line)).get();
-    Point::new(line.get(), buffer.char_to_byte(position).get() - line_start)
+fn point(buffer: &TextBuffer, position: CharPosition) -> TextRead<Point> {
+    let line = buffer.char_to_line(position)?;
+    let line_start = buffer.char_to_byte(buffer.line_start(line)?)?.get();
+    let column = buffer.char_to_byte(position)?.get() - line_start;
+    Ok(Point::new(line.get(), column))
 }
 
 /// Returns the position that follows inserted text.

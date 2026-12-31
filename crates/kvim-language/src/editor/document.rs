@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use kvim_core::{
     BufferRevision, BufferVersion, CharPosition, CharRange, EditTransaction, LineIndex, TextBuffer,
-    TextChange,
+    TextChange, TextRead,
 };
 use kvim_lsp::{ContentChange, Diagnostic, DocumentPosition, LspError, SourceSpan, TextEdit};
 
@@ -253,29 +253,33 @@ impl FormatEdits {
     ///
     /// Returns [`LspError::StaleVersion`] when the buffer changed after the
     /// request, and [`LspError::MalformedResponse`] when one edit does not
-    /// address the exact buffer text or two edits overlap.
+    /// address the exact buffer text or two edits overlap. The read fails with
+    /// [`NotResident`](kvim_core::NotResident) for text that is not resident.
     pub fn transaction(
         &self,
         buffer: &TextBuffer,
         cursor: CharPosition,
-    ) -> Result<Option<EditTransaction>, LspError> {
+    ) -> TextRead<Result<Option<EditTransaction>, LspError>> {
         if buffer.revision() != self.revision {
-            return Err(LspError::StaleVersion);
+            return Ok(Err(LspError::StaleVersion));
         }
         if self.edits.is_empty() {
-            return Ok(None);
+            return Ok(Ok(None));
         }
         let mut changes = Vec::with_capacity(self.edits.len());
         for edit in &self.edits {
-            let range = buffer_range(edit.span, buffer)?;
+            let range = match buffer_range(edit.span, buffer)? {
+                Ok(range) => range,
+                Err(error) => return Ok(Err(error)),
+            };
             // The answer is new text, so its lines take the ending of the buffer.
             let text = buffer.line_ending().ending_lines(&edit.text);
             changes.push(TextChange::replace(range, text.into_owned()));
         }
-        end_the_last_line(buffer, &mut changes);
-        EditTransaction::new(cursor, changes)
+        end_the_last_line(buffer, &mut changes)?;
+        Ok(EditTransaction::new(cursor, changes)
             .map(Some)
-            .map_err(|_| LspError::MalformedResponse)
+            .map_err(|_| LspError::MalformedResponse))
     }
 }
 
@@ -284,7 +288,7 @@ impl FormatEdits {
 /// The text of a buffer always ends with a line ending. A server can send a new
 /// end of the document without one, and the format must not be lost for that.
 /// `changes` ascend and do not overlap.
-fn end_the_last_line(buffer: &TextBuffer, changes: &mut [TextChange]) {
+fn end_the_last_line(buffer: &TextBuffer, changes: &mut [TextChange]) -> TextRead<()> {
     let len_chars = buffer.len_chars();
     // Walk back from the end of the text to the last character of the result.
     let mut end = len_chars;
@@ -299,20 +303,25 @@ fn end_the_last_line(buffer: &TextBuffer, changes: &mut [TextChange]) {
         }
         end = change.range().start().get();
     }
-    let kept = || {
-        let start = buffer.char_position(end.checked_sub(1)?).ok()?;
-        let end = buffer.char_position(end).ok()?;
-        let range = CharRange::new(start, end).ok()?;
-        buffer.range_text(range).chars().next_back()
-    };
-    if last.or_else(kept) == Some('\n') {
-        return;
+    if last.is_none() {
+        let range = end.checked_sub(1).and_then(|start| {
+            let start = buffer.char_position(start).ok()?;
+            let end = buffer.char_position(end).ok()?;
+            CharRange::new(start, end).ok()
+        });
+        if let Some(range) = range {
+            last = buffer.range_text(range)?.chars().next_back();
+        }
+    }
+    if last == Some('\n') {
+        return Ok(());
     }
     // Only a change that reaches the end of the text can remove its ending.
     if let Some(change) = changes.last_mut() {
         let text = format!("{}{}", change.replacement(), buffer.line_ending().as_str());
         *change = TextChange::replace(change.range(), text);
     }
+    Ok(())
 }
 
 /// Returns the protocol position of one buffer character.
@@ -332,31 +341,33 @@ fn end_the_last_line(buffer: &TextBuffer, changes: &mut [TextChange]) {
 ///
 /// let buffer = TextBuffer::from_text("let value = 1;\n", kvim_core::BufferBytesMax::default())?;
 /// let cursor = buffer.char_position(4).expect("the position exists");
-/// assert_eq!(document_position(&buffer, cursor).byte_column, 4);
+/// assert_eq!(document_position(&buffer, cursor).unwrap().byte_column, 4);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[must_use]
-pub fn document_position(buffer: &TextBuffer, position: CharPosition) -> DocumentPosition {
-    let line = buffer.char_to_line(position);
+pub fn document_position(
+    buffer: &TextBuffer,
+    position: CharPosition,
+) -> TextRead<DocumentPosition> {
+    let line = buffer.char_to_line(position)?;
     let returns = buffer.lone_carriage_returns();
     let before = returns.partition_point(|at| *at < position);
-    let mut start = buffer.line_start(line).get();
+    let mut start = buffer.line_start(line)?.get();
     if let Some(last) = before.checked_sub(1) {
         start = start.max(returns[last].get() + 1);
     }
     let start = buffer
         .char_position(start)
         .expect("a line start at or before the position is inside the buffer");
-    let byte_column = buffer.char_to_byte(position).get() - buffer.char_to_byte(start).get();
+    let byte_column = buffer.char_to_byte(position)?.get() - buffer.char_to_byte(start)?.get();
     let line = line.get() + before;
     debug_assert!(
         u32::try_from(line).is_ok() && u32::try_from(byte_column).is_ok(),
         "the file size bound of settings keeps every buffer offset below 32 bits"
     );
-    DocumentPosition::new(
+    Ok(DocumentPosition::new(
         u32::try_from(line).unwrap_or(u32::MAX),
         u32::try_from(byte_column).unwrap_or(u32::MAX),
-    )
+    ))
 }
 
 /// Converts one protocol position into a validated buffer position.
@@ -371,21 +382,25 @@ pub fn document_position(buffer: &TextBuffer, position: CharPosition) -> Documen
 pub fn buffer_position(
     position: DocumentPosition,
     buffer: &TextBuffer,
-) -> Result<CharPosition, LspError> {
-    let index = usize::try_from(position.line).map_err(|_| LspError::MalformedResponse)?;
-    let Some((start_byte, end_byte)) = protocol_line(buffer, index) else {
-        return buffer
-            .char_position(buffer.len_chars())
-            .map_err(|_| LspError::MalformedResponse);
+) -> TextRead<Result<CharPosition, LspError>> {
+    let (Ok(index), Ok(column)) = (
+        usize::try_from(position.line),
+        usize::try_from(position.byte_column),
+    ) else {
+        return Ok(Err(LspError::MalformedResponse));
     };
-    let column = usize::try_from(position.byte_column).map_err(|_| LspError::MalformedResponse)?;
+    let Some((start_byte, end_byte)) = protocol_line(buffer, index)? else {
+        return Ok(buffer
+            .char_position(buffer.len_chars())
+            .map_err(|_| LspError::MalformedResponse));
+    };
     // The column stays inside its own line, so a large column cannot address
     // the line ending or the following lines.
     let column = column.min(end_byte - start_byte);
-    let offset = buffer
-        .byte_offset(start_byte + column)
-        .map_err(|_| LspError::MalformedResponse)?;
-    Ok(buffer.byte_to_char(offset))
+    let Ok(offset) = buffer.byte_offset(start_byte + column)? else {
+        return Ok(Err(LspError::MalformedResponse));
+    };
+    Ok(Ok(buffer.byte_to_char(offset)?))
 }
 
 /// Converts one protocol range into a validated buffer range.
@@ -397,23 +412,32 @@ pub fn buffer_position(
 ///
 /// Returns [`LspError::MalformedResponse`] for a descending range or for a
 /// column inside a character.
-pub fn buffer_range(span: SourceSpan, buffer: &TextBuffer) -> Result<CharRange, LspError> {
-    let start = buffer_position(span.start, buffer)?;
-    let end = buffer_position(span.end, buffer)?;
-    CharRange::new(start, end).map_err(|_| LspError::MalformedResponse)
+pub fn buffer_range(
+    span: SourceSpan,
+    buffer: &TextBuffer,
+) -> TextRead<Result<CharRange, LspError>> {
+    let (start, end) = match (
+        buffer_position(span.start, buffer)?,
+        buffer_position(span.end, buffer)?,
+    ) {
+        (Ok(start), Ok(end)) => (start, end),
+        (Err(error), _) | (_, Err(error)) => return Ok(Err(error)),
+    };
+    Ok(CharRange::new(start, end).map_err(|_| LspError::MalformedResponse))
 }
 
 /// Returns the byte range of one protocol line, with its line end.
 ///
 /// Returns `None` for a line that the buffer does not hold.
-fn protocol_line(buffer: &TextBuffer, index: usize) -> Option<(usize, usize)> {
+fn protocol_line(buffer: &TextBuffer, index: usize) -> TextRead<Option<(usize, usize)>> {
     let returns = buffer.lone_carriage_returns();
     // The protocol line that follows lone carriage return `n` rises with `n`.
-    let follows = |n: usize| buffer.char_to_line(returns[n]).get() + n + 1;
+    let follows =
+        |n: usize| -> TextRead<usize> { Ok(buffer.char_to_line(returns[n])?.get() + n + 1) };
     let (mut low, mut high) = (0, returns.len());
     while low < high {
         let middle = low + (high - low) / 2;
-        if follows(middle) <= index {
+        if follows(middle)? <= index {
             low = middle + 1;
         } else {
             high = middle;
@@ -421,35 +445,37 @@ fn protocol_line(buffer: &TextBuffer, index: usize) -> Option<(usize, usize)> {
     }
     // `low` counts the lone carriage returns in front of the protocol line.
     let (line, start) = match low.checked_sub(1) {
-        Some(last) if follows(last) == index => (
-            buffer.char_to_line(returns[last]),
-            buffer.char_to_byte(returns[last]).get() + 1,
+        Some(last) if follows(last)? == index => (
+            buffer.char_to_line(returns[last])?,
+            buffer.char_to_byte(returns[last])?.get() + 1,
         ),
         // The text ends with a line ending, so the protocol holds one empty
         // line behind the last buffer line. Its only position is the end.
         _ if index - low == buffer.line_count() => {
             let end = buffer.len_bytes();
-            return Some((end, end));
+            return Ok(Some((end, end)));
         }
         _ => {
-            let line = buffer.line_index(index - low).ok()?;
-            (line, buffer.char_to_byte(buffer.line_start(line)).get())
+            let Ok(line) = buffer.line_index(index - low) else {
+                return Ok(None);
+            };
+            (line, buffer.char_to_byte(buffer.line_start(line)?)?.get())
         }
     };
     // A later lone carriage return of the same line ends the protocol line.
     let end = match returns.get(low) {
-        Some(at) if buffer.char_to_line(*at) == line => buffer.char_to_byte(*at).get() + 1,
-        _ => line_end_byte(buffer, line),
+        Some(at) if buffer.char_to_line(*at)? == line => buffer.char_to_byte(*at)?.get() + 1,
+        _ => line_end_byte(buffer, line)?,
     };
-    Some((start, end))
+    Ok(Some((start, end)))
 }
 
 /// Returns the byte after the last byte of one line, including its terminator.
-fn line_end_byte(buffer: &TextBuffer, line: LineIndex) -> usize {
-    match buffer.line_index(line.get() + 1) {
-        Ok(next) => buffer.char_to_byte(buffer.line_start(next)).get(),
+fn line_end_byte(buffer: &TextBuffer, line: LineIndex) -> TextRead<usize> {
+    Ok(match buffer.line_index(line.get() + 1) {
+        Ok(next) => buffer.char_to_byte(buffer.line_start(next)?)?.get(),
         Err(_) => buffer.len_bytes(),
-    }
+    })
 }
 
 /// Returns one protocol span in buffer lines and buffer byte columns.
@@ -457,24 +483,26 @@ fn line_end_byte(buffer: &TextBuffer, line: LineIndex) -> usize {
 /// The two differ only behind a lone carriage return, which the protocol counts
 /// as a line end. A span that the buffer does not hold stays as it is. A caller
 /// that draws a span of a server against buffer lines uses this.
-#[must_use]
-pub fn buffer_span(span: SourceSpan, buffer: &TextBuffer) -> SourceSpan {
+pub fn buffer_span(span: SourceSpan, buffer: &TextBuffer) -> TextRead<SourceSpan> {
     if buffer.lone_carriage_returns().is_empty() {
-        return span;
+        return Ok(span);
     }
-    let convert = |position| {
-        let at = buffer_position(position, buffer).ok()?;
-        let line = buffer.char_to_line(at);
-        let start = buffer.char_to_byte(buffer.line_start(line)).get();
-        Some(DocumentPosition::new(
-            u32::try_from(line.get()).ok()?,
-            u32::try_from(buffer.char_to_byte(at).get() - start).ok()?,
-        ))
+    let convert = |position| -> TextRead<Option<DocumentPosition>> {
+        let Ok(at) = buffer_position(position, buffer)? else {
+            return Ok(None);
+        };
+        let line = buffer.char_to_line(at)?;
+        let start = buffer.char_to_byte(buffer.line_start(line)?)?.get();
+        let column = buffer.char_to_byte(at)?.get() - start;
+        Ok(u32::try_from(line.get())
+            .ok()
+            .zip(u32::try_from(column).ok())
+            .map(|(line, column)| DocumentPosition::new(line, column)))
     };
-    match (convert(span.start), convert(span.end)) {
+    Ok(match (convert(span.start)?, convert(span.end)?) {
         (Some(start), Some(end)) => SourceSpan::new(start, end),
         _ => span,
-    }
+    })
 }
 
 /// Derives the incremental changes of one applied edit transaction.
@@ -495,17 +523,17 @@ pub fn buffer_span(span: SourceSpan, buffer: &TextBuffer) -> SourceSpan {
 pub fn content_changes(
     before: &TextBuffer,
     transaction: &EditTransaction,
-) -> Result<Vec<ContentChange>, LspError> {
+) -> TextRead<Result<Vec<ContentChange>, LspError>> {
     let changes = transaction.changes();
-    Ok(changes
-        .iter()
-        .rev()
-        .map(|change| ContentChange {
+    let mut content = Vec::with_capacity(changes.len());
+    for change in changes.iter().rev() {
+        content.push(ContentChange {
             span: SourceSpan::new(
-                document_position(before, change.range().start()),
-                document_position(before, change.range().end()),
+                document_position(before, change.range().start())?,
+                document_position(before, change.range().end())?,
             ),
             text: change.replacement().to_owned(),
-        })
-        .collect())
+        });
+    }
+    Ok(Ok(content))
 }

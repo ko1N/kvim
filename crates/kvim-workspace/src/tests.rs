@@ -659,7 +659,7 @@ fn the_undo_history_persists_only_under_a_given_state_directory() {
             notice: crate::WriteNotice::default(),
             buffer: super::BufferId::new(1),
             target: file.target.clone(),
-            content: file::render_content(&file.text),
+            content: file::render_content(&file.text).unwrap(),
             revision: file.text.revision(),
             expected: file.identity,
             intent: file::SaveIntent::Checked,
@@ -750,7 +750,7 @@ fn a_save_that_changes_nothing_keeps_every_byte_and_ends_the_last_line() {
             notice: crate::WriteNotice::default(),
             buffer: super::BufferId::new(1),
             target: file.target.clone(),
-            content: file::render_content(&file.text),
+            content: file::render_content(&file.text).unwrap(),
             revision: file.text.revision(),
             expected: file.identity,
             intent: file::SaveIntent::Checked,
@@ -1244,15 +1244,15 @@ fn an_undo_record_of_a_buffer_without_a_line_restores_it() {
     let range = CharRange::new(start, end).expect("the range ascends");
     text.apply(EditTransaction::removing_every_line(start, range))
         .expect("the range keeps the terminator");
-    let content = text.file_content();
+    let content = text.file_content().unwrap();
     assert_eq!(content, "");
 
     let mut restored = UndoRecord::capture(&text)
         .restore(&content, &buffer(&content))
         .expect("the replay reaches the file content");
-    assert_eq!(restored.file_content(), "");
+    assert_eq!(restored.file_content().unwrap(), "");
     restored.undo();
-    assert_eq!(restored.file_content(), "one\n");
+    assert_eq!(restored.file_content().unwrap(), "one\n");
 }
 
 #[test]

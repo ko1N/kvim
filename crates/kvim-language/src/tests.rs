@@ -168,7 +168,9 @@ impl Simulation {
         let cursor = self.text.char_position(0).expect("the position exists");
         let transaction = EditTransaction::single(cursor, TextChange::insert(cursor, "// note\n"));
         let before = self.text.clone();
-        let changes = content_changes(&before, &transaction).expect("one change stays in bounds");
+        let changes = content_changes(&before, &transaction)
+            .unwrap()
+            .expect("one change stays in bounds");
         let version = self
             .text
             .apply(transaction)

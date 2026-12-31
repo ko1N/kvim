@@ -116,7 +116,7 @@ fn a_replaced_file_with_an_equal_size_and_time_is_changed() {
     else {
         panic!("the check reads the file that took the path");
     };
-    assert_eq!(change.file.file_content(), "two\n");
+    assert_eq!(change.file.file_content().unwrap(), "two\n");
 }
 
 #[test]

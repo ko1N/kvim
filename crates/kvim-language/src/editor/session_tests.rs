@@ -73,7 +73,9 @@ async fn edited(
     let cursor = text.char_position(0).expect("the position exists");
     let transaction = EditTransaction::single(cursor, TextChange::insert(cursor, "// note\n"));
     let before = text.clone();
-    let changes = content_changes(&before, &transaction).expect("one change stays in bounds");
+    let changes = content_changes(&before, &transaction)
+        .unwrap()
+        .expect("one change stays in bounds");
     let version = text
         .apply(transaction)
         .expect("the position fits the buffer");
@@ -239,7 +241,9 @@ async fn a_utf16_session_sends_a_converted_position_and_change_range() {
     let cursor = text.char_position(10).expect("the position exists");
     let transaction = EditTransaction::single(cursor, TextChange::insert(cursor, "x"));
     let before = text.clone();
-    let changes = content_changes(&before, &transaction).expect("one change stays in bounds");
+    let changes = content_changes(&before, &transaction)
+        .unwrap()
+        .expect("one change stays in bounds");
     assert_eq!(changes[0].span.start.byte_column, QUOTE_BYTE_COLUMN);
     let version = text
         .apply(transaction)
@@ -344,8 +348,9 @@ async fn synchronizes_open_change_and_close() {
     let range = CharRange::new(start, end).expect("the range ascends");
     let transaction = EditTransaction::single(start, TextChange::replace(range, "run"));
     let before = text.clone();
-    let changes =
-        content_changes(&before, &transaction).expect("one change stays inside the bound");
+    let changes = content_changes(&before, &transaction)
+        .unwrap()
+        .expect("one change stays inside the bound");
     let version = text.apply(transaction).expect("the range fits the buffer");
 
     harness
@@ -381,8 +386,9 @@ async fn synchronized(
     transaction: EditTransaction,
 ) -> Value {
     let before = text.clone();
-    let changes =
-        content_changes(&before, &transaction).expect("the changes stay inside the bound");
+    let changes = content_changes(&before, &transaction)
+        .unwrap()
+        .expect("the changes stay inside the bound");
     let version = text.apply(transaction).expect("the changes fit the buffer");
     harness
         .handle()
@@ -613,8 +619,9 @@ async fn a_server_that_asks_for_no_synchronization_receives_no_change() {
 
     let transaction = renaming(&text, "main", "run");
     let before = text.clone();
-    let changes =
-        content_changes(&before, &transaction).expect("the changes stay inside the bound");
+    let changes = content_changes(&before, &transaction)
+        .unwrap()
+        .expect("the changes stay inside the bound");
     let version = text.apply(transaction).expect("the changes fit the buffer");
     harness
         .handle()
@@ -645,7 +652,9 @@ async fn derives_descending_changes_from_one_transaction() {
     )
     .expect("the changes ascend");
 
-    let changes = content_changes(&text, &transaction).expect("two changes stay in bounds");
+    let changes = content_changes(&text, &transaction)
+        .unwrap()
+        .expect("two changes stay in bounds");
 
     // The protocol applies the changes in order, so the later change must come
     // first. Otherwise the second range would describe text that the first
@@ -942,6 +951,7 @@ async fn applies_formatting_as_one_undoable_transaction() {
     let cursor = text.char_position(0).expect("the position exists");
     let transaction = edits
         .transaction(&text, cursor)
+        .unwrap()
         .expect("the version still matches")
         .expect("the formatter changes the buffer");
     text.apply(transaction).expect("the range fits the buffer");
@@ -992,6 +1002,7 @@ fn formatting_edits_reject_an_obsolete_buffer_version() {
 
     let error = edits
         .transaction(&text, cursor)
+        .unwrap()
         .expect_err("the buffer changed after the request");
     assert!(matches!(error, LspError::StaleVersion));
 }
@@ -1014,6 +1025,7 @@ fn a_formatting_range_behind_the_text_ends_at_the_end_of_the_text() {
 
     let transaction = edits
         .transaction(&text, cursor)
+        .unwrap()
         .expect("the range ends at the end of the text")
         .expect("the format changes the text");
     let mut formatted = text.clone();
@@ -1031,6 +1043,7 @@ fn a_formatting_range_behind_the_text_ends_at_the_end_of_the_text() {
     );
     let transaction = appended
         .transaction(&text, cursor)
+        .unwrap()
         .expect("the range is the end of the text")
         .expect("the format changes the text");
     let mut longer = text.clone();
@@ -1047,7 +1060,7 @@ fn a_formatting_range_behind_the_text_ends_at_the_end_of_the_text() {
         }],
     );
     assert!(matches!(
-        descending.transaction(&text, cursor),
+        descending.transaction(&text, cursor).unwrap(),
         Err(LspError::MalformedResponse)
     ));
 }

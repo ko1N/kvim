@@ -27,7 +27,7 @@ use rustix::fs::{Access, AtFlags, accessat};
 use rustix::io::Errno;
 use thiserror::Error;
 
-use kvim_core::TextBuffer;
+use kvim_core::{TextBuffer, TextRead};
 use kvim_path::{
     FileLocation, ResolvedTargetState, ResolvedWorktreePath, WorktreeConfinementError,
     WorktreeRelativePath, WorktreeRoot,
@@ -1534,9 +1534,8 @@ fn require_expected_identity(
 ///
 /// `kvim-core` owns the rule. Each line keeps its own ending, text that is not
 /// empty ends with one, and a buffer that holds no line writes no byte. See
-/// `docs/text-model.md`.
-#[must_use]
-pub fn render_content(buffer: &TextBuffer) -> String {
+/// `docs/text-model.md`. The read fails for a line that is not resident.
+pub fn render_content(buffer: &TextBuffer) -> TextRead<String> {
     buffer.file_content()
 }
 

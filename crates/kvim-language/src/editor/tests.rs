@@ -263,7 +263,7 @@ fn roles(analysis: &Analysis, line: u32) -> Vec<SyntaxRole> {
 fn insert(buffer: &mut TextBuffer, tree: &SyntaxTree, at: usize, text: &str) -> SyntaxTree {
     let at = buffer.char_position(at).expect("the position exists");
     let transaction = EditTransaction::single(at, TextChange::insert(at, text));
-    let moved = tree.clone().edited(buffer, &transaction);
+    let moved = tree.clone().edited(buffer, &transaction).unwrap();
     buffer.apply(transaction).expect("the position fits");
     moved
 }
@@ -2498,9 +2498,15 @@ fn a_protocol_position_counts_a_lone_carriage_return_as_a_line_end() {
     for (character, line, column) in cases {
         let position = text.char_position(character).expect("the position exists");
         let protocol = DocumentPosition::new(line, column);
-        assert_eq!(document_position(&text, position), protocol, "{character}");
         assert_eq!(
-            buffer_position(protocol, &text).expect("the buffer holds the position"),
+            document_position(&text, position).unwrap(),
+            protocol,
+            "{character}"
+        );
+        assert_eq!(
+            buffer_position(protocol, &text)
+                .unwrap()
+                .expect("the buffer holds the position"),
             position,
             "{protocol:?}"
         );
@@ -2509,7 +2515,8 @@ fn a_protocol_position_counts_a_lone_carriage_return_as_a_line_end() {
         buffer_span(
             SourceSpan::new(DocumentPosition::new(1, 0), DocumentPosition::new(2, 1)),
             &text
-        ),
+        )
+        .unwrap(),
         SourceSpan::new(DocumentPosition::new(0, 8), DocumentPosition::new(1, 1)),
     );
 }
@@ -2528,9 +2535,9 @@ fn every_buffer_position_returns_from_the_protocol_unchanged() {
         let text = buffer(content);
         for character in 0..=text.len_chars() {
             let position = text.char_position(character).expect("the position exists");
-            let protocol = document_position(&text, position);
+            let protocol = document_position(&text, position).unwrap();
             assert_eq!(
-                buffer_position(protocol, &text).ok(),
+                buffer_position(protocol, &text).unwrap().ok(),
                 Some(position),
                 "{character} of {content:?}"
             );
@@ -2569,6 +2576,7 @@ fn a_format_of_the_whole_document_keeps_the_final_line_ending() {
         let cursor = text.char_position(0).expect("the position exists");
         let transaction = edits
             .transaction(&text, cursor)
+            .unwrap()
             .expect("the buffer holds the range")
             .expect("the edit changes the text");
         text.apply(transaction).expect("the text keeps its ending");
@@ -2593,6 +2601,7 @@ fn a_formatting_edit_changes_the_line_that_it_names() {
     let cursor = text.char_position(0).expect("the position exists");
     let transaction = edits
         .transaction(&text, cursor)
+        .unwrap()
         .expect("the buffer holds the range")
         .expect("the edit changes the text");
     text.apply(transaction).expect("the range fits the buffer");
@@ -2626,6 +2635,7 @@ fn a_formatting_edit_behind_an_end_stops_at_that_end() {
         let cursor = text.char_position(0).expect("the position exists");
         let transaction = edits
             .transaction(&text, cursor)
+            .unwrap()
             .expect("the buffer holds the range")
             .expect("the edit changes the text");
         text.apply(transaction).expect("the range fits the buffer");
