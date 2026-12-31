@@ -106,13 +106,31 @@ fn a_session_takes_a_free_name_and_lists_the_others_newest_first() {
 fn a_file_has_588_names() {
     let directory = TempDir::new("slot-limit");
     let state = &directory.path;
-    let holders: Vec<RecoveryHandle> = (0..RECOVERY_NAMES_MAX)
-        .map(|_| {
-            let (handle, scan) = claimed(state);
-            assert_eq!(scan.protection, Protection::Protected);
-            handle
+    // Locks on the first 587 lock files stand for 587 running editors, so the
+    // test needs no editor for each name.
+    fs::create_dir_all(state.join(RECOVERY_DIRECTORY)).expect("the directory is created");
+    let locked: Vec<fs::File> = (0..RECOVERY_NAMES_MAX - 1)
+        .map(|index| {
+            let lock = record_name(state, &target(), index).with_extension("lock");
+            let file = fs::File::create(lock).expect("the lock file is created");
+            file.lock().expect("the lock is free");
+            file
         })
         .collect();
+
+    // The last name is free, so one editor claims it and is protected.
+    let (last, scan) = claimed(state);
+    assert_eq!(scan.protection, Protection::Protected);
+    assert!(
+        entries(state).contains(&format!(
+            "{}.lock",
+            record_name(state, &target(), RECOVERY_NAMES_MAX - 1)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .expect("the name is text")
+        )),
+        "the editor took the name with the highest index"
+    );
 
     let (extra, scan) = claimed(state);
     assert_eq!(scan.protection, Protection::Unprotected);
@@ -122,7 +140,7 @@ fn a_file_has_588_names() {
         DurableOutcome::Committed(Protection::Unprotected)
     ));
     assert!(!entries(state).iter().any(|name| name.ends_with(".kvr")));
-    drop(holders);
+    drop((locked, last));
 }
 
 #[test]

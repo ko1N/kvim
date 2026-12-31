@@ -204,14 +204,22 @@ fn a_decision_on_a_taken_or_missing_record_is_refused() {
 fn a_file_without_a_free_name_edits_without_protection() {
     let directory = TempDir::new("session-recovery-full");
     let path = directory.write("main.rs", "disk\n");
-    let sessions: Vec<Session> = (0..RECOVERY_NAMES_MAX)
-        .map(|_| {
-            let mut session = recovery_session(&directory, &path);
-            type_keys(&mut session, "iA");
-            run_recovery_work(&mut session);
-            session
-        })
-        .collect();
+    // One session holds the first name. A copy of its record fills every other
+    // name, so no name is free, and the test needs no further session.
+    let mut holder = recovery_session(&directory, &path);
+    type_keys(&mut holder, "iA");
+    run_recovery_work(&mut holder);
+    let first = record_path_of(&directory, &holder);
+    let bytes = std::fs::read(&first).expect("the holder wrote its record");
+    let stem = first
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .expect("the record name is text")
+        .to_owned();
+    for index in 1..RECOVERY_NAMES_MAX {
+        std::fs::write(first.with_file_name(format!("{stem}.{index}.kvr")), &bytes)
+            .expect("the state directory takes the copy");
+    }
 
     let mut session = recovery_session(&directory, &path);
     assert_eq!(
@@ -223,7 +231,7 @@ fn a_file_without_a_free_name_edits_without_protection() {
     run_recovery_work(&mut session);
     assert_eq!(session.buffer().to_string(), "Bdisk\n");
     holds_texts(&directory, &["Adisk\n"; RECOVERY_NAMES_MAX as usize]);
-    drop(sessions);
+    drop(holder);
 }
 
 #[test]
