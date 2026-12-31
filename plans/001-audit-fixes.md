@@ -331,7 +331,7 @@ Target workflow: agent-orchestration
   or a later session slice owns it. The closeout slice checks WS-13 in a terminal with the
   kitty protocol, and runs the full kvim-terminal doctests and Clippy.
 
-- [ ] Slice 23: Correct scrolling, lists, and search case
+- [x] Slice 23: Correct scrolling, lists, and search case
   Goal: The rows in `docs/neovim-parity.md` hold.
   Acceptance: Every finding is fixed: EMB-9, EMB-13, TXT-24, TXT-25.
   Verification: Editor and interface tests.
@@ -363,7 +363,7 @@ Target workflow: agent-orchestration
   Closeout risk: a host that matches `WorktreeEvent` or `EditorCommandId` exhaustively
   needs new arms. Build the consumer fixtures.
 
-- [ ] Slice 26: Improve messages
+- [x] Slice 26: Improve messages
   Goal: A message that is too wide continues on more rows (D-016). The reason comes before a long path. An unknown command names the rejected text.
   Acceptance: Every finding is fixed: FLOW-19.
   Verification: Session tests, and screenshots for the user.
@@ -372,7 +372,7 @@ Target workflow: agent-orchestration
 
 ### Limits
 
-- [ ] Slice 27: Limits for editing, keys, and settings (groups B and C)
+- [x] Slice 27: Limits for editing, keys, and settings (groups B and C)
   Goal: Each limit has an agreed value, or it is gone. No limit fails silently.
   Acceptance: Every finding is fixed: TXT-12.
   Each value has an anchor that does not depend on a machine (D-022). `audit-limits.md`
@@ -387,14 +387,14 @@ Target workflow: agent-orchestration
   Depends on: 18
   Parallel: no - session.rs
 
-- [ ] Slice 28: Limits for work, watcher, pickers, and file operations (groups D, E, F, G)
+- [x] Slice 28: Limits for work, watcher, pickers, and file operations (groups D, E, F, G)
   Goal: As slice 27.
   Acceptance: The goal holds.
   Verification: As slice 27, with one run on a large repository.
   Depends on: 27
   Parallel: no - shared settings
 
-- [ ] Slice 29: Limits for files, Git, highlighting, servers, and interface (groups A, H, I, J, K)
+- [x] Slice 29: Limits for files, Git, highlighting, servers, and interface (groups A, H, I, J, K)
   Goal: As slice 27. Related limits agree with each other.
   Acceptance: The goal holds.
   Verification: As slice 27. Memory and time at each cap are a check, not a reason.
@@ -403,28 +403,35 @@ Target workflow: agent-orchestration
 
 ### Architecture
 
-- [ ] Slice 30: Split `Session`: types, recovery, and pointer
+- [x] Slice 30: Split `Session`: types, recovery, and pointer
   Goal: Each part owns its state in its own type and file.
   Acceptance: Every finding is fixed: ARCH-2.
   Verification: All kvim-tui tests, with no changed expectation.
   Depends on: 29
   Parallel: no - session.rs
 
-- [ ] Slice 31: Split `Session`: source presentation and host command line
+- [x] Slice 31: Split `Session`: source presentation and host command line
   Goal: As slice 30.
   Acceptance: The goal holds.
   Verification: As slice 30.
   Depends on: 30
   Parallel: no - session.rs
 
-- [ ] Slice 32: Split `Session`: file operations and explicit states
+- [x] Slice 32: Split `Session`: file operations and explicit states
   Goal: Enums replace the flags that constrain each other.
   Acceptance: Every finding is fixed: ARCH-3, CONF-9.
   Verification: As slice 30, with tests of the legal transitions.
   Depends on: 31
   Parallel: no - session.rs
 
-- [ ] Slice 32b: Split `Session` into testable units (Phase C)
+- [x] Slice 33: Remove copies and keep error causes
+  Goal: One owner for each helper. Errors keep their cause.
+  Acceptance: Every finding is fixed: ARCH-9, CONF-7, CONF-10, CONF-14.
+  Verification: Tests of each changed crate.
+  Depends on: 32
+  Parallel: no - many crates
+
+- [x] Slice 32b: Split `Session` into testable units (Phase C)
   Goal: Each part is a unit with its own state and behavior, tested without a `Session`. `Session` only coordinates (D-039).
   Acceptance: The goal holds. No unit file names `Session`. `session.rs` is about 330 lines. Every public function of `Session` keeps its signature.
   Verification: All kvim-tui tests with no changed expectation, unit tests of each unit, and `session_random_tests` after every step. The final step runs the deferred checks.
@@ -448,15 +455,10 @@ Target workflow: agent-orchestration
   - C14: Save, save all, and format before save as effects.
   - C15: Reload, open, discards, tree change, and the quit queries, in two commits.
   - C16: Closeout. Remove single-caller delegates. Add effect-order tests. Run every deferred check.
+  Done after slice 33, so it follows that slice here. C13 to C15 built `FileOps` without
+  `FileCx` and `FileEffect`; see the Handoff Notes.
 
-- [ ] Slice 33: Remove copies and keep error causes
-  Goal: One owner for each helper. Errors keep their cause.
-  Acceptance: Every finding is fixed: ARCH-9, CONF-7, CONF-10, CONF-14.
-  Verification: Tests of each changed crate.
-  Depends on: 32
-  Parallel: no - many crates
-
-- [ ] Slice 34: Simplify the embedding interface
+- [x] Slice 34: Simplify the embedding interface
   Goal: The duplicate types and the middle layer are gone. D-012 permits breaks with a migration note.
   Acceptance: Every finding is fixed: ARCH-4, ARCH-8.
   Verification: All consumer fixtures.
@@ -465,14 +467,14 @@ Target workflow: agent-orchestration
 
 ### Tests, rules, and dependencies
 
-- [ ] Slice 35: Remove real time from the tests
+- [x] Slice 35: Remove real time from the tests
   Goal: Tests wait for events or use a paused clock. Simulators cover saves, language sessions, and workers.
   Acceptance: Every finding is fixed: ARCH-7, CONF-5, CONF-17, CONF-24.
   Verification: Three copies of the suite at the same time pass.
   Depends on: 33
   Parallel: yes - test files only
 
-- [ ] Slice 36: Turn the rules into checks and correct the docs
+- [x] Slice 36: Turn the rules into checks and correct the docs
   Goal: The docs name the project goal first. CI checks the rules that a tool can check.
   Acceptance: Every finding is fixed: ARCH-6, ARCH-11, CONF-11, CONF-12, CONF-15, CONF-16, CONF-18, CONF-19, CONF-20, CONF-21, CONF-22, CONF-23.
   Verification: Break each new check and see it fail.
@@ -510,6 +512,8 @@ Target workflow: agent-orchestration
   Verification: The full chain on Linux and macOS: format, Clippy, tests, doctests, examples, release build, MSRV, consumers, Nix build, `cargo deny check`.
   Depends on: 38
   Parallel: no - whole tree
+  Open: the Linux chain passed on 2026-12-31 with ab3e96a. The macOS chain and the kitty
+  check of WS-13 remain for the user.
 
 ## Risks And Questions
 
@@ -527,6 +531,23 @@ Target workflow: agent-orchestration
 - The reproductions in the audit directories are throwaway code. Rewrite them as proper
   tests.
 - `/tmp` holds the reproductions and is cleared on reboot.
+- Phase C steps C13 to C15 did not build `FileCx` and `FileEffect`. The file functions
+  need more than six context fields and more than eight effect variants. `FileOps` holds
+  the queue and the waiting writes, and the file glue still calls into the session.
+  A later plan can add the context and the effects.
+- Slice 32b came after slice 33, so the slice list shows it there.
+- Slice 27 left these items:
+  - `tab_width` stays 1 to 255 (`NonZeroU8` in four crates), unlike the row of 9,999 in
+    `001-limit-decisions.md`. 255 columns are practical. A larger range needs its own change.
+  - `PENDING_KEYS_MAX` and `SEQUENCE_KEYS_MAX` are 50, the mapping length of Neovim. A const
+    assert in `kvim-input` holds them equal.
+  - `WorktreeMergedScope::COUNT` is `usize::MAX`, so `UndeclaredScopes` never fires for the
+    merged scope.
+  - Gate G-1: the pair scan reads up to the whole buffer on the event loop.
+  - The line input measures the prefix and the text before the cursor at each paint. The
+    cost is linear in the line length.
+- The user answered Q-1 on 2026-12-31: the progress notice values are a kvim design, with
+  values originally from `fidget.nvim`.
 
 ## Open Items / Follow-ups
 
