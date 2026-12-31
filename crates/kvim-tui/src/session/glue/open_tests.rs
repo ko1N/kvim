@@ -21,6 +21,7 @@ use crate::session::messages::MessageLevel;
 use crate::session::{RecoveryDecision, RunState, UnconfirmedWrite};
 
 use super::*;
+use crate::session::file_ops::open::FileReach;
 use crate::session::test_support::*;
 
 fn layout(label: &str) -> TempDir {

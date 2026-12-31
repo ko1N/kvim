@@ -3,7 +3,7 @@
 use kvim_input::{Mode, PromptKind, TreePrompt};
 use kvim_terminal::KeyCode;
 
-use crate::session::types::RunState;
+use crate::session::types::{Redraw, RunState};
 
 use super::*;
 use crate::session::test_support::*;

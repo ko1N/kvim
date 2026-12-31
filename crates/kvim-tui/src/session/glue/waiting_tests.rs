@@ -16,6 +16,7 @@ use ratatui::layout::Rect;
 use super::*;
 use crate::embed::EditorAccess;
 use crate::session::test_support::*;
+use crate::session::waiting::{StoppedWork, WAIT_NOTICE_DELAY};
 use crate::session::{ConfirmedAction, RunState, Session, UnconfirmedWrite, test_root};
 
 /// The last moment before the notice of a wait that started at zero.

@@ -18,15 +18,13 @@ use crate::session::Session;
 use crate::session::analysis::BufferAnalysis;
 use crate::session::close::UnsavedChanges;
 use crate::session::confirm::ConfirmedAction;
+use crate::session::file_ops::reload::{PendingReload, ReloadOrigin, UnsavedText};
 use crate::session::file_ops::save::NO_FILE_NAME_NOTE;
 use crate::session::file_ops::{BlockingFile, PendingFile};
 use crate::session::messages::MessageLevel;
 use crate::session::messages::{failure_text, file_counts};
 use crate::session::pointer::PointerDragState;
 use crate::session::types::Redraw;
-
-#[allow(unused_imports, reason = "the unit file holds the types of this part")]
-use crate::session::file_ops::reload::*;
 
 impl Session {
     /// Reads the file of the focused window again.

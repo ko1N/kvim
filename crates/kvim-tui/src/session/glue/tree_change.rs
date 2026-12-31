@@ -15,13 +15,11 @@ use crate::embed::EditorEvent;
 use crate::session::file_ops::BlockingFile;
 use crate::session::file_ops::reload::ReloadOrigin;
 use crate::session::sidebar::TreeMutationQueueRefusal;
+use crate::session::tree_change::ChangeKind;
 use crate::session::{
     ConfirmedAction, EditorAccess, LanguageRequest, MessageLevel, PendingFile, Redraw, Refusal,
     SaveWait, Session, TreeChange, TreeRefusal, UnconfirmedWrite,
 };
-
-#[allow(unused_imports, reason = "the unit file holds the types of this part")]
-use crate::session::tree_change::*;
 
 impl Session {
     /// Requests one staged change of the tree, or reports the refusal.

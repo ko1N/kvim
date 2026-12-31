@@ -23,8 +23,10 @@ use crate::session::{
 };
 
 use super::super::file_ops::quit;
-#[allow(unused_imports, reason = "the unit file holds the types of this part")]
-use crate::session::waiting::*;
+use crate::session::waiting::{
+    SaveWait, StoppedWork, Unconfirmed, UnconfirmedSave, UnconfirmedWrite, ends_editor,
+    without_quit,
+};
 
 impl Session {
     /// Returns the name of the file that one save writes.

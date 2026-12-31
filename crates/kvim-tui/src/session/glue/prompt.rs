@@ -12,7 +12,8 @@ use kvim_input::LineChange;
 
 use super::super::effect::Step;
 use super::super::prompt::{PromptEffect, PromptSeed, PromptState};
-use super::super::*;
+use crate::session::Session;
+use crate::session::types::Redraw;
 
 impl Session {
     /// Opens one line prompt and moves input to it.

@@ -6,7 +6,8 @@
 
 use kvim_workspace::{PickerRequest, PickerResult};
 
-use super::super::*;
+use crate::session::Session;
+use crate::session::types::Redraw;
 
 impl Session {
     /// Asks for the workspace walk when the line first holds a path argument.

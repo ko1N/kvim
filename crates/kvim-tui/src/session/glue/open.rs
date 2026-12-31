@@ -19,14 +19,12 @@ use kvim_workspace::{
 use crate::language::{LanguageRoute, PendingPosition, formatter};
 use crate::session::Session;
 use crate::session::command_line::PathSyntax;
+use crate::session::file_ops::open::FileReach;
 use crate::session::file_ops::{BlockingFile, OpenTarget, PendingFile};
 use crate::session::held_input::HeldInput;
 use crate::session::messages::MessageLevel;
 use crate::session::messages::{failure_text, file_counts};
 use crate::session::types::Redraw;
-
-#[allow(unused_imports, reason = "the unit file holds the types of this part")]
-use crate::session::file_ops::open::*;
 
 impl Session {
     /// Sets which files the file commands reach.
