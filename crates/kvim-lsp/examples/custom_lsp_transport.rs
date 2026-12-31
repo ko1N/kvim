@@ -23,6 +23,6 @@ async fn main() -> Result<(), LspError> {
     })?;
     println!("connected with caller-supplied transport");
     drop(streams);
-    process.kill().await.expect("the cleanup task ends");
+    process.close().await.await.expect("the cleanup task ends");
     Ok(())
 }

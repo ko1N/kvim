@@ -853,8 +853,8 @@ patch release must not intentionally break a documented public facade.
     `LspBound::{InputBytes, OutputBytes, Messages, RelatedInformation, SourceBytes,
     DiagnosticMessageBytes, RequestBytes, Languages, ResultIdBytes, ServerArguments,
     ServerArgumentBytes, ServerCommandBytes, Sessions, Projects, Processes, QueueCapacity}`.
-    `ProjectManager::new` takes no argument. `ServerProcess::close` takes no intent and
-    returns the collecting task, `ServerProcess::kill` ends the group at once, and
+    `ProjectManager::new` takes no argument. `ServerProcess::close` is async, takes no
+    intent, and returns the collecting task after the group received its kill, and
     `shutdown` takes the writer alone and waits for no answer. `ServerProcess::open` and
     `ServerSupervisor` take a `ReportSink`, which waits for room, instead of a closure that
     never waits. `LspError::EmptyLanguage` replaces the bound error of an empty language.

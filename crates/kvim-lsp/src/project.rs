@@ -532,16 +532,14 @@ where
         )
         .await;
         if matches!(outcome, AttemptOutcome::Stopped) {
-            // The session ends: kvim sends `shutdown` and `exit`, waits for no
-            // answer, and ends the process group once the frames reached the
-            // server. A task without a deadline collects the child (D-023).
+            // The session ends: kvim sends `shutdown` and `exit` and waits for
+            // no answer.
             let _ = shutdown(&mut writer).await;
-            drop(writer);
-            drop(process.close());
-        } else {
-            // A failed attempt has no server worth a polite end.
-            drop(process.kill());
         }
+        // The group receives its kill before this call returns, so the end of
+        // the editor leaves no server behind. A task without a deadline reaps
+        // the child (D-023).
+        drop(process.close().await);
         outcome
     }
 
@@ -967,22 +965,25 @@ impl Drop for FinishGuard {
 
 /// The sink that forwards the facts of one server process to the project queue.
 ///
-/// The sink waits for room, so no fact is dropped (D-022).
+/// The sink waits for room, so no fact is dropped while the project runs
+/// (D-022). A cancelled project gives the fact up, so a full queue never holds
+/// the end of the project.
 #[derive(Clone)]
 struct ProjectReports {
     address: ServerAddress,
     events: mpsc::Sender<ProjectEvent>,
+    /// The token that ends the project.
+    cancellation: CancellationToken,
 }
 
 impl ReportSink for ProjectReports {
     async fn report(&self, report: ServerReport) {
-        let _ = self
-            .events
-            .send(ProjectEvent::new(
-                self.address,
-                ServerEvent::Reported(report),
-            ))
-            .await;
+        let event = ProjectEvent::new(self.address, ServerEvent::Reported(report));
+        tokio::select! {
+            biased;
+            () = self.cancellation.cancelled() => {}
+            _ = self.events.send(event) => {}
+        }
     }
 }
 
@@ -1021,6 +1022,7 @@ async fn drive_server<C>(
         report: ProjectReports {
             address,
             events: reports,
+            cancellation: cancellation.clone(),
         },
     };
     supervisor.run(&cancellation).await;

@@ -390,7 +390,7 @@ fn controlled_process(
 }
 
 #[tokio::test]
-async fn graceful_cleanup_reaps_without_termination_and_finishes_stderr() {
+async fn cleanup_of_an_exited_child_terminates_idempotently_and_finishes_stderr() {
     let mut fixture = controlled_process(None, false);
     fixture.stderr.take();
     fixture
@@ -403,9 +403,11 @@ async fn graceful_cleanup_reaps_without_termination_and_finishes_stderr() {
         .process
         .close()
         .await
+        .await
         .expect("the cleanup task ends");
 
-    assert_eq!(fixture.terminated.load(Ordering::Relaxed), 0);
+    // Termination of an exited child is an idempotent success.
+    assert_eq!(fixture.terminated.load(Ordering::Relaxed), 1);
     assert_eq!(fixture.waited.load(Ordering::Relaxed), 1);
     assert!(fixture.dropped.load(Ordering::Relaxed));
     assert!(fixture.reports.recv().await.is_none());
@@ -419,6 +421,7 @@ async fn hung_graceful_cleanup_terminates_once_and_reaps_once() {
         .process
         .close()
         .await
+        .await
         .expect("the cleanup task ends");
     assert_eq!(fixture.terminated.load(Ordering::Relaxed), 1);
     assert_eq!(fixture.waited.load(Ordering::Relaxed), 1);
@@ -429,7 +432,12 @@ async fn hung_graceful_cleanup_terminates_once_and_reaps_once() {
 async fn immediate_cleanup_terminates_before_its_single_reap() {
     let mut fixture = controlled_process(None, true);
     fixture.stderr.take();
-    fixture.process.kill().await.expect("the cleanup task ends");
+    fixture
+        .process
+        .close()
+        .await
+        .await
+        .expect("the cleanup task ends");
     assert_eq!(fixture.terminated.load(Ordering::Relaxed), 1);
     assert_eq!(fixture.waited.load(Ordering::Relaxed), 1);
 }
@@ -445,7 +453,12 @@ async fn immediate_cleanup_of_exited_lifecycle_reports_no_termination_failure() 
         .send(Ok(ExitStatus::from_raw(0)))
         .expect("wait owner remains");
 
-    fixture.process.kill().await.expect("the cleanup task ends");
+    fixture
+        .process
+        .close()
+        .await
+        .await
+        .expect("the cleanup task ends");
 
     assert_eq!(fixture.terminated.load(Ordering::Relaxed), 1);
     assert_eq!(fixture.waited.load(Ordering::Relaxed), 1);
@@ -466,7 +479,12 @@ async fn cleanup_reports_typed_wait_and_terminate_sources_once() {
             "fixture wait failure",
         )))
         .expect("wait owner remains");
-    fixture.process.kill().await.expect("the cleanup task ends");
+    fixture
+        .process
+        .close()
+        .await
+        .await
+        .expect("the cleanup task ends");
 
     let mut terminate = 0;
     let mut wait = 0;
@@ -487,16 +505,18 @@ async fn cleanup_reports_typed_wait_and_terminate_sources_once() {
 }
 
 #[tokio::test]
-async fn a_child_that_never_exits_keeps_its_cleanup_task_without_a_deadline() {
+async fn closing_kills_the_group_before_it_returns_and_collects_without_a_deadline() {
     let fixture = controlled_process(None, false);
     let dropped = fixture.dropped.clone();
     let terminated = fixture.terminated.clone();
-    let task = fixture.process.kill();
-    while terminated.load(Ordering::Relaxed) == 0 {
-        tokio::task::yield_now().await;
-    }
+
+    // The termination request is complete when the call returns, so a caller
+    // that ends the editor leaves no server behind (D-023).
+    let task = fixture.process.close().await;
+    assert_eq!(terminated.load(Ordering::Relaxed), 1);
+
     // The child never reports its exit, so the task still waits for it. It has
-    // no deadline (D-023), and dropping it drops the lifecycle.
+    // no deadline, and dropping it drops the lifecycle.
     assert!(!task.is_finished());
     assert!(!dropped.load(Ordering::Relaxed));
     task.abort();
@@ -515,7 +535,7 @@ async fn stream_only_cleanup_ends_at_once_when_the_remote_keeps_output_open() {
     }));
     let (process, streams) = ServerProcess::open(&mut factory, |_| {}).expect("streams open");
     drop(streams);
-    time::timeout(TEST_DEADLINE, process.kill())
+    time::timeout(TEST_DEADLINE, async { process.close().await.await })
         .await
         .expect("the cleanup of a stream pair holds no process")
         .expect("the cleanup task ends");
@@ -592,7 +612,7 @@ async fn server_process_opens_a_fresh_custom_transport_for_each_attempt() {
             .await
             .expect("write request frame");
         drop(streams);
-        process.kill().await.expect("the cleanup task ends");
+        process.close().await.await.expect("the cleanup task ends");
     }
     assert_eq!(attempts.load(std::sync::atomic::Ordering::Relaxed), 2);
 }
@@ -739,7 +759,7 @@ async fn records_the_standard_error_of_a_server_that_exits_at_once() {
     let (process, mut reports) = shell("printf '%s\\n' \"$1\" >&2; exit 1", &["shim", SHIM_LINE]);
 
     let lines = recorded_bytes(&mut reports, SHIM_LINE.len()).await;
-    process.close().await.expect("the cleanup task ends");
+    process.close().await.await.expect("the cleanup task ends");
     assert!(
         lines.iter().any(|line| line == SHIM_LINE),
         "the recorded output names the cause, not {lines:?}"
@@ -760,7 +780,7 @@ async fn drains_and_records_a_server_that_writes_a_great_deal() {
     let (process, mut reports) = shell(&script, &["flood", &line]);
 
     let lines = recorded_bytes(&mut reports, line.len() * writes).await;
-    process.close().await.expect("the cleanup task ends");
+    process.close().await.await.expect("the cleanup task ends");
     assert!(
         lines
             .iter()
@@ -847,7 +867,7 @@ async fn a_server_that_stops_reading_never_holds_a_write() {
         "a server that only waits reports no failure"
     );
     drop(streams);
-    time::timeout(TEST_DEADLINE, process.kill())
+    time::timeout(TEST_DEADLINE, async { process.close().await.await })
         .await
         .expect("the close ends the writer task")
         .expect("the cleanup task ends");
@@ -925,7 +945,7 @@ async fn the_end_of_a_server_ends_the_programs_that_it_started() {
         assert!(is_running(started).await, "the program runs before the end");
 
         if close {
-            process.kill().await.expect("the cleanup task ends");
+            process.close().await.await.expect("the cleanup task ends");
         } else {
             drop(process);
         }

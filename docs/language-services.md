@@ -1280,6 +1280,26 @@ a state where no session holds a copy:
 kvim opens no document again for those states, because no copy can drift. A
 stopped server that restarts opens every document again on its own.
 
+## The End Of A Server
+
+A session that ends sends `shutdown` and `exit` and waits for no answer (D-023).
+`ServerProcess::close` then asks the lifecycle to end the process group and
+returns when that request is complete, so the group has received its kill before
+the session task ends. The editor waits for the session tasks at exit, so no
+server outlives it. A task without a deadline reaps the child, and a stream pair
+without a child has nothing to end. A server that fails an attempt ends the same
+way.
+
+The result queue of a session holds one result, and every send waits for the
+editor to take it (D-022). The editor sends to a session through a queue that
+never blocks, and a session blocks on the result queue only while the session
+runs: a cancelled session gives the result up, also the facts of the standard
+error, so neither side can wait for the other when the editor ends.
+
+A transaction of many changes costs more as incremental changes than as the
+document. The session then opens the document again with its exact text, which
+is the smaller message. One change always stays incremental.
+
 A refused close names no buffer, so kvim opens no document again. That server
 keeps one document that the editor no longer holds at that path, and the next
 open of that path replaces the copy.

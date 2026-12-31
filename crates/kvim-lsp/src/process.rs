@@ -798,54 +798,39 @@ impl ServerProcess {
         Ok((process, streams))
     }
 
-    /// Ends the process after its queued frames reached it, and returns the
-    /// task that collects it.
+    /// Ends the process group now and returns the task that collects the child.
     ///
-    /// The call returns at once. The returned task waits until the writer task
-    /// has handed every queued frame to the server, or until the server exits
-    /// on its own. It then ends the process group, reaps the child, and joins
-    /// the tasks of the session. The task has no deadline (D-023): the caller
-    /// may drop the handle, and the task goes on, or a test may await it.
-    /// [`ServerProcess::kill`] skips the first wait.
-    pub fn close(self) -> JoinHandle<()> {
-        tokio::spawn(async move {
-            let mut process = self;
-            process.finish(true).await;
-        })
-    }
-
-    /// Ends the process group at once and returns the task that collects it.
-    pub fn kill(self) -> JoinHandle<()> {
-        tokio::spawn(async move {
-            let mut process = self;
-            process.finish(false).await;
-        })
-    }
-
-    /// Terminates, reaps, and joins every task of the process.
-    async fn finish(&mut self, flush: bool) {
+    /// The call waits for the termination request alone: when it returns, the
+    /// group has received its kill, so a caller that ends the editor leaves no
+    /// server behind (D-023). The returned task reaps the child and joins the
+    /// tasks of the session. It has no deadline: the caller may drop the
+    /// handle, and the task goes on, or a test may await it.
+    ///
+    /// The caller sends `shutdown` and `exit` before this call and waits for no
+    /// answer. A stream pair without a child has nothing to terminate.
+    pub async fn close(mut self) -> JoinHandle<()> {
+        let mut pending = None;
         if let Some(mut lifecycle) = self.lifecycle.take() {
-            let mut wait = lifecycle.wait();
-            let mut reaped = None;
-            if flush {
-                tokio::select! {
-                    biased;
-                    result = &mut wait => reaped = Some(result),
-                    _ = &mut self.writer => {}
-                }
-            }
-            let result = match reaped {
-                Some(result) => result,
-                None => {
-                    if let Err(error) = lifecycle.terminate().await {
-                        (self.report)(ServerReport::CleanupFailed(error.into())).await;
-                    }
-                    wait.await
-                }
-            };
-            if let Err(error) = result {
+            let wait = lifecycle.wait();
+            if let Err(error) = lifecycle.terminate().await {
                 (self.report)(ServerReport::CleanupFailed(error.into())).await;
             }
+            pending = Some((lifecycle, wait));
+        }
+        tokio::spawn(async move {
+            let mut process = self;
+            process.collect(pending).await;
+        })
+    }
+
+    /// Reaps the child, ends the tasks of the session, and joins the recorder.
+    async fn collect(&mut self, pending: Option<(Box<dyn ServerProcessHandle>, ServerWait)>) {
+        if let Some((lifecycle, wait)) = pending {
+            // The lifecycle stays alive until the child is reaped.
+            if let Err(error) = wait.await {
+                (self.report)(ServerReport::CleanupFailed(error.into())).await;
+            }
+            drop(lifecycle);
         }
         self.reader.abort();
         // The process ended, so no frame that still waits can reach it.

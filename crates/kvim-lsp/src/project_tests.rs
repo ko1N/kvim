@@ -608,8 +608,10 @@ async fn cancellation_during_launch_cleans_up_without_a_restart() {
     running.await.expect("the supervisor ends");
 
     assert_eq!(requests.lock().expect("request record lock").len(), 1);
-    settled(&active).await;
+    // The group has received its kill when `run` returns, so the end of the
+    // editor leaves no server behind. The reaping follows in its own task.
     assert_eq!(terminated.load(Ordering::Relaxed), 1);
+    settled(&active).await;
     assert_eq!(waited.load(Ordering::Relaxed), 1);
     assert!(matches!(
         received.recv().await.map(|event| event.event),

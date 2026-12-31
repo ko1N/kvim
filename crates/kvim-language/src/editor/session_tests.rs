@@ -3170,6 +3170,37 @@ async fn a_full_result_queue_never_holds_a_cancelled_session() {
         .expect("the session task does not panic");
 }
 
+#[tokio::test]
+async fn a_full_result_queue_holds_a_report_only_until_the_session_is_cancelled() {
+    use crate::editor::session::LanguageReports;
+    use kvim_lsp::ReportSink;
+    use tokio_util::sync::CancellationToken;
+
+    let (events, mut received) = tokio::sync::mpsc::channel(1);
+    let cancellation = CancellationToken::new();
+    let sink = LanguageReports {
+        server: crate::mock::SERVER,
+        events,
+        cancellation: cancellation.clone(),
+    };
+    // The first fact fills the one slot, and the second waits for room.
+    sink.report(ServerReport::Started).await;
+    let waiting = tokio::spawn({
+        let sink = sink.clone();
+        async move { sink.report(ServerReport::Output("second".to_owned())).await }
+    });
+    tokio::task::yield_now().await;
+    assert!(!waiting.is_finished(), "a running session waits for room");
+
+    // Cancellation gives the fact up, so the exit of the editor never waits.
+    cancellation.cancel();
+    time::timeout(TEST_DEADLINE, waiting)
+        .await
+        .expect("the cancelled sink ends")
+        .expect("the sink task does not panic");
+    assert!(received.try_recv().is_ok(), "the first fact stays queued");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_server_that_stops_reading_never_holds_the_session() {
     let (mut harness, mut server) = connected();

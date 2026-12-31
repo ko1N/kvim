@@ -674,6 +674,7 @@ async fn supervise(
         report: LanguageReports {
             server,
             events: reports,
+            cancellation: cancellation.clone(),
         },
     };
     supervisor.run(&cancellation).await;
@@ -694,17 +695,21 @@ async fn supervise(
 struct LanguageReports {
     server: LanguageServerId,
     events: mpsc::Sender<LanguageEvent>,
+    /// The token that ends the session, also while the result queue is full.
+    cancellation: CancellationToken,
 }
 
 impl ReportSink for LanguageReports {
     async fn report(&self, report: ServerReport) {
-        let _ = self
-            .events
-            .send(LanguageEvent {
-                server: self.server,
-                outcome: LanguageOutcome::Reported(report),
-            })
-            .await;
+        // A cancelled session gives the fact up, so a full queue never holds the
+        // exit of the editor.
+        let _ = deliver(
+            &self.events,
+            self.server,
+            LanguageOutcome::Reported(report),
+            &self.cancellation,
+        )
+        .await;
     }
 }
 
