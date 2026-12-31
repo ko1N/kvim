@@ -1064,7 +1064,7 @@ async fn reports_a_malformed_answer_without_stopping_the_session() {
     assert!(matches!(
         harness.next().await,
         LanguageOutcome::Failed {
-            error: LspError::MalformedResponse,
+            error: LspError::Json(_),
             ..
         }
     ));
