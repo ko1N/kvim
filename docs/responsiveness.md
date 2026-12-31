@@ -112,7 +112,7 @@ below must always agree.
 
 | Bound | Constant | Value | Rationale |
 |---|---|---|---|
-| Result queue | none | unbounded | A result exists only for a request that holds a worker or process permit, so the permits bound the results that wait. |
+| Result queue | none | unbounded | A result exists only for a request that holds a worker or process permit, so the permits bound the results that wait. A streamed command adds one event for each part that its consumer asked for. |
 | Process concurrency | `RuntimeLimits::processes` | `parallelism()` by default | The host sets the count. The default is the detected parallelism, with one as the fallback. |
 | Worker concurrency | `RuntimeLimits::workers` | `parallelism()` by default | The host sets the count. The Tokio `max_blocking_threads` of the host is the sum of the worker counts and `WATCH_BLOCKING_THREADS`. |
 | Process input and output | `OutputBound` of `ProcessRequest` | set by each caller | Each caller states a byte bound for standard output and one for standard error, or `Unbounded` for a listing whose size follows the repository. The count is per stream. |
@@ -138,6 +138,12 @@ because a formatted document or a clipboard text is only correct as a whole.
 `OutputOverflow::KeepPrefix` keeps the bytes up to the limit, stops the command,
 and sets `ProcessOutput::truncated`. The search picker uses it, because the
 first matches are useful alone.
+
+A streamed command returns its standard output in parts (D-046). The runtime
+reads one part and waits until the consumer asks for it. The pipe then fills,
+and the full pipe stops the command. So a streamed list needs no output bound.
+`Runtime::submit_streamed_process` starts it, and `PartDemand::ask_next` asks
+for the next part. A cancellation ends the command also while it waits.
 
 [`files.md`](files.md) owns picker, file, tree, and workspace-watch limits.
 [`language-services.md`](language-services.md) owns analysis and protocol

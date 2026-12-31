@@ -9,7 +9,8 @@
 //! Submission never waits. A submission reserves the worker or process permit
 //! in the non-blocking form. When the service is full, submission returns
 //! [`SubmitError::Saturated`] and the caller keeps its previous visible state.
-//! Every accepted request produces exactly one [`RuntimeEvent`].
+//! Every accepted request produces exactly one [`RuntimeEvent`]. A streamed
+//! command also produces one event for each part that its consumer asked for.
 //!
 //! The result queue has no fixed size (D-022). The permits bound the requests
 //! that run, the event loop alone admits work, and each of its owners holds
@@ -39,6 +40,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 mod process;
+mod process_stream;
 mod result_queue;
 mod watch;
 
@@ -51,6 +53,7 @@ mod sim_tests;
 pub use process::{
     OutputBound, OutputOverflow, OutputStream, ProcessOutput, ProcessPurpose, ProcessRequest,
 };
+pub use process_stream::{PartDemand, ProcessPart};
 pub use result_queue::EventReceiver;
 pub use watch::{
     FileWatcher, WATCH_BATCH_QUEUE_MAX, WATCH_COALESCE_WINDOW, WatchBatch, WatchCoverage,

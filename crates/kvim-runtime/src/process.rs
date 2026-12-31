@@ -386,12 +386,12 @@ pub(crate) async fn write_input(
 }
 
 /// The overflow rule of the two captured streams of one command.
-struct OutputCapture {
+pub(crate) struct OutputCapture {
     /// The rule for a command that writes more than a stream bound.
-    overflow: OutputOverflow,
+    pub(crate) overflow: OutputOverflow,
     /// Set by the stream that reached its bound under
     /// [`OutputOverflow::KeepPrefix`]. It stops the command.
-    overflowed: CancellationToken,
+    pub(crate) overflowed: CancellationToken,
 }
 
 /// The read buffer for one captured stream.
@@ -405,7 +405,7 @@ const PROCESS_READ_CHUNK_BYTES: usize = 8 * 1024;
 /// pipe holds then are its complete output. The read takes them and stops, as
 /// Neovim does. It does not wait for a process that the command left behind
 /// and that still holds the pipe open.
-async fn read_bounded<R>(
+pub(crate) async fn read_bounded<R>(
     mut reader: R,
     (stream, bound): (OutputStream, OutputBound),
     capture: &OutputCapture,
@@ -445,7 +445,7 @@ where
 }
 
 /// The read end of one pipe of a command.
-trait PipeEnd {
+pub(crate) trait PipeEnd {
     /// Reads the bytes that the pipe holds now, and never waits.
     ///
     /// `Ok(0)` reports an empty pipe and the end of the stream alike, because
