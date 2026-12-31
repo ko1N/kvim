@@ -94,7 +94,14 @@ replaced as `TextSplice` values. One value names the range of the text before
 the change and the range of the text after it. A loaded text, a replaced text,
 and a snapshot hold none.
 
-The history names each text state with a `HistoryState`. A transaction produces a state with a greater value. An undo and a redo return to a state with the value that it had before. `TextBuffer::history_move` gives four states. They are the state that the last change left and the state that it reached. They also include the state below its undo step and the state below the oldest step. A caller that keeps data for each undo step uses these values to find the data again. It also uses them to drop the data of a step that left the history. The findings of a language server use both records. See
+The history names each text state with a `HistoryState`. A transaction produces
+a state with a greater value. An undo and a redo return to a state with the
+value that it had before. `TextBuffer::history_move` gives four states. They are
+the state that the last change left and the state that it reached. They also
+include the state below its undo step and the state below the oldest step. A
+caller that keeps data for each undo step uses these values to find the data
+again. It also uses them to drop the data of a step that left the history. The
+findings of a language server use both records. See
 [`language-services.md`](language-services.md).
 
 ## Undo And Redo
@@ -104,7 +111,10 @@ one transaction, or every transaction of one Insert session part, which
 [`input-actions.md`](input-actions.md#the-insert-session) defines. One undo
 reverses one step. One redo reapplies one reversed step.
 
-The history composes the transactions of one step into one change. The removed text is therefore at most the text in front of the step. The inserted text is at most the text behind it. So the buffer byte limit bounds an open step without a further limit.
+The history composes the transactions of one step into one change. The removed
+text is therefore at most the text in front of the step. The inserted text is at
+most the text behind it. So the buffer byte limit bounds an open step without a
+further limit.
 
 A step records the cursor position where it started. Undo restores that
 position. A step of one transaction also records the position behind it, which
@@ -142,10 +152,15 @@ A combining mark keeps its own character position. `core` validates character
 boundaries only, because a grapheme cluster boundary needs a segmentation table
 that `core` does not hold. The `editor` module owns that table.
 
-Every cursor column stands on a grapheme cluster boundary of its line. The `Cursor` constructors hold the rule. Every motion, every clamp, and every operator range reaches one of them. So no cursor stands between a letter and its combining mark. One horizontal step passes one whole cluster, and one backward
+Every cursor column stands on a grapheme cluster boundary of its line. The
+`Cursor` constructors hold the rule. Every motion, every clamp, and every
+operator range reaches one of them. So no cursor stands between a letter and its
+combining mark. One horizontal step passes one whole cluster, and one backward
 delete removes one whole cluster.
 
-A range keeps the same rule. One module of `editor` turns cursor positions into character ranges. So an inclusive end, a Visual selection, a rectangle, and a paste position never stop inside a cluster. A rectangle names character columns,
+A range keeps the same rule. One module of `editor` turns cursor positions into
+character ranges. So an inclusive end, a Visual selection, a rectangle, and a
+paste position never stop inside a cluster. A rectangle names character columns,
 so it widens to whole clusters on each line. The word motions and the word
 objects give a cluster the class of its first character.
 
@@ -180,7 +195,9 @@ the document as the formatter wrote it.
 ## Lines And The File End
 
 A line ending terminates its line. It does not separate that line from an empty
-line behind it. A file that ends with one line ending therefore holds as many lines as it holds line endings. This is the count that the reference editor shows. `"one\ntwo\n"` and `"one\ntwo"` both hold two lines.
+line behind it. A file that ends with one line ending therefore holds as many
+lines as it holds line endings. This is the count that the reference editor
+shows. `"one\ntwo\n"` and `"one\ntwo"` both hold two lines.
 
 The buffer text always ends with a line ending. The last line then carries a
 terminator like every other line, so `o`, `Enter`, and a paste open a new line
@@ -190,10 +207,12 @@ A save writes the buffer text. Text that is not empty therefore always ends with
 a line ending, also for a new file and for a file that had none. The load does
 not mark such a buffer as modified.
 
-A buffer can hold no line, as in the reference editor. That is the state of a new file, of an empty file, and of a buffer after a linewise delete of every line. It is also the state when that delete removes only one empty line. It shows one empty
-line, and its save writes no byte. A buffer with one empty line writes one line
-ending. An insert gives the buffer a line, and undo restores the earlier state.
-`files.md` owns the save.
+A buffer can hold no line, as in the reference editor. That is the state of a
+new file, of an empty file, and of a buffer after a linewise delete of every
+line. It is also the state when that delete removes only one empty line. It
+shows one empty line, and its save writes no byte. A buffer with one empty line
+writes one line ending. An insert gives the buffer a line, and undo restores the
+earlier state. `files.md` owns the save.
 
 A buffer always shows at least one line, so a delete of every line keeps one
 line ending in the buffer text. Every planned edit keeps the terminator of the
@@ -251,8 +270,10 @@ and owns the automatic indent rule and the shift commands.
 A new line receives an automatic indent. The `Enter` key in Insert mode and the
 `o` and `O` commands all use the same rule.
 
-The language adapter owns the rule. The syntax-tree rule derives the indent from the parse result. A new line inside a block gains one level. A closing delimiter loses one level. The adapter names the node kinds and the delimiters
-of its language, so the rule holds for every language. See
+The language adapter owns the rule. The syntax-tree rule derives the indent from
+the parse result. A new line inside a block gains one level. A closing delimiter
+loses one level. The adapter names the node kinds and the delimiters of its
+language, so the rule holds for every language. See
 [`language-services.md`](language-services.md).
 
 kvim uses a fallback rule when no adapter serves the buffer, or when the syntax

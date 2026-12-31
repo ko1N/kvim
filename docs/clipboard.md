@@ -52,7 +52,9 @@ behavior that the editor always had. An embedded editor keeps the default until
 its host grants more.
 
 `Session` keeps the granted policy in one `clipboard_access` field, and
-`Session::clipboard_access` returns it. The field is not a second copy of a readable fact. `SessionClipboard` holds a boxed platform boundary and can report no policy. So this field is the only record of what the host granted. The
+`Session::clipboard_access` returns it. The field is not a second copy of a
+readable fact. `SessionClipboard` holds a boxed platform boundary and can report
+no policy. So this field is the only record of what the host granted. The
 accessor mirrors `Session::access` for the editor access policy, so a host reads
 back both grants through the same shape. Both stay.
 
@@ -103,10 +105,13 @@ register already holds the value. A paste waits for the second step, because it
 needs the clipboard text. A paste that waits changes nothing, so the buffer stays
 exactly as it was until the read resolves.
 
-A paste lands where its key was pressed (D-017). It takes the buffer, the window, the cursor, the selection, and the mode of that moment. It does so also when a background answer shows another buffer in that window before the read resolves. A reload or
-a format can change the text under a waiting paste. The paste then lands at the
-cursor that the window holds now, and kvim drops it when the window left that
-buffer. A paste that starts in the file sidebar changes no buffer.
+A paste lands where its key was pressed (D-017). It takes the buffer, the
+window, the cursor, the selection, and the mode of that moment. It does so also
+when a background answer shows another buffer in that window before the read
+resolves. A reload or a format can change the text under a waiting paste. The
+paste then lands at the cursor that the window holds now, and kvim drops it when
+the window left that buffer. A paste that starts in the file sidebar changes no
+buffer.
 
 A paste key that arrives while the startup file loads waits for that load, so it
 pastes into the startup file (D-017). A host can queue its startup file while a
@@ -116,7 +121,8 @@ that buffer.
 ## Held Input
 
 Input that arrives while a paste waits is held in order and runs after the paste
-(D-017). `pG` therefore gives the same result as in Neovim. A successful, a failed, and an abandoned read each end the wait.
+(D-017). `pG` therefore gives the same result as in Neovim. A successful, a
+failed, and an abandoned read each end the wait.
 [`input-actions.md`](input-actions.md#held-input) owns the rule of held input,
 which file operations use too.
 
@@ -142,7 +148,9 @@ the bound refuses leaves it unconfirmed until a later write succeeds. A copy of
 another program therefore has no effect on a paste in that time.
 
 The session runs one clipboard operation at a time, and one publication slot
-holds it. A newer operation cancels the command of the operation that it replaces. It resolves that operation from internal state. So a waiting paste can never wait for a result that no longer arrives. A paste that needs no read
+holds it. A newer operation cancels the command of the operation that it
+replaces. It resolves that operation from internal state. So a waiting paste can
+never wait for a result that no longer arrives. A paste that needs no read
 replaces no operation, so a write that did not start yet still happens.
 
 ## Exit
@@ -152,7 +160,9 @@ Neovim. The shutdown hands the waiting write command to the runtime before it
 rejects new work, and it does not cancel a write command. The runtime waits for
 that command within the deadline of the command.
 
-A write command is a handover process. It keeps the text in a background process after it ends. `wl-copy`, `xclip`, and `xsel` do this. So kvim reads no output of a write command. Its exit status alone reports the outcome.
+A write command is a handover process. It keeps the text in a background process
+after it ends. `wl-copy`, `xclip`, and `xsel` do this. So kvim reads no output
+of a write command. Its exit status alone reports the outcome.
 
 ## Linewise Values Across The Boundary
 
@@ -161,7 +171,9 @@ carries text only. It carries no shape.
 
 kvim keeps the shape with the written state. On a paste, kvim compares the
 clipboard text with that value. Equal text means the clipboard still holds the
-kvim value, so the paste uses the recorded shape. Different text means another application wrote the clipboard. The paste then treats the text as characterwise. If the text ends with a line ending, it is linewise.
+kvim value, so the paste uses the recorded shape. Different text means another
+application wrote the clipboard. The paste then treats the text as
+characterwise. If the text ends with a line ending, it is linewise.
 
 This rule keeps `yy` followed by `p` linewise, and it keeps an external copy
 usable.
@@ -209,7 +221,8 @@ provably did not happen, or whether kvim never learned the outcome.
 A command that kvim stopped waiting for proves no outcome, so kvim shows no
 failure for it.
 
-kvim keeps the register value on every one of these paths. The next paste takes it after a write without success. So a silent outcome loses nothing.
+kvim keeps the register value on every one of these paths. The next paste takes
+it after a write without success. So a silent outcome loses nothing.
 
 The editor stays fully usable without any clipboard command. A remote terminal
 without a clipboard tool is a supported environment.

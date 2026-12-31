@@ -10,7 +10,8 @@ Fable model made each choice below on 2026-12-25. The user can overrule each one
 A row describes the agreed behavior. The code can still differ from it. When a change
 implements a row, that change also updates the owning document.
 
-- "Run" means that a real `nvim` 0.12 with the user's options and mappings showed the behavior.
+- "Run" means that a real `nvim` 0.12 with the user's options and mappings showed the
+  behavior.
 - "Source" means that the installed plugin source shows it.
 - "Known" means that it comes from knowledge of Neovim and was not run.
 - "Chosen" means that Neovim gives no exact answer.
