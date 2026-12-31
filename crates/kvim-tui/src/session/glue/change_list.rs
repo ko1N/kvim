@@ -48,11 +48,25 @@ impl Session {
     /// A file that an earlier burst created and this one shows gone leaves the
     /// list, so the temporary file of an atomic write neither stays listed
     /// nor counts for follow. The burst tells it, so the loop reads no file.
+    ///
+    /// Follow takes the last named file that the burst neither shows gone nor
+    /// created without a buffer. A created file can be the temporary file of
+    /// an atomic write, so follow opens it only after a later burst names it.
     pub(in crate::session) fn note_watched_files(&mut self, batch: &WatchBatch) {
         let files = batch.files();
-        self.follow_burst(files.last().cloned());
+        let created = batch.created_files();
+        let left = batch.left_files();
+        let followed = files
+            .iter()
+            .rev()
+            .find(|path| {
+                left.binary_search(path).is_err()
+                    && (created.binary_search(path).is_err()
+                        || self.buffers.find_path(path).is_some())
+            })
+            .cloned();
+        self.follow_burst(followed);
         if self.env.settings.changes.incoming_highlights {
-            let created = batch.created_files();
             for path in files {
                 if self.buffers.find_path(&path).is_some() {
                     continue;

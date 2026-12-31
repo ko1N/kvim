@@ -232,3 +232,29 @@ fn a_temporary_file_of_an_atomic_write_leaves_the_list_and_the_follow_count() {
     type_keys(&mut session, "gc");
     assert_eq!(picker_rows(&session), ["  gone.rs", "  other.rs"]);
 }
+
+#[test]
+fn follow_opens_no_temporary_file_that_a_burst_created() {
+    let (directory, _path, mut session) = opened_file("session-follow-temp", "main.rs", "a\n");
+    let _ = session.toggle_follow();
+    directory.write(".other.rs.tmp", "x\n");
+
+    burst_of(&mut session, &[(".other.rs.tmp", WatchKind::Created)]);
+    while let Some(request) = session.take_file_request() {
+        let _ = session.apply_file_result(request.run());
+    }
+    assert!(is_active(&session, "main.rs"), "follow opens no created file");
+
+    directory.write("other.rs", "x\n");
+    burst_of(
+        &mut session,
+        &[
+            (".other.rs.tmp", WatchKind::RenamedFrom),
+            ("other.rs", WatchKind::RenamedTo),
+        ],
+    );
+    while let Some(request) = session.take_file_request() {
+        let _ = session.apply_file_result(request.run());
+    }
+    assert!(is_active(&session, "other.rs"), "follow opens the target");
+}
