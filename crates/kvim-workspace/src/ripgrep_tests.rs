@@ -2,7 +2,7 @@ use kvim_path::WorktreeRoot;
 
 use crate::temp::TempDir;
 
-use super::{RIPGREP_MATCHES_MAX, parse_matches, ripgrep_command};
+use super::{ParsedMatches, RIPGREP_MATCHES_MAX, parse_matches, ripgrep_command};
 
 fn rows(output: &[u8]) -> Vec<String> {
     let directory = TempDir::new("ripgrep-parse");
@@ -10,7 +10,7 @@ fn rows(output: &[u8]) -> Vec<String> {
     directory.file("a.rs", "");
     let root = WorktreeRoot::open(&directory.path).expect("the fixture root exists");
     parse_matches(&root, output)
-        .0
+        .candidates
         .iter()
         .map(super::Candidate::row)
         .collect()
@@ -71,9 +71,9 @@ fn the_match_list_stops_at_the_result_bound() {
     let directory = TempDir::new("ripgrep-bound");
     directory.file("a.rs", "");
     let root = WorktreeRoot::open(&directory.path).expect("the fixture root exists");
-    let (candidates, truncated) = parse_matches(&root, output.as_bytes());
-    assert_eq!(candidates.len(), RIPGREP_MATCHES_MAX);
-    assert!(truncated);
+    let parsed = parse_matches(&root, output.as_bytes());
+    assert_eq!(parsed.candidates.len(), RIPGREP_MATCHES_MAX);
+    assert!(parsed.truncated);
 }
 
 #[test]
@@ -122,7 +122,10 @@ fn escaping_and_dangling_records_are_omitted_as_truncated() {
         .expect("the temporary directory supports links");
     let root = WorktreeRoot::open(&directory.path).expect("the fixture root exists");
 
-    let (candidates, truncated) = parse_matches(
+    let ParsedMatches {
+        candidates,
+        truncated,
+    } = parse_matches(
         &root,
         b"./escape.rs\x001:1:outside\n./dangling.rs\x001:1:missing\n",
     );
@@ -140,7 +143,10 @@ fn a_contained_link_record_publishes_its_resolved_identity() {
         .expect("the temporary directory supports links");
     let root = WorktreeRoot::open(&directory.path).expect("the fixture root exists");
 
-    let (candidates, truncated) = parse_matches(&root, b"./alias.rs\x001:1:match\n");
+    let ParsedMatches {
+        candidates,
+        truncated,
+    } = parse_matches(&root, b"./alias.rs\x001:1:match\n");
 
     assert!(!truncated);
     assert_eq!(candidates.len(), 1);
@@ -171,7 +177,10 @@ fn a_path_that_holds_colons_stays_one_field() {
     directory.file("co:1:2/x.txt", "");
     let root = WorktreeRoot::open(&directory.path).expect("the fixture root exists");
 
-    let (candidates, truncated) = parse_matches(&root, b"./co:1:2/x.txt\x007:3:needle\n");
+    let ParsedMatches {
+        candidates,
+        truncated,
+    } = parse_matches(&root, b"./co:1:2/x.txt\x007:3:needle\n");
 
     assert!(!truncated);
     assert_eq!(candidates.len(), 1);

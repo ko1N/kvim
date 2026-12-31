@@ -248,13 +248,13 @@ impl PickerRequest {
                 oversized_ignore_files: Vec::new(),
             };
         };
-        let (candidates, truncated) = parse_matches(&root, &output.stdout);
+        let parsed = parse_matches(&root, &output.stdout);
         PickerResult::Candidates {
             query,
-            candidates,
+            candidates: parsed.candidates,
             // The process service stopped a search that wrote more than the
             // output limit, and the parser stopped at the match bound.
-            truncated: truncated || output.truncated,
+            truncated: parsed.truncated || output.truncated,
             oversized_ignore_files: Vec::new(),
         }
     }

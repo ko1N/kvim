@@ -112,8 +112,8 @@ pub use request::{
 };
 #[cfg(feature = "services")]
 pub use ripgrep::{
-    RIPGREP_COLUMNS_MAX, RIPGREP_MATCHES_MAX, RIPGREP_OUTPUT_BYTES_MAX, RIPGREP_PROGRAM,
-    parse_matches, ripgrep_command,
+    ParsedMatches, RIPGREP_COLUMNS_MAX, RIPGREP_MATCHES_MAX, RIPGREP_OUTPUT_BYTES_MAX,
+    RIPGREP_PROGRAM, parse_matches, ripgrep_command,
 };
 #[cfg(feature = "services")]
 pub use tree::{

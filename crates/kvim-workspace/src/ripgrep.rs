@@ -92,6 +92,16 @@ pub fn ripgrep_command(root: &WorktreeRoot, query: &str) -> ProcessRequest {
     request
 }
 
+/// The candidates that one search output holds.
+#[derive(Debug)]
+pub struct ParsedMatches {
+    /// The parsed candidates, at most [`RIPGREP_MATCHES_MAX`].
+    pub candidates: Vec<Candidate>,
+    /// Whether the parser dropped output: a record that the output limit cut,
+    /// a malformed record, or a match above the bound.
+    pub truncated: bool,
+}
+
 /// Turns the captured output of one search into candidates.
 ///
 /// One result line holds the path, a NUL byte, and then the line, the column,
@@ -120,15 +130,15 @@ pub fn ripgrep_command(root: &WorktreeRoot, query: &str) -> ProcessRequest {
 /// let root = WorktreeRoot::open(&directory)?;
 ///
 /// let output = b"./src/main.rs\x0012:5:let value = 1;\nbroken line\n";
-/// let (candidates, truncated) = parse_matches(&root, output);
-/// assert_eq!(candidates.len(), 1, "the malformed line is dropped");
-/// assert_eq!(candidates[0].row(), "main.rs:12  src  let value = 1;");
-/// assert!(!truncated);
+/// let parsed = parse_matches(&root, output);
+/// assert_eq!(parsed.candidates.len(), 1, "the malformed line is dropped");
+/// assert_eq!(parsed.candidates[0].row(), "main.rs:12  src  let value = 1;");
+/// assert!(!parsed.truncated);
 /// # fs::remove_dir_all(&directory)?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[must_use]
-pub fn parse_matches(root: &WorktreeRoot, stdout: &[u8]) -> (Vec<Candidate>, bool) {
+pub fn parse_matches(root: &WorktreeRoot, stdout: &[u8]) -> ParsedMatches {
     let mut candidates = Vec::new();
     let mut truncated = false;
     // `rg` ends every record with a line break, so the text after the last
@@ -156,7 +166,10 @@ pub fn parse_matches(root: &WorktreeRoot, stdout: &[u8]) -> (Vec<Candidate>, boo
         }
         candidates.push(candidate);
     }
-    (candidates, truncated)
+    ParsedMatches {
+        candidates,
+        truncated,
+    }
 }
 
 /// Returns the candidate of one result line, or `None` for a malformed line.
