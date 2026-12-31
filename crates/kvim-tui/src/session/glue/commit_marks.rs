@@ -18,7 +18,13 @@ impl Session {
     }
 
     /// Takes the read of one committed text that the process service runs.
+    ///
+    /// The setting `changes.commit_marks` off reads no committed text, so no
+    /// buffer gets a mark.
     pub(crate) fn take_commit_text_job(&mut self) -> Option<CommitTextJob> {
+        if !self.env.settings.changes.commit_marks {
+            return None;
+        }
         let tree = &self.sidebar.tree;
         let status = |path: &Path| tree.git_state(path);
         let bytes_max = BufferBytesMax::new(self.env.settings.files.max_file_bytes)
@@ -33,6 +39,9 @@ impl Session {
 
     /// Takes the difference of one buffer revision that a worker runs.
     pub(crate) fn take_commit_difference_job(&mut self) -> Option<CommitDifferenceJob> {
+        if !self.env.settings.changes.commit_marks {
+            return None;
+        }
         self.commit.take_difference_job(&self.buffers)
     }
 
@@ -70,3 +79,7 @@ const fn shown(changed: bool) -> Redraw {
         Redraw::Skipped
     }
 }
+
+#[cfg(test)]
+#[path = "commit_marks_tests.rs"]
+mod tests;

@@ -215,3 +215,11 @@ fn default_settings_realize_without_changes() {
     let settings = EditorSettings::default();
     assert_eq!(settings.realize(), Ok(settings));
 }
+
+#[test]
+fn every_change_layer_is_on_by_default() {
+    let changes = EditorSettings::default().changes;
+    assert!(changes.commit_marks);
+    assert!(changes.incoming_highlights);
+    assert!(changes.follow_opens_files);
+}

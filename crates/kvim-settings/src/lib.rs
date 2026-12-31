@@ -577,6 +577,31 @@ impl Default for LanguageSettings {
     }
 }
 
+/// The change marks and the follow mode.
+///
+/// See `docs/changes.md`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ChangeSettings {
+    /// Color the number column by the difference to `HEAD`.
+    pub commit_marks: bool,
+    /// Highlight outside changes until the user saw them.
+    pub incoming_highlights: bool,
+    /// Let follow open a file that no buffer holds.
+    ///
+    /// Off: follow moves among loaded buffers only.
+    pub follow_opens_files: bool,
+}
+
+impl Default for ChangeSettings {
+    fn default() -> Self {
+        Self {
+            commit_marks: true,
+            incoming_highlights: true,
+            follow_opens_files: true,
+        }
+    }
+}
+
 /// The values of pointer behavior.
 ///
 /// Each value must be greater than zero. Neither has a maximum, as in Neovim.
@@ -614,6 +639,8 @@ impl Default for MouseSettings {
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EditorSettings {
+    /// The change marks and the follow mode.
+    pub changes: ChangeSettings,
     /// The visible layout of one editor window.
     pub display: DisplaySettings,
     /// The file load and save policy.
