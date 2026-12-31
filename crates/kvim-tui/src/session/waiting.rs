@@ -204,7 +204,7 @@ impl Session {
             return holds.then_some(redraw.or(Redraw::Needed));
         }
         if self.paste_reads_the_clipboard() {
-            let _paste = self.clipboard_activity.finish();
+            let _paste = self.clipboard.activity.finish();
             self.stopped_work.push(StoppedWork::Clipboard);
             self.drop_held_input();
             self.set_message("the paste was stopped", MessageLevel::Info);
@@ -213,7 +213,7 @@ impl Session {
         if self.copy_writes_the_clipboard() && self.stops_background_work(holds) {
             // The unnamed register keeps the value, so the stopped write loses
             // nothing, and the revision shows that no retry is due.
-            let _copy = self.clipboard_activity.finish();
+            let _copy = self.clipboard.activity.finish();
             self.stopped_work.push(StoppedWork::Clipboard);
             self.set_message("the clipboard write was stopped", MessageLevel::Info);
             return Some(Redraw::Needed);
@@ -274,7 +274,7 @@ impl Session {
     /// Reports whether a paste reads the system clipboard.
     const fn paste_reads_the_clipboard(&self) -> bool {
         matches!(
-            self.clipboard_activity,
+            self.clipboard.activity,
             ClipboardActivity::Queued {
                 work: ClipboardWork::Paste(_),
                 ..
@@ -288,7 +288,7 @@ impl Session {
     /// clipboard (D-023: the user ends that wait with `Ctrl-C`).
     const fn copy_writes_the_clipboard(&self) -> bool {
         matches!(
-            self.clipboard_activity,
+            self.clipboard.activity,
             ClipboardActivity::Queued {
                 work: ClipboardWork::Copy(_),
                 ..

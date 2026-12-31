@@ -119,7 +119,7 @@ impl Session {
     /// stay set after that operation ends.
     pub(super) fn input_wait(&self) -> Option<InputWait> {
         if matches!(
-            self.clipboard_activity,
+            self.clipboard.activity,
             ClipboardActivity::Queued {
                 work: ClipboardWork::Paste(_),
                 ..

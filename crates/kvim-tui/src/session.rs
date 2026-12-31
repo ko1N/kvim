@@ -204,20 +204,10 @@ pub struct Session {
     watch_reported: bool,
     editing: EditingState,
     registers: Registers,
-    /// The system clipboard boundary that the composition root selected.
-    clipboard: SessionClipboard,
-    /// The policy that the host granted for the system clipboard.
-    clipboard_access: ClipboardAccess,
-    /// The clipboard operation that runs now, and how far it progressed.
-    clipboard_activity: ClipboardActivity,
+    /// The system clipboard boundary, its policy, and its running operation.
+    clipboard: ClipboardState,
     /// The input that waits behind a paste (D-017).
     hold: InputHold,
-    /// The unnamed-register revision that the system clipboard already holds.
-    ///
-    /// The revision counts every register write, so one comparison covers every
-    /// yank, delete, and change without a text comparison. See
-    /// `docs/clipboard.md`.
-    clipboard_revision: u64,
     resolver: Resolver,
     /// The language adapters of this build. Only an adapter selects a path.
     languages: LanguageRegistry,
@@ -362,11 +352,8 @@ impl Session {
             watch_reported: false,
             editing: EditingState::new(),
             registers: Registers::default(),
-            clipboard: SessionClipboard::default(),
-            clipboard_access: ClipboardAccess::None,
-            clipboard_activity: ClipboardActivity::Idle,
+            clipboard: ClipboardState::default(),
             hold: InputHold::default(),
-            clipboard_revision: 0,
             resolver: Resolver::new(registry, settings.input),
             languages: LanguageRegistry::first_release(),
             analysis: BTreeMap::new(),
@@ -441,8 +428,8 @@ impl Session {
     /// ```
     #[must_use]
     pub fn with_clipboard(mut self, access: ClipboardAccess) -> Self {
-        self.clipboard = access.realize();
-        self.clipboard_access = access;
+        self.clipboard.system = access.realize();
+        self.clipboard.access = access;
         self
     }
 
@@ -450,7 +437,7 @@ impl Session {
     #[inline]
     #[must_use]
     pub const fn clipboard_access(&self) -> ClipboardAccess {
-        self.clipboard_access
+        self.clipboard.access
     }
 
     /// Sets whether construction keeps the initial Git status request.
@@ -474,7 +461,7 @@ impl Session {
     #[cfg(test)]
     #[must_use]
     pub(super) fn with_session_clipboard(mut self, clipboard: SessionClipboard) -> Self {
-        self.clipboard = clipboard;
+        self.clipboard.system = clipboard;
         self
     }
 
@@ -1578,7 +1565,7 @@ mod waiting;
 
 pub use analysis::{AnalysisRequest, AnalysisResult};
 use analysis::{AnalysisTarget, BufferAnalysis};
-use clipboard_ops::{ClipboardActivity, ClipboardWork, PendingPaste};
+use clipboard_ops::{ClipboardState, ClipboardWork, PendingPaste};
 use close::UnsavedChanges;
 use command_line::no_variable;
 pub(crate) use confirm::ConfirmedAction;

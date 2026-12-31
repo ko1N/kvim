@@ -14,8 +14,37 @@ use kvim_workspace::BufferId;
 use super::Session;
 use super::messages::MessageLevel;
 use super::types::Redraw;
-use crate::clipboard::{ClipboardStep, register_value};
+use crate::clipboard::{ClipboardAccess, ClipboardStep, SessionClipboard, register_value};
 use crate::language::Origin;
+
+/// The system clipboard of one session: its boundary, its policy, and the
+/// operation that runs now.
+#[derive(Debug)]
+pub(super) struct ClipboardState {
+    /// The system clipboard boundary that the composition root selected.
+    pub(super) system: SessionClipboard,
+    /// The policy that the host granted for the system clipboard.
+    pub(super) access: ClipboardAccess,
+    /// The clipboard operation that runs now, and how far it progressed.
+    pub(super) activity: ClipboardActivity,
+    /// The unnamed-register revision that the system clipboard already holds.
+    ///
+    /// The revision counts every register write, so one comparison covers every
+    /// yank, delete, and change without a text comparison. See
+    /// `docs/clipboard.md`.
+    pub(super) revision: u64,
+}
+
+impl Default for ClipboardState {
+    fn default() -> Self {
+        Self {
+            system: SessionClipboard::default(),
+            access: ClipboardAccess::None,
+            activity: ClipboardActivity::Idle,
+            revision: 0,
+        }
+    }
+}
 
 /// The system clipboard operation that the editor waits for.
 ///
@@ -126,7 +155,7 @@ impl Session {
     /// leaves the session as a request and returns as one output. See
     /// `docs/responsiveness.md`.
     pub fn take_clipboard_request(&mut self) -> Option<ProcessRequest> {
-        self.clipboard_activity.dispatch()
+        self.clipboard.activity.dispatch()
     }
 
     /// Applies the output of one clipboard command.
@@ -140,17 +169,17 @@ impl Session {
         &mut self,
         output: Result<ProcessOutput, ClipboardFailure>,
     ) -> Redraw {
-        let Some(work) = self.clipboard_activity.finish() else {
+        let Some(work) = self.clipboard.activity.finish() else {
             // A newer operation displaced this one, so its output is obsolete.
             return Redraw::Skipped;
         };
         match work {
             ClipboardWork::Copy(value) => {
-                let notice = self.clipboard.finish_copy(&value, output);
+                let notice = self.clipboard.system.finish_copy(&value, output);
                 self.report_clipboard(notice)
             }
             ClipboardWork::Paste(paste) => {
-                let read = self.clipboard.finish_read(output);
+                let read = self.clipboard.system.finish_read(output);
                 let pasted = self.publish_paste(paste, read);
                 // The held input after the paste must find a new register value
                 // already queued for the system clipboard.
@@ -165,7 +194,7 @@ impl Session {
     /// register revision alone reports every value that the system clipboard
     /// must receive. See `docs/clipboard.md`.
     pub(super) fn reconcile_clipboard(&mut self) -> Redraw {
-        if self.registers.revision() == self.clipboard_revision {
+        if self.registers.revision() == self.clipboard.revision {
             return Redraw::Skipped;
         }
         let redraw = match self.registers.unnamed().cloned() {
@@ -174,7 +203,7 @@ impl Session {
         };
         // A displaced paste can write the register again with the value that it
         // read from the system clipboard, and that value needs no write back.
-        self.clipboard_revision = self.registers.revision();
+        self.clipboard.revision = self.registers.revision();
         redraw
     }
 
@@ -183,7 +212,7 @@ impl Session {
         match work {
             ClipboardWork::Copy(value) => {
                 let displaced = self.abandon_clipboard();
-                let started = match self.clipboard.copy(&value) {
+                let started = match self.clipboard.system.copy(&value) {
                     ClipboardStep::Done(notice) => self.report_clipboard(notice),
                     ClipboardStep::Waiting(request) => {
                         self.defer_clipboard(request, ClipboardWork::Copy(value))
@@ -194,7 +223,7 @@ impl Session {
             // The boundary reads nothing while the newest value of kvim is not
             // proven to be in the system clipboard. Such a paste finishes at
             // once from the register and displaces no write.
-            ClipboardWork::Paste(paste) => match self.clipboard.read() {
+            ClipboardWork::Paste(paste) => match self.clipboard.system.read() {
                 ClipboardStep::Done(read) => self.publish_paste(paste, read),
                 ClipboardStep::Waiting(request) => {
                     let displaced = self.abandon_clipboard();
@@ -207,13 +236,13 @@ impl Session {
 
     /// Holds one operation until the bounded process service returns its output.
     fn defer_clipboard(&mut self, request: ProcessRequest, work: ClipboardWork) -> Redraw {
-        self.clipboard_activity.queue(request, work);
+        self.clipboard.activity.queue(request, work);
         Redraw::Skipped
     }
 
     /// Resolves the pending clipboard operation from internal state alone.
     fn abandon_clipboard(&mut self) -> Redraw {
-        match self.clipboard_activity.finish() {
+        match self.clipboard.activity.finish() {
             // The unnamed register still holds the value, so a dropped write
             // loses nothing.
             None | Some(ClipboardWork::Copy(_)) => Redraw::Skipped,
@@ -270,7 +299,7 @@ impl Session {
                     self.registers.set_unnamed(register_value(value));
                     // The value came from the system clipboard, so it needs no
                     // write back.
-                    self.clipboard_revision = self.registers.revision();
+                    self.clipboard.revision = self.registers.revision();
                 }
                 None
             }
@@ -354,7 +383,7 @@ impl Session {
 
     /// Reports whether a waiting paste lands in this buffer.
     pub(super) fn paste_targets(&self, buffer: BufferId) -> bool {
-        match &self.clipboard_activity {
+        match &self.clipboard.activity {
             ClipboardActivity::Queued {
                 work: ClipboardWork::Paste(paste),
                 ..
