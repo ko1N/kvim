@@ -57,6 +57,7 @@ use super::embed::{
     CursorRequest, CursorShape, EditorAccess, EditorInstanceId, EditorPresentation, GeometryError,
     InputRequest, Reduction, ReductionOutcome, Refusal, fits,
 };
+use super::float::FloatStep;
 use super::jumps::JumpDirection;
 use super::language::{AfterSave, DiagnosticJump, LanguageRequest, LanguageState};
 use super::overlay::WhichKeyView;

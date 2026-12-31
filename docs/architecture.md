@@ -1406,16 +1406,14 @@ These dependencies run only in the bounded language-server task.
     that never closes.
   -  May run: in the markup module of `kvim-language` only. No type of the crate
     leaves that module, so the dependency stays at one boundary. The parse is
-    pure and bounded, so the terminal event loop may run it. The parse of one
-    hover answer still runs off that loop. The code of a fence takes the
+    pure. The parse of one hover answer runs off the terminal event loop. The code of a fence takes the
     Tree-sitter highlight of its language. Only a crate below `kvim-tui` may
     hold a grammar and select by a language name. The document is complete when
     it leaves `kvim-language`, and `kvim-tui` paints it. See
     [`language-services.md`](language-services.md).
   - Cost: compile time, and one further crate in the build, `unicase`. Every
     other dependency of the crate already stands in the lock file. One parse
-    reads at most `MARKUP_SOURCE_BYTES_MAX` bytes, so it costs one pass over a
-    bounded text and no more.
+    costs one pass over the answer, and the protocol message bounds that text.
   - Version reason: the 0.13 line is the current release line of the crate. The
     default features carry an HTML renderer and an option parser, and the
     module walks the event stream instead, so both stay off.

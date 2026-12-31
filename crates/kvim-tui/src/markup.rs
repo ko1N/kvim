@@ -19,7 +19,6 @@ use kvim_language::{
 
 use super::cells::{clip_cells, text_cells, wrap_ranges};
 use super::highlight::role_pieces;
-use super::language::FLOAT_ROWS_MAX;
 
 /// The glyph that marks one item of an unordered list.
 const BULLET_GLYPH: &str = "•";
@@ -41,8 +40,7 @@ const FLOAT_LIST_FIELD_CELLS_MIN: usize = 2;
 /// The cells that the list field of one document holds at most.
 ///
 /// A list of more items than the field holds digits for indents every one of
-/// its rows, and the float shows at most [`FLOAT_ROWS_MAX`] rows, so a wider
-/// field would spend the width of the float on numbers that no row shows.
+/// its rows, so a wider field would spend the width of the float on numbers.
 ///
 /// Anchor: a layout value, not a limit. The content stays reachable by scrolling or clipping (D-022).
 const FLOAT_LIST_FIELD_CELLS_MAX: usize = 6;
@@ -132,16 +130,20 @@ fn span_cells(spans: &[FloatSpan]) -> usize {
 /// Returns the rows that one markup document paints at one width.
 ///
 /// `cells` names the cells that one row of the float holds. The result holds at
-/// most one row beyond [`FLOAT_ROWS_MAX`], because the caller needs to see only
-/// that further rows exist.
-pub(super) fn markup_lines(document: &MarkupDocument, cells: usize) -> Vec<FloatLine> {
+/// most `limit` rows, because the float paints the rows that the reader reached
+/// and needs to see only that further rows exist.
+pub(super) fn markup_lines(
+    document: &MarkupDocument,
+    cells: usize,
+    limit: usize,
+) -> Vec<FloatLine> {
     debug_assert!(cells >= 1, "the caller reserves at least one cell for text");
     let field = list_field(document);
     let mut lines: Vec<FloatLine> = Vec::new();
     let mut rules: Vec<usize> = Vec::new();
 
     for block in document.blocks() {
-        if lines.len() > FLOAT_ROWS_MAX {
+        if lines.len() >= limit {
             break;
         }
         // The source separated two blocks with a blank line, and the first row
@@ -150,9 +152,10 @@ pub(super) fn markup_lines(document: &MarkupDocument, cells: usize) -> Vec<Float
             lines.push(FloatLine::default());
         }
         let prefix = Prefix::of(block.containers(), field);
-        block_lines(block.body(), &prefix, cells, &mut lines, &mut rules);
+        block_lines(block.body(), &prefix, cells, limit, &mut lines, &mut rules);
     }
     draw_rules(&mut lines, &rules, cells);
+    lines.truncate(limit);
 
     lines
 }
@@ -162,17 +165,18 @@ fn block_lines(
     body: &MarkupBody,
     prefix: &Prefix,
     cells: usize,
+    limit: usize,
     lines: &mut Vec<FloatLine>,
     rules: &mut Vec<usize>,
 ) {
     match body {
-        MarkupBody::Prose(styled) => styled_lines(styled, prefix, cells, lines),
+        MarkupBody::Prose(styled) => styled_lines(styled, prefix, cells, limit, lines),
         MarkupBody::Heading { level, text } => {
             // The rank of a heading indents it by one cell for each rank below
             // the first, so no marker of the source reaches the screen and the
             // reader still sees which heading holds which.
             let prefix = prefix.indented(usize::from(*level).saturating_sub(1));
-            styled_lines(text, &prefix, cells, lines);
+            styled_lines(text, &prefix, cells, limit, lines);
         }
         MarkupBody::Code {
             lines: source,
@@ -181,7 +185,7 @@ fn block_lines(
         } => {
             let width = prefix.body_width(cells);
             for (index, line) in source.iter().enumerate() {
-                if lines.len() > FLOAT_ROWS_MAX {
+                if lines.len() >= limit {
                     return;
                 }
                 let mut row = prefix.row(index);
@@ -223,13 +227,19 @@ fn code_spans(text: &str, highlights: &[HighlightSpan], line: usize) -> Vec<Floa
 /// The wrap measures terminal cells, so it never splits a wide character, and
 /// it answers byte ranges of the text, so every role survives a break on both
 /// sides of it.
-fn styled_lines(styled: &StyledMarkup, prefix: &Prefix, cells: usize, lines: &mut Vec<FloatLine>) {
+fn styled_lines(
+    styled: &StyledMarkup,
+    prefix: &Prefix,
+    cells: usize,
+    limit: usize,
+    lines: &mut Vec<FloatLine>,
+) {
     let text = styled.text();
     for (index, range) in wrap_ranges(text, prefix.body_width(cells))
         .into_iter()
         .enumerate()
     {
-        if lines.len() > FLOAT_ROWS_MAX {
+        if lines.len() >= limit {
             return;
         }
         let mut row = prefix.row(index);

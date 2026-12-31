@@ -211,7 +211,7 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   Depends on: 21
   Parallel: no - `pickers.rs`
 
-- [ ] Slice 23: Let the language float scroll
+- [x] Slice 23: Let the language float scroll
   Goal: The float keeps the complete answer and scrolls. The `FLOAT_*` and `MARKUP_*` bounds end, except the nesting depth.
   Acceptance: A long hover answer shows every line. The note row for a clipped answer goes away.
   Verification: Float tests for a long answer and for the scroll keys.

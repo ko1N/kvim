@@ -14,7 +14,7 @@ use kvim_ui::WindowId;
 use kvim_workspace::BufferId;
 
 use crate::changes::{ChangeKind, PreviousText, step};
-use crate::language::{FLOAT_ROWS_MAX, Float};
+use crate::float::Float;
 use crate::session::Session;
 use crate::session::messages::{MessageLevel, file_counts};
 use crate::session::source_reports::TakenReport;
@@ -47,10 +47,6 @@ const FILE_TITLE: &str = " File text ";
 
 /// The title band of the float of a commit change.
 const COMMITTED_TITLE: &str = " Committed text ";
-
-/// The rows that one float reads, one more than it shows, so the float
-/// shows its clip note.
-const PREVIOUS_LINES_MAX: usize = FLOAT_ROWS_MAX + 1;
 
 /// The focused window and its cursor before one input.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -257,15 +253,15 @@ impl Session {
                     ChangeKind::Conflict => FILE_TITLE,
                 };
                 let sources = range.sources().join(", ");
-                (title, sources, range.previous_lines(PREVIOUS_LINES_MAX))
+                (title, sources, range.previous_lines(usize::MAX))
             } else if let Some(span) = self
                 .commit
                 .marks(buffer)
                 .and_then(|marks| marks.committed_lines(line))
             {
                 let base = self.commit.marks_base(buffer);
+                // The float scrolls, so it reads every line of the change.
                 let lines = (span.start..span.end)
-                    .take(PREVIOUS_LINES_MAX)
                     .map_while(|line| {
                         let base = base?;
                         base.line_index(line)

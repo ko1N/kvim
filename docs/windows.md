@@ -1041,7 +1041,7 @@ keys that cycle it.
 The list shows at most eight rows, and never more rows than the region above
 the command line holds. A list that holds more candidates than rows replaces
 its last row with `...`, so no candidate disappears without a note. The
-language float reports a lost row the same way. See
+language float scrolls instead. See
 [`language-services.md`](language-services.md). The shown candidates always
 hold the selected one, so a cycle moves the shown candidates instead of hiding
 the selection.

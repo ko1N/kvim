@@ -1158,40 +1158,25 @@ never joins the texts of two markdown answers.
 
 The join appends the blocks of each later document to the blocks of the first
 one. One blank row stands above the first block of each later document, so a
-reader sees where one answer ends and the next one starts. The join reports
-itself as clipped as soon as one joined document reports itself as clipped.
-
-The bounds of one document hold over the join as well. The join tests the two
-counts before each block, exactly as the parse tests them before each event. It
-therefore appends no block after the count reached `MARKUP_BLOCKS_MAX` or
-`MARKUP_PIECES_MAX`. It reports the join as clipped as soon as one of these
-bounds stops it. The answers of several servers therefore cost the memory of one
-document.
+reader sees where one answer ends and the next one starts. The join keeps every
+block, because the float scrolls.
 
 The join names no role and reads no grammar. It moves finished blocks, so the
 terminal event loop may run it.
 
-#### The Bounds Of One Document
+#### The Size Of One Document
+
+The document keeps the complete answer, and the float scrolls through it. The
+protocol message of the server bounds the source, so the document has no bound
+of its own. See [`large-files.md`](large-files.md).
 
 | Bound | Constant | Value | Rationale |
 |---|---|---|---|
-| Markup source | `MARKUP_SOURCE_BYTES_MAX` | 16 KiB | A hover answer has no size bound of its own, and this bound keeps the parse and the float small. A longer text stops at the last character boundary below the bound, and the float reports that it is clipped. |
-| Blocks of one document | `MARKUP_BLOCKS_MAX` | 256 blocks | One block needs at least one character of its own, so a source of the bound above holds far more blocks than a float shows. The float shows at most `FLOAT_ROWS_MAX` rows, so 256 blocks exceed one float many times. |
-| Pieces of one document | `MARKUP_PIECES_MAX` | 2,048 pieces | One piece is one stretch of text that the parse appends in one role, and one line of a code block counts as one piece. The parse tests the count before each event, so the bound stops it between two events. The lines of one code block join the count when that block closes, so they stop the parse after it and never inside it. `MARKUP_SOURCE_BYTES_MAX` bounds the lines of one such block. |
 | Containers of one block | `MARKUP_NESTING_DEPTH_MAX` | 8 containers | A quote inside a quote inside a list indents the text of a block, and a server can nest without a limit. A container below this depth adds no further prefix, so the text still reaches the screen and the prefix cannot consume the whole width. |
-| Source of one highlighted fence | `MARKUP_FENCE_SOURCE_BYTES_MAX` | 4 KiB | The float shows at most `FLOAT_ROWS_MAX` rows of `FLOAT_COLUMNS_MAX` cells, which is about 1536 bytes of source, so this bound holds every fence that a reader can see more than twice over. One fence of this size costs about 1.4 milliseconds of highlight work in a release build. |
-| Spans of one fence | `MARKUP_FENCE_SPANS_MAX` | 2,048 spans | A dense measured fence of 4061 bytes produces 918 spans, which is one span for each 4.4 bytes. The bound holds one span for each two bytes of the source bound above, so no real fence reaches it. One span holds 16 bytes, so the bound retains 32 KiB for one fence. |
-| Highlighted fences of one document | `MARKUP_FENCES_MAX` | 16 fences | `MARKUP_SOURCE_BYTES_MAX` already bounds the text of every fence together, and this bound holds the setup cost of one highlight, which the source bound does not hold. That cost measures about 1.4 microseconds for a fence that holds no line. A fence occupies at least one row of the float, and one blank row stands above it, so a float of 16 rows shows at most 8 fences. |
 
-The parse stops at the first bound that it reaches, and the document then
-reports that it is clipped. The rest of the source does not reach the value,
-because the float shows at most `FLOAT_ROWS_MAX` rows and already reports that
-it hides content.
-
-The three fence bounds degrade one fence and never the document. A fence above
-one of them keeps every line and carries no span. So it reads as plain code, and
-the document reports no clip for it. A fence that reaches the span bound carries
-no span at all, because kvim publishes no partial result.
+The highlight of the fences runs off the event loop and reads the cancellation
+signal at each fence. A fence that names no known language keeps every line and
+carries no span.
 
 ### The Write To One Server
 
@@ -2075,14 +2060,18 @@ The float belongs to one window, so it never reaches outside that window
 rectangle. In a split it sits inside its own window. It starts at the cursor
 column and moves left until its right edge sits inside the window.
 
-The float bounds both dimensions. A long message wraps at `FLOAT_COLUMNS_MAX`
-terminal cells, or at the window width when the window is narrower. The wrap
-counts terminal cells, so it never splits a wide character. The float shows at
-most `FLOAT_ROWS_MAX` rows and replaces the last row with `...` as soon as it
-holds more. So no row disappears without a note.
+The float keeps the complete answer, as a Neovim hover does. A long message
+wraps at the window width. The wrap counts terminal cells, so it never splits a
+wide character. The float takes the rows that fit beside the cursor. Its title
+band shows `↓`, `↑`, or `↕` while rows stay hidden below, above, or on both sides.
+
+A float that hides rows keeps the scroll keys. `Ctrl-E` and `Ctrl-Y` move it by
+one row. `Ctrl-D` and `Ctrl-U` move it by half of its rows. `Ctrl-F` and `Ctrl-B`
+move it by all of its rows. A step past the last row stops there. The paint wraps
+only the rows up to the last shown one.
 
 The float is decoration. It changes no buffer text, no line mapping, and no
-cursor position, and the next key closes it. See [`windows.md`](windows.md) for
+cursor position. Every key except a scroll key closes it. See [`windows.md`](windows.md) for
 the overlay layering.
 
 ### The Rows Of One Markdown Answer
@@ -2128,9 +2117,8 @@ The body of a block decides the rest of the row.
 | Code | One row for each source line. Each highlight span takes its own syntax role, and the rest of the line takes the code role. | A code line must not wrap, so a line that is wider than the float loses its end, and the spans of the part that survives stay aligned to it. |
 | Rule | One row of `─` | The break is as wide as the widest other row of the float, so a short answer keeps a narrow float. |
 
-A document that reports itself as clipped ends with the `...` note of the float.
-A float that holds more rows than it shows ends the same way. The reader
-therefore sees one note for every part of an answer that the float hides.
+A float that holds more rows than it shows scrolls, so the reader reaches every
+row of the answer.
 
 ## Formatting
 

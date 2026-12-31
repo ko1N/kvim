@@ -59,6 +59,8 @@ mod file_sidebar;
 mod finding_moves;
 mod findings;
 #[cfg(feature = "editor")]
+mod float;
+#[cfg(feature = "editor")]
 mod highlight;
 #[cfg(feature = "editor")]
 mod icons;
@@ -166,8 +168,7 @@ pub use kvim_ui::{
 };
 #[cfg(feature = "editor")]
 pub use language::{
-    DiagnosticJump, FLOAT_COLUMNS_MAX, FLOAT_ROWS_MAX, FormatOnSave, LanguageQuery,
-    LanguageRequest, LanguageRequestKind,
+    DiagnosticJump, FormatOnSave, LanguageQuery, LanguageRequest, LanguageRequestKind,
 };
 #[cfg(feature = "editor")]
 pub use picker::PickerFailure;

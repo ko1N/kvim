@@ -73,6 +73,7 @@ D-003 and D-008 own the refusal of a quit. The rows below complete them.
 | `Esc` and a key in one read | `Esc` runs, and then the key. An `Alt` chord without a binding is read in the same way. | Source |
 | `:w` on a file that changed on disk | It asks. Only `y` overwrites, and only the version that the question was about. Keys typed before the question never answer it. Neovim lets them answer, and it overwrites a later version. | Run, protection chosen |
 | `:w <path>` on an existing file | It refuses and names `:w! <path>`. A file of another loaded buffer is refused also with `!`. | Run |
+| Scroll of a long float | `Ctrl-E`, `Ctrl-Y`, `Ctrl-D`, `Ctrl-U`, `Ctrl-F`, and `Ctrl-B` scroll a float that hides rows. Neovim scrolls it after a second hover enters it. | Chosen |
 | Hover or `gd` while a server loads | An empty answer shows `the language server is still loading`. Neovim shows its text for an empty answer. | D-028 |
 | Format on save without the formatting server | The save writes and names the missing formatter. Neovim is silent. | D-028 |
 | Slow hover or `gd` | No deadline. After 1 second a notice names the server. A cursor move, an edit, a newer question, or `Ctrl-C` cancels it. In Neovim `gd` still jumps after a cursor move. | D-029, cancel chosen |

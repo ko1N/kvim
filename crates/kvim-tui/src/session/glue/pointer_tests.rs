@@ -12,7 +12,7 @@ use kvim_workspace::{
 
 use crate::buffer_view::{WINBAR_ROWS, gutter_cells};
 use crate::completion::LineCompletion;
-use crate::language::Float;
+use crate::float::Float;
 use crate::picker::{PickerState, picker_areas};
 use crate::session::test_root;
 use crate::tree::TREE_TITLE_ROWS;

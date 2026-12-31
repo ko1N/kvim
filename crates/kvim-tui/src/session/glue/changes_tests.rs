@@ -12,7 +12,7 @@ use kvim_workspace::temp::TempDir;
 use tokio_util::sync::CancellationToken;
 
 use crate::changes::ChangeKind;
-use crate::language::FloatContent;
+use crate::float::FloatContent;
 use crate::session::test_root;
 use crate::theme::{Theme, ThemeRole};
 

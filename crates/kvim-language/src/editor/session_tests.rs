@@ -18,6 +18,7 @@ use kvim_lsp::{
 };
 use kvim_settings::EditorSettings;
 
+use crate::MarkupBody;
 use crate::editor::document::{DiagnosticSet, MarkupKind, ReportState, content_changes};
 use crate::editor::markup::MarkupDocument;
 use crate::editor::progress::{ProgressPercentage, ProgressReport, ProgressStage};
@@ -1609,8 +1610,11 @@ async fn a_hover_text_above_the_former_count_is_complete() {
         panic!("the session publishes the hover text");
     };
     assert_eq!(markup.text.len(), long.len());
-    // One float reads a part of it, and it says so.
-    assert!(markup.document.is_clipped());
+    // The float scrolls, so the document keeps the complete answer.
+    let MarkupBody::Prose(prose) = markup.document.blocks()[0].body() else {
+        panic!("the answer is one paragraph");
+    };
+    assert_eq!(prose.text().len(), long.len());
 }
 
 #[tokio::test(start_paused = true)]

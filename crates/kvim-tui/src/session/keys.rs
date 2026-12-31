@@ -8,7 +8,13 @@ impl Session {
         if self.confirmation.is_open() {
             return self.drive_confirmation_key(dialog_key(key));
         }
-        // A float is decoration of one answer, so the next key closes it.
+        // A float is decoration of one answer. A scroll key moves a float that
+        // hides rows, and every other key closes it.
+        if let Some(step) = FloatStep::of_key(key)
+            && self.language_wait.scroll_float(step)
+        {
+            return Redraw::Needed;
+        }
         let closed = self.close_float();
         self.resolve_key(key, now).or(closed)
     }

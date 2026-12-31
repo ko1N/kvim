@@ -24,8 +24,9 @@ use super::file_ops::save::{FormatBeforeSave, NO_FORMATTER_NOTE};
 use super::messages::MessageLevel;
 use super::types::Redraw;
 use crate::embed::{EditorAccess, Refusal};
+use crate::float::Float;
 use crate::language::{
-    AcceptedQuery, Answer, DiagnosticJump, Float, FormatOnSave, LanguageNotice, LanguageRequest,
+    AcceptedQuery, Answer, DiagnosticJump, FormatOnSave, LanguageNotice, LanguageRequest,
     LanguageRequestKind, Origin, PendingPosition, PendingQuery, QueryPurpose, QueryState,
     changes_exceed_text,
 };

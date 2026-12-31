@@ -20,10 +20,9 @@ use std::sync::Arc;
 
 use kvim_core::{BufferRevision, HistoryMove};
 use kvim_language::{
-    ContentChange, Diagnostic, DiagnosticSet, DiagnosticSeverity, DocumentPosition, FormatEdits,
-    FormatterRequest, LanguageFormatter, LanguageRegistry, LanguageRequestId, LanguageServerHandle,
-    LanguageServerId, LspError, MarkupDocument, MarkupKind, MarkupText, ServerFormatting,
-    SourceLocation,
+    ContentChange, DiagnosticSet, DocumentPosition, FormatEdits, FormatterRequest,
+    LanguageFormatter, LanguageRegistry, LanguageRequestId, LanguageServerHandle, LanguageServerId,
+    LspError, MarkupText, ServerFormatting, SourceLocation,
 };
 use kvim_ui::WindowId;
 use kvim_workspace::FilePath;
@@ -62,41 +61,6 @@ pub(super) fn changes_exceed_text(changes: &[ContentChange], text_bytes: usize) 
     }
     false
 }
-
-/// The rows that one floating overlay shows below its title.
-///
-/// The float sits beside the cursor, so it covers buffer text that the reader
-/// still needs. The bound keeps one long hover text or one long diagnostic from
-/// filling the window. The overlay replaces the last row with a note when it
-/// holds more rows than the bound allows.
-///
-/// Anchor: temporary (D-022).
-pub const FLOAT_ROWS_MAX: usize = 16;
-
-/// The terminal cells that one floating overlay row occupies.
-///
-/// A wrapped row stays readable at this width, and the float still leaves the
-/// buffer text beside it visible in a wide terminal. A narrower window wraps at
-/// its own width instead, because the float never reaches outside the window.
-pub const FLOAT_COLUMNS_MAX: usize = 96;
-
-/// The rows that one float keeps before the overlay wraps them.
-///
-/// The overlay shows at most [`FLOAT_ROWS_MAX`] rows and replaces the last one
-/// with a note as soon as it holds more, so one extra row is enough to report
-/// that the float hides content.
-///
-/// Anchor: temporary (D-022).
-const FLOAT_SOURCE_ROWS_MAX: usize = FLOAT_ROWS_MAX + 1;
-
-/// The characters that one source row of a float keeps.
-///
-/// The overlay shows at most [`FLOAT_ROWS_MAX`] rows of [`FLOAT_COLUMNS_MAX`]
-/// cells, so no character beyond this bound can ever become visible text. The
-/// bound keeps one pathological message small before any wrapping runs.
-///
-/// Anchor: temporary (D-022).
-const FLOAT_SOURCE_CHARS_MAX: usize = FLOAT_ROWS_MAX * FLOAT_COLUMNS_MAX;
 
 /// One document synchronization or one question for the language services.
 ///
@@ -900,185 +864,6 @@ pub enum DiagnosticJump {
     Previous,
 }
 
-/// One row of a floating overlay.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct FloatRow {
-    /// The text of the row. A source row holds at most
-    /// [`FLOAT_SOURCE_CHARS_MAX`] characters, and the overlay wraps it into
-    /// rows of at most [`FLOAT_COLUMNS_MAX`] terminal cells.
-    pub(super) text: String,
-    /// The severity that colors the row, or `None` for neutral text.
-    pub(super) severity: Option<DiagnosticSeverity>,
-}
-
-/// What one floating overlay shows.
-///
-/// A markup document holds roles and structure, and a plain text holds neither.
-/// The two therefore stay apart until the overlay paints them, because a
-/// markdown parse of a plain text would remove the characters that mark up a
-/// document. See `docs/language-services.md`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum FloatContent {
-    /// Rows of plain text, which the overlay wraps at its own width.
-    Text(Vec<FloatRow>),
-    /// One markup document, which the overlay renders at its own width.
-    Markup(MarkupDocument),
-}
-
-/// One floating overlay of the language services.
-///
-/// The float is decoration. It changes no buffer text, no line mapping, and no
-/// cursor position, and the next key closes it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Float {
-    /// The title band of the overlay.
-    pub(super) title: &'static str,
-    /// The content of the overlay, bounded by [`FLOAT_ROWS_MAX`] rows as soon
-    /// as the overlay knows its width.
-    pub(super) content: FloatContent,
-}
-
-impl Float {
-    /// Creates a bounded float from one plain text.
-    #[must_use]
-    pub(super) fn text(title: &'static str, text: &str) -> Self {
-        let rows = text
-            .lines()
-            .take(FLOAT_SOURCE_ROWS_MAX)
-            .map(|line| FloatRow {
-                text: clip(line),
-                severity: None,
-            })
-            .collect();
-        Self {
-            title,
-            content: FloatContent::Text(rows),
-        }
-    }
-
-    /// Creates a bounded float from the hover answers of every server.
-    ///
-    /// The answers join in declaration order, and one blank row separates two
-    /// of them. Each answer of markdown carries its own document, because the
-    /// code of a fence takes the highlight of its language where the answer
-    /// arrives, so the float joins documents and never a markdown text.
-    ///
-    /// One answer of plain text makes the whole float plain text, because a
-    /// markdown parse of a plain text loses the characters that mark up a
-    /// document. The float then joins the texts of every answer.
-    ///
-    /// The float parses nothing. `kvim-language` names every block, every role,
-    /// and every highlight span before the answer reaches this layer, so the
-    /// terminal event loop paints a finished value.
-    #[must_use]
-    pub(super) fn hover(title: &'static str, answers: &[&MarkupText]) -> Self {
-        if answers
-            .iter()
-            .all(|answer| answer.kind == MarkupKind::Markdown)
-        {
-            let document = answers
-                .iter()
-                .fold(MarkupDocument::default(), |joined, answer| {
-                    joined.joined(&answer.document)
-                });
-            return Self {
-                title,
-                content: FloatContent::Markup(document),
-            };
-        }
-
-        let joined = answers
-            .iter()
-            .map(|answer| answer.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        Self::text(title, &joined)
-    }
-
-    /// Reports whether the float holds no content at all.
-    #[must_use]
-    pub(super) fn is_empty(&self) -> bool {
-        match &self.content {
-            FloatContent::Text(rows) => rows.is_empty(),
-            FloatContent::Markup(document) => document.is_empty(),
-        }
-    }
-
-    /// Reports whether one bound already dropped content of the float.
-    ///
-    /// The overlay ends such a float with its clip note, exactly as it ends one
-    /// that holds more rows than it shows.
-    #[must_use]
-    pub(super) fn is_clipped(&self) -> bool {
-        match &self.content {
-            FloatContent::Text(_) => false,
-            FloatContent::Markup(document) => document.is_clipped(),
-        }
-    }
-
-    /// Creates a bounded float from the diagnostics at one position.
-    ///
-    /// One position can carry several diagnostics, and the float shows every
-    /// one of them. A blank row separates two diagnostics, so a reader sees
-    /// where one message ends and the next one starts.
-    ///
-    /// `source` decides whether each message names the server that reported it.
-    /// The caller reads that state from the buffer, so one diagnostic never
-    /// gains or loses its name while the cursor moves.
-    #[must_use]
-    pub(super) fn diagnostics(
-        title: &'static str,
-        diagnostics: &[&Diagnostic],
-        source: DiagnosticSource,
-    ) -> Self {
-        let rows = diagnostics
-            .iter()
-            .enumerate()
-            .flat_map(|(position, diagnostic)| {
-                let severity = diagnostic.severity;
-                let name = match source {
-                    DiagnosticSource::Shown => diagnostic.source.as_str(),
-                    DiagnosticSource::Hidden => "",
-                };
-                let prefix = if name.is_empty() {
-                    String::new()
-                } else {
-                    format!("{name}: ")
-                };
-                let separator = (position > 0).then(|| FloatRow {
-                    text: String::new(),
-                    severity: None,
-                });
-                separator.into_iter().chain(
-                    diagnostic
-                        .message
-                        .lines()
-                        .enumerate()
-                        .map(move |(index, line)| FloatRow {
-                            text: if index == 0 {
-                                clip(&format!("{prefix}{line}"))
-                            } else {
-                                clip(line)
-                            },
-                            severity: Some(severity),
-                        })
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .take(FLOAT_SOURCE_ROWS_MAX)
-            .collect();
-        Self {
-            title,
-            content: FloatContent::Text(rows),
-        }
-    }
-}
-
-/// Clips one source row to [`FLOAT_SOURCE_CHARS_MAX`] characters.
-fn clip(line: &str) -> String {
-    line.chars().take(FLOAT_SOURCE_CHARS_MAX).collect()
-}
-
 /// Whether the diagnostic float names the producer of each diagnostic.
 ///
 /// The state belongs to one buffer, never to one cursor position. Every
@@ -1399,7 +1184,7 @@ impl LanguageState {
     /// order.
     #[must_use]
     #[cfg(test)]
-    pub(super) fn diagnostics(&self, buffer: BufferId) -> Vec<&Diagnostic> {
+    pub(super) fn diagnostics(&self, buffer: BufferId) -> Vec<&kvim_language::Diagnostic> {
         let findings = self.findings(buffer).all();
         findings.iter().map(|finding| &finding.diagnostic).collect()
     }

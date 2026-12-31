@@ -8,13 +8,11 @@ use kvim_core::TextBuffer;
 #[cfg(feature = "grammar-rust")]
 use tokio_util::sync::CancellationToken;
 
-use super::{
-    MARKUP_BLOCKS_MAX, MARKUP_NESTING_DEPTH_MAX, MARKUP_PIECES_MAX, MARKUP_SOURCE_BYTES_MAX,
-    MarkupBlock, MarkupBody, MarkupContainer, MarkupDocument, MarkupMarker, MarkupRole,
-};
 #[cfg(feature = "grammar-rust")]
+use super::fence_language;
 use super::{
-    MARKUP_FENCE_SOURCE_BYTES_MAX, MARKUP_FENCE_SPANS_MAX, MARKUP_FENCES_MAX, fence_language,
+    MARKUP_NESTING_DEPTH_MAX, MarkupBlock, MarkupBody, MarkupContainer, MarkupDocument,
+    MarkupMarker, MarkupRole,
 };
 #[cfg(feature = "grammar-rust")]
 use crate::AnalysisInput;
@@ -200,80 +198,6 @@ fn a_fence_that_names_no_language_carries_no_role() {
 }
 
 #[test]
-#[cfg(feature = "grammar-rust")]
-fn a_fence_above_the_source_bound_carries_no_role() {
-    let line = "fn main() {}\n";
-    let lines = MARKUP_FENCE_SOURCE_BYTES_MAX / line.len();
-    let inside = line.repeat(lines);
-    let outside = line.repeat(lines + 1);
-    assert!(inside.len() <= MARKUP_FENCE_SOURCE_BYTES_MAX);
-    assert!(outside.len() > MARKUP_FENCE_SOURCE_BYTES_MAX);
-
-    let document = highlighted(&format!("```rust\n{inside}```"));
-    assert!(
-        !spans(&document, 0).is_empty(),
-        "a fence at the bound still carries roles"
-    );
-
-    let document = highlighted(&format!("```rust\n{outside}```"));
-    assert!(
-        spans(&document, 0).is_empty(),
-        "a fence above the bound costs no highlight"
-    );
-    assert_eq!(
-        document.blocks()[0].body(),
-        &MarkupBody::Code {
-            info: "rust".to_owned(),
-            lines: outside.lines().map(str::to_owned).collect(),
-            highlights: Vec::new(),
-        },
-        "the fence above the bound keeps every line"
-    );
-}
-
-#[test]
-#[cfg(feature = "grammar-rust")]
-fn a_fence_above_the_span_bound_carries_no_role() {
-    // Each keyword, each name, and each bracket is one span, so this
-    // source produces about one span for each 1.5 bytes and reaches the
-    // span bound below the source bound.
-    let line = "fn a(){}\n";
-    let source = line.repeat(MARKUP_FENCE_SOURCE_BYTES_MAX / line.len());
-    assert!(source.len() <= MARKUP_FENCE_SOURCE_BYTES_MAX);
-    assert!(
-        buffer_spans(&source).len() > MARKUP_FENCE_SPANS_MAX,
-        "the same buffer text passes the fence span bound"
-    );
-
-    let document = highlighted(&format!("```rust\n{source}```"));
-
-    assert!(
-        spans(&document, 0).is_empty(),
-        "kvim publishes no partial result, so the fence carries no span at all"
-    );
-}
-
-#[test]
-#[cfg(feature = "grammar-rust")]
-fn the_fence_bound_holds_over_a_document_of_many_fences() {
-    let document = highlighted(&"```rust\nfn main() {}\n```\n\n".repeat(MARKUP_FENCES_MAX * 2));
-
-    let named = document
-            .blocks()
-            .iter()
-            .filter(|block| !matches!(block.body(), MarkupBody::Code { highlights, .. } if highlights.is_empty()))
-            .count();
-    assert_eq!(named, MARKUP_FENCES_MAX, "the pass reads no further fence");
-    assert!(
-        document
-            .blocks()
-            .iter()
-            .all(|block| content(block) == "fn main() {}"),
-        "a fence above the bound keeps every line"
-    );
-}
-
-#[test]
 fn the_parse_alone_names_no_role() {
     // The terminal event loop may run the parse, and it must run no
     // Tree-sitter work, so only the highlight pass produces one span.
@@ -302,7 +226,6 @@ fn a_rust_analyzer_hover_parses_into_its_blocks() {
     let blocks = document.blocks();
 
     assert_eq!(blocks.len(), 4, "{blocks:?}");
-    assert!(!document.is_clipped());
 
     let MarkupBody::Code { info, lines, .. } = blocks[0].body() else {
         panic!("the module path stands in a fence: {:?}", blocks[0]);
@@ -375,7 +298,6 @@ fn two_answers_join_into_one_document_and_one_blank_row() {
         spans(&first, 0),
         "the join moves the spans of each fence unchanged"
     );
-    assert!(!joined.is_clipped());
 }
 
 #[test]
@@ -389,67 +311,40 @@ fn the_first_answer_of_one_join_opens_no_blank_row() {
 }
 
 #[test]
-fn one_clipped_answer_reports_the_join_as_clipped() {
-    let clipped = MarkupDocument::parse(&"word ".repeat(MARKUP_SOURCE_BYTES_MAX));
-    assert!(clipped.is_clipped());
-    let complete = MarkupDocument::parse("a short answer");
-    assert!(!complete.is_clipped());
-
-    assert!(complete.clone().joined(&clipped).is_clipped());
-    assert!(clipped.joined(&complete).is_clipped());
-}
-
-#[test]
-fn the_block_bound_holds_over_one_join() {
-    // Neither answer reaches the bound alone, and the two reach it
-    // together, so the join is the step that stops.
-    let answer = MarkupDocument::parse(&"a\n\n".repeat(MARKUP_BLOCKS_MAX * 3 / 4));
-    assert!(!answer.is_clipped(), "one answer stays under the bound");
-
-    let joined = answer.clone().joined(&answer);
-
-    assert_eq!(
-        joined.blocks().len(),
-        MARKUP_BLOCKS_MAX,
-        "the join appends no block above the bound"
-    );
-    assert!(joined.is_clipped(), "the join stopped at the block bound");
-}
-
-#[test]
-fn the_piece_bound_holds_over_one_join() {
-    // One line of a code block is one piece, and the lines of that block
-    // join the count when the block closes, so this answer holds the
-    // complete bound in one block.
-    let answer = MarkupDocument::parse(&format!("```\n{}```", "line\n".repeat(MARKUP_PIECES_MAX)));
-    assert!(!answer.is_clipped(), "the parse reached no bound");
-    assert_eq!(
-        answer
-            .blocks()
-            .iter()
-            .map(MarkupBlock::pieces)
-            .sum::<usize>(),
-        MARKUP_PIECES_MAX
-    );
-
-    let joined = answer.joined(&MarkupDocument::parse("a second answer"));
-
-    assert_eq!(
-        joined.blocks().len(),
-        1,
-        "the join appends no block after the count reached the bound"
-    );
-    assert!(joined.is_clipped(), "the join stopped at the piece bound");
-}
-
-#[test]
 fn an_empty_source_holds_no_block() {
     for source in ["", "   ", "\n\n"] {
         let document = MarkupDocument::parse(source);
 
         assert!(document.is_empty(), "{source:?} holds no block");
-        assert!(!document.is_clipped(), "{source:?} reached no bound");
     }
+}
+
+#[test]
+fn a_long_answer_keeps_every_block() {
+    // The float scrolls, so the parse keeps the complete answer.
+    let document = MarkupDocument::parse(&"a\n\n".repeat(4096));
+    assert_eq!(document.blocks().len(), 4096);
+
+    let joined = document.clone().joined(&document);
+    assert_eq!(joined.blocks().len(), 8192, "the join keeps every block");
+}
+
+#[test]
+#[cfg(feature = "grammar-rust")]
+fn a_long_fence_and_many_fences_keep_their_roles() {
+    let long = "fn a(){}\n".repeat(2048);
+    let document = highlighted(&format!("```rust\n{long}```"));
+    assert!(
+        !spans(&document, 0).is_empty(),
+        "a long fence keeps its roles"
+    );
+
+    let document = highlighted(&"```rust\nfn main() {}\n```\n\n".repeat(64));
+    assert_eq!(document.blocks().len(), 64);
+    assert!(
+        (0..64).all(|index| !spans(&document, index).is_empty()),
+        "every fence of the answer carries roles"
+    );
 }
 
 #[test]
@@ -462,81 +357,6 @@ fn a_text_without_markup_stays_one_paragraph() {
         pieces(&document, 0),
         vec![(message.to_owned(), MarkupRole::Text)],
         "a text that holds no markup keeps every character in one role"
-    );
-}
-
-#[test]
-fn a_source_above_the_bound_reports_the_bound() {
-    let source = "word ".repeat(MARKUP_SOURCE_BYTES_MAX);
-    let document = MarkupDocument::parse(&source);
-
-    assert!(document.is_clipped(), "the source stands above the bound");
-    assert!(document.blocks().len() <= MARKUP_BLOCKS_MAX + 1);
-
-    let kept: usize = document
-        .blocks()
-        .iter()
-        .map(|block| content(block).len())
-        .sum();
-    assert!(
-        kept <= MARKUP_SOURCE_BYTES_MAX,
-        "the value never grows past the source bound: {kept}"
-    );
-}
-
-#[test]
-fn a_source_above_the_bound_splits_no_character() {
-    // Each character occupies four bytes, so the bound falls inside one of
-    // them and the parse must step back to its start.
-    let source = "𝄞".repeat(MARKUP_SOURCE_BYTES_MAX);
-    let document = MarkupDocument::parse(&source);
-
-    assert!(document.is_clipped());
-    assert!(
-        content(&document.blocks()[0])
-            .chars()
-            .all(|value| value == '𝄞'),
-        "the parse cut the source at a character boundary"
-    );
-}
-
-#[test]
-fn the_block_bound_holds_over_a_source_of_many_blocks() {
-    let source = "a\n\n".repeat(MARKUP_BLOCKS_MAX * 2);
-    let document = MarkupDocument::parse(&source);
-
-    assert!(document.blocks().len() <= MARKUP_BLOCKS_MAX + 1);
-    assert!(document.is_clipped(), "the parse stopped at the bound");
-}
-
-#[test]
-fn the_piece_bound_holds_over_one_text_of_many_pieces() {
-    // Each emphasis and each blank between two of them is one piece. The
-    // source stays far below the source bound, so the piece bound is the
-    // one that stops this parse.
-    let source = "*a* ".repeat(MARKUP_PIECES_MAX);
-    assert!(source.len() < MARKUP_SOURCE_BYTES_MAX);
-
-    let document = MarkupDocument::parse(&source);
-
-    assert!(
-        document.is_clipped(),
-        "the parse stopped at the piece bound"
-    );
-    let pieces: usize = document
-        .blocks()
-        .iter()
-        .map(|block| match block.body() {
-            MarkupBody::Prose(styled) | MarkupBody::Heading { text: styled, .. } => {
-                styled.pieces().len()
-            }
-            MarkupBody::Code { lines, .. } => lines.len(),
-            MarkupBody::Rule => 1,
-        })
-        .sum();
-    assert!(
-        pieces <= MARKUP_PIECES_MAX,
-        "the value holds no more pieces than the bound: {pieces}"
     );
 }
 

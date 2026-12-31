@@ -32,7 +32,7 @@ fn rows(source: &str, cells: usize) -> Vec<FloatLine> {
         &mut highlighter,
         &NeverCancelled,
     );
-    markup_lines(&document, cells)
+    markup_lines(&document, cells, usize::MAX)
 }
 
 /// Returns the pieces of one row, as text and style.

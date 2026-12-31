@@ -33,8 +33,8 @@ use kvim_ui::{
 };
 
 use super::cells::{text_cells, wrap_cells};
+use super::float::{Float, FloatContent, FloatRow, FloatScroll};
 use super::icons::Icon;
-use super::language::{FLOAT_COLUMNS_MAX, FLOAT_ROWS_MAX, Float, FloatContent, FloatRow};
 use super::markup::{FloatLine, FloatStyle, markup_lines};
 use super::notify::NotificationRow;
 use super::theme::{Theme, ThemeRole};
@@ -77,11 +77,16 @@ const WHICH_KEY_LEGEND: [WhichKeyLegendEntry<'static>; 2] = [
 /// stays free at the right edge, so the surface color frames the text.
 const FLOAT_PADDING_CELLS: usize = 2;
 
+/// The marks that the title band of a float shows while rows stay hidden.
+///
+/// The first mark reports rows above the shown ones, the second rows below,
+/// and the third rows on both sides. Each glyph occupies one terminal cell.
+const FLOAT_SCROLL_MARKS: [&str; 3] = ["↑", "↓", "↕"];
+
 /// The text that replaces the last row of an overlay that hides rows.
 ///
-/// The float and the candidate menu both bound their height, so a long answer
-/// and a long candidate set lose rows. The note reports the loss instead of
-/// letting the overlay end without a sign.
+/// The candidate menu bounds its height, so a long candidate set loses rows.
+/// The note reports the loss instead of letting the overlay end without a sign.
 pub(super) const OVERFLOW_NOTE: &str = "...";
 
 /// The number of cells that the notification overlay keeps beside its text.
@@ -334,6 +339,11 @@ pub(super) fn float_area(window: Rect, cursor: Position, desired: Size) -> Rect 
 /// The float covers the buffer text, so it blanks its rectangle first. A cursor
 /// that scrolled out of the visible rows anchors the float to the last window
 /// row, so the float still belongs to the window that asked.
+///
+/// The float wraps at the window width and takes the rows that fit beside the
+/// cursor, as a Neovim hover does. It wraps only the rows up to the last shown
+/// one, so a long answer costs no more than the rows that the reader reached.
+/// The paint writes the clamped scroll position back into the float.
 pub(super) fn render_float(
     target: &mut CellBuffer,
     window: Rect,
@@ -348,34 +358,39 @@ pub(super) fn render_float(
         cursor.unwrap_or_else(|| Position::new(window.x, window.bottom().saturating_sub(1)));
     // The text starts one cell inside the float, so the padding covers one cell
     // on each side. A window that leaves no cell for text shows no float.
-    let budget = usize::from(window.width)
-        .saturating_sub(FLOAT_PADDING_CELLS)
-        .min(FLOAT_COLUMNS_MAX);
-    if budget == 0 {
+    let budget = usize::from(window.width).saturating_sub(FLOAT_PADDING_CELLS);
+    let rows_max = usize::from(window.height.saturating_sub(TITLE_ROWS));
+    if budget == 0 || rows_max == 0 {
         return;
     }
-    let mut lines = float_lines(float, budget);
-    // The row bound applies before the measurement, so a row that the float
-    // never shows cannot widen it.
-    fit(&mut lines, FLOAT_ROWS_MAX);
-    // No row reaches past the budget, so the float keeps its column bound even
-    // while one row of it loses its end.
+    let top = float.scroll.get().top;
+    // One row past the largest page tells whether further rows exist.
+    let lines = float_lines(
+        float,
+        budget,
+        top.saturating_add(rows_max).saturating_add(1),
+    );
+    let desired = lines.len().min(rows_max);
+    let Ok(height) = u16::try_from(desired) else {
+        debug_assert!(false, "the window height bounds the float height");
+        return;
+    };
+    // The width follows every wrapped row up to the last shown one, and no
+    // row reaches past the budget.
     let text_width = lines
         .iter()
         .map(FloatLine::cells)
         .max()
         .unwrap_or(0)
         .min(budget);
+    let marked = lines.len() > rows_max || top > 0;
+    let title_cells = text_cells(float.title).saturating_add(if marked { 2 } else { 0 });
     let width = text_width
         .saturating_add(FLOAT_PADDING_CELLS)
-        .max(text_cells(float.title));
+        .max(title_cells);
     let width = u16::try_from(width)
         .unwrap_or(u16::MAX)
         .clamp(1, window.width);
-    let Ok(height) = u16::try_from(lines.len()) else {
-        debug_assert!(false, "the row bound keeps the float height small");
-        return;
-    };
     let area = float_area(
         window,
         cursor,
@@ -385,7 +400,13 @@ pub(super) fn render_float(
     if shown == 0 {
         return;
     }
-    fit(&mut lines, shown);
+    let top = top.min(lines.len().saturating_sub(shown));
+    let below = lines.len() > top.saturating_add(shown);
+    float.scroll.set(FloatScroll {
+        top,
+        shown,
+        scrollable: below || top > 0,
+    });
 
     let surface = theme.style(ThemeRole::Surface);
     fill(target, area, " ");
@@ -397,11 +418,24 @@ pub(super) fn render_float(
         usize::from(area.width),
         theme.style(ThemeRole::Title),
     );
-    for (index, row) in lines.iter().enumerate() {
-        let Ok(offset) = u16::try_from(index) else {
-            debug_assert!(false, "the row bound keeps the index small");
-            break;
-        };
+    let mark = match (top > 0, below) {
+        (true, false) => Some(FLOAT_SCROLL_MARKS[0]),
+        (false, true) => Some(FLOAT_SCROLL_MARKS[1]),
+        (true, true) => Some(FLOAT_SCROLL_MARKS[2]),
+        (false, false) => None,
+    };
+    if let Some(mark) = mark
+        && area.width >= 2
+    {
+        target.set_stringn(
+            area.right() - 2,
+            area.y,
+            mark,
+            1,
+            theme.style(ThemeRole::Title),
+        );
+    }
+    for (offset, row) in (0_u16..).zip(lines.iter().skip(top).take(shown)) {
         let mut column = area.x.saturating_add(1);
         for span in &row.spans {
             let Some(available) = area.right().checked_sub(column).filter(|cells| *cells > 0)
@@ -416,7 +450,7 @@ pub(super) fn render_float(
                 span_style(theme, surface, span.style),
             );
             let Ok(cells) = u16::try_from(text_cells(&span.text)) else {
-                debug_assert!(false, "the column bound keeps one row short");
+                debug_assert!(false, "the budget keeps one row inside the window");
                 break;
             };
             column = column.saturating_add(cells);
@@ -441,50 +475,28 @@ fn span_style(theme: Theme, surface: Style, style: FloatStyle) -> Style {
 
 /// Returns the rows that one float paints at one width.
 ///
-/// The result holds at most one row beyond [`FLOAT_ROWS_MAX`], because [`fit`]
-/// needs to see only that further rows exist. A float that already lost content
-/// carries one further row, so [`fit`] always ends it with the note.
-pub(super) fn float_lines(float: &Float, cells: usize) -> Vec<FloatLine> {
-    let mut lines = match &float.content {
-        FloatContent::Text(rows) => wrap_text_rows(rows, cells),
-        FloatContent::Markup(document) => markup_lines(document, cells),
-    };
-    if float.is_clipped() {
-        lines.push(FloatLine::new(OVERFLOW_NOTE, FloatStyle::Plain));
+/// The result holds at most `limit` rows, because the paint needs the rows up
+/// to the last shown one and one more.
+pub(super) fn float_lines(float: &Float, cells: usize, limit: usize) -> Vec<FloatLine> {
+    match &float.content {
+        FloatContent::Text(rows) => wrap_text_rows(rows, cells, limit),
+        FloatContent::Markup(document) => markup_lines(document, cells, limit),
     }
-    lines
 }
 
-/// Wraps every source row of one plain float into rows of at most `cells`
-/// cells.
-fn wrap_text_rows(rows: &[FloatRow], cells: usize) -> Vec<FloatLine> {
+/// Wraps the source rows of one plain float into at most `limit` rows of at
+/// most `cells` cells.
+fn wrap_text_rows(rows: &[FloatRow], cells: usize, limit: usize) -> Vec<FloatLine> {
     let mut lines: Vec<FloatLine> = Vec::new();
     for row in rows {
         for text in wrap_cells(&row.text, cells) {
-            if lines.len() > FLOAT_ROWS_MAX {
+            if lines.len() >= limit {
                 return lines;
             }
             lines.push(FloatLine::new(text, FloatStyle::of_severity(row.severity)));
         }
     }
     lines
-}
-
-/// Shortens the rows of one float to `shown` rows.
-///
-/// A float that holds more rows than fit keeps its first rows and reports the
-/// missing ones in the last one, so no row disappears without a note.
-fn fit(lines: &mut Vec<FloatLine>, shown: usize) {
-    debug_assert!(shown >= 1, "the caller returns before an empty float");
-    if lines.len() <= shown {
-        return;
-    }
-    lines.truncate(shown);
-    let Some(last) = lines.last_mut() else {
-        debug_assert!(false, "the truncation keeps at least one row");
-        return;
-    };
-    *last = FloatLine::new(OVERFLOW_NOTE, FloatStyle::Plain);
 }
 
 /// Returns the theme role of one diagnostic severity.

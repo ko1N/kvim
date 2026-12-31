@@ -19,7 +19,7 @@ use super::messages::{Message, MessageLevel};
 use super::out::Sinks;
 use super::types::Redraw;
 use super::waiting::WAIT_NOTICE_DELAY;
-use crate::language::Float;
+use crate::float::{Float, FloatStep};
 
 /// One question about the symbol under the cursor.
 #[derive(Clone, Copy, Debug)]
@@ -204,6 +204,11 @@ impl LanguageWait {
     /// Opens one float, which replaces the open one.
     pub(super) fn show_float(&mut self, float: Float) {
         self.float = Some(float);
+    }
+
+    /// Scrolls the open float by one step and reports whether it moved.
+    pub(super) fn scroll_float(&mut self, step: FloatStep) -> bool {
+        self.float.as_mut().is_some_and(|float| float.scroll(step))
     }
 
     /// Closes the open float and reports whether one was open.

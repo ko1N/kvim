@@ -211,9 +211,8 @@ pub use lua::LuaAdapter;
 #[cfg(feature = "grammar-markdown")]
 pub use markdown::MarkdownAdapter;
 pub use markup::{
-    MARKUP_BLOCKS_MAX, MARKUP_FENCE_SOURCE_BYTES_MAX, MARKUP_FENCE_SPANS_MAX, MARKUP_FENCES_MAX,
-    MARKUP_NESTING_DEPTH_MAX, MARKUP_PIECES_MAX, MARKUP_SOURCE_BYTES_MAX, MarkupBlock, MarkupBody,
-    MarkupContainer, MarkupDocument, MarkupMarker, MarkupRole, StyledMarkup,
+    MARKUP_NESTING_DEPTH_MAX, MarkupBlock, MarkupBody, MarkupContainer, MarkupDocument,
+    MarkupMarker, MarkupRole, StyledMarkup,
 };
 #[cfg(feature = "grammar-nix")]
 pub use nix::NixAdapter;

@@ -49,39 +49,6 @@ use kvim_syntax::{CancellationSignal, SyntaxHighlighter};
 
 use crate::{HighlightSpan, LanguageRegistry};
 
-/// The source bytes that one parse reads.
-///
-/// A hover answer has no size bound of its own, so this bound keeps the parse
-/// and the float small. A longer text stops at the last character boundary
-/// below the bound, and the document reports that it is clipped. The value is
-/// the former hover bound. It goes away together with the float that shows a
-/// part of an answer only.
-///
-/// Anchor: temporary until a float that scrolls (D-022).
-pub const MARKUP_SOURCE_BYTES_MAX: usize = 16 * 1024;
-
-/// The blocks that one document holds.
-///
-/// One block needs at least one character of its own, so a source of
-/// [`MARKUP_SOURCE_BYTES_MAX`] bytes holds far more blocks than one float
-/// shows. The parse stops at this bound and reports the document as clipped.
-///
-/// Anchor: temporary until a float that scrolls (D-022).
-pub const MARKUP_BLOCKS_MAX: usize = 256;
-
-/// The styled pieces that one document holds, over every block of it.
-///
-/// One piece is one stretch of text that the parse appends in one role, and one
-/// line of a code block counts as one piece. The walk tests the count before
-/// each event, so the bound stops the parse between two events. The lines of one
-/// code block join the count when that block closes, so they stop the parse
-/// after it and never inside it. [`MARKUP_SOURCE_BYTES_MAX`] bounds the lines of
-/// one such block. The parse degrades at this bound exactly as it does at
-/// [`MARKUP_BLOCKS_MAX`].
-///
-/// Anchor: temporary until a float that scrolls (D-022).
-pub const MARKUP_PIECES_MAX: usize = 2048;
-
 /// The containers that the prefix of one block follows.
 ///
 /// A quote inside a quote inside a list indents the text of a block, and a
@@ -91,42 +58,6 @@ pub const MARKUP_PIECES_MAX: usize = 2048;
 ///
 /// Anchor: a layout value, not a limit. A deeper container adds no prefix, and its text stays visible (D-022).
 pub const MARKUP_NESTING_DEPTH_MAX: usize = 8;
-
-/// The source of one fence that the highlight reads, in bytes.
-///
-/// The float shows at most 16 rows of 96 terminal cells, which is about 1536
-/// bytes of source, so this bound holds every fence that a reader can see more
-/// than twice over. One fence of this size costs about 1.4 ms of highlight
-/// work in a release build, and one real hover answer of two fences costs
-/// about 68 us. A longer fence keeps every line and carries no span, so it
-/// reads as plain code and costs no highlight at all.
-///
-/// Anchor: temporary until a float that scrolls (D-022).
-pub const MARKUP_FENCE_SOURCE_BYTES_MAX: usize = 4 * 1024;
-
-/// The highlight spans that one fence produces.
-///
-/// A dense measured fence of 4061 bytes produces 918 spans, which is one span
-/// for each 4.4 bytes. This bound holds one span for each two bytes of
-/// [`MARKUP_FENCE_SOURCE_BYTES_MAX`], so no real fence reaches it. One span
-/// holds 16 bytes, so the bound retains 32 KiB for one fence. A fence that
-/// passes the bound carries no span at all, because kvim publishes no partial
-/// result.
-///
-/// Anchor: temporary until a float that scrolls (D-022).
-pub const MARKUP_FENCE_SPANS_MAX: usize = 2048;
-
-/// The fences of one document that the highlight reads.
-///
-/// [`MARKUP_SOURCE_BYTES_MAX`] already bounds the text of every fence
-/// together, and this bound holds the setup cost of one highlight, which the
-/// source bound does not hold. That cost measures about 1.4 us for a fence
-/// that holds no line. A fence occupies at least one row of the float, and one
-/// blank row stands above it, so a float of 16 rows shows at most 8 fences. A
-/// later fence keeps every line and carries no span.
-///
-/// Anchor: temporary until a float that scrolls (D-022).
-pub const MARKUP_FENCES_MAX: usize = 16;
 
 /// What one stretch of text of a document is.
 ///
@@ -360,21 +291,6 @@ impl MarkupBlock {
     pub fn body(&self) -> &MarkupBody {
         &self.body
     }
-
-    /// Returns the styled pieces that the block holds.
-    ///
-    /// One stretch of text in one role is one piece, and one line of a code
-    /// block is one piece as well, so the count follows the rule of
-    /// [`MARKUP_PIECES_MAX`].
-    fn pieces(&self) -> usize {
-        match &self.body {
-            MarkupBody::Prose(styled) | MarkupBody::Heading { text: styled, .. } => {
-                styled.runs.len()
-            }
-            MarkupBody::Code { lines, .. } => lines.len(),
-            MarkupBody::Rule => 1,
-        }
-    }
 }
 
 /// The markdown of one text, as blocks of styled text.
@@ -417,41 +333,24 @@ impl MarkupBlock {
 pub struct MarkupDocument {
     /// The blocks of the document, in order.
     blocks: Vec<MarkupBlock>,
-    /// Whether one bound stopped the parse before the source ended.
-    clipped: bool,
 }
 
 impl MarkupDocument {
     /// Reads the markdown of one text.
     ///
-    /// The parse reads at most [`MARKUP_SOURCE_BYTES_MAX`] bytes, and it stops
-    /// at [`MARKUP_BLOCKS_MAX`] blocks or [`MARKUP_PIECES_MAX`] pieces. The
-    /// document reports every one of these through
-    /// [`MarkupDocument::is_clipped`].
+    /// The parse keeps the complete answer, and the float scrolls through it.
+    /// The protocol message of the server bounds the source. See
+    /// `docs/large-files.md`.
     #[must_use]
     pub fn parse(source: &str) -> Self {
-        let bounded = bounded_source(source);
-        let mut clipped = bounded.len() < source.len();
         let mut walk = Walk::default();
-
-        for event in Parser::new(bounded) {
-            if walk.exhausted() {
-                clipped = true;
-                break;
-            }
-
+        for event in Parser::new(source) {
             walk.handle(&event);
         }
         walk.close();
 
-        debug_assert!(
-            walk.blocks.len() <= MARKUP_BLOCKS_MAX + 1,
-            "the bound check runs before each event, and the close adds at most one block"
-        );
-
         Self {
             blocks: walk.blocks,
-            clipped,
         }
     }
 
@@ -462,14 +361,9 @@ impl MarkupDocument {
     /// that also serves a buffer. A fence therefore carries the roles that its
     /// code carries in a buffer of the same language.
     ///
-    /// A fence that names no language, a fence that names a language of no
-    /// adapter, and a fence that passes one bound all keep every line and
-    /// carry no span. None of these is a failure, because a server may write
+    /// A fence that names no language and a fence that names a language of no
+    /// adapter both keep every line and carry no span. None of these is a failure, because a server may write
     /// any info string, and a fence without a span reads as plain code.
-    ///
-    /// The pass reads at most [`MARKUP_FENCES_MAX`] fences. It reads at most
-    /// [`MARKUP_FENCE_SOURCE_BYTES_MAX`] bytes of one fence, and it keeps at
-    /// most [`MARKUP_FENCE_SPANS_MAX`] spans of one fence.
     ///
     /// The highlight is Tree-sitter work, so the caller must run this pass off
     /// the terminal event loop. See `docs/responsiveness.md`.
@@ -484,11 +378,8 @@ impl MarkupDocument {
         highlighter: &mut SyntaxHighlighter,
         cancellation: &dyn CancellationSignal,
     ) -> Self {
-        // The bounds below hold this pass under one frame, and the caller runs
-        // it off the terminal event loop. Every parse of the pass reads the
-        // signal of the caller (D-023).
-        let mut fences = 0_usize;
-
+        // The caller runs this pass off the terminal event loop. Every parse of
+        // the pass reads the signal of the caller (D-023).
         for block in &mut self.blocks {
             let MarkupBody::Code {
                 info,
@@ -498,32 +389,19 @@ impl MarkupDocument {
             else {
                 continue;
             };
-            if fences >= MARKUP_FENCES_MAX {
+            if cancellation.is_cancelled() {
                 break;
             }
             let Some(adapter) = registry.adapter_of_language(fence_language(info)) else {
                 continue;
             };
             let source = lines.join("\n");
-            if source.len() > MARKUP_FENCE_SOURCE_BYTES_MAX {
-                continue;
-            }
-
-            fences += 1;
-            // A failed parse, a malformed span, and a fence above the span
-            // bound all leave the fence plain, exactly as an unknown language
-            // does. kvim publishes no partial result, so a fence above the
-            // bound carries no span at all.
+            // A failed parse and a malformed span leave the fence plain, exactly
+            // as an unknown language does. kvim publishes no partial result.
             if let Ok(highlighted) = highlighter.highlight(adapter.catalog(), &source, cancellation)
-                && highlighted.spans().len() <= MARKUP_FENCE_SPANS_MAX
             {
                 *highlights = highlighted.spans().to_vec();
             }
-
-            debug_assert!(
-                highlights.len() <= MARKUP_FENCE_SPANS_MAX,
-                "a fence keeps its spans only inside the bound of this pass"
-            );
         }
 
         self
@@ -537,29 +415,14 @@ impl MarkupDocument {
     /// markdown texts.
     ///
     /// One blank row stands above the first block of `other`, so a reader sees
-    /// where one answer ends and the next one starts. The join reports itself
-    /// as clipped as soon as one of the two documents does.
-    ///
-    /// The bounds of one document hold over the join. It tests the two counts
-    /// before each block, exactly as the parse tests them before each event, so
-    /// it appends no block after the count reached [`MARKUP_BLOCKS_MAX`] or
-    /// [`MARKUP_PIECES_MAX`]. It reports the join as clipped as soon as one of
-    /// these bounds stops it.
+    /// where one answer ends and the next one starts.
     ///
     /// The join names no role and reads no grammar. It moves finished blocks,
     /// so the terminal event loop may run it. See `docs/language-services.md`.
     #[must_use]
     pub fn joined(mut self, other: &Self) -> Self {
         let held = self.blocks.len();
-        let mut pieces = self.pieces();
-        self.clipped |= other.clipped;
-
         for (index, block) in other.blocks.iter().enumerate() {
-            if self.blocks.len() >= MARKUP_BLOCKS_MAX || pieces >= MARKUP_PIECES_MAX {
-                self.clipped = true;
-                break;
-            }
-
             let mut block = block.clone();
             // The first block of a document opens no blank row, because it
             // stands at the top of its own answer. It follows another answer
@@ -567,14 +430,8 @@ impl MarkupDocument {
             if index == 0 && held > 0 {
                 block.spaced = true;
             }
-            pieces = pieces.saturating_add(block.pieces());
             self.blocks.push(block);
         }
-
-        debug_assert!(
-            self.blocks.len() <= held.max(MARKUP_BLOCKS_MAX),
-            "the bound check runs before each appended block"
-        );
         self
     }
 
@@ -584,46 +441,11 @@ impl MarkupDocument {
         &self.blocks
     }
 
-    /// Returns the styled pieces of every block of the document.
-    fn pieces(&self) -> usize {
-        self.blocks
-            .iter()
-            .map(MarkupBlock::pieces)
-            .fold(0_usize, usize::saturating_add)
-    }
-
     /// Reports whether the document holds no block.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
     }
-
-    /// Reports whether one bound stopped the parse before the source ended.
-    ///
-    /// The rest of the source does not reach the value. The float shows a
-    /// bounded number of rows and already reports that it hides content, so a
-    /// text that no row can hold would occupy memory for nothing.
-    #[must_use]
-    pub fn is_clipped(&self) -> bool {
-        self.clipped
-    }
-}
-
-/// Returns the part of one source that the parse reads.
-///
-/// A source above [`MARKUP_SOURCE_BYTES_MAX`] ends at the last character
-/// boundary below the bound, so the parse never splits a character.
-fn bounded_source(source: &str) -> &str {
-    if source.len() <= MARKUP_SOURCE_BYTES_MAX {
-        return source;
-    }
-
-    let mut end = MARKUP_SOURCE_BYTES_MAX;
-    while end > 0 && !source.is_char_boundary(end) {
-        end -= 1;
-    }
-
-    &source[..end]
 }
 
 /// Returns the language name that one info string names.
@@ -703,8 +525,6 @@ struct OpenBlock {
 struct Walk {
     /// The blocks that the walk closed.
     blocks: Vec<MarkupBlock>,
-    /// The pieces that the walk produced.
-    pieces: usize,
     /// The open block quotes and lists, outermost first.
     containers: Vec<OpenContainer>,
     /// The open inline roles, outermost first.
@@ -714,11 +534,6 @@ struct Walk {
 }
 
 impl Walk {
-    /// Reports whether the walk reached one of its bounds.
-    fn exhausted(&self) -> bool {
-        self.blocks.len() >= MARKUP_BLOCKS_MAX || self.pieces >= MARKUP_PIECES_MAX
-    }
-
     /// Applies one parser event.
     fn handle(&mut self, event: &Event<'_>) {
         match event {
@@ -931,8 +746,6 @@ impl Walk {
             }
             OpenBody::Code { text: code, .. } => code.push_str(text),
         }
-
-        self.pieces = self.pieces.saturating_add(1);
     }
 
     /// Ends the current prose block and opens its continuation.
@@ -977,7 +790,6 @@ impl Walk {
             containers,
             body: MarkupBody::Rule,
         });
-        self.pieces = self.pieces.saturating_add(1);
     }
 
     /// Closes the open block and appends it.
@@ -1015,7 +827,6 @@ impl Walk {
                     !lines.is_empty(),
                     "a split on the line feed answers with at least one piece"
                 );
-                self.pieces = self.pieces.saturating_add(lines.len());
                 MarkupBody::Code {
                     info,
                     lines,

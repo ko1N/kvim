@@ -9,6 +9,7 @@
 //! after a jump, the open float, the buffer after a format, and the file after
 //! a save.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -23,24 +24,25 @@ use kvim_language::mock::{
 };
 use kvim_language::{
     FormatterFailure, LanguageEvent, LanguageOutcome, LanguageRegistry, LanguageServerHandle,
-    LspError, MARKUP_SOURCE_BYTES_MAX, MarkupDocument, MarkupKind, MarkupRole, MarkupText,
-    NeverCancelled, SyntaxHighlighter, SyntaxRole,
+    LspError, MarkupDocument, MarkupKind, MarkupRole, MarkupText, NeverCancelled,
+    SyntaxHighlighter, SyntaxRole,
 };
 use kvim_runtime::ProcessOutput;
 use kvim_settings::EditorSettings;
 use kvim_terminal::{Key, KeyCode, TerminalEvent};
 use kvim_workspace::temp::TempDir;
 
-use crate::language::{
-    FLOAT_COLUMNS_MAX, FLOAT_ROWS_MAX, Float, LanguageRequest, changes_exceed_text,
-    dispatch_request,
-};
+use crate::float::{Float, FloatStep};
+use crate::language::{LanguageRequest, changes_exceed_text, dispatch_request};
 use crate::markup::{FloatLine, FloatStyle};
 use crate::overlay::float_lines;
 use crate::session::{MessageLevel, Session, test_root};
 
 /// The elapsed time of every transition. The session reads no clock.
 const NOW: Duration = Duration::ZERO;
+
+/// The cells of one float row that the row helpers wrap at.
+const FLOAT_TEST_CELLS: usize = 96;
 
 /// The terminal size of every test.
 const AREA: Rect = Rect {
@@ -323,7 +325,7 @@ impl Editor {
     /// answer holds no row of its own until a width renders it.
     fn float_rows(&self) -> Vec<String> {
         self.session.visible().float.map_or_else(Vec::new, |float| {
-            float_lines(float, FLOAT_COLUMNS_MAX)
+            float_lines(float, FLOAT_TEST_CELLS, usize::MAX)
                 .iter()
                 .map(FloatLine::text)
                 .collect::<Vec<_>>()
@@ -336,7 +338,7 @@ impl Editor {
     /// reads the roles that the float paints and never a color.
     fn float_spans(&self) -> Vec<Vec<(String, FloatStyle)>> {
         self.session.visible().float.map_or_else(Vec::new, |float| {
-            float_lines(float, FLOAT_COLUMNS_MAX)
+            float_lines(float, FLOAT_TEST_CELLS, usize::MAX)
                 .iter()
                 .map(|line| {
                     line.spans
@@ -1368,8 +1370,16 @@ async fn the_diagnostic_float_wraps_a_long_message_inside_a_narrow_window() {
     );
 }
 
+/// Returns the note rows that one float frame shows, in order.
+fn shown_notes(rows: &[String], corner: (u16, u16)) -> Vec<String> {
+    (1..rows.len() - usize::from(corner.1))
+        .map(|offset| float_text(rows, corner, offset))
+        .take_while(|text| text.starts_with("note"))
+        .collect()
+}
+
 #[tokio::test(start_paused = true)]
-async fn the_diagnostic_float_bounds_its_height_and_reports_the_missing_rows() {
+async fn the_diagnostic_float_scrolls_through_every_row() {
     let mut editor = editor_with_lines("float-height", 8).await;
     let message: String = (0..40)
         .map(|index| format!("note{index}\n"))
@@ -1377,21 +1387,93 @@ async fn the_diagnostic_float_bounds_its_height_and_reports_the_missing_rows() {
     open_diagnostic_float(&mut editor, 0, message.trim_end()).await;
 
     let (rows, _, corner) = editor.float_frame(DIAGNOSTIC_TITLE);
-    // The float shows the row bound of the language module and no more.
-    assert_eq!(float_text(&rows, corner, 1), "note0");
-    assert_eq!(
-        float_text(&rows, corner, FLOAT_ROWS_MAX - 1),
-        format!("note{}", FLOAT_ROWS_MAX - 2),
-    );
-    assert_eq!(
-        float_text(&rows, corner, FLOAT_ROWS_MAX),
-        "...",
-        "the last row reports that the float hides rows",
+    let shown = shown_notes(&rows, corner);
+    assert_eq!(shown[0], "note0");
+    assert!(shown.len() > 1 && shown.len() < 40, "{shown:?}");
+    assert!(
+        rows.iter().all(|row| !row.contains("...")),
+        "no row replaces the hidden rows with a note",
     );
     assert!(
-        !rows[usize::from(corner.1) + FLOAT_ROWS_MAX + 1].contains("note"),
-        "the float ends after its row bound",
+        rows[usize::from(corner.1)].contains('↓'),
+        "the title marks the rows below"
     );
+
+    editor.press_ctrl('f');
+    let (rows, _, corner) = editor.float_frame(DIAGNOSTIC_TITLE);
+    assert_eq!(
+        shown_notes(&rows, corner)[0],
+        format!("note{}", shown.len())
+    );
+    assert!(rows[usize::from(corner.1)].contains('↕'));
+    editor.press_ctrl('b');
+    let (rows, _, corner) = editor.float_frame(DIAGNOSTIC_TITLE);
+    assert_eq!(shown_notes(&rows, corner)[0], "note0");
+    editor.press_ctrl('e');
+    let (rows, _, corner) = editor.float_frame(DIAGNOSTIC_TITLE);
+    assert_eq!(shown_notes(&rows, corner)[0], "note1");
+    editor.press_ctrl('y');
+    let (rows, _, corner) = editor.float_frame(DIAGNOSTIC_TITLE);
+    assert_eq!(shown_notes(&rows, corner)[0], "note0");
+
+    // A step past the last row stops at it, so one step up moves at once.
+    for _ in 0..40 {
+        editor.press_ctrl('d');
+        editor.float_frame(DIAGNOSTIC_TITLE);
+    }
+    let (rows, _, corner) = editor.float_frame(DIAGNOSTIC_TITLE);
+    assert_eq!(
+        shown_notes(&rows, corner).last().map(String::as_str),
+        Some("note39")
+    );
+    assert!(rows[usize::from(corner.1)].contains('↑'));
+    editor.press_ctrl('y');
+    let (rows, _, corner) = editor.float_frame(DIAGNOSTIC_TITLE);
+    assert_eq!(
+        shown_notes(&rows, corner).last().map(String::as_str),
+        Some("note38")
+    );
+
+    editor.press("j");
+    assert!(
+        editor.session.visible().float.is_none(),
+        "another key closes the float"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_float_that_shows_every_row_keeps_no_scroll_key() {
+    let mut editor = editor_with_lines("float-short", 8).await;
+    open_diagnostic_float(&mut editor, 0, "one short message").await;
+    let (rows, _, corner) = editor.float_frame(DIAGNOSTIC_TITLE);
+    assert!(!rows[usize::from(corner.1)].contains('↓'));
+
+    editor.press_ctrl('e');
+
+    assert!(
+        editor.session.visible().float.is_none(),
+        "the key closes the float and scrolls the window as usual",
+    );
+}
+
+#[test]
+fn each_scroll_key_names_one_float_step() {
+    let steps: Vec<_> = ['e', 'y', 'd', 'u', 'f', 'b']
+        .into_iter()
+        .map(|letter| FloatStep::of_key(Key::ctrl(KeyCode::Char(letter))))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            Some(FloatStep::LineDown),
+            Some(FloatStep::LineUp),
+            Some(FloatStep::HalfDown),
+            Some(FloatStep::HalfUp),
+            Some(FloatStep::PageDown),
+            Some(FloatStep::PageUp),
+        ]
+    );
+    assert_eq!(FloatStep::of_key(Key::plain(KeyCode::Char('e'))), None);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1567,7 +1649,7 @@ fn hover_answer(kind: MarkupKind, text: &str) -> MarkupText {
 
 /// Returns the pieces of every row of one float, as text and style.
 fn float_pieces(float: &Float) -> Vec<Vec<(String, FloatStyle)>> {
-    float_lines(float, FLOAT_COLUMNS_MAX)
+    float_lines(float, FLOAT_TEST_CELLS, usize::MAX)
         .iter()
         .map(|line| {
             line.spans
@@ -1613,23 +1695,19 @@ fn two_servers_join_their_hover_answers_into_one_document() {
         ),
         "the prose of the second answer keeps the roles of its markup",
     );
-    assert!(!float.is_clipped(), "neither answer reached a bound");
 }
 
 #[test]
-fn one_clipped_hover_answer_reports_the_join_as_clipped() {
-    let complete = hover_answer(MarkupKind::Markdown, "a short answer");
-    let long = hover_answer(
-        MarkupKind::Markdown,
-        &"word ".repeat(MARKUP_SOURCE_BYTES_MAX),
-    );
-    assert!(
-        long.document.is_clipped(),
-        "the long answer reached a bound"
-    );
+fn a_long_hover_answer_keeps_every_row() {
+    let long = hover_answer(MarkupKind::Markdown, &"word\n\n".repeat(5000));
 
-    assert!(Float::hover(HOVER_TITLE, &[&complete, &long]).is_clipped());
-    assert!(Float::hover(HOVER_TITLE, &[&long, &complete]).is_clipped());
+    let float = Float::hover(HOVER_TITLE, &[&long]);
+
+    let words = float_pieces(&float)
+        .iter()
+        .filter(|row| row.iter().any(|(text, _)| text == "word"))
+        .count();
+    assert_eq!(words, 5000, "the float keeps the complete answer");
 }
 
 #[test]
@@ -1673,7 +1751,7 @@ async fn a_hover_answer_of_plain_text_keeps_every_character() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_long_hover_answer_reports_the_rows_that_the_float_hides() {
+async fn a_long_hover_answer_shows_every_line_by_scrolling() {
     let mut editor = editor_with_lines("hover-height", 8).await;
     let value: String = (0..40).map(|index| format!("note{index}\n\n")).collect();
 
@@ -1681,11 +1759,17 @@ async fn a_long_hover_answer_reports_the_rows_that_the_float_hides() {
 
     let (rows, _, corner) = editor.float_frame(HOVER_TITLE);
     assert_eq!(float_text(&rows, corner, 1), "note0");
-    assert_eq!(
-        float_text(&rows, corner, FLOAT_ROWS_MAX),
-        "...",
-        "the last row reports that the float hides rows",
-    );
+    let mut seen = BTreeSet::new();
+    for _ in 0..40 {
+        let (rows, _, corner) = editor.float_frame(HOVER_TITLE);
+        seen.extend(
+            (1..rows.len() - usize::from(corner.1))
+                .map(|offset| float_text(&rows, corner, offset))
+                .filter(|text| text.starts_with("note")),
+        );
+        editor.press_ctrl('f');
+    }
+    assert_eq!(seen.len(), 40, "the reader reaches every line: {seen:?}");
 }
 
 #[tokio::test(start_paused = true)]
