@@ -35,13 +35,14 @@ use kvim_lsp::{DocumentPosition, LspError};
 use crate::mock::{DOCUMENT, Harness, MockServer, connected};
 use crate::{LanguageOutcome, LanguageRequestId, content_changes};
 
-/// The seeds of one run of the suite. A seed that once failed stays here
-/// (temporary, D-022).
+/// The seeds of one run of the suite. A seed that once failed stays here. The seeds
+/// are fixed, so a failure replays (D-021).
 const SEEDS: [u64; 16] = [
     1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 987, 1597,
 ];
 
-/// The steps of one run (temporary, D-022).
+/// The steps of one run. The seeds reach the states that the coverage checks
+/// name, so the count rests on those states (D-021).
 const STEPS_MAX: usize = 120;
 
 /// The virtual time of one silence probe. The clock is paused, so the probe

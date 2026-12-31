@@ -165,9 +165,9 @@ It prints the failing seed and the last steps. Over all runs of the suite, a
 `KVIM_SIM_SEED=<seed>` replays one seed, and `KVIM_SIM_SEEDS=<count>` explores
 the seeds 0 to `count - 1`. A seed that once failed joins the fixed list of its
 simulator with the code revision that fixed it, and it stays there. The seed
-count, the step count, and the fault rates of each simulator are temporary
-(D-022) until the decider rules on them. The simulators are test code and ship
-in no build.
+count, the step count, and the fault rates are test parameters, not limits.
+They rest on the states that the seeds reach (D-021). The simulators are test
+code and ship in no build.
 
 ## Dependency Direction
 

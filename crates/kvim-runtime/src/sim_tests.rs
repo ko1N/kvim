@@ -32,20 +32,24 @@ use super::{
 };
 
 /// The seeds of one run of the suite. A seed that once failed stays here, with
-/// the code revision that fixed it (temporary, D-022).
+/// the code revision that fixed it. The seeds are fixed, so a failure replays
+/// (D-021).
 const SEEDS: [u64; 16] = [
     1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 987, 1597,
 ];
 
-/// The steps of one run (temporary, D-022).
+/// The steps of one run. The seeds reach the states that the coverage checks
+/// name, so the count rests on those states (D-021).
 const STEPS_MAX: usize = 160;
 
 /// The publication slots of one run. Two slots show a superseded request and
-/// an independent one (temporary, D-022).
+/// an independent one. The coverage checks name the states that they reach
+/// (D-021).
 const SLOTS: u32 = 2;
 
 /// The largest number of worker permits of one run. One permit makes every
-/// second submission saturated (temporary, D-022).
+/// second submission saturated. The coverage checks name the states that the
+/// seeds reach (D-021).
 const WORKERS_MAX: usize = 3;
 
 /// The yields that one wait may spend before the run reports a hang.
