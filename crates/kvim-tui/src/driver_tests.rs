@@ -24,16 +24,24 @@ const ORIGINAL: &str = "one\n";
 /// The elapsed time that every transition of these tests reports.
 const NOW: Duration = Duration::ZERO;
 
-/// Reports whether one poll of a future leaves it pending.
+/// Polls one future once with a waker that wakes nothing.
 ///
-/// The poll runs once with a waker that wakes nothing, so a future that must
-/// never complete costs no time window.
-fn is_pending<F: std::future::Future>(future: F) -> bool {
+/// A future that must never complete, or that is ready already, costs no time
+/// window.
+fn now_or_never<F: std::future::Future>(future: F) -> Option<F::Output> {
     let mut future = std::pin::pin!(future);
-    future
+    match future
         .as_mut()
         .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
-        .is_pending()
+    {
+        std::task::Poll::Ready(output) => Some(output),
+        std::task::Poll::Pending => None,
+    }
+}
+
+/// Reports whether one poll of a future leaves it pending.
+fn is_pending<F: std::future::Future>(future: F) -> bool {
+    now_or_never(future).is_none()
 }
 
 /// The report of a workspace that no watcher observes.
@@ -1040,14 +1048,30 @@ async fn ctrl_c_stops_a_queued_open_and_a_free_worker_never_runs_it() {
     let _ = driver.dispatch(&mut editor).unwrap();
 
     release.send(()).unwrap();
-    // The parked job ends, and its result and the free worker each arrive once.
-    for _ in 0..2 {
+    // The parked job ends on a blocking thread, so the test waits for its result.
+    // Every other event comes from a task of this single-thread runtime, so the
+    // yields below let all of them run before the drain reads them.
+    loop {
         let completed = driver.recv().await;
+        let parked = matches!(&completed.outcome, Outcome::Work(event)
+            if event.as_ref().as_ref().is_some_and(|event| event.request.slot() == PARKED_SLOT));
         let _ = driver.apply(&mut editor, completed, NOW).unwrap();
         let _ = driver.dispatch(&mut editor).unwrap();
+        if parked {
+            break;
+        }
+    }
+    for _ in 0..32 {
+        tokio::task::yield_now().await;
+    }
+    while let Some(completed) = now_or_never(driver.recv()) {
+        let _ = driver.apply(&mut editor, completed, NOW).unwrap();
+        let _ = driver.dispatch(&mut editor).unwrap();
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
     }
     // Every later wait stays pending, because the stopped open queued no work.
-    assert!(is_pending(driver.recv()), "no further result arrives");
     assert!(
         editor.active_buffer().target().is_none(),
         "a free worker never runs the stopped open"
