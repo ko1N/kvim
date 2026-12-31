@@ -160,8 +160,8 @@ const SETUP_STEPS: [RestoreStep; RestoreStep::COUNT] = [
     RestoreStep::RawMode,
     RestoreStep::AlternateScreen,
     RestoreStep::MouseCapture,
-    RestoreStep::BracketedPaste,
     RestoreStep::FocusReporting,
+    RestoreStep::BracketedPaste,
     RestoreStep::KeyboardEnhancement,
     RestoreStep::CursorShape,
 ];
