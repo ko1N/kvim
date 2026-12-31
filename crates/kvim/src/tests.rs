@@ -16,7 +16,7 @@ use crate::editor::{given_up, read_interrupted, standalone_binary_preset, state_
 
 use clap::Parser as _;
 
-use super::{Arguments, collect_children, editor_start, host_report, project_root};
+use super::{Arguments, StartError, collect_children, editor_start, host_report, project_root};
 
 /// One temporary directory that the tests own and remove.
 ///
@@ -212,10 +212,7 @@ fn a_loop_of_links_ends_with_its_reason() {
 
     let refusal = editor_start(Some(&directory.0.join("a"))).expect_err("a loop names no file");
 
-    assert!(
-        refusal.ends_with("too many levels of symbolic links"),
-        "{refusal}"
-    );
+    assert!(matches!(refusal, StartError::SymbolicLinks(_)), "{refusal}");
 }
 
 #[test]

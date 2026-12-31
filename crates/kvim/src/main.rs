@@ -29,6 +29,67 @@ use crate::editor::PanicProbe;
 /// a diagnostic, not an editor feature. See `docs/architecture.md`.
 const PANIC_PROBE_VARIABLE: &str = "KVIM_PANIC_PROBE";
 
+/// The reason that the executable cannot start the editor.
+///
+/// Each variant keeps the failure below it as its source. The command line
+/// writes the complete chain through [`describe`].
+#[derive(Debug, thiserror::Error)]
+enum StartError {
+    /// The working directory cannot be read.
+    #[error("cannot read the working directory")]
+    CurrentDirectory(#[source] std::io::Error),
+    /// The working directory cannot open as a worktree.
+    #[error("cannot open the working directory as a worktree")]
+    WorkingDirectoryRoot(#[source] kvim_path::WorktreeRootError),
+    /// A directory cannot open as a worktree.
+    #[error("cannot open {path} as a worktree")]
+    Root {
+        /// The directory, as shown to the user.
+        path: String,
+        /// The cause.
+        #[source]
+        source: kvim_path::WorktreeRootError,
+    },
+    /// No directory above the argument exists.
+    #[error("no directory of {0} exists")]
+    NoDirectory(String),
+    /// The directory above the argument cannot resolve.
+    #[error("cannot resolve {path}")]
+    Resolve {
+        /// The directory, as shown to the user.
+        path: String,
+        /// The cause.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The argument resolves outside its worktree.
+    #[error("{path} lies outside the worktree {root}")]
+    Outside {
+        /// The argument, as shown to the user.
+        path: String,
+        /// The worktree root, as shown to the user.
+        root: String,
+    },
+    /// The argument is not a valid worktree path.
+    #[error("cannot open {path}")]
+    Relative {
+        /// The argument, as shown to the user.
+        path: String,
+        /// The cause.
+        #[source]
+        source: kvim_path::WorktreeRelativePathError,
+    },
+    /// The symbolic links of the argument do not end.
+    #[error("cannot open {0}: too many levels of symbolic links")]
+    SymbolicLinks(String),
+    /// The asynchronous runtime cannot start.
+    #[error("cannot start the editor runtime")]
+    Runtime(#[source] std::io::Error),
+    /// The editor session failed.
+    #[error("editor session failed")]
+    Editor(#[source] editor::EditorError),
+}
+
 /// The command line of the executable.
 ///
 /// The path is a [`PathBuf`], so a file name can hold any bytes. `--` ends the
@@ -68,14 +129,14 @@ fn main() -> ExitCode {
         // The report already names each file, so it needs no second line. The
         // status lets the calling program, such as `git commit`, stop.
         Ok(editor::Writes::Unconfirmed) => ExitCode::FAILURE,
-        Err(message) => {
-            eprintln!("kvim: {message}");
+        Err(error) => {
+            eprintln!("kvim: {}", describe(&error));
             ExitCode::FAILURE
         }
     }
 }
 
-fn run(arguments: Arguments) -> Result<editor::Writes, String> {
+fn run(arguments: Arguments) -> Result<editor::Writes, StartError> {
     if arguments.diagnostics {
         print!("{}", host_report());
         return Ok(editor::Writes::Confirmed);
@@ -90,7 +151,7 @@ fn run(arguments: Arguments) -> Result<editor::Writes, String> {
 /// reads the named file through that runtime, never on the event loop. The
 /// composition root also resolves the workspace root once, because the language
 /// services perform no filesystem lookup.
-fn start_editor(path: Option<PathBuf>) -> Result<editor::Writes, String> {
+fn start_editor(path: Option<PathBuf>) -> Result<editor::Writes, StartError> {
     let (root, relative) = editor_start(path.as_deref())?;
     // `plans/001-limit-decisions.md` rows 72 and 78: the Tokio blocking threads
     // are at least the worker permits, stated here from them. Each running
@@ -104,13 +165,13 @@ fn start_editor(path: Option<PathBuf>) -> Result<editor::Writes, String> {
         .enable_all()
         .max_blocking_threads(blocking_threads)
         .build()
-        .map_err(|error| format!("cannot start the editor runtime: {error}"))?;
+        .map_err(StartError::Runtime)?;
     runtime
         .block_on(async {
             collect_children();
             editor::run(EditorSettings::default(), root, relative, panic_probe()).await
         })
-        .map_err(|error| describe(&error))
+        .map_err(StartError::Editor)
 }
 
 /// Makes the system keep the exit status of each child process.
@@ -145,9 +206,8 @@ fn collect_children() {}
 /// that no project of the working directory holds. See `docs/files.md`.
 fn editor_start(
     path: Option<&Path>,
-) -> Result<(WorktreeRoot, Option<WorktreeRelativePath>), String> {
-    let current = std::env::current_dir()
-        .map_err(|error| format!("cannot read the working directory: {error}"))?;
+) -> Result<(WorktreeRoot, Option<WorktreeRelativePath>), StartError> {
+    let current = std::env::current_dir().map_err(StartError::CurrentDirectory)?;
     let Some(path) = path else {
         return Ok((open_root(&current)?, None));
     };
@@ -158,12 +218,15 @@ fn editor_start(
         return Ok((open_root(&target)?, None));
     }
     let Some(ancestor) = existing_ancestor(&target) else {
-        return Err(format!("no directory of {} exists", target.display()));
+        return Err(StartError::NoDirectory(target.display().to_string()));
     };
     let remainder = target.strip_prefix(ancestor).unwrap_or(Path::new(""));
     let anchor = ancestor
         .canonicalize()
-        .map_err(|error| format!("cannot resolve {}: {error}", ancestor.display()))?;
+        .map_err(|source| StartError::Resolve {
+            path: ancestor.display().to_string(),
+            source,
+        })?;
     let canonical = anchor.join(remainder);
 
     let inside = current
@@ -175,19 +238,20 @@ fn editor_start(
         open_root(&project_root(&anchor))?
     };
     let Ok(relative) = canonical.strip_prefix(root.as_path()) else {
-        return Err(format!(
-            "{} lies outside the worktree {}",
-            canonical.display(),
-            root.as_path().display()
-        ));
+        return Err(StartError::Outside {
+            path: canonical.display().to_string(),
+            root: root.as_path().display().to_string(),
+        });
     };
     // An argument that names the root itself opens no file, exactly as a run
     // without an argument does.
     if relative.as_os_str().is_empty() {
         return Ok((root, None));
     }
-    let relative = WorktreeRelativePath::new(relative)
-        .map_err(|error| format!("cannot open {}: {error}", canonical.display()))?;
+    let relative = WorktreeRelativePath::new(relative).map_err(|source| StartError::Relative {
+        path: canonical.display().to_string(),
+        source,
+    })?;
     Ok((root, Some(relative)))
 }
 
@@ -219,7 +283,7 @@ fn absolute_argument(current: &Path, path: &Path) -> PathBuf {
 /// The root follows from the target, so a link to a file outside the workspace
 /// opens that file and shows its real path (D-010). A link to a missing target
 /// leads to that path, and the first save creates it, as in Neovim.
-fn follow_links(mut path: PathBuf) -> Result<PathBuf, String> {
+fn follow_links(mut path: PathBuf) -> Result<PathBuf, StartError> {
     let argument = path.clone();
     for _ in 0..=WORKTREE_SYMLINKS_MAX {
         let Ok(content) = std::fs::read_link(&path) else {
@@ -234,10 +298,7 @@ fn follow_links(mut path: PathBuf) -> Result<PathBuf, String> {
             _ => absolute_argument(&base, &next),
         };
     }
-    Err(format!(
-        "cannot open {}: too many levels of symbolic links",
-        argument.display()
-    ))
+    Err(StartError::SymbolicLinks(argument.display().to_string()))
 }
 
 /// Returns the deepest existing directory above one absolute path.
@@ -265,9 +326,11 @@ fn project_root(anchor: &Path) -> PathBuf {
 }
 
 /// Opens one directory as a worktree root.
-fn open_root(path: &Path) -> Result<WorktreeRoot, String> {
-    WorktreeRoot::open(path)
-        .map_err(|error| format!("cannot open {} as a worktree: {error}", path.display()))
+fn open_root(path: &Path) -> Result<WorktreeRoot, StartError> {
+    WorktreeRoot::open(path).map_err(|source| StartError::Root {
+        path: path.display().to_string(),
+        source,
+    })
 }
 
 /// Returns the panic probe that the environment selects.
@@ -287,11 +350,9 @@ fn panic_probe() -> PanicProbe {
 /// The root is the working directory of the editor, with every symlink
 /// resolved. File operations reject every path outside this root. See
 /// `docs/language-services.md`.
-fn workspace_root() -> Result<WorktreeRoot, String> {
-    let current = std::env::current_dir()
-        .map_err(|error| format!("cannot read the working directory: {error}"))?;
-    WorktreeRoot::open(current)
-        .map_err(|error| format!("cannot open the working directory as a worktree: {error}"))
+fn workspace_root() -> Result<WorktreeRoot, StartError> {
+    let current = std::env::current_dir().map_err(StartError::CurrentDirectory)?;
+    WorktreeRoot::open(current).map_err(StartError::WorkingDirectoryRoot)
 }
 
 /// Returns the host report of this machine as plain text.
@@ -310,7 +371,9 @@ fn host_report() -> String {
         Ok(root) => WorktreeHostWorkspace::Resolved {
             root: root.as_path().to_path_buf(),
         },
-        Err(reason) => WorktreeHostWorkspace::Unresolved { reason },
+        Err(error) => WorktreeHostWorkspace::Unresolved {
+            reason: describe(&error),
+        },
     };
     WorktreeHostReportRequest::built_in(workspace).run()
 }
