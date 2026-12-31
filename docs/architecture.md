@@ -569,7 +569,7 @@ change therefore needs updated rustdoc and an updated dedicated example, and it
 needs no version increase. A source-breaking change to a supported lower-level
 package also needs a migration note before the change is complete. Replacing
 the public field-style LSP process constructor with validated constructors is
-such a change. The owning implementation slice must write that note after the
+such a change. The change that breaks the constructor must write that note once the
 final public names are known.
 
 From that release, a breaking facade change requires a workspace minor-version
@@ -899,7 +899,7 @@ published enum, because every enum of the facade is of the first kind. A new
 variant is therefore a breaking change, by design. The compile error is how a
 host learns that a new behavior exists. The compile error forces the host to
 decide how it handles that behavior. `Dispatch::Interrupted` proves the rule.
-Plan 029 published it as a new variant, not a flag. Every consumer must handle
+It is a new variant, not a flag. Every consumer must handle
 the new variant or fail to build. A host that ignored the interruption would
 run a command with a stale count, or leave an operator armed. A new variant
 costs a host one added match arm. That cost falls due at the version bump that

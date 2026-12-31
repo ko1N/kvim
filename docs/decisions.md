@@ -51,7 +51,7 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
 - Consequences/constraints: This rule extends D-001, which names the same
   reference for buffer and window keys. A recorded decision that differs from
   Neovim stays binding until the user changes it.
-- Owning architecture section: [Input Actions](input-actions.md)
+- Owning architecture section: [Input And Actions](input-actions.md)
 - Amendment (2026-12-25, user): The Fable model decides most of these choices from
   Neovim and the user's configuration. The user rules only where a ruling is
   necessary. User: "Unless there's something I need to rule fable can decide most
@@ -572,6 +572,25 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   debug and is close to the limit on a slow runner. Raise the limit only with a new
   entry.
 - Owning architecture section: [Architecture](architecture.md), Nix And Packaging
+
+**D-038 - A rule that a tool can check runs as a lint or a repository test**
+- Status: Accepted
+- Decision: `[workspace.lints]` holds the compiler and Clippy rules, and every crate
+  inherits them with `[lints] workspace = true`. `missing_docs` and
+  `clippy::absolute_paths` are denied; code under `cfg(test)` and the integration tests
+  allow `absolute_paths`, because the rule names production code. The tests of
+  `crates/kvim/tests/source_rules.rs` check the rules that no lint can: no plan or
+  slice in a document outside the migration notes, every cited decision and owning
+  section exists, the placement of unit tests, a version only in
+  `[workspace.dependencies]`, the inherited lints of every crate, and one example for
+  each supported package. A check that fails on current code reports its offenders and
+  is not weakened.
+- Alternatives considered: Keep the rules in `AGENTS.md` alone. Gate with a script in CI.
+- Rationale: The audit found that the rules held only where a person remembered them.
+  `cargo clippy` and `cargo test` already run on every push, so no new CI step is needed.
+- Consequences/constraints: A new crate without `[lints]` fails the test. A new
+  rule that a tool can check joins `source_rules.rs` or the lint table.
+- Owning architecture section: [Architecture](architecture.md#dependency-ledger)
 
 **D-039 - Session parts own their behavior and return effects to one coordinator**
 - Status: Accepted
