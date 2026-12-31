@@ -40,7 +40,7 @@ const _: () = assert!(BUFFER_BYTES_MAX < usize::MAX as u64 - 2);
 /// A validated persistent limit for logical file-content bytes.
 ///
 /// The limit includes the synthetic final line terminator that [`TextBuffer`]
-/// keeps when [`FinalLineEnding::Absent`] records that the file had none.
+/// keeps when the file had none.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct BufferBytesMax(u64);
 
