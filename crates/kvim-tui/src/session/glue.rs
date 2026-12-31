@@ -5,7 +5,6 @@
 //! of the unit, the delegates that other files call, and the applier of its
 //! effects (D-039). The unit files of the later steps move their `impl Session`
 //! blocks here.
-
 mod clipboard_ops;
 mod confirm;
 mod pickers;
@@ -13,3 +12,4 @@ mod pointer;
 mod prompt;
 mod search;
 mod sidebar;
+mod source_view;
