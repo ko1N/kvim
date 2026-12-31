@@ -2,7 +2,7 @@
 # A number may only fall. The rewrite pass lowers each to zero.
 docs/architecture.md 65
 docs/clipboard.md 7
-docs/decisions.md 17
+docs/decisions.md 16
 docs/embedding.md 50
 docs/files.md 88
 docs/git.md 15

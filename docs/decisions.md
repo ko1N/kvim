@@ -575,21 +575,23 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
 
 **D-038 - A rule that a tool can check runs as a lint or a repository test**
 - Status: Accepted
-- Decision: `[workspace.lints]` holds the compiler and Clippy rules, and every crate
-  inherits them with `[lints] workspace = true`. `missing_docs` and
-  `clippy::absolute_paths` are denied; code under `cfg(test)` and the integration tests
-  allow `absolute_paths`, because the rule names production code. The tests of
-  `crates/kvim/tests/source_rules.rs` check the rules that no lint can: no plan or
-  slice in a document outside the migration notes, every cited decision and owning
-  section exists, the placement of unit tests, a version only in
-  `[workspace.dependencies]`, the inherited lints of every crate, one example for
-  each supported package, no blocking API in the loop and the presentation crates, no
-  clock, environment, file, or process in the pure crates, a documented constant value
-  that equals its constant, a named path that exists, and a ledger entry for each
-  dependency. The long sentences of each document may only shrink: a baseline file
-  holds the count of sentences above 25 words, and the rewrite of the existing ones is a
-  separate pass. A check that fails on current code reports its offenders and is not
-  weakened.
+- Decision: `[workspace.lints]` holds the compiler and Clippy rules. Every crate inherits
+  them with `[lints] workspace = true`. `missing_docs` and `clippy::absolute_paths` are
+  denied. Code under `cfg(test)` and the integration tests allow `absolute_paths`,
+  because the rule names production code.
+  The tests of `crates/kvim/tests/source_rules.rs` check the rules that no lint can:
+  - No plan or slice appears in a document outside the migration notes.
+  - Every cited decision and every owning section exists.
+  - Unit tests follow the placement rule.
+  - A version appears only in `[workspace.dependencies]`.
+  - Every crate inherits the lints, and each supported package has an example.
+  - The loop and the presentation crates name no blocking API.
+  - The pure crates name no clock, environment, file, or process.
+  - A documented constant value equals its constant.
+  - A named path exists, and each dependency has a ledger entry.
+  - The long sentences of a document only shrink. A baseline file holds the count of
+    sentences above 25 words, and the rewrite of the existing ones is a separate pass.
+  A check that fails on current code reports its offenders and is not weakened.
 - Alternatives considered: Keep the rules in `AGENTS.md` alone. Gate with a script in CI.
 - Rationale: The audit found that the rules held only where a person remembered them.
   `cargo clippy` and `cargo test` already run on every push, so no new CI step is needed.
