@@ -1438,7 +1438,10 @@ fn a_file_created_and_removed_in_one_burst_names_no_change() {
     batch.push(&event("/work/src/old.rs", WatchKind::Removed));
     assert_eq!(
         batch.files(),
-        [event_directory("src/kept.rs"), event_directory("src/old.rs")],
+        [
+            event_directory("src/kept.rs"),
+            event_directory("src/old.rs")
+        ],
         "a removed file that the burst did not create still names its change"
     );
     assert_eq!(batch.created_files(), [event_directory("src/kept.rs")]);

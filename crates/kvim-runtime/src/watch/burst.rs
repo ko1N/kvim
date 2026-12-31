@@ -174,7 +174,7 @@ pub struct WatchCoverage {
     pub refused: usize,
     /// Whether the watch limit of the host caused at least one refusal.
     ///
-    /// [`watch_limit_setting`] names the setting that holds that limit.
+    /// [`watch_limit_setting`](super::watch_limit_setting) names the setting that holds that limit.
     pub at_limit: bool,
     /// Whether the walk left out a directory that no watch can name.
     ///
@@ -453,9 +453,10 @@ impl Trace {
         match self.last {
             WatchKind::Removed | WatchKind::RenamedFrom => true,
             WatchKind::Renamed => self.created,
-            WatchKind::Created | WatchKind::RenamedTo | WatchKind::Modified | WatchKind::Unknown => {
-                false
-            }
+            WatchKind::Created
+            | WatchKind::RenamedTo
+            | WatchKind::Modified
+            | WatchKind::Unknown => false,
         }
     }
 

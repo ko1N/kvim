@@ -243,7 +243,10 @@ fn follow_opens_no_temporary_file_that_a_burst_created() {
     while let Some(request) = session.take_file_request() {
         let _ = session.apply_file_result(request.run());
     }
-    assert!(is_active(&session, "main.rs"), "follow opens no created file");
+    assert!(
+        is_active(&session, "main.rs"),
+        "follow opens no created file"
+    );
 
     directory.write("other.rs", "x\n");
     burst_of(
