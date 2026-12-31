@@ -33,6 +33,14 @@ the split.
 
 Keep the crate set below stable. Add a crate only when a new charter appears.
 
+### Source Files
+
+A production source file holds about 1,000 lines (D-044). A file slightly above
+that number is fine while it stays one cohesive unit that makes sense from a code
+point of view. A repository test fails above 1,200 lines. The files above that
+number sit in a baseline file, and each count may only shrink. Unit test files,
+the `tests/` directories, and the `examples/` directories are outside the rule.
+
 ## Crates
 
 | Crate | Charter |

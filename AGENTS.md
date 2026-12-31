@@ -33,7 +33,7 @@
 
 ## Source Layout
 
-- Keep production source files small enough for human review. Unit tests must not inflate them.
+- Keep production source files small enough for human review: about 1,000 lines, and slightly above only while the file stays one cohesive unit (D-044). A test fails above 1,200 lines. Unit tests must not inflate them.
 - Do not append a large `#[cfg(test)] mod tests` block at the bottom of a source file.
 - Put the unit tests for `<module>.rs` in a sibling file `<module>_tests.rs` in the same
   directory. Declare it at the bottom of `<module>.rs` as a child module with an explicit path:

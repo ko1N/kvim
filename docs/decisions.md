@@ -634,6 +634,74 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
 
 ## Agent Integration
 
+**D-040 - The facade enums stay exhaustive and carry no `#[non_exhaustive]`**
+- Status: Accepted
+- Decision: The project owner decided that a published enum of the facade stays
+  exhaustive. A new variant is a breaking change, and the compile error tells the host
+  that a new behavior exists. An enum that holds a growing vocabulary, such as
+  `kvim_input::Command` and `kvim_syntax::SyntaxRole`, keeps `#[non_exhaustive]`.
+- Alternatives considered: `#[non_exhaustive]` on every published enum.
+- Rationale: The attribute lets a host absorb a new variant into a wildcard arm. That arm
+  ships the wrong behavior with no compile error. `Dispatch::Interrupted`
+  shows the cost: a host that ignored it would run a command with a stale count.
+- Consequences/constraints: A new variant costs a host one match arm, due at the version
+  bump that a breaking facade change already requires. The ledger records the decision
+  on 2026-12-31; the document stated the rule earlier.
+- Owning architecture section: [Architecture](architecture.md#external-consumption)
+
+**D-041 - Windows verification stays outside the first release**
+- Status: Accepted
+- Decision: The project owner decided that the first release verifies macOS and Linux
+  only. Continuous integration runs both. Platform branches stay in the terminal,
+  process, filesystem, clipboard, and packaging boundaries.
+- Alternatives considered: None recorded.
+- Rationale: `architecture.md` states the exclusion and gives no further reason. The owner
+  confirmed it on 2026-12-31.
+- Consequences/constraints: A Windows build is not a supported target. A later decision
+  adds it with its own verification.
+- Owning architecture section: [Architecture](architecture.md#nix-and-packaging)
+
+**D-042 - kvim has no ReviewGraph dependency**
+- Status: Accepted
+- Decision: The project owner decided that kvim has no ReviewGraph application
+  dependency. The owner explicitly confirmed the removal of the ReviewGraph review code
+  from kvim. The editor imports no ReviewGraph session, command, workspace, or comparison
+  state. It publishes domain-neutral crates that ReviewGraph or another host consumes.
+- Alternatives considered: None recorded.
+- Rationale: kvim mutates text, and ReviewGraph is read-only. Each application keeps its
+  own state model and composition policy.
+- Consequences/constraints: Adapted ReviewGraph code carries a module document line that
+  names its origin. The relationship stays in `reviewgraph-integration.md`.
+- Owning architecture section: [ReviewGraph Integration](reviewgraph-integration.md)
+
+**D-043 - A buffer loads at most 4 MiB**
+- Status: Accepted
+- Decision: The project owner decided that the first release loads a file of at most
+  4 MiB. The file limit and the recovery record limit are 4 MiB each. `kvim-core`
+  rejects a larger text with a typed error before it builds a buffer.
+- Alternatives considered: None recorded.
+- Rationale: The rope holds a 4 MiB buffer without trouble, so the bound stays at that
+  value. Analysis sources use the same bound.
+- Consequences/constraints: The setting accepts a lower value and never a higher one.
+  The ledger records the decision on 2026-12-31; the document stated the value earlier.
+- Owning architecture section: [Text Model](text-model.md)
+
+**D-044 - A production source file holds about 1,000 lines**
+- Status: Accepted
+- Decision: The project owner decided that a production source file holds about 1,000
+  lines. A file slightly above that stays fine when it is one cohesive unit that makes
+  sense from a code point of view. A test checks that no production file passes 1,200
+  lines. A baseline file holds the files above that number, and each count may only
+  shrink.
+- Alternatives considered: None recorded.
+- Rationale: `AGENTS.md` asks for production source files "small enough for human
+  review". The owner added that a file slightly above the number is fine while it stays
+  one cohesive unit.
+- Consequences/constraints: The files `*_tests.rs`, `tests.rs`, `test_support.rs`, the
+  `tests/` directories, and the `examples/` directories are outside the check. The
+  split of each file in the baseline is separate work.
+- Owning architecture section: [Architecture](architecture.md#source-files)
+
 **D-015 - kvim takes Maschine as a library and adapts to it**
 - Status: Accepted
 - Decision: kvim links Maschine as a library. When the two projects need different

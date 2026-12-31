@@ -989,3 +989,74 @@ fn the_limits_without_an_anchor_only_shrink() {
     }));
     assert_none("the limits without an anchor changed", &offenders);
 }
+
+/// The largest production source file, in lines (D-044).
+///
+/// The guideline is about 1,000 lines. A cohesive file may pass it slightly.
+const FILE_LINES_MAX: usize = 1_200;
+
+/// The file that holds the line count of each file above [`FILE_LINES_MAX`].
+const FILE_SIZES_BASELINE: &str = "crates/kvim/tests/file_sizes.txt";
+
+#[test]
+fn production_files_stay_near_one_thousand_lines() {
+    // A file above the maximum sits in the baseline, and its count only falls. A
+    // file that falls to the maximum or below leaves the baseline.
+    let baseline: BTreeMap<String, usize> = read(&root().join(FILE_SIZES_BASELINE))
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .map(|line| {
+            let (name, count) = line
+                .rsplit_once(' ')
+                .expect("a baseline line holds a name and a count");
+            (
+                name.to_owned(),
+                count.parse().expect("the count is a number"),
+            )
+        })
+        .collect();
+    let mut current = BTreeMap::new();
+    for directory in crate_directories() {
+        let mut sources = Vec::new();
+        files(&directory.join("src"), "rs", 0, &mut sources);
+        for path in sources {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            if name == "tests.rs" || name == "test_support.rs" || name.ends_with("_tests.rs") {
+                continue;
+            }
+            let lines = read(&path).lines().count();
+            if lines > FILE_LINES_MAX {
+                current.insert(shown(&path), lines);
+            }
+        }
+    }
+    let mut offenders = Vec::new();
+    for (name, lines) in &current {
+        match baseline.get(name) {
+            Some(allowed) if lines == allowed => {}
+            Some(allowed) if lines < allowed => {
+                offenders.push(format!(
+                    "{name}: {lines} lines, the baseline holds {allowed}; lower the baseline"
+                ));
+            }
+            Some(allowed) => offenders.push(format!(
+                "{name}: {lines} lines, the baseline allows {allowed}"
+            )),
+            None => offenders.push(format!(
+                "{name}: {lines} lines, above {FILE_LINES_MAX}; split the file along its units"
+            )),
+        }
+    }
+    for name in baseline.keys().filter(|name| !current.contains_key(*name)) {
+        offenders.push(format!(
+            "{name} is at or below {FILE_LINES_MAX} lines or gone; remove it from the baseline"
+        ));
+    }
+    assert_none(
+        "the production files above the size guideline changed",
+        &offenders,
+    );
+}
