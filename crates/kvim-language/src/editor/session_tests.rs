@@ -84,7 +84,7 @@ async fn edited(
     version
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn initializes_and_shuts_down_in_protocol_order() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -99,7 +99,7 @@ async fn initializes_and_shuts_down_in_protocol_order() {
     harness.task.await.expect("the session task ends cleanly");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn rejects_a_server_that_confirms_an_unknown_position_encoding() {
     let (mut harness, mut server) = connected();
     let initialize = server.expect("initialize").await;
@@ -144,7 +144,7 @@ async fn utf16_session() -> (Harness, MockServer) {
     (harness, server)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_utf16_session_converts_a_received_diagnostic_range() {
     let (mut harness, mut server) = utf16_session().await;
     let text = opened(&harness, &mut server, WIDE_DOCUMENT).await;
@@ -178,7 +178,7 @@ async fn a_utf16_session_converts_a_received_diagnostic_range() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_utf16_session_rejects_a_range_that_splits_a_character() {
     let (mut harness, mut server) = utf16_session().await;
     let _text = opened(&harness, &mut server, WIDE_DOCUMENT).await;
@@ -209,7 +209,7 @@ async fn a_utf16_session_rejects_a_range_that_splits_a_character() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_utf16_session_sends_a_converted_position_and_change_range() {
     let (mut harness, mut server) = utf16_session().await;
     let mut text = opened(&harness, &mut server, WIDE_DOCUMENT).await;
@@ -278,7 +278,7 @@ async fn a_utf16_session_sends_a_converted_position_and_change_range() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_utf16_session_converts_a_definition_and_a_formatting_range() {
     let (mut harness, mut server) = utf16_session().await;
     let text = opened(&harness, &mut server, WIDE_DOCUMENT).await;
@@ -332,7 +332,7 @@ async fn a_utf16_session_converts_a_definition_and_a_formatting_range() {
     assert_eq!(edits.edits()[0].span, expected);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn synchronizes_open_change_and_close() {
     let (harness, mut server) = connected();
     server.handshake().await;
@@ -425,7 +425,7 @@ fn renaming(text: &TextBuffer, name: &str, replacement: &str) -> EditTransaction
     EditTransaction::single(start, TextChange::replace(range, replacement))
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_full_server_receives_the_complete_text_of_every_change() {
     let (harness, mut server) = connected();
     server
@@ -490,7 +490,7 @@ async fn a_full_server_receives_the_complete_text_of_every_change() {
     assert_eq!(copy, text.to_string(), "the copy holds the last edit");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_object_form_of_the_capability_selects_the_full_change() {
     let (harness, mut server) = connected();
     // `marksman` names a full synchronization in this exact shape, so the shape
@@ -512,7 +512,7 @@ async fn the_object_form_of_the_capability_selects_the_full_change() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_object_form_of_the_capability_selects_the_incremental_change() {
     let (harness, mut server) = connected();
     server
@@ -540,7 +540,7 @@ async fn the_object_form_of_the_capability_selects_the_incremental_change() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_replacement_sends_the_complete_text_in_one_change_without_a_range() {
     for (sync, name) in [
         (json!(FULL_SYNC), "full"),
@@ -600,7 +600,7 @@ async fn a_replacement_sends_the_complete_text_in_one_change_without_a_range() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_server_that_asks_for_no_synchronization_receives_no_change() {
     let (harness, mut server) = connected();
     // The result names no `textDocumentSync` capability. The protocol defines
@@ -630,7 +630,7 @@ async fn a_server_that_asks_for_no_synchronization_receives_no_change() {
     assert_eq!(notification["params"]["textDocument"]["uri"], DOCUMENT_URI);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn derives_descending_changes_from_one_transaction() {
     let text = buffer("ab\ncd\n");
     let first = text.char_position(0).expect("the position exists");
@@ -659,7 +659,7 @@ async fn derives_descending_changes_from_one_transaction() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn publishes_diagnostics_in_position_order() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -703,7 +703,7 @@ async fn publishes_diagnostics_in_position_order() {
     assert_eq!(set.diagnostics()[1].source, mock::SERVER.server());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn drops_diagnostics_of_an_obsolete_document_revision() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -734,7 +734,7 @@ async fn drops_diagnostics_of_an_obsolete_document_revision() {
     assert!(set.is_current(current));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn answers_a_definition_inside_the_workspace() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -782,7 +782,7 @@ async fn answers_a_definition_inside_the_workspace() {
     assert_eq!(locations[0].path, Path::new(DOCUMENT));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn offers_a_definition_outside_the_workspace_when_asked_to() {
     let (mut harness, mut server) = connected_to_any_file();
     server.handshake().await;
@@ -818,7 +818,7 @@ async fn offers_a_definition_outside_the_workspace_when_asked_to() {
     assert_eq!(locations[0].path, Path::new("/usr/lib/dependency.rs"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_session_that_reaches_outside_serves_a_document_outside_the_root() {
     let (mut harness, mut server) = connected_to_any_file();
     server.handshake().await;
@@ -874,7 +874,7 @@ async fn a_session_that_reaches_outside_serves_a_document_outside_the_root() {
     assert_eq!(set.path(), outside);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn answers_a_hover() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -908,7 +908,7 @@ async fn answers_a_hover() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn applies_formatting_as_one_undoable_transaction() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -951,7 +951,7 @@ async fn applies_formatting_as_one_undoable_transaction() {
     assert_eq!(text.to_string(), "fn  main() {}\n");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_formatting_request_carries_the_indent_width_of_its_language() {
     // The session serves a language that indents with two columns, while the
     // settings tab width stays at four.
@@ -1051,7 +1051,7 @@ fn a_formatting_range_behind_the_text_ends_at_the_end_of_the_text() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn rejects_a_query_for_an_obsolete_buffer_version() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -1074,7 +1074,7 @@ async fn rejects_a_query_for_an_obsolete_buffer_version() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn rejects_an_answer_for_a_buffer_that_changed_meanwhile() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -1103,7 +1103,7 @@ async fn rejects_an_answer_for_a_buffer_that_changed_meanwhile() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reports_a_malformed_answer_without_stopping_the_session() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -1146,7 +1146,7 @@ async fn reports_a_malformed_answer_without_stopping_the_session() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reports_a_protocol_error_code() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -1230,7 +1230,7 @@ async fn a_hover_and_a_definition_have_no_deadline() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_newer_request_of_one_kind_cancels_the_older_one() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -1259,7 +1259,7 @@ async fn a_newer_request_of_one_kind_cancels_the_older_one() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_withdrawal_ends_a_sent_request_and_an_unsent_one() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -1289,7 +1289,7 @@ async fn a_withdrawal_ends_a_sent_request_and_an_unsent_one() {
     server.expect("textDocument/didClose").await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_newer_text_cancels_the_pull_that_still_runs() {
     let (mut harness, mut server) = connected();
     server.handshake_pulling("mock-lint").await;
@@ -1331,7 +1331,7 @@ async fn a_change_pulls_after_the_settle_delay_of_neovim() {
     drop(harness);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cancellation_stops_the_session() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -1342,7 +1342,7 @@ async fn cancellation_stops_the_session() {
     harness.task.await.expect("the session task ends cleanly");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn answers_an_unsolicited_server_request() {
     let (harness, mut server) = connected();
     server.handshake().await;
@@ -1411,7 +1411,7 @@ async fn a_failed_server_stays_down_until_the_editor_asks_for_it() {
     harness.task.await.expect("the session task ends cleanly");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn restarts_and_serves_the_reopened_document() {
     let (first_transport, first_server) = pipe();
     let (second_transport, mut second_server) = pipe();
@@ -1452,7 +1452,7 @@ async fn restarts_and_serves_the_reopened_document() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn rejects_a_document_outside_the_workspace_root() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -1475,7 +1475,7 @@ async fn rejects_a_document_outside_the_workspace_root() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn every_buffer_of_a_language_has_its_document_at_the_server() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -1511,7 +1511,7 @@ async fn every_buffer_of_a_language_has_its_document_at_the_server() {
     assert_eq!(request, asked);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_request_queue_takes_every_request_without_waiting() {
     let (transport, mut server) = pipe();
     let harness = session(vec![transport], true);
@@ -1527,7 +1527,7 @@ async fn the_request_queue_takes_every_request_without_waiting() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_publication_above_the_former_count_is_complete() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -1551,7 +1551,7 @@ async fn a_publication_above_the_former_count_is_complete() {
     assert_eq!(set.diagnostics().len(), 1_025);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_definition_above_the_former_count_keeps_every_location() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -1581,7 +1581,7 @@ async fn a_definition_above_the_former_count_keeps_every_location() {
     assert_eq!(locations.len(), 129);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_hover_text_above_the_former_count_is_complete() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -1613,7 +1613,7 @@ async fn a_hover_text_above_the_former_count_is_complete() {
     assert!(markup.document.is_clipped());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_answer_of_many_format_edits_becomes_one_formatting() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -1639,7 +1639,7 @@ async fn an_answer_of_many_format_edits_becomes_one_formatting() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_synchronization_of_many_changes_reaches_the_server() {
     let (harness, mut server) = connected();
     server.handshake().await;
@@ -1822,7 +1822,7 @@ static TWO_SERVER: TwoServerAdapter = TwoServerAdapter;
 /// One registry whose only language declares two servers.
 static TWO_SERVER_REGISTRY: [&dyn LanguageAdapter; 1] = [&TWO_SERVER];
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn one_failing_server_leaves_the_other_server_of_the_language_running() {
     let mut services = LanguageServices::new(
         LanguageRegistry::new(&TWO_SERVER_REGISTRY).expect("the test registry is valid"),
@@ -1868,7 +1868,7 @@ async fn one_failing_server_leaves_the_other_server_of_the_language_running() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_missing_server_is_looked_for_again_when_a_file_of_its_language_loads() {
     let mut services = LanguageServices::new(
         LanguageRegistry::new(&TWO_SERVER_REGISTRY).expect("the test registry is valid"),
@@ -2063,7 +2063,7 @@ static UNUSED: UnusedAdapter = UnusedAdapter;
 /// One registry whose only language declares one gated server.
 static UNUSED_REGISTRY: [&dyn LanguageAdapter; 1] = [&UNUSED];
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_server_starts_only_when_the_workspace_holds_one_of_its_root_markers() {
     let root = PathBuf::from(MARKER_ROOT);
     let mut services = LanguageServices::new(
@@ -2136,7 +2136,7 @@ async fn next_progress(harness: &mut Harness) -> ProgressReport {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn declares_work_done_progress_and_accepts_the_token_creation() {
     let (mut harness, mut server) = connected();
     let initialize = server.expect("initialize").await;
@@ -2171,7 +2171,7 @@ async fn declares_work_done_progress_and_accepts_the_token_creation() {
     harness.stop();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn publishes_the_begin_report_and_end_of_one_progress_token() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -2217,7 +2217,7 @@ async fn publishes_the_begin_report_and_end_of_one_progress_token() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn publishes_the_reported_percentage_and_drops_one_outside_its_range() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -2257,7 +2257,7 @@ async fn publishes_the_reported_percentage_and_drops_one_outside_its_range() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_server_that_sends_no_progress_publishes_no_report() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -2282,7 +2282,7 @@ async fn a_server_that_sends_no_progress_publishes_no_report() {
     assert_eq!(markup.map(|markup| markup.text).as_deref(), Some("quiet"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_progress_value_that_carries_no_stage_reports_nothing_and_never_fails() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -2321,7 +2321,7 @@ async fn a_progress_value_that_carries_no_stage_reports_nothing_and_never_fails(
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_restart_during_progress_reports_a_later_generation() {
     let (first_transport, first_server) = pipe();
     let (second_transport, mut second_server) = pipe();
@@ -2384,7 +2384,7 @@ fn pulled_item(message: &str) -> Value {
     })
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn pulls_the_diagnostics_of_a_server_that_publishes_none() {
     let (mut harness, mut server) = connected();
     server.handshake_pulling("mock-lint").await;
@@ -2437,7 +2437,7 @@ async fn pushed_set(harness: &mut Harness, server: &mut MockServer) -> Diagnosti
     set
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_pull_server_states_which_text_its_findings_cover() {
     let (mut harness, mut server) = connected();
     server.handshake_pulling("mock-lint").await;
@@ -2476,7 +2476,7 @@ async fn a_pull_server_states_which_text_its_findings_cover() {
     assert_eq!(set.report(), ReportState::Owed);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_push_server_owes_no_report() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -2488,7 +2488,7 @@ async fn a_push_server_owes_no_report() {
     assert!(!set.report().is_owed(text.revision()));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_unchanged_report_keeps_the_previous_diagnostics() {
     let (mut harness, mut server) = connected();
     server.handshake_pulling("mock-lint").await;
@@ -2540,7 +2540,7 @@ async fn an_unchanged_report_keeps_the_previous_diagnostics() {
     assert_eq!(set.diagnostics()[0].message, "later");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn rejects_a_pulled_report_for_an_obsolete_buffer_version() {
     let (mut harness, mut server) = connected();
     server.handshake_pulling("mock-lint").await;
@@ -2573,7 +2573,7 @@ async fn rejects_a_pulled_report_for_an_obsolete_buffer_version() {
     assert_eq!(set.diagnostics()[0].message, "current");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refresh_request_asks_for_every_open_document_again() {
     let (mut harness, mut server) = connected();
     server.handshake_pulling("mock-lint").await;
@@ -2604,7 +2604,7 @@ async fn a_refresh_request_asks_for_every_open_document_again() {
     drop(harness);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_push_server_receives_no_pull_request() {
     let (mut harness, mut server) = connected();
     // The handshake names no diagnostic provider, so the session keeps the push
@@ -2639,7 +2639,7 @@ async fn a_push_server_receives_no_pull_request() {
     server.expect("textDocument/didClose").await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn answers_the_workspace_configuration_of_a_declared_server() {
     let settings = json!({ "validate": "on", "problems": { "shortenToSingleLine": false } });
     let (harness, mut server) = mock::connected_with_settings(settings);
@@ -2684,7 +2684,7 @@ async fn answers_the_workspace_configuration_of_a_declared_server() {
     drop(harness);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reports_the_configuration_request_of_a_server_without_settings() {
     let (harness, mut server) = connected();
     server.handshake().await;
@@ -2738,7 +2738,7 @@ async fn recorded_output(harness: &mut Harness) -> Vec<String> {
     lines
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reports_the_start_of_one_server() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -2910,7 +2910,7 @@ async fn asked_hover(
     (request, sent)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_reopen_and_a_close_end_every_pending_request_once() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -2945,7 +2945,7 @@ async fn a_reopen_and_a_close_end_every_pending_request_once() {
     assert_eq!(request, Some(second));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_attempt_ends_every_pending_request_once() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -2966,7 +2966,7 @@ async fn a_failed_attempt_ends_every_pending_request_once() {
     assert_eq!(ended, 1, "the pending request has exactly one outcome");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_unusable_notification_is_no_failure_of_the_session() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -2989,7 +2989,7 @@ async fn an_unusable_notification_is_no_failure_of_the_session() {
     assert_eq!(request, asked);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_document_that_escapes_above_the_former_message_bound_is_sent() {
     let (mut harness, mut server) = connected();
     server.handshake().await;
@@ -3034,7 +3034,7 @@ fn server_status(quiescent: bool) -> Value {
     })
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_empty_pull_of_a_loading_server_is_not_published() {
     let (mut harness, mut server) = connected();
     server.handshake_pulling("mock-lint").await;
@@ -3062,7 +3062,7 @@ async fn an_empty_pull_of_a_loading_server_is_not_published() {
     assert_eq!(second["params"]["previousResultId"], Value::Null);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_published_and_a_pulled_set_stay_beside_each_other() {
     let (mut harness, mut server) = connected();
     server.handshake_pulling("mock-lint").await;
@@ -3088,7 +3088,7 @@ async fn a_published_and_a_pulled_set_stay_beside_each_other() {
     assert_eq!(set.diagnostics()[0].message, "checked");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_pull_is_reported_and_no_empty_set() {
     let (mut harness, mut server) = connected();
     server.handshake_pulling("mock-lint").await;
@@ -3110,7 +3110,7 @@ async fn a_failed_pull_is_reported_and_no_empty_set() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_request_that_no_attempt_takes_ends_once() {
     // No transport exists, so every attempt fails before it reads the queue.
     let mut harness = session(Vec::new(), true);
@@ -3230,7 +3230,7 @@ async fn a_full_result_queue_never_holds_a_cancelled_session() {
         .expect("the session task does not panic");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_full_result_queue_holds_a_report_only_until_the_session_is_cancelled() {
     use crate::editor::session::LanguageReports;
     use kvim_lsp::ReportSink;

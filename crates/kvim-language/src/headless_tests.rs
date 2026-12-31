@@ -353,7 +353,7 @@ async fn close_project(
     assert_eq!(manager.projects(), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn one_open_project_serves_two_requests_through_one_warm_launch() {
     let root = root();
     let launches = Arc::new(AtomicUsize::new(0));
@@ -418,7 +418,7 @@ async fn one_open_project_serves_two_requests_through_one_warm_launch() {
     close_project(opened, task, &cleanup, &manager).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn first_release_rust_profile_waits_through_cold_start_and_reports_clean() {
     let root = root();
     let launches = Arc::new(AtomicUsize::new(0));
@@ -541,7 +541,7 @@ async fn first_release_rust_profile_waits_through_cold_start_and_reports_clean()
     close_project(opened, task, &cleanup, &manager).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn versioned_push_ignores_stale_publications_and_completes_exact_revision() {
     let root = root();
     let launches = Arc::new(AtomicUsize::new(0));
@@ -603,7 +603,7 @@ async fn versioned_push_ignores_stale_publications_and_completes_exact_revision(
     close_project(opened, task, &cleanup, &manager).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn launcher_backed_timeout_and_cancellation_cleanup_the_warm_lifecycle() {
     for cancelled in [false, true] {
         let root = root();
@@ -674,7 +674,7 @@ async fn launcher_backed_timeout_and_cancellation_cleanup_the_warm_lifecycle() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unavailable_launcher_reaches_the_public_typed_outcome_without_source_text() {
     let calls = Arc::new(AtomicUsize::new(0));
     let project = HeadlessDiagnosticsProject::with_launchers(
@@ -725,7 +725,7 @@ async fn unavailable_launcher_reaches_the_public_typed_outcome_without_source_te
     assert_eq!(manager.projects(), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stderr_of_a_failed_attempt_is_an_operator_report_only() {
     let launches = Arc::new(AtomicUsize::new(0));
     let requests = Arc::new(Mutex::new(Vec::new()));
