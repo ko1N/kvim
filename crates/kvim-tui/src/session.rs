@@ -42,7 +42,7 @@ use kvim_core::{BufferRevision, TextBuffer};
 use kvim_editor::{EditingState, Registers, Viewport};
 use kvim_input::{
     BindingScope, Command, CommandAuthority, InputContextSnapshot, Mode, PasteText,
-    PendingOperator, PromptEdit, PromptKind, Registry, Resolution, Resolver, StepBack, WhichKeyRow,
+    PendingOperator, PromptEdit, PromptKind, Registry, Resolution, Resolver, StepBack,
 };
 use kvim_language::{LanguageRegistry, SyntaxHighlighter, document_position};
 use kvim_path::WorktreeRoot;
@@ -62,8 +62,6 @@ use super::embed::{
 };
 use super::jumps::JumpDirection;
 use super::language::{AfterSave, DiagnosticJump, Float, LanguageRequest, LanguageState};
-use super::log::EditorLog;
-use super::notify::NotificationBoard;
 use super::overlay::WhichKeyView;
 use super::picker::PickerState;
 use super::recent_buffers::RecentBuffers;
@@ -272,20 +270,10 @@ pub struct Session {
     file_reach: FileReach,
     /// The host-owned command line session and the host probe of `:diagnostics`.
     host: HostCommandLine,
-    message: Option<Message>,
-    /// The bounded history of every report that the editor made.
-    ///
-    /// The message line keeps one message, so a replaced message would be gone
-    /// without this log. `:logs` opens one snapshot of it as a buffer. See
-    /// `docs/windows.md`.
-    log: EditorLog,
+    /// The message line, the log, the which-key rows, and the notifications.
+    messages: Messages,
     /// The open floating overlay of the language services.
     float: Option<Float>,
-    which_key: Option<Vec<WhichKeyRow>>,
-    /// Whether this session derives and paints its private which-key overlay.
-    embedded_which_key: bool,
-    /// The progress of every language server and every mirrored message.
-    notifications: NotificationBoard,
     /// The pointer gestures that span several events.
     pointer: PointerState,
     /// The elapsed time that the event loop reported last.
@@ -410,12 +398,8 @@ impl Session {
             home_directory: None,
             file_reach: FileReach::default(),
             host: HostCommandLine::new(),
-            message: None,
-            log: EditorLog::default(),
+            messages: Messages::new(presentation.which_key_embedded()),
             float: None,
-            which_key: None,
-            embedded_which_key: presentation.which_key_embedded(),
-            notifications: NotificationBoard::default(),
             pointer: PointerState::default(),
             clock: Duration::ZERO,
             run: RunState::Running,
@@ -546,9 +530,9 @@ impl Session {
     #[doc(hidden)]
     #[must_use]
     pub fn with_embedded_which_key(mut self, embedded: bool) -> Self {
-        self.embedded_which_key = embedded;
+        self.messages.embedded_which_key = embedded;
         if !embedded {
-            self.which_key = None;
+            self.messages.which_key = None;
         }
         self
     }
@@ -989,11 +973,13 @@ impl Session {
     #[must_use]
     pub fn next_deadline(&self) -> Option<Duration> {
         let overlay = self
+            .messages
             .embedded_which_key
             .then(|| self.resolver.overlay_deadline())
             .flatten()
-            .filter(|_| self.which_key.is_none());
+            .filter(|_| self.messages.which_key.is_none());
         let notifications = self
+            .messages
             .notifications
             .next_deadline(self.settings.notifications);
         [
@@ -1190,13 +1176,13 @@ impl Session {
             search: self.search.as_ref(),
             prompt: self.prompt.as_ref(),
             confirmation: self.confirmation.as_ref(),
-            message: self.message.as_ref(),
+            message: self.messages.message.as_ref(),
             float: self.float.as_ref(),
-            which_key: self.which_key.as_deref().map(|rows| WhichKeyView {
+            which_key: self.messages.which_key.as_deref().map(|rows| WhichKeyView {
                 rows,
                 pending: self.resolver.pending_keys(),
             }),
-            notifications: &self.notifications,
+            notifications: &self.messages.notifications,
         }
     }
 
@@ -1220,16 +1206,20 @@ impl Session {
             self.reconcile_completion();
         }
         let mirrored = self.reconcile_clipboard().or(self.refresh_wait());
-        let advanced = self.notifications.advance(now, self.settings.notifications);
+        let advanced = self
+            .messages
+            .notifications
+            .advance(now, self.settings.notifications);
         let mirrored = mirrored.or(self.reconcile_recovery_question());
         let rows = self
+            .messages
             .embedded_which_key
             .then(|| self.resolver.which_key(now))
             .flatten();
-        if rows.as_deref() == self.which_key.as_deref() {
+        if rows.as_deref() == self.messages.which_key.as_deref() {
             return mirrored.or(advanced);
         }
-        self.which_key = rows;
+        self.messages.which_key = rows;
         Redraw::Needed
     }
 
@@ -1361,9 +1351,7 @@ impl Session {
                 }
                 let session = self.host.session.open();
                 self.completion_walk = CompletionWalk::Unasked;
-                self.note_request(InputRequest::OpenCommandLine {
-                    session,
-                });
+                self.note_request(InputRequest::OpenCommandLine { session });
                 return Redraw::Skipped;
             }
             Command::OpenSearchPrompt => return self.open_prompt(PromptKind::Search),
@@ -1620,6 +1608,7 @@ pub(crate) use held_input::HELD_INPUTS_MAX;
 use held_input::{HeldInput, InputHold};
 use host_command::HostCommandLine;
 use language_wait::{OlderFindings, PositionQuestion};
+use messages::Messages;
 pub use messages::{Message, MessageLevel};
 use pickers::CompletionWalk;
 use pointer::{PointerScrollTarget, PointerState, SidebarClickState};

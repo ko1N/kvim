@@ -7,11 +7,45 @@ use std::path::Path;
 
 use kvim_core::TextBuffer;
 use kvim_editor::CommandOutcome;
+use kvim_input::WhichKeyRow;
 use kvim_language::{LanguageServerId, ServerReport};
 
 use super::Session;
 use super::types::Redraw;
+use crate::log::EditorLog;
 use crate::log::{LOG_BUFFER_NAME, LogSource};
+use crate::notify::NotificationBoard;
+
+/// The message line, the log, the which-key rows, and the notifications.
+pub(super) struct Messages {
+    /// The message that the message line shows.
+    pub(super) message: Option<Message>,
+    /// The bounded history of every report that the editor made.
+    ///
+    /// The message line keeps one message, so a replaced message would be gone
+    /// without this log. `:logs` opens one snapshot of it as a buffer. See
+    /// `docs/windows.md`.
+    pub(super) log: EditorLog,
+    /// The rows of the private which-key overlay.
+    pub(super) which_key: Option<Vec<WhichKeyRow>>,
+    /// Whether this session derives and paints its private which-key overlay.
+    pub(super) embedded_which_key: bool,
+    /// The progress of every language server and every mirrored message.
+    pub(super) notifications: NotificationBoard,
+}
+
+impl Messages {
+    /// Creates the state of an editor that reported nothing.
+    pub(super) fn new(embedded_which_key: bool) -> Self {
+        Self {
+            message: None,
+            log: EditorLog::default(),
+            which_key: None,
+            embedded_which_key,
+            notifications: NotificationBoard::default(),
+        }
+    }
+}
 
 /// The severity of one message-line entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -115,7 +149,7 @@ impl Session {
     /// Returns the last message, or `None` while the line is empty.
     #[must_use]
     pub fn message(&self) -> Option<&Message> {
-        self.message.as_ref()
+        self.messages.message.as_ref()
     }
 
     /// Opens one snapshot of the editor log in a new buffer.
@@ -126,7 +160,7 @@ impl Session {
     /// editor state only, so it performs no filesystem work. See
     /// `docs/windows.md`.
     pub(super) fn open_log(&mut self) -> Redraw {
-        let snapshot = self.log.snapshot();
+        let snapshot = self.messages.log.snapshot();
         self.open_generated(LOG_BUFFER_NAME, &snapshot, self.windows.focused_window())
     }
 
@@ -168,7 +202,7 @@ impl Session {
         level: MessageLevel,
         text: &str,
     ) {
-        self.log.record(
+        self.messages.log.record(
             self.clock,
             LogSource::LanguageServer,
             level,
@@ -178,7 +212,7 @@ impl Session {
 
     /// Writes one warning of the host into the editor log.
     pub(crate) fn record_warning(&mut self, message: &str) {
-        self.log.record(
+        self.messages.log.record(
             self.clock,
             LogSource::MessageLine,
             MessageLevel::Warning,
@@ -192,7 +226,7 @@ impl Session {
     /// the outcome. The entry names the job first and the outcome second, and
     /// it stays one line. See `docs/responsiveness.md`.
     pub(crate) fn record_job(&mut self, job: &str, level: MessageLevel, outcome: &str) {
-        self.log.record(
+        self.messages.log.record(
             self.clock,
             LogSource::BackgroundJob,
             level,
@@ -240,7 +274,7 @@ impl Session {
     /// Sets the report of a finished save.
     pub(super) fn set_save_report(&mut self, text: impl Into<String>, level: MessageLevel) {
         self.set_message(text, level);
-        if let Some(message) = &mut self.message {
+        if let Some(message) = &mut self.messages.message {
             message.save_report = true;
         }
     }
@@ -254,14 +288,15 @@ impl Session {
         // Every message reaches the message line through this one call, so the
         // log holds every message, including one that another message replaces.
         // See `docs/windows.md`.
-        self.log
+        self.messages
+            .log
             .record(self.clock, LogSource::MessageLine, level, message.text());
-        self.message = Some(message);
+        self.messages.message = Some(message);
     }
 
     /// Empties the message line and reports whether it held a message.
     pub(super) fn clear_message(&mut self) -> Redraw {
-        if self.message.take().is_some() {
+        if self.messages.message.take().is_some() {
             Redraw::Needed
         } else {
             Redraw::Skipped

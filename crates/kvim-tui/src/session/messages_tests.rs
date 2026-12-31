@@ -108,6 +108,7 @@ fn a_language_notice_leaves_a_warning_on_the_message_line() {
     assert_eq!(message(&second), "a.txt is open in another kvim process");
     assert!(
         second
+            .messages
             .log
             .snapshot()
             .contains("no language server serves this buffer")

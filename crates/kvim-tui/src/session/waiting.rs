@@ -882,8 +882,13 @@ impl Session {
     fn refresh_wait_notice(&mut self) -> Redraw {
         let Some(text) = self.waiting_notice() else {
             self.wait = None;
-            if self.message.as_ref().is_some_and(Message::is_wait_notice) {
-                self.message = None;
+            if self
+                .messages
+                .message
+                .as_ref()
+                .is_some_and(Message::is_wait_notice)
+            {
+                self.messages.message = None;
                 self.note_redraw(Redraw::Needed);
                 return Redraw::Needed;
             }
@@ -901,11 +906,16 @@ impl Session {
         }
         wait.noticed = Some(text.clone());
         // An error that the user has not answered with a key stays.
-        if self.message.as_ref().is_some_and(Message::is_unread) {
+        if self
+            .messages
+            .message
+            .as_ref()
+            .is_some_and(Message::is_unread)
+        {
             return Redraw::Skipped;
         }
         self.set_message(text, MessageLevel::Info);
-        if let Some(message) = &mut self.message {
+        if let Some(message) = &mut self.messages.message {
             message.wait_notice = true;
         }
         self.note_redraw(Redraw::Needed);
@@ -922,7 +932,7 @@ impl Session {
 
     /// Records that the user pressed a key over the shown message.
     pub(super) fn read_message(&mut self) {
-        if let Some(message) = &mut self.message {
+        if let Some(message) = &mut self.messages.message {
             message.unread = false;
         }
     }

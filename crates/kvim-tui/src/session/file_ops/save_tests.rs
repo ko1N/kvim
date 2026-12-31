@@ -740,6 +740,7 @@ fn a_missing_language_server_never_replaces_the_report_of_a_save() {
     assert_eq!(message(&session), report);
     assert!(
         session
+            .messages
             .log
             .snapshot()
             .contains("no language server serves this buffer")

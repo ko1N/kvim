@@ -169,10 +169,12 @@ impl Session {
         let server = event.server;
         match event.outcome {
             LanguageOutcome::Diagnostics(set) => self.publish_diagnostics(server, set),
-            LanguageOutcome::Progress(report) => {
-                self.notifications
-                    .report(server, &report, self.clock, self.settings.notifications)
-            }
+            LanguageOutcome::Progress(report) => self.messages.notifications.report(
+                server,
+                &report,
+                self.clock,
+                self.settings.notifications,
+            ),
             LanguageOutcome::Definition {
                 request,
                 revision,
@@ -308,10 +310,10 @@ impl Session {
             notice,
             LanguageNotice::NoServer | LanguageNotice::NotInstalled
         );
-        if self.message.as_ref().is_some_and(|shown| {
+        if self.messages.message.as_ref().is_some_and(|shown| {
             shown.level != MessageLevel::Info || (missing && shown.save_report)
         }) {
-            self.log.record(
+            self.messages.log.record(
                 self.clock,
                 LogSource::MessageLine,
                 MessageLevel::Info,

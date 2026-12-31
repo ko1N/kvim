@@ -120,11 +120,12 @@ impl Session {
         // The next wait counts its own time.
         self.wait = None;
         let notice = self
+            .messages
             .message
             .as_ref()
             .is_some_and(|message| message.wait_notice);
         if notice {
-            self.message = None;
+            self.messages.message = None;
         }
         self.abandon_query().or(if notice {
             Redraw::Needed

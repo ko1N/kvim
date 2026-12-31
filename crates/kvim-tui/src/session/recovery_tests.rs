@@ -473,7 +473,7 @@ fn cleanup_failure_warns_without_changing_the_successful_save_fact() {
 
     assert!(!session.buffer().is_modified(), "the save remains current");
     assert!(message(&session).contains("written"));
-    assert!(session.log.snapshot().contains("recovery"));
+    assert!(session.messages.log.snapshot().contains("recovery"));
 }
 
 #[test]
