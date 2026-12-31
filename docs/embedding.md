@@ -1240,6 +1240,7 @@ The required examples are:
 - `crates/kvim-input/examples/edited_line.rs`
 - `crates/kvim-keymap/examples/dispatch_keys.rs`
 - `crates/kvim-syntax/examples/highlight.rs`
+- `crates/kvim-syntax/examples/line_colors.rs`
 - `crates/kvim-lsp/examples/lsp_diagnostics.rs`
 - `crates/kvim-lsp/examples/custom_lsp_transport.rs`
 - `crates/kvim-language/examples/headless_diagnostics.rs`
