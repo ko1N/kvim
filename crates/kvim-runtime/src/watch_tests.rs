@@ -189,17 +189,22 @@ fn event_directory(path: &str) -> PathBuf {
 }
 
 #[test]
-fn a_created_entry_asks_for_the_read_of_its_directory() {
-    let mut batch = WatchBatch::default();
-    batch.push(&event("/work/src/main.rs", WatchKind::Created));
-    assert_eq!(batch.directories(), [event_directory("src")]);
-}
-
-#[test]
-fn a_removed_entry_asks_for_the_read_of_its_directory() {
-    let mut batch = WatchBatch::default();
-    batch.push(&event("/work/src/main.rs", WatchKind::Removed));
-    assert_eq!(batch.directories(), [event_directory("src")]);
+fn each_entry_change_except_a_modification_asks_for_the_read_of_its_directory() {
+    for (kind, read) in [
+        (WatchKind::Created, true),
+        (WatchKind::Removed, true),
+        (WatchKind::Unknown, true),
+        (WatchKind::Modified, false),
+    ] {
+        let mut batch = WatchBatch::default();
+        batch.push(&event("/work/src/main.rs", kind));
+        let expected = if read {
+            vec![event_directory("src")]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(batch.directories(), expected, "{kind:?}");
+    }
 }
 
 #[test]
@@ -211,20 +216,6 @@ fn a_renamed_entry_asks_for_both_directories_that_it_touched() {
         batch.directories(),
         [event_directory("docs"), event_directory("src")]
     );
-}
-
-#[test]
-fn a_modified_entry_asks_for_no_directory_read() {
-    let mut batch = WatchBatch::default();
-    batch.push(&event("/work/src/main.rs", WatchKind::Modified));
-    assert!(batch.directories().is_empty());
-}
-
-#[test]
-fn an_unnamed_platform_change_still_asks_for_the_directory_read() {
-    let mut batch = WatchBatch::default();
-    batch.push(&event("/work/src/main.rs", WatchKind::Unknown));
-    assert_eq!(batch.directories(), [event_directory("src")]);
 }
 
 #[test]
