@@ -870,6 +870,7 @@ fn first_release_bindings() -> Vec<Binding> {
     add_operator_pending_bindings(table);
     add_tree_bindings(table);
     add_picker_bindings(table);
+    add_float_scroll_bindings(table);
     bindings
 }
 
@@ -1027,6 +1028,24 @@ fn add_picker_bindings(table: &mut Vec<Binding>) {
         (ctrl('u'), Command::PickerSelectPagePrevious),
     ] {
         table.push(Binding::surface(BindingScope::Picker, &[key], command));
+    }
+}
+
+/// Adds the scroll keys of an open float that hides rows.
+///
+/// The float lies over the scope below it, so these chords move its rows the
+/// way they move a window in Neovim. Every other key closes the float and
+/// resolves in the scope below. See `docs/input-actions.md`.
+fn add_float_scroll_bindings(table: &mut Vec<Binding>) {
+    for (key, command) in [
+        (ctrl('e'), Command::FloatScrollLineDown),
+        (ctrl('y'), Command::FloatScrollLineUp),
+        (ctrl('d'), Command::FloatScrollHalfDown),
+        (ctrl('u'), Command::FloatScrollHalfUp),
+        (ctrl('f'), Command::FloatScrollPageDown),
+        (ctrl('b'), Command::FloatScrollPageUp),
+    ] {
+        table.push(Binding::surface(BindingScope::FloatScroll, &[key], command));
     }
 }
 

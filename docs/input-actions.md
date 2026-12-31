@@ -179,6 +179,14 @@ The picker reads that query through one prompt, and its own table answers before
 the query takes the key. The table holds the chords below alone, so every
 printable key still reaches the query.
 
+The float-scroll scope holds the scroll steps of an open language float that
+hides rows. The float is decoration over the focused scope, so the session asks
+this table before it resolves a key there. A key that this table binds moves the
+float. Every other key closes the float and then resolves in the focused scope.
+A float that shows all of its rows binds no key, so every key closes it. The scope
+holds no count and no text fallback. See
+[Language Floats](#language-floats).
+
 ## Command Line
 
 `:` opens the command line from Normal mode. The command line reads one line of
@@ -1803,6 +1811,23 @@ the adaptive split rule.
 
 See [`language-services.md`](language-services.md) for the behavior behind these
 commands.
+
+### Language Floats
+
+These keys act while one language float holds more rows than it shows. They move
+the float as they move a window in Neovim.
+
+| Keys | Command |
+|---|---|
+| `Ctrl-E` | Scroll the float one row down |
+| `Ctrl-Y` | Scroll the float one row up |
+| `Ctrl-D` | Scroll the float half of its shown rows down |
+| `Ctrl-U` | Scroll the float half of its shown rows up |
+| `Ctrl-F` | Scroll the float its shown rows down |
+| `Ctrl-B` | Scroll the float its shown rows up |
+
+Every other key closes the float and keeps its usual action. A float that shows
+all of its rows keeps no scroll key, so these keys close it and act as usual.
 
 [`changes.md`](changes.md#navigation) names the keys of the change marks and of follow
 mode (D-045). They join the tables of this document with their actions.

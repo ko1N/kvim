@@ -260,6 +260,14 @@ semantic_commands! {
     PreviousDiagnostic => ("previous-diagnostic", "Previous diagnostic"),
     NextSourceAnnotation => ("next-source-annotation", "Next source annotation"),
     PreviousSourceAnnotation => ("previous-source-annotation", "Previous source annotation"),
+    // A float that hides rows keeps these steps. They move the float as the
+    // same keys move a window in Neovim.
+    FloatScrollLineDown => ("float-scroll-line-down", "Scroll float one row down"),
+    FloatScrollLineUp => ("float-scroll-line-up", "Scroll float one row up"),
+    FloatScrollHalfDown => ("float-scroll-half-down", "Scroll float half a page down"),
+    FloatScrollHalfUp => ("float-scroll-half-up", "Scroll float half a page up"),
+    FloatScrollPageDown => ("float-scroll-page-down", "Scroll float one page down"),
+    FloatScrollPageUp => ("float-scroll-page-up", "Scroll float one page up"),
     ToggleFormatOnSave => ("toggle-format-on-save", "Toggle format-on-save"),
 
     // The changes of a buffer: incoming changes first, commit changes
@@ -458,6 +466,12 @@ impl Command {
             | Self::PickerSelectPrevious
             | Self::PickerSelectPageNext
             | Self::PickerSelectPagePrevious
+            | Self::FloatScrollLineDown
+            | Self::FloatScrollLineUp
+            | Self::FloatScrollHalfDown
+            | Self::FloatScrollHalfUp
+            | Self::FloatScrollPageDown
+            | Self::FloatScrollPageUp
             | Self::FocusWindowLeft
             | Self::FocusWindowDown
             | Self::FocusWindowUp
@@ -576,6 +590,12 @@ impl Command {
             | Self::PreviousDiagnostic
             | Self::NextSourceAnnotation
             | Self::PreviousSourceAnnotation
+            | Self::FloatScrollLineDown
+            | Self::FloatScrollLineUp
+            | Self::FloatScrollHalfDown
+            | Self::FloatScrollHalfUp
+            | Self::FloatScrollPageDown
+            | Self::FloatScrollPageUp
             | Self::ToggleFormatOnSave => CommandGroup::Code,
 
             Self::FocusWindowLeft

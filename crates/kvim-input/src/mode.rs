@@ -147,13 +147,20 @@ pub enum BindingScope {
     /// through [`BindingScope::unbound_input`], so a host that owns the
     /// resolver reads the same rule.
     RegisterSelection,
+    /// An open float that hides rows owns its scroll keys.
+    ///
+    /// The float is decoration over the scope below it, so this scope holds
+    /// only the scroll steps. The session reads this table before the scope
+    /// below, and every key that it does not bind closes the float and
+    /// resolves in that scope. See `docs/input-actions.md`.
+    FloatScroll,
 }
 
 /// The number of binding scopes.
 ///
 /// The inherent constant and the [`Scope`] constant both read this value, so
 /// the two counts cannot drift apart.
-const SCOPE_COUNT: usize = Mode::COUNT + 6;
+const SCOPE_COUNT: usize = Mode::COUNT + 7;
 
 impl BindingScope {
     /// The number of scopes. The mapping registry holds one table for each.
@@ -172,6 +179,7 @@ impl BindingScope {
         Self::Prompt,
         Self::Confirmation,
         Self::RegisterSelection,
+        Self::FloatScroll,
     ];
 
     /// Returns the registry table index of the scope.
@@ -188,6 +196,7 @@ impl BindingScope {
             Self::Prompt => Mode::COUNT + 3,
             Self::Confirmation => Mode::COUNT + 4,
             Self::RegisterSelection => Mode::COUNT + 5,
+            Self::FloatScroll => Mode::COUNT + 6,
         }
     }
 
@@ -243,7 +252,8 @@ impl BindingScope {
             | Self::Sidebar
             | Self::Picker
             | Self::OperatorPending
-            | Self::Confirmation => TextFallback::None,
+            | Self::Confirmation
+            | Self::FloatScroll => TextFallback::None,
         }
     }
 
@@ -283,7 +293,8 @@ impl BindingScope {
             | Self::Picker
             | Self::OperatorPending
             | Self::Prompt
-            | Self::Confirmation => UnboundInput::Ignored,
+            | Self::Confirmation
+            | Self::FloatScroll => UnboundInput::Ignored,
         }
     }
 
@@ -300,7 +311,12 @@ impl BindingScope {
             Self::Sidebar => true,
             // The picker and prompt read text. The confirmation dialog resolves
             // choices before this registry. None of these scopes accepts a count.
-            Self::Picker | Self::Prompt | Self::Confirmation | Self::RegisterSelection => false,
+            // A float scroll step moves by its own rows, so it takes no count.
+            Self::Picker
+            | Self::Prompt
+            | Self::Confirmation
+            | Self::RegisterSelection
+            | Self::FloatScroll => false,
         }
     }
 
@@ -315,6 +331,7 @@ impl BindingScope {
             Self::Prompt => "Prompt",
             Self::Confirmation => "Confirmation",
             Self::RegisterSelection => "Register Selection",
+            Self::FloatScroll => "Float Scroll",
         }
     }
 
@@ -323,17 +340,20 @@ impl BindingScope {
     /// An operator waits inside Normal mode, and the resolver selects the
     /// operator-pending table from its own state, never from the context. A
     /// prompt, a confirmation, and a register selection all open over another
-    /// scope in the same way. Each of these four scopes therefore answers with
-    /// Normal mode, and none of them is ever the return scope of a prompt.
+    /// scope in the same way, and a scrolling float lies over another scope.
+    /// Each of these five scopes therefore answers with Normal mode, and none
+    /// of them is ever the return scope of a prompt.
     #[inline]
     pub const fn context(self) -> InputContext {
         match self {
             Self::Mode(mode) => InputContext::Mode(mode),
             Self::Sidebar => InputContext::Sidebar,
             Self::Picker => InputContext::Picker,
-            Self::OperatorPending | Self::Prompt | Self::Confirmation | Self::RegisterSelection => {
-                InputContext::NORMAL
-            }
+            Self::OperatorPending
+            | Self::Prompt
+            | Self::Confirmation
+            | Self::RegisterSelection
+            | Self::FloatScroll => InputContext::NORMAL,
         }
     }
 }

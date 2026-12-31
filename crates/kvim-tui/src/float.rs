@@ -1,14 +1,14 @@
 //! The floating overlay of the language services: its content and its scroll.
 //!
 //! A float keeps the complete answer. The overlay wraps it at the width of its
-//! window and paints the rows that fit beside the cursor. A scroll key moves
-//! those rows, and every other key closes the float. See
-//! `docs/language-services.md`.
+//! window and paints the rows that fit beside the cursor. A scroll action of
+//! the float-scroll scope moves those rows, and every other key closes the
+//! float. See `docs/language-services.md` and `docs/input-actions.md`.
 
 use std::cell::Cell;
 
 use kvim_language::{Diagnostic, DiagnosticSeverity, MarkupDocument, MarkupKind, MarkupText};
-use kvim_terminal::{Key, KeyCode};
+use kvim_input::Command;
 
 use super::language::DiagnosticSource;
 
@@ -38,8 +38,8 @@ pub(super) enum FloatContent {
 /// One floating overlay of the language services.
 ///
 /// The float is decoration. It changes no buffer text, no line mapping, and no
-/// cursor position. It keeps the complete answer, a scroll key moves its rows,
-/// and every other key closes it.
+/// cursor position. It keeps the complete answer, a scroll action moves its
+/// rows, and every other key closes it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Float {
     /// The title band of the overlay.
@@ -68,38 +68,39 @@ pub(super) struct FloatScroll {
 
 /// One scroll step of the open float.
 ///
-/// A float that holds more rows than it shows keeps these keys, so its content
-/// stays reachable. They move the float as they move a window in Neovim.
+/// A float that holds more rows than it shows keeps the actions of the
+/// float-scroll scope, so its content stays reachable. The shared registry
+/// binds them to the keys that move a window in Neovim.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum FloatStep {
-    /// `Ctrl-e`: one row down.
+    /// [`Command::FloatScrollLineDown`]: one row down.
     LineDown,
-    /// `Ctrl-y`: one row up.
+    /// [`Command::FloatScrollLineUp`]: one row up.
     LineUp,
-    /// `Ctrl-d`: half of the shown rows down.
+    /// [`Command::FloatScrollHalfDown`]: half of the shown rows down.
     HalfDown,
-    /// `Ctrl-u`: half of the shown rows up.
+    /// [`Command::FloatScrollHalfUp`]: half of the shown rows up.
     HalfUp,
-    /// `Ctrl-f`: the shown rows down.
+    /// [`Command::FloatScrollPageDown`]: the shown rows down.
     PageDown,
-    /// `Ctrl-b`: the shown rows up.
+    /// [`Command::FloatScrollPageUp`]: the shown rows up.
     PageUp,
 }
 
 impl FloatStep {
-    /// Returns the step that one key names, or `None` for every other key.
+    /// Returns the step that one action names, or `None` for every other
+    /// action.
     #[must_use]
-    pub(super) fn of_key(key: Key) -> Option<Self> {
-        [
-            ('e', Self::LineDown),
-            ('y', Self::LineUp),
-            ('d', Self::HalfDown),
-            ('u', Self::HalfUp),
-            ('f', Self::PageDown),
-            ('b', Self::PageUp),
-        ]
-        .into_iter()
-        .find_map(|(letter, step)| (key == Key::ctrl(KeyCode::Char(letter))).then_some(step))
+    pub(super) const fn of_command(command: Command) -> Option<Self> {
+        match command {
+            Command::FloatScrollLineDown => Some(Self::LineDown),
+            Command::FloatScrollLineUp => Some(Self::LineUp),
+            Command::FloatScrollHalfDown => Some(Self::HalfDown),
+            Command::FloatScrollHalfUp => Some(Self::HalfUp),
+            Command::FloatScrollPageDown => Some(Self::PageDown),
+            Command::FloatScrollPageUp => Some(Self::PageUp),
+            _ => None,
+        }
     }
 }
 

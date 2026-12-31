@@ -18,7 +18,7 @@ use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 use serde_json::{Value, json};
 
-use kvim_input::Mode;
+use kvim_input::{BindingScope, Mode, Registry};
 use kvim_language::mock::{
     self, Harness, MockServer, OTHER_SERVER, named_session_at, pipe, session_at,
 };
@@ -1458,9 +1458,15 @@ async fn a_float_that_shows_every_row_keeps_no_scroll_key() {
 
 #[test]
 fn each_scroll_key_names_one_float_step() {
+    let registry = Registry::first_release();
+    let step_of = |key: Key| {
+        registry
+            .command(BindingScope::FloatScroll, &[key])
+            .and_then(FloatStep::of_command)
+    };
     let steps: Vec<_> = ['e', 'y', 'd', 'u', 'f', 'b']
         .into_iter()
-        .map(|letter| FloatStep::of_key(Key::ctrl(KeyCode::Char(letter))))
+        .map(|letter| step_of(Key::ctrl(KeyCode::Char(letter))))
         .collect();
     assert_eq!(
         steps,
@@ -1473,7 +1479,7 @@ fn each_scroll_key_names_one_float_step() {
             Some(FloatStep::PageUp),
         ]
     );
-    assert_eq!(FloatStep::of_key(Key::plain(KeyCode::Char('e'))), None);
+    assert_eq!(step_of(Key::plain(KeyCode::Char('e'))), None);
 }
 
 #[tokio::test(start_paused = true)]

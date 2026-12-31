@@ -8,9 +8,14 @@ impl Session {
         if self.confirmation.is_open() {
             return self.drive_confirmation_key(dialog_key(key));
         }
-        // A float is decoration of one answer. A scroll key moves a float that
-        // hides rows, and every other key closes it.
-        if let Some(step) = FloatStep::of_key(key)
+        // A float is decoration of one answer. The float-scroll scope of the
+        // shared registry names the steps of a float that hides rows, and
+        // every other key closes it. See `docs/input-actions.md`.
+        if let Some(step) = self
+            .resolver
+            .registry()
+            .command(BindingScope::FloatScroll, &[key])
+            .and_then(FloatStep::of_command)
             && self.language_wait.scroll_float(step)
         {
             return Redraw::Needed;
