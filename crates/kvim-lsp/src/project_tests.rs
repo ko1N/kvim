@@ -475,6 +475,39 @@ async fn a_failed_server_starts_again_only_when_its_conversation_asks() {
     assert_eq!(waited.load(Ordering::Relaxed), WANTED + 2);
 }
 
+#[tokio::test]
+async fn a_full_event_queue_holds_the_project_only_until_it_is_cancelled() {
+    // The queue holds one event, and nobody reads it.
+    let (events, mut received) = mpsc::channel(1);
+    let cancellation = CancellationToken::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let running = {
+        let cancellation = cancellation.clone();
+        let calls = calls.clone();
+        tokio::spawn(async move {
+            supervisor(UnavailableLauncher { calls }, events)
+                .run(&cancellation)
+                .await;
+        })
+    };
+    // The first event fills the queue, so the end of the supervisor waits for
+    // room while the project runs.
+    while calls.load(Ordering::Relaxed) == 0 {
+        tokio::task::yield_now().await;
+    }
+    tokio::task::yield_now().await;
+    cancellation.cancel();
+
+    time::timeout(Duration::from_secs(30), running)
+        .await
+        .expect("the cancelled project ends although nobody reads")
+        .expect("the supervisor task does not panic");
+    assert!(matches!(
+        received.try_recv().map(|event| event.event),
+        Ok(ServerEvent::Unavailable)
+    ));
+}
+
 struct UnavailableLauncher {
     calls: Arc<AtomicUsize>,
 }

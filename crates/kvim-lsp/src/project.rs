@@ -469,8 +469,12 @@ where
         loop {
             match self.attempt(generation, cancellation).await {
                 AttemptOutcome::Stopped => break,
-                AttemptOutcome::NotInstalled => self.record(ServerEvent::Unavailable).await,
-                AttemptOutcome::Failed(error) => self.record(ServerEvent::Failed(error)).await,
+                AttemptOutcome::NotInstalled => {
+                    self.record(ServerEvent::Unavailable, cancellation).await;
+                }
+                AttemptOutcome::Failed(error) => {
+                    self.record(ServerEvent::Failed(error), cancellation).await;
+                }
             }
             // No attempt follows by itself, and no count ends the server for
             // the run. The next use starts it again, as in Neovim (D-007).
@@ -487,7 +491,7 @@ where
             // and every record of the failed attempt is obsolete.
             generation = generation.next();
         }
-        self.record(ServerEvent::Stopped).await;
+        self.record(ServerEvent::Stopped, cancellation).await;
     }
 
     /// Runs one server process from its start to its end.
@@ -544,11 +548,33 @@ where
     }
 
     /// Records one step of this server and shows it to its conversation.
-    async fn record(&mut self, event: ServerEvent) {
+    async fn record(&mut self, event: ServerEvent, cancellation: &CancellationToken) {
         self.conversation.observe(&event);
-        self.events
-            .record(ProjectEvent::new(self.address, event))
-            .await;
+        record_until_cancelled(
+            &mut self.events,
+            ProjectEvent::new(self.address, event),
+            cancellation,
+        )
+        .await;
+    }
+}
+
+/// Records one step, and stops waiting for room once the project is cancelled.
+///
+/// The sink waits for room while the project runs, so no step disappears
+/// (D-022). A cancelled project gives the step up when the queue is full, so a
+/// host that stopped reading never holds the end of the project. A step that
+/// fits is recorded also after the cancellation, because the sink is tried
+/// first.
+async fn record_until_cancelled<E: ProjectEvents>(
+    events: &mut E,
+    event: ProjectEvent,
+    cancellation: &CancellationToken,
+) {
+    tokio::select! {
+        biased;
+        () = events.record(event) => {}
+        () = cancellation.cancelled() => {}
     }
 }
 
@@ -585,13 +611,16 @@ where
     if generation != SessionGeneration::FIRST {
         let restarted = ServerEvent::Restarted { generation };
         conversation.observe(&restarted);
-        events.record(ProjectEvent::new(address, restarted)).await;
+        record_until_cancelled(events, ProjectEvent::new(address, restarted), cancellation).await;
     }
     // The server answered the handshake, so it serves its documents from here.
     conversation.observe(&ServerEvent::Started);
-    events
-        .record(ProjectEvent::new(address, ServerEvent::Started))
-        .await;
+    record_until_cancelled(
+        events,
+        ProjectEvent::new(address, ServerEvent::Started),
+        cancellation,
+    )
+    .await;
     let end = conversation
         .serve(Attempt {
             address,
