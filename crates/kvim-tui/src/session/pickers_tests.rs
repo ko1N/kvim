@@ -30,20 +30,20 @@ fn both_picker_close_keys_clear_the_picker_and_its_prompt() {
             session.picker.open.is_some(),
             "the fixture opens the picker"
         );
-        assert!(session.prompt.is_some(), "the fixture opens the prompt");
+        assert!(session.prompt.line.is_some(), "the fixture opens the prompt");
         session
     };
 
     let mut escaped = open_picker();
     assert_eq!(press_code(&mut escaped, KeyCode::Esc), Redraw::Needed);
     assert!(escaped.picker.open.is_none(), "`Esc` closes the picker");
-    assert!(escaped.prompt.is_none(), "`Esc` closes the picker prompt");
+    assert!(escaped.prompt.line.is_none(), "`Esc` closes the picker prompt");
 
     let mut cancelled = open_picker();
     assert_eq!(press_ctrl(&mut cancelled, 'c'), Redraw::Needed);
     assert!(cancelled.picker.open.is_none(), "`<C-c>` closes the picker");
     assert!(
-        cancelled.prompt.is_none(),
+        cancelled.prompt.line.is_none(),
         "`<C-c>` closes the picker prompt"
     );
 }

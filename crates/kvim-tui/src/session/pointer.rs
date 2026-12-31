@@ -83,7 +83,7 @@ impl Session {
         if let Some(layout) = self.completion_layout()
             && contains_cell(layout.area, cell)
         {
-            let Some(prompt) = self.prompt.as_mut() else {
+            let Some(prompt) = self.prompt.line.as_mut() else {
                 debug_assert!(false, "the completion layout belongs to an open prompt");
                 return Redraw::Skipped;
             };
@@ -188,7 +188,7 @@ impl Session {
         {
             let offset = usize::from(cell.row().saturating_sub(layout.area.y));
             if offset < layout.shown {
-                let Some(prompt) = self.prompt.as_mut() else {
+                let Some(prompt) = self.prompt.line.as_mut() else {
                     debug_assert!(false, "the completion layout belongs to an open prompt");
                     return Redraw::Skipped;
                 };
@@ -499,7 +499,7 @@ impl Session {
     }
 
     pub(super) fn completion_layout(&self) -> Option<crate::completion::CompletionMenuLayout> {
-        let prompt = self.prompt.as_ref()?;
+        let prompt = self.prompt.line.as_ref()?;
         let completion = prompt.completion.as_ref()?;
         completion_menu_layout(
             shell_areas(self.area, self.presentation).above_command_line(),

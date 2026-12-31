@@ -35,7 +35,7 @@ impl Session {
         // An open picker owns its own chords above the query line, so only the
         // prompt commands reach the line itself.
         let edit = PromptEdit::of_command(command)?;
-        self.prompt.as_ref()?;
+        self.prompt.line.as_ref()?;
         Some(self.apply_prompt(edit))
     }
 
@@ -381,7 +381,7 @@ impl Session {
         if self.confirmation.is_some() {
             return Redraw::Skipped;
         }
-        if let Some(prompt) = self.prompt.as_mut() {
+        if let Some(prompt) = self.prompt.line.as_mut() {
             let change = prompt.paste(text);
             return self.line_changed(change);
         }

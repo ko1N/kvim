@@ -359,10 +359,10 @@ fn every_prompt_but_rename_still_opens_with_the_cursor_after_its_text() {
 #[test]
 fn a_pasted_line_break_never_enters_a_prompt_or_accepts_it() {
     each_prompt(|name, session| {
-        let kind = session.prompt.as_ref().map(|prompt| prompt.kind);
+        let kind = session.prompt.line.as_ref().map(|prompt| prompt.kind);
         let seed = prompt_text(session);
         let cursor = session
-            .prompt
+            .prompt.line
             .as_ref()
             .map_or(0, |prompt| prompt.line.cursor_offset());
 
@@ -374,7 +374,7 @@ fn a_pasted_line_break_never_enters_a_prompt_or_accepts_it() {
         expected.insert_str(cursor, "q!");
         assert_eq!(prompt_text(session), expected, "{name}");
         assert_eq!(
-            session.prompt.as_ref().map(|prompt| prompt.kind),
+            session.prompt.line.as_ref().map(|prompt| prompt.kind),
             kind,
             "{name}"
         );

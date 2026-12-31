@@ -207,7 +207,7 @@ impl Session {
     /// Moves the query of the open picker to the text of its prompt.
     pub(super) fn sync_picker_query(&mut self) {
         let query = self
-            .prompt
+            .prompt.line
             .as_ref()
             .filter(|prompt| prompt.kind == PromptKind::Picker)
             .map(|prompt| prompt.line.text().to_owned());
@@ -227,17 +227,17 @@ impl Session {
     /// The state of the walk records the request of the line, so every later
     /// character of that line asks for no second walk. See `docs/files.md`.
     pub(super) fn sync_completion_walk(&mut self) {
-        if !matches!(self.completion_walk, CompletionWalk::Unasked) {
+        if !matches!(self.prompt.walk, CompletionWalk::Unasked) {
             return;
         }
-        let takes_path = self.prompt.as_ref().is_some_and(|prompt| {
+        let takes_path = self.prompt.line.as_ref().is_some_and(|prompt| {
             prompt.kind == PromptKind::CommandLine
                 && CommandLineCommand::path_argument(prompt.line.text()).is_some()
         });
         if !takes_path {
             return;
         }
-        self.completion_walk = CompletionWalk::Queued(PickerRequest::Files {
+        self.prompt.walk = CompletionWalk::Queued(PickerRequest::Files {
             root: Arc::clone(&self.root),
         });
     }
@@ -271,7 +271,7 @@ impl Session {
     /// the bounded worker service. The command line keeps every key while the
     /// walk runs. See `docs/responsiveness.md`.
     pub fn take_completion_request(&mut self) -> Option<PickerRequest> {
-        self.completion_walk.take_request()
+        self.prompt.walk.take_request()
     }
 
     /// Applies the finished workspace walk of the command-line completion.
@@ -291,7 +291,7 @@ impl Session {
             );
             return Redraw::Skipped;
         };
-        if let CompletionWalk::HostTaken { files, .. } = &mut self.completion_walk {
+        if let CompletionWalk::HostTaken { files, .. } = &mut self.prompt.walk {
             *files = Some(candidates);
             return Redraw::Skipped;
         }
@@ -299,14 +299,14 @@ impl Session {
         // still runs, so the result of that older walk meets a queued request
         // and changes nothing.
         debug_assert!(
-            self.prompt.is_some()
+            self.prompt.line.is_some()
                 || matches!(
-                    self.completion_walk,
+                    self.prompt.walk,
                     CompletionWalk::Unasked | CompletionWalk::HostQueued { .. }
                 ),
             "the closed prompt drops the walk of the line that asked for it"
         );
-        let CompletionWalk::Taken(files) = &mut self.completion_walk else {
+        let CompletionWalk::Taken(files) = &mut self.prompt.walk else {
             return Redraw::Skipped;
         };
         *files = candidates;
@@ -344,7 +344,7 @@ impl Session {
         let Some(layout) = self.completion_layout() else {
             return;
         };
-        let Some(prompt) = self.prompt.as_mut() else {
+        let Some(prompt) = self.prompt.line.as_mut() else {
             debug_assert!(false, "the completion layout belongs to an open prompt");
             return;
         };

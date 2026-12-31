@@ -143,7 +143,7 @@ impl Session {
         {
             return false;
         }
-        self.completion_walk = CompletionWalk::HostQueued {
+        self.prompt.walk = CompletionWalk::HostQueued {
             session,
             request,
             line: line.to_owned(),
@@ -156,7 +156,7 @@ impl Session {
 
     /// Takes one completed host-owned command completion.
     pub fn take_host_command_completion(&mut self) -> Option<(u64, u64, Vec<String>)> {
-        let CompletionWalk::HostTaken { files: Some(_), .. } = &self.completion_walk else {
+        let CompletionWalk::HostTaken { files: Some(_), .. } = &self.prompt.walk else {
             return None;
         };
         let CompletionWalk::HostTaken {
@@ -164,7 +164,7 @@ impl Session {
             request,
             line,
             files: Some(files),
-        } = mem::replace(&mut self.completion_walk, CompletionWalk::Unasked)
+        } = mem::replace(&mut self.prompt.walk, CompletionWalk::Unasked)
         else {
             unreachable!("the preceding match validates a finished host completion");
         };
@@ -186,7 +186,7 @@ impl Session {
         if !self.host.session.close(session) {
             return false;
         }
-        self.completion_walk = CompletionWalk::Unasked;
+        self.prompt.walk = CompletionWalk::Unasked;
         true
     }
 

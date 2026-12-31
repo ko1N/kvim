@@ -241,20 +241,13 @@ pub struct Session {
     source: SourceView,
     /// The accepted search query.
     search: SearchState,
-    prompt: Option<PromptLine>,
+    /// The prompt line and the workspace walk that completes its path.
+    prompt: PromptState,
     /// The confirmation that waits for a named choice, while one is open.
     ///
     /// At most one question waits, so a second request opens none. See
     /// `docs/input-actions.md`.
     confirmation: Option<OpenQuestion>,
-    /// The workspace walk that completes the path argument of `:e`.
-    ///
-    /// The command line asks for the walk when it first holds a path argument,
-    /// so one open line asks for exactly one walk and most lines ask for none.
-    /// The session walks no directory, so the event loop hands the request to
-    /// the bounded worker service. The completion then filters the collected
-    /// files while the user types. See `docs/files.md`.
-    completion_walk: CompletionWalk,
     /// The value of one environment variable, for a typed path.
     variables: fn(&str) -> Option<OsString>,
     /// The home directory, for a `~` in a typed path.
@@ -382,9 +375,8 @@ impl Session {
             language: LanguageState::default(),
             source: SourceView::new(),
             search: SearchState::default(),
-            prompt: None,
+            prompt: PromptState::default(),
             confirmation: None,
-            completion_walk: CompletionWalk::Unasked,
             variables: no_variable,
             home_directory: None,
             file_reach: FileReach::default(),
@@ -866,7 +858,7 @@ impl Session {
             }
             None => {}
         }
-        if self.prompt.is_some() {
+        if self.prompt.line.is_some() {
             redraw = self.apply_prompt(PromptEdit::Cancel).or(redraw);
         }
         let _ = self.resolver.cancel();
@@ -1165,7 +1157,7 @@ impl Session {
             source_presentation: self.source.presentation.as_ref(),
             editing: &self.editing,
             search: self.search.active.as_ref(),
-            prompt: self.prompt.as_ref(),
+            prompt: self.prompt.line.as_ref(),
             confirmation: self.confirmation.as_ref(),
             message: self.messages.message.as_ref(),
             float: self.float.as_ref(),
@@ -1341,7 +1333,7 @@ impl Session {
                     return self.open_prompt(PromptKind::CommandLine);
                 }
                 let session = self.host.session.open();
-                self.completion_walk = CompletionWalk::Unasked;
+                self.prompt.walk = CompletionWalk::Unasked;
                 self.note_request(InputRequest::OpenCommandLine { session });
                 return Redraw::Skipped;
             }
@@ -1500,7 +1492,7 @@ impl Session {
         let below = self.input_scope().context();
         let context = if self.confirmation.is_some() {
             below.open_confirmation()
-        } else if let Some(prompt) = self.prompt.as_ref() {
+        } else if let Some(prompt) = self.prompt.line.as_ref() {
             below.open_prompt(prompt.kind)
         } else {
             below
@@ -1605,6 +1597,7 @@ use pickers::CompletionWalk;
 use pickers::PickerSlot;
 use pointer::{PointerScrollTarget, PointerState, SidebarClickState};
 pub(crate) use prompt::PromptLine;
+use prompt::PromptState;
 use question::QuestionInput;
 use recovery::RecoveryState;
 pub use recovery::{

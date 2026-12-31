@@ -265,7 +265,7 @@ fn drag_capture_cancels_on_non_pointer_input_resize_and_overlay_change() {
         crate::completion::CompletionCycle::Next,
     )
     .expect("the fixture opens a completion");
-    session.prompt.as_mut().unwrap().completion = Some(completion);
+    session.prompt.line.as_mut().unwrap().completion = Some(completion);
     session.reconcile_completion();
     let before = session.cursor();
     assert_eq!(
@@ -904,7 +904,7 @@ fn completion_click_selects_its_row_and_does_not_reach_the_buffer() {
         crate::completion::CompletionCycle::Next,
     )
     .expect("the fixture opens a completion");
-    session.prompt.as_mut().unwrap().completion = Some(completion);
+    session.prompt.line.as_mut().unwrap().completion = Some(completion);
     session.reconcile_completion();
     let before = session.cursor();
     let layout = session
@@ -932,14 +932,14 @@ fn completion_click_on_the_overflow_note_is_ignored() {
         crate::completion::CompletionCycle::Next,
     )
     .expect("the fixture opens a completion");
-    session.prompt.as_mut().unwrap().completion = Some(completion);
+    session.prompt.line.as_mut().unwrap().completion = Some(completion);
     session.reconcile_completion();
     let layout = session
         .completion_layout()
         .expect("the completion is visible");
     assert!(layout.hidden, "the final row is the overflow note");
     let selected = session
-        .prompt
+        .prompt.line
         .as_ref()
         .unwrap()
         .completion
@@ -954,7 +954,7 @@ fn completion_click_on_the_overflow_note_is_ignored() {
     );
     assert_eq!(
         session
-            .prompt
+            .prompt.line
             .as_ref()
             .unwrap()
             .completion
@@ -1245,12 +1245,12 @@ fn wheel_inside_completion_scrolls_without_changing_candidate_or_prompt() {
     let completion =
         LineCompletion::open("", candidates, 64, crate::completion::CompletionCycle::Next)
             .expect("the fixture opens a completion");
-    let prompt = session.prompt.as_mut().expect("the command line is open");
+    let prompt = session.prompt.line.as_mut().expect("the command line is open");
     let _ = prompt.line.write(completion.selected().to_owned());
     prompt.completion = Some(completion);
     session.reconcile_completion();
     let selected = session
-        .prompt
+        .prompt.line
         .as_ref()
         .unwrap()
         .completion
@@ -1269,13 +1269,13 @@ fn wheel_inside_completion_scrolls_without_changing_candidate_or_prompt() {
         ),
         Redraw::Needed
     );
-    let prompt = session.prompt.as_ref().expect("the prompt stays open");
+    let prompt = session.prompt.line.as_ref().expect("the prompt stays open");
     assert_eq!(prompt.completion.as_ref().unwrap().selected_row(), selected);
     assert_eq!(prompt.line.text(), text);
     assert!(prompt.completion_viewport.first_line() > 0);
 
     press_code(&mut session, KeyCode::Tab);
-    let prompt = session.prompt.as_ref().expect("the prompt stays open");
+    let prompt = session.prompt.line.as_ref().expect("the prompt stays open");
     let selected = prompt.completion.as_ref().unwrap().selected_row();
     let first = usize::try_from(prompt.completion_viewport.first_line()).unwrap();
     assert!(
@@ -1297,7 +1297,7 @@ fn completion_overlay_intercepts_wheel_before_the_buffer() {
     let completion =
         LineCompletion::open("", candidates, 64, crate::completion::CompletionCycle::Next)
             .expect("the fixture opens a completion");
-    session.prompt.as_mut().unwrap().completion = Some(completion);
+    session.prompt.line.as_mut().unwrap().completion = Some(completion);
     session.reconcile_completion();
     let window = session.windows.focused_window();
     let before = first_line(&session, window);

@@ -17,6 +17,29 @@ use crate::completion::{
 };
 use crate::tree::TREE_NAME_BYTES_MAX;
 
+/// The prompt line of one session and the walk that completes its path.
+pub(super) struct PromptState {
+    /// The open prompt line, while one is open.
+    pub(super) line: Option<PromptLine>,
+    /// The workspace walk that completes the path argument of `:e`.
+    ///
+    /// The command line asks for the walk when it first holds a path argument,
+    /// so one open line asks for exactly one walk and most lines ask for none.
+    /// The session walks no directory, so the event loop hands the request to
+    /// the bounded worker service. The completion then filters the collected
+    /// files while the user types. See `docs/files.md`.
+    pub(super) walk: CompletionWalk,
+}
+
+impl Default for PromptState {
+    fn default() -> Self {
+        Self {
+            line: None,
+            walk: CompletionWalk::Unasked,
+        }
+    }
+}
+
 /// The text and the cursor position that one new prompt line starts with.
 ///
 /// The seed is the one place that decides where an opened prompt puts its
@@ -207,11 +230,11 @@ impl Session {
     /// cursor stands, so every caller opens a prompt the same way.
     pub(super) fn open_prompt(&mut self, kind: PromptKind) -> Redraw {
         let seed = self.prompt_seed(kind);
-        self.prompt = Some(PromptLine::opened(kind, seed));
+        self.prompt.line = Some(PromptLine::opened(kind, seed));
         // The new line asks for its own walk, and it asks when it first holds a
         // path argument. A seeded rename line asks for none either, because
         // `sync_completion_walk` only ever queues a walk for `CommandLine`.
-        self.completion_walk = CompletionWalk::Unasked;
+        self.prompt.walk = CompletionWalk::Unasked;
         self.sync_context();
         Redraw::Needed
     }
@@ -249,7 +272,7 @@ impl Session {
     /// two completion keys, the accept, and the cancel end a prompt that this
     /// session owns, so the line reports them back and the arms below run them.
     pub(super) fn apply_prompt(&mut self, edit: PromptEdit) -> Redraw {
-        let Some(prompt) = self.prompt.as_mut() else {
+        let Some(prompt) = self.prompt.line.as_mut() else {
             debug_assert!(
                 false,
                 "the resolver reports a prompt edit only while one is open"
@@ -304,7 +327,7 @@ impl Session {
     /// text, so a second cancel closes the prompt. Only the command line
     /// completes, so no picker query changes here.
     fn cancel_prompt(&mut self) -> Redraw {
-        let Some(prompt) = self.prompt.as_mut() else {
+        let Some(prompt) = self.prompt.line.as_mut() else {
             debug_assert!(false, "the caller holds an open prompt");
             return Redraw::Skipped;
         };
@@ -331,12 +354,8 @@ impl Session {
     /// the key never waits for the filesystem.
     fn complete_prompt(&mut self, cycle: CompletionCycle) -> Redraw {
         let paths = self.path_context();
-        let Self {
-            prompt,
-            completion_walk,
-            ..
-        } = self;
-        let Some(prompt) = prompt.as_mut() else {
+        let PromptState { line, walk: completion_walk } = &mut self.prompt;
+        let Some(prompt) = line.as_mut() else {
             debug_assert!(
                 false,
                 "the resolver reports a prompt edit only while one is open"
@@ -361,7 +380,7 @@ impl Session {
 
     /// Runs the accepted prompt line and closes the prompt.
     fn accept_prompt(&mut self) -> Redraw {
-        let Some(prompt) = self.prompt.take() else {
+        let Some(prompt) = self.prompt.line.take() else {
             debug_assert!(false, "the caller holds an open prompt");
             return Redraw::Skipped;
         };
@@ -383,11 +402,11 @@ impl Session {
     /// picker. The editor state below the overlay never changed, so the
     /// previous view returns exactly as it was.
     fn close_prompt(&mut self) {
-        self.prompt = None;
+        self.prompt.line = None;
         self.picker.open = None;
         // The completion belongs to the command line, so its walk and its files
         // leave the session with it and fill no list of a later line.
-        self.completion_walk = CompletionWalk::Unasked;
+        self.prompt.walk = CompletionWalk::Unasked;
         self.sync_context();
     }
 }

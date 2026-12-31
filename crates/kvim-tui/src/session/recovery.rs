@@ -616,7 +616,7 @@ impl Session {
         }
         let free = self.presentation.recovery_question_embedded()
             && self.run == RunState::Running
-            && self.prompt.is_none()
+            && self.prompt.line.is_none()
             && self.picker.open.is_none()
             && !self.sidebar_has_focus()
             && self.editing.mode() == Mode::Normal
