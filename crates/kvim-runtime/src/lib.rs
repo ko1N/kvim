@@ -42,11 +42,12 @@ use tokio::task;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+mod result_queue;
 mod watch;
 
 #[cfg(test)]
@@ -55,6 +56,7 @@ mod tests;
 #[cfg(test)]
 mod sim_tests;
 
+pub use result_queue::EventReceiver;
 pub use watch::{
     FileWatcher, WATCH_BATCH_QUEUE_MAX, WATCH_COALESCE_WINDOW, WatchBatch, WatchCoverage,
     WatchError, WatchEvent, WatchEventError, WatchFidelity, WatchKind, is_ignored,
@@ -432,37 +434,6 @@ pub struct RuntimeEvent<T> {
     pub result: Result<T, RuntimeError>,
 }
 
-/// Receives accepted results on the terminal event loop.
-///
-/// The receiver stays open while the runtime lives. It returns `None` after the
-/// runtime is dropped and every accepted result is delivered.
-pub struct EventReceiver<T> {
-    receiver: mpsc::UnboundedReceiver<RuntimeEvent<T>>,
-    settled: Arc<AtomicU64>,
-}
-
-impl<T> EventReceiver<T> {
-    /// Waits for the next result.
-    pub async fn recv(&mut self) -> Option<RuntimeEvent<T>> {
-        let event = self.receiver.recv().await;
-        if event.is_some() {
-            self.settled.fetch_add(1, Ordering::AcqRel);
-        }
-        event
-    }
-
-    /// Takes one ready result without waiting.
-    ///
-    /// # Errors
-    ///
-    /// Returns the queue state when no result is ready.
-    pub fn try_recv(&mut self) -> Result<RuntimeEvent<T>, mpsc::error::TryRecvError> {
-        let event = self.receiver.try_recv()?;
-        self.settled.fetch_add(1, Ordering::AcqRel);
-        Ok(event)
-    }
-}
-
 /// What one external command is for.
 ///
 /// # Examples
@@ -690,7 +661,7 @@ pub struct ProcessOutput {
 /// });
 /// ```
 pub struct Runtime<T> {
-    event_sender: ResultSender<T>,
+    event_sender: result_queue::ResultSender<T>,
     worker_permits: Arc<Semaphore>,
     process_permits: Arc<Semaphore>,
     shutdown: CancellationToken,
@@ -749,22 +720,17 @@ where
         limits: RuntimeLimits,
         process_permits: Arc<Semaphore>,
     ) -> (Self, EventReceiver<T>) {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        let settled = Arc::new(AtomicU64::new(0));
+        let (event_sender, receiver) = result_queue::channel();
         (
             Self {
-                event_sender: ResultSender {
-                    sender,
-                    accepted: Arc::new(AtomicU64::new(0)),
-                    settled: Arc::clone(&settled),
-                },
+                event_sender,
                 worker_permits: Arc::new(Semaphore::new(limits.workers)),
                 process_permits,
                 shutdown: CancellationToken::new(),
                 shutting_down: AtomicBool::new(false),
                 tasks: TaskTracker::new(),
             },
-            EventReceiver { receiver, settled },
+            receiver,
         )
     }
 
@@ -1041,53 +1007,8 @@ where
 }
 
 /// Puts the one result of an accepted request into the result queue.
-fn publish<T>(results: &ResultSender<T>, event: RuntimeEvent<T>) {
+fn publish<T>(results: &result_queue::ResultSender<T>, event: RuntimeEvent<T>) {
     results.send(event);
-}
-
-/// The sending end of the result queue, with the count of requests that it has
-/// not settled yet.
-///
-/// A request settles when its receiver took the result, or when its caller
-/// abandoned a committing request that publishes nothing. The count lets a
-/// host learn that no accepted request is left to wait for.
-struct ResultSender<T> {
-    sender: mpsc::UnboundedSender<RuntimeEvent<T>>,
-    accepted: Arc<AtomicU64>,
-    settled: Arc<AtomicU64>,
-}
-
-impl<T> Clone for ResultSender<T> {
-    fn clone(&self) -> Self {
-        Self {
-            sender: self.sender.clone(),
-            accepted: Arc::clone(&self.accepted),
-            settled: Arc::clone(&self.settled),
-        }
-    }
-}
-
-impl<T> ResultSender<T> {
-    /// Counts one accepted request.
-    fn accept(&self) {
-        self.accepted.fetch_add(1, Ordering::AcqRel);
-    }
-
-    /// Sends one result. The receiver settles the request when it takes it.
-    fn send(&self, event: RuntimeEvent<T>) {
-        // The send fails only after the receiver is gone. Nothing reads a
-        // result then, so the result is dropped with the queue.
-        let _closed = self.sender.send(event);
-    }
-
-    /// Settles one request that publishes nothing.
-    fn forget(&self) {
-        self.settled.fetch_add(1, Ordering::AcqRel);
-    }
-
-    fn unsettled(&self) -> bool {
-        self.settled.load(Ordering::Acquire) < self.accepted.load(Ordering::Acquire)
-    }
 }
 
 /// The tracked tasks of one runtime that already rejected new work.
@@ -1138,7 +1059,7 @@ async fn run_worker_job<T, F>(
     commit: Commit,
     job: F,
     worker_permit: OwnedSemaphorePermit,
-    results: ResultSender<T>,
+    results: result_queue::ResultSender<T>,
     shutdown: CancellationToken,
 ) where
     T: Send + 'static,
@@ -1280,7 +1201,7 @@ async fn expired(deadline: Option<Duration>) {
 
 /// Publishes one committing worker that completed before a stop condition.
 fn publish_worker_result<T>(
-    results: &ResultSender<T>,
+    results: &result_queue::ResultSender<T>,
     request: RequestHandle,
     result: Result<T, task::JoinError>,
 ) where
@@ -1301,7 +1222,7 @@ async fn run_process<T, F>(
     process: ProcessRequest,
     map: F,
     process_permit: OwnedSemaphorePermit,
-    results: ResultSender<T>,
+    results: result_queue::ResultSender<T>,
     shutdown: CancellationToken,
 ) where
     T: Send + 'static,

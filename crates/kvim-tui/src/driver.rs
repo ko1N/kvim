@@ -353,21 +353,6 @@ impl EditorDriver {
         ))
     }
 
-    /// Reports whether a dispatched request has not delivered its result yet.
-    ///
-    /// The answer is true while a request of the normal lane or the recovery
-    /// lane runs, while a published result waits for [`EditorDriver::recv`],
-    /// and while a queued request waits for a free worker. The answer is false
-    /// when the host can stop waiting after its last [`EditorDriver::dispatch`].
-    /// Language server answers and watcher bursts are events of their own and
-    /// are not counted.
-    #[must_use]
-    pub fn has_outstanding_work(&self) -> bool {
-        self.awaiting_worker
-            || self.spawner.has_untaken_results()
-            || self.recovery_spawner.has_untaken_results()
-    }
-
     /// Waits for the next finished unit of background work.
     ///
     /// The future performs no work of its own. It installs no terminal, no
@@ -749,8 +734,7 @@ const GIT_SLOT: RequestSlot = RequestSlot::new(7);
 /// The publication slot of the external formatter of one buffer.
 ///
 /// A save waits for its formatter answer, and the session starts no second
-/// format while one runs, so one slot holds every formatter run. See
-/// `docs/language-services.md`.
+/// format while one runs, so one slot holds every formatter run. See `docs/language-services.md`.
 const FORMAT_SLOT: RequestSlot = RequestSlot::new(8);
 
 /// The publication slot of the workspace walk of the command-line completion.
@@ -1646,6 +1630,7 @@ fn complete_recovery(
     }
 }
 
+mod idle;
 #[cfg(test)]
 #[path = "driver_tests.rs"]
 mod tests;

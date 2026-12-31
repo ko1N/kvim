@@ -137,10 +137,11 @@ A test waits for an event or runs on a paused clock. It never waits for a
 quiet time. The rules:
 
 - A test of an in-memory service starts the Tokio clock paused
-  (`#[tokio::test(start_paused = true)]`), so a deadline costs no real time and
-  a silence probe ends as soon as every task is idle. A test that drives a real
-  child process, a real file watcher, or a blocking thread that holds the clock
-  keeps the real clock, or it moves the paused clock with `advance`.
+  (`#[tokio::test(start_paused = true)]`). A deadline then costs no real time.
+  A silence probe ends as soon as every task is idle.
+- A test that drives a real child process or a real file watcher keeps the real
+  clock. So does a test with a blocking thread that holds the clock, unless it
+  moves the paused clock with `advance`.
 - A test waits for the result that it expects, and the nextest kill time stops a
   hung test. No test wraps a wait in a fixed window as a guard.
 - A host or a test learns that a facade editor waits for nothing from
@@ -151,9 +152,9 @@ quiet time. The rules:
   `std::time::Instant`.
 
 Three seeded simulators check the invariants that example tests cannot reach.
-Each runs one seed to one exact run, checks its invariants after every step,
-prints the failing seed and the last steps, and proves each fault class with a
-"sometimes" check over all runs of the suite:
+Each runs one seed to one exact run. It checks its invariants after every step.
+It prints the failing seed and the last steps. Over all runs of the suite, a
+"sometimes" check proves each fault class:
 
 | Simulator | Crate | World | Invariants |
 |---|---|---|---|
@@ -1175,6 +1176,21 @@ imperative boundary.
     that the pipe of an ended command still holds. In `kvim-terminal` it sends
     the stop signals of job control and asks for the session of the process.
   - Cost: no new package. `cap-std` already depends on it.
+
+### Test Dependencies
+
+Both packages are dev-dependencies. No build of an editor holds them.
+
+- `tempfile`
+  - Replaces: hand-written temporary directories with predictable names.
+  - May run: in the tests of `kvim-path`, `kvim-runtime`, `kvim-language`,
+    `kvim-embed`, and `kvim`, and in the doctests of `kvim-embed`.
+  - Cost: small. Each directory gets a name that no parallel run shares.
+- `rand_chacha`
+  - Replaces: a local random number generator in the simulators.
+  - May run: in the simulators of `kvim-runtime`, `kvim-language`, and
+    `kvim-workspace`. The algorithm is fixed, so one seed replays one run.
+  - Cost: small. It adds `rand_core` and `getrandom` to the test build.
 
 ### The Text Model
 

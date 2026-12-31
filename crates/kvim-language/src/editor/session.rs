@@ -2058,7 +2058,3 @@ fn fence_backticks(value: &str) -> usize {
 #[cfg(all(test, feature = "all-grammars"))]
 #[path = "session_tests.rs"]
 mod tests;
-
-#[cfg(all(test, feature = "all-grammars"))]
-#[path = "session_sim_tests.rs"]
-mod sim_tests;

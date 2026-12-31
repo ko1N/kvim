@@ -32,9 +32,8 @@ use tokio::time;
 use kvim_core::{BufferVersion, EditTransaction, TextBuffer, TextChange};
 use kvim_lsp::{DocumentPosition, LspError};
 
-use crate::editor::document::content_changes;
-use crate::editor::session::{LanguageOutcome, LanguageRequestId};
 use crate::mock::{DOCUMENT, Harness, MockServer, connected};
+use crate::{LanguageOutcome, LanguageRequestId, content_changes};
 
 /// The seeds of one run of the suite. A seed that once failed stays here
 /// (temporary, D-022).
