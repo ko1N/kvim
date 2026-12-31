@@ -4,11 +4,6 @@
 # complete policy with `nix develop .#supply-chain -c cargo deny --locked check`.
 #
 # Every exception in this file names its reason and the event that removes it.
-#
-# The blocks marked "Slice 37" were added on 2026-12-30. They describe the lock
-# file before the dependency update of `plans/001-audit-fixes.md`, slice 37.
-# That slice removes each of them together with the release that it names, and
-# cargo-deny then reports an entry that matches nothing.
 
 [graph]
 # The systems that `flake.nix` and continuous integration build.
@@ -26,24 +21,7 @@ all-features = true
 unmaintained = "all"
 unsound = "all"
 yanked = "deny"
-ignore = [
-  # Slice 37, added 2026-12-30. Each entry ends with the update of the named
-  # crate in slice 37. No entry may stay after that slice.
-  { id = "RUSTSEC-2026-0002", reason = "lru 0.12.5 below ratatui 0.29. Slice 37 moves ratatui to 0.30, which requires a fixed lru." },
-  { id = "RUSTSEC-2026-0253", reason = "lru 0.12.5 below ratatui 0.29. Slice 37 moves ratatui to 0.30, which requires a fixed lru." },
-  { id = "RUSTSEC-2024-0436", reason = "paste 1.0.15 below ratatui 0.29. Slice 37 moves ratatui to 0.30, which does not use paste." },
-  { id = "RUSTSEC-2026-0414", reason = "pulldown-cmark 0.13.4. Slice 37 updates it to a fixed release." },
-  { id = "RUSTSEC-2026-0433", reason = "pulldown-cmark 0.13.4. Slice 37 updates it to a fixed release." },
-  { id = "RUSTSEC-2026-0486", reason = "rustix 1.1.4. Slice 37 updates it to a fixed release." },
-  { id = "RUSTSEC-2026-0649", reason = "serde_json 1.0.151. Slice 37 updates it to a fixed release." },
-  { id = "RUSTSEC-2026-0650", reason = "serde_json 1.0.151. Slice 37 updates it to a fixed release." },
-  { id = "RUSTSEC-2026-0659", reason = "serde_json 1.0.151. Slice 37 updates it to a fixed release." },
-  { id = "RUSTSEC-2026-0386", reason = "tokio 1.53.1. Slice 37 updates it to a fixed release." },
-  { crate = "pin-project-lite@0.2.17", reason = "Yanked. Slice 37 updates it." },
-  { crate = "serde@1.0.229", reason = "Yanked. Slice 37 updates it." },
-  { crate = "serde_core@1.0.229", reason = "Yanked. Slice 37 updates it." },
-  { crate = "serde_derive@1.0.229", reason = "Yanked. Slice 37 updates it." },
-]
+ignore = []
 
 [licenses]
 # Each license below is permissive and MIT-compatible, and at least one crate
@@ -69,21 +47,11 @@ multiple-versions = "deny"
 # A development dependency reaches no user, but its build script still runs on
 # the machine of each contributor.
 multiple-versions-include-dev = true
-# Slice 37, added 2026-12-30: the level is "warn" until that slice sets
-# `publish = false` on every workspace crate (D-011). Until then cargo-deny
-# reads each path dependency between two workspace crates as a wildcard of a
-# public crate. Slice 37 sets this level to "deny".
-wildcards = "warn"
+wildcards = "deny"
 # A path dependency between two unpublished workspace crates carries no version.
 allow-wildcard-paths = true
 skip = [
   { crate = "io-lifetimes@2", reason = "fs-set-times 0.20 still requires version 2, while cap-primitives 4 requires version 3. Remove this entry when fs-set-times moves to version 3." },
-  # Slice 37, added 2026-12-30. The four entries below end with the update to
-  # ratatui 0.30 and its crossterm in slice 37. D-011 does not permit them after it.
-  { crate = "hashbrown@0.15", reason = "lru 0.12 below ratatui 0.29 requires it. Slice 37 removes it." },
-  { crate = "linux-raw-sys@0.4", reason = "rustix 0.38 requires it. Slice 37 removes it." },
-  { crate = "rustix@0.38", reason = "crossterm 0.28 below ratatui 0.29 requires it. Slice 37 removes it." },
-  { crate = "unicode-width@0.1", reason = "ratatui 0.29 requires it. Slice 37 removes it." },
   { crate = "syn@2", reason = "strum_macros 0.28 and derive_more-impl 2.1 (both below ratatui and crossterm) still require version 2. The crate runs at build time only. Remove this entry when both move to version 3." },
 ]
 

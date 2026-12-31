@@ -26,3 +26,24 @@ jobs:
 
       - name: Check for new advisories and yanked releases
         run: nix develop .#supply-chain -c cargo deny --locked check advisories
+
+  # A real consumer has no lock file of this repository. This job finds a new
+  # upstream release that breaks such a consumer. It restores no cache, because
+  # the newest releases are the subject of the check.
+  newest-dependencies:
+    name: Newest dependencies
+    runs-on: ubuntu-latest
+
+    steps:
+      # The consumer check clones this checkout as one Git dependency, so the
+      # checkout must hold complete history rather than one shallow commit.
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+
+      - name: Compile every external consumer with the newest compatible releases
+        run: nix develop .#ci -c ./scripts/check-external-consumer.sh --checked-out-repository --newest-dependencies
