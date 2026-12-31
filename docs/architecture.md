@@ -656,6 +656,8 @@ patch release must not intentionally break a documented public facade.
     `?` or `expect`. The window tree, the sidebar, the dialog, the tab strip, and the
     overlay clip or page what they draw, and a window split stops only at
     `SplitError::AreaTooSmall`.
+    Every walk of the window tree uses a loop with its own stack, and the child links drop,
+    clone, and compare without recursion, so a deep tree needs no call stack.
   - `kvim_workspace`: `GIT_STATUS_ENTRIES_MAX`, `GIT_STATUS_OUTPUT_BYTES_MAX`,
     `GIT_STATUS_DEADLINE`, and `GIT_PATH_DEPTH_MAX`. A status read keeps every record, has
     no byte bound and no deadline, and `GIT_PREFIX_OUTPUT_BYTES_MAX` is

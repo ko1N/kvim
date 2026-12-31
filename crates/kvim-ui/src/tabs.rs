@@ -19,7 +19,6 @@ use std::fmt;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use thiserror::Error;
 
 use crate::cells::text_cells;
 

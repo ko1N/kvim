@@ -401,72 +401,79 @@ fn carve_sidebar(
 }
 
 /// Places one subtree inside one rectangle.
+///
+/// A work list replaces the recursion, so the depth of the tree costs no call
+/// stack. The list pops the first child before the second, which keeps the
+/// order of the regions, the splits, and the borders.
 fn layout_node<S>(
-    node: &Node<S>,
-    area: Rect,
+    root: &Node<S>,
+    root_area: Rect,
     focused: WindowId,
     limits: WindowLimits,
     layout: &mut WindowLayout,
 ) {
-    if area.is_empty() {
-        layout.hidden_windows += node.window_count();
-        return;
-    }
-    match node {
-        Node::Leaf(leaf) => layout.regions.push(Region {
-            id: leaf.id,
-            kind: RegionKind::Surface,
-            area,
-        }),
-        Node::Split {
-            id,
-            orientation,
-            first_weight,
-            first,
-            second,
-        } => {
-            let extent = axis_extent(*orientation, area);
-            let minimum = limits.axis_minimum(*orientation);
-            let (first_min, second_min) = child_minima(first, second, *orientation, minimum);
-            if extent < first_min.saturating_add(second_min) {
-                // The rectangle cannot hold both subtrees. Keep the subtree
-                // that holds the focused window, so the focus stays visible.
-                let (kept, dropped) = if second.contains(focused) {
-                    (second, first)
-                } else {
-                    (first, second)
+    let mut pending = vec![(root, root_area)];
+    while let Some((node, area)) = pending.pop() {
+        if area.is_empty() {
+            layout.hidden_windows += node.window_count();
+            continue;
+        }
+        match node {
+            Node::Leaf(leaf) => layout.regions.push(Region {
+                id: leaf.id,
+                kind: RegionKind::Surface,
+                area,
+            }),
+            Node::Split {
+                id,
+                orientation,
+                first_weight,
+                first,
+                second,
+            } => {
+                let extent = axis_extent(*orientation, area);
+                let minimum = limits.axis_minimum(*orientation);
+                let (first_min, second_min) = child_minima(first, second, *orientation, minimum);
+                if extent < first_min.saturating_add(second_min) {
+                    // The rectangle cannot hold both subtrees. Keep the subtree
+                    // that holds the focused window, so the focus stays visible.
+                    let (kept, dropped) = if second.contains(focused) {
+                        (second, first)
+                    } else {
+                        (first, second)
+                    };
+                    layout.hidden_windows += dropped.window_count();
+                    pending.push((kept, area));
+                    continue;
+                }
+                layout.splits.push((*id, area));
+                let head = first_extent(extent, *first_weight, first_min, second_min);
+                let (first_area, second_area) = match orientation {
+                    Orientation::Vertical => (
+                        Rect::new(area.x, area.y, head, area.height),
+                        Rect::new(area.x + head, area.y, area.width - head, area.height),
+                    ),
+                    Orientation::Horizontal => (
+                        Rect::new(area.x, area.y, area.width, head),
+                        Rect::new(area.x, area.y + head, area.width, area.height - head),
+                    ),
                 };
-                layout.hidden_windows += dropped.window_count();
-                layout_node(kept, area, focused, limits, layout);
-                return;
+                let border_area = match orientation {
+                    Orientation::Vertical => {
+                        Rect::new(first_area.right() - 1, first_area.y, 1, first_area.height)
+                    }
+                    Orientation::Horizontal => {
+                        Rect::new(second_area.x, second_area.y, second_area.width, 1)
+                    }
+                };
+                layout.borders.push(BorderPlacement {
+                    id: BorderId(BorderOwner::Split(*id)),
+                    orientation: *orientation,
+                    area: border_area,
+                });
+                pending.push((second, second_area));
+                pending.push((first, first_area));
             }
-            layout.splits.push((*id, area));
-            let head = first_extent(extent, *first_weight, first_min, second_min);
-            let (first_area, second_area) = match orientation {
-                Orientation::Vertical => (
-                    Rect::new(area.x, area.y, head, area.height),
-                    Rect::new(area.x + head, area.y, area.width - head, area.height),
-                ),
-                Orientation::Horizontal => (
-                    Rect::new(area.x, area.y, area.width, head),
-                    Rect::new(area.x, area.y + head, area.width, area.height - head),
-                ),
-            };
-            let border_area = match orientation {
-                Orientation::Vertical => {
-                    Rect::new(first_area.right() - 1, first_area.y, 1, first_area.height)
-                }
-                Orientation::Horizontal => {
-                    Rect::new(second_area.x, second_area.y, second_area.width, 1)
-                }
-            };
-            layout.borders.push(BorderPlacement {
-                id: BorderId(BorderOwner::Split(*id)),
-                orientation: *orientation,
-                area: border_area,
-            });
-            layout_node(first, first_area, focused, limits, layout);
-            layout_node(second, second_area, focused, limits, layout);
         }
     }
 }

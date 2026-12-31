@@ -17,6 +17,13 @@ use std::num::NonZeroU16;
 use ratatui::layout::Rect;
 use thiserror::Error;
 
+mod link;
+
+#[cfg(test)]
+mod deep_tests;
+
+pub(crate) use link::Link;
+
 use crate::layout::{
     BorderId, BorderOwner, RegionKind, WindowLayout, compute_layout, editor_area, first_extent,
 };
@@ -408,7 +415,10 @@ pub(crate) struct Leaf<S> {
 }
 
 /// One node of the window tree.
-#[derive(Clone, Debug, Eq, PartialEq)]
+///
+/// The clone and the comparison live beside [`Link`], because they walk the
+/// tree without recursion.
+#[derive(Debug)]
 pub(crate) enum Node<S> {
     /// One window that shows one host surface.
     Leaf(Leaf<S>),
@@ -418,37 +428,44 @@ pub(crate) enum Node<S> {
         orientation: Orientation,
         /// The share of the split extent that the first child requests.
         first_weight: u32,
-        first: Box<Node<S>>,
-        second: Box<Node<S>>,
+        first: Link<S>,
+        second: Link<S>,
     },
 }
 
 impl<S> Node<S> {
     /// Returns the number of leaf windows in the subtree.
     pub(crate) fn window_count(&self) -> usize {
-        match self {
-            Self::Leaf(_) => 1,
-            Self::Split { first, second, .. } => first.window_count() + second.window_count(),
+        let mut count = 0;
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            match node {
+                Self::Leaf(_) => count += 1,
+                Self::Split { first, second, .. } => {
+                    pending.push(first);
+                    pending.push(second);
+                }
+            }
         }
+        count
     }
 
     /// Reports whether the subtree holds the named window.
     pub(crate) fn contains(&self, id: WindowId) -> bool {
-        match self {
-            Self::Leaf(leaf) => leaf.id == id,
-            Self::Split { first, second, .. } => first.contains(id) || second.contains(id),
-        }
+        self.leaf(id).is_some()
     }
 
     /// Returns the first leaf of the subtree in layout order.
     fn first_leaf_id(&self) -> WindowId {
-        match self {
-            Self::Leaf(leaf) => leaf.id,
-            Self::Split { first, .. } => first.first_leaf_id(),
+        let mut node = self;
+        loop {
+            match node {
+                Self::Leaf(leaf) => return leaf.id,
+                Self::Split { first, .. } => node = first,
+            }
         }
     }
 
-    /// Collects every leaf window of the subtree in layout order.
     /// Collects the window identities in the order of the layout, first child
     /// before second child. A loop with its own stack walks the tree, so the
     /// depth of the tree costs no call stack.
@@ -466,20 +483,75 @@ impl<S> Node<S> {
     }
 
     fn leaf(&self, id: WindowId) -> Option<&Leaf<S>> {
-        match self {
-            Self::Leaf(leaf) => (leaf.id == id).then_some(leaf),
-            Self::Split { first, second, .. } => first.leaf(id).or_else(|| second.leaf(id)),
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            match node {
+                Self::Leaf(leaf) if leaf.id == id => return Some(leaf),
+                Self::Leaf(_) => {}
+                Self::Split { first, second, .. } => {
+                    pending.push(second);
+                    pending.push(first);
+                }
+            }
         }
+        None
     }
 
     fn leaf_mut(&mut self, id: WindowId) -> Option<&mut Leaf<S>> {
-        match self {
-            Self::Leaf(leaf) => (leaf.id == id).then_some(leaf),
-            Self::Split { first, second, .. } => match first.leaf_mut(id) {
-                Some(leaf) => Some(leaf),
-                None => second.leaf_mut(id),
-            },
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            match node {
+                Self::Leaf(leaf) if leaf.id == id => return Some(leaf),
+                Self::Leaf(_) => {}
+                Self::Split { first, second, .. } => {
+                    pending.push(second);
+                    pending.push(first);
+                }
+            }
         }
+        None
+    }
+
+    /// Returns the split node that the sides of `path` lead to.
+    ///
+    /// An empty path names the node itself.
+    fn descend_mut(&mut self, path: &[ChildSide]) -> Option<&mut Self> {
+        let mut node = self;
+        for side in path {
+            let Self::Split { first, second, .. } = node else {
+                return None;
+            };
+            node = match side {
+                ChildSide::First => &mut **first,
+                ChildSide::Second => &mut **second,
+            };
+        }
+        Some(node)
+    }
+
+    /// Returns the sides that lead from this node to the named split node.
+    fn split_path(&self, id: SplitId) -> Option<Vec<ChildSide>> {
+        let mut path = Vec::new();
+        let mut pending = vec![(self, 0_usize, None::<ChildSide>)];
+        while let Some((node, depth, side)) = pending.pop() {
+            path.truncate(depth.saturating_sub(1));
+            path.extend(side);
+            let Self::Split {
+                id: node_id,
+                first,
+                second,
+                ..
+            } = node
+            else {
+                continue;
+            };
+            if *node_id == id {
+                return Some(path);
+            }
+            pending.push((second, depth + 1, Some(ChildSide::Second)));
+            pending.push((first, depth + 1, Some(ChildSide::First)));
+        }
+        None
     }
 
     /// Collects the split nodes between the root and the named window.
@@ -554,28 +626,30 @@ fn split_leaf<S: Clone>(
     new_leaf: Leaf<S>,
     new_side: ChildSide,
 ) -> bool {
-    match node {
-        Node::Leaf(leaf) if leaf.id == target => {
-            let existing = leaf.clone();
-            let (first, second) = match new_side {
-                ChildSide::First => (new_leaf, existing),
-                ChildSide::Second => (existing, new_leaf),
-            };
-            *node = Node::Split {
-                id,
-                orientation,
-                first_weight: SPLIT_WEIGHT_TOTAL / 2,
-                first: Box::new(Node::Leaf(first)),
-                second: Box::new(Node::Leaf(second)),
-            };
-            true
-        }
-        Node::Leaf(_) => false,
-        Node::Split { first, second, .. } => {
-            split_leaf(first, target, id, orientation, new_leaf.clone(), new_side)
-                || split_leaf(second, target, id, orientation, new_leaf, new_side)
-        }
+    let mut path = Vec::new();
+    if !node.leaf_path(target, &mut path) {
+        return false;
     }
+    let sides: Vec<ChildSide> = path.iter().map(|step| step.side).collect();
+    let Some(leaf_node) = node.descend_mut(&sides) else {
+        return false;
+    };
+    let Node::Leaf(leaf) = leaf_node else {
+        return false;
+    };
+    let existing = leaf.clone();
+    let (first, second) = match new_side {
+        ChildSide::First => (new_leaf, existing),
+        ChildSide::Second => (existing, new_leaf),
+    };
+    *leaf_node = Node::Split {
+        id,
+        orientation,
+        first_weight: SPLIT_WEIGHT_TOTAL / 2,
+        first: Link::new(Node::Leaf(first)),
+        second: Link::new(Node::Leaf(second)),
+    };
+    true
 }
 
 /// Removes the named leaf window and returns the window that takes the focus.
@@ -639,44 +713,52 @@ fn focus_after_close<S>(root: &Node<S>, target: WindowId) -> Option<WindowId> {
 
 /// Collects the members of one row or column in layout order.
 fn collect_members<'tree, S>(
-    node: &'tree Node<S>,
+    top: &'tree Node<S>,
     axis: Orientation,
     members: &mut Vec<&'tree Node<S>>,
 ) {
-    match node {
-        Node::Split {
-            orientation,
-            first,
-            second,
-            ..
-        } if *orientation == axis => {
-            collect_members(first, axis, members);
-            collect_members(second, axis, members);
+    let mut pending = vec![top];
+    while let Some(node) = pending.pop() {
+        match node {
+            Node::Split {
+                orientation,
+                first,
+                second,
+                ..
+            } if *orientation == axis => {
+                pending.push(second);
+                pending.push(first);
+            }
+            member => members.push(member),
         }
-        member => members.push(member),
     }
 }
 
 /// Removes the named leaf, and its sibling takes the place of their parent.
 fn remove_leaf<S: Clone>(node: &mut Node<S>, target: WindowId) -> bool {
-    let Node::Split { first, second, .. } = node else {
+    let mut path = Vec::new();
+    if !node.leaf_path(target, &mut path) {
+        return false;
+    }
+    // The root leaf has no parent, so no sibling replaces anything.
+    let Some((last, parents)) = path.split_last() else {
         return false;
     };
-    let first_matches = matches!(first.as_ref(), Node::Leaf(leaf) if leaf.id == target);
-    let second_matches = matches!(second.as_ref(), Node::Leaf(leaf) if leaf.id == target);
-    if first_matches || second_matches {
-        // The surviving child replaces its parent. The clone keeps the function
-        // total for a surface type that owns its value, and the leaf bound
-        // keeps the copied subtree small.
-        let survivor = if first_matches {
-            second.as_ref().clone()
-        } else {
-            first.as_ref().clone()
-        };
-        *node = survivor;
-        return true;
-    }
-    remove_leaf(first, target) || remove_leaf(second, target)
+    let sides: Vec<ChildSide> = parents.iter().map(|step| step.side).collect();
+    let Some(parent) = node.descend_mut(&sides) else {
+        return false;
+    };
+    let Node::Split { first, second, .. } = &*parent else {
+        return false;
+    };
+    // The surviving child replaces its parent. The clone keeps the function
+    // total for a surface type that owns its value.
+    let survivor = match last.side {
+        ChildSide::First => (**second).clone(),
+        ChildSide::Second => (**first).clone(),
+    };
+    *parent = survivor;
+    true
 }
 
 /// Returns the smallest extent that one subtree occupies along one axis.
@@ -687,23 +769,36 @@ fn remove_leaf<S: Clone>(node: &mut Node<S>, target: WindowId) -> bool {
 /// room for both subtrees, and the sum saturates, so a tree in a small host
 /// area produces no overflow.
 pub(crate) fn min_extent<S>(node: &Node<S>, orientation: Orientation, minimum: u16) -> u16 {
-    match node {
-        Node::Leaf(_) => minimum,
-        Node::Split {
-            orientation: axis,
-            first,
-            second,
-            ..
-        } => {
-            let first = min_extent(first, orientation, minimum);
-            let second = min_extent(second, orientation, minimum);
-            if *axis == orientation {
-                first.saturating_add(second)
-            } else {
-                first.max(second)
+    // A post-order walk with its own stacks, so the depth of the tree costs no
+    // call stack.
+    let mut work = vec![(node, false)];
+    let mut values: Vec<u16> = Vec::new();
+    while let Some((node, joined)) = work.pop() {
+        match node {
+            Node::Leaf(_) => values.push(minimum),
+            Node::Split {
+                orientation: axis,
+                first,
+                second,
+                ..
+            } => {
+                if joined {
+                    let second_extent = values.pop().unwrap_or(minimum);
+                    let first_extent = values.pop().unwrap_or(minimum);
+                    values.push(if *axis == orientation {
+                        first_extent.saturating_add(second_extent)
+                    } else {
+                        first_extent.max(second_extent)
+                    });
+                } else {
+                    work.push((node, true));
+                    work.push((second, false));
+                    work.push((first, false));
+                }
             }
         }
     }
+    values.pop().unwrap_or(minimum)
 }
 
 /// Returns the smallest extent of each child of one split node.
@@ -754,73 +849,110 @@ fn split_weight(head: u16, extent: u16) -> u32 {
 /// subtree keeps every window at its minimum. A subtree that returns `None`
 /// holds no usable state, so the caller discards the staged tree.
 fn move_edge<S>(
-    node: &mut Node<S>,
+    root: &mut Node<S>,
     orientation: Orientation,
-    extent: u16,
+    root_extent: u16,
     end: ChildSide,
-    delta: i32,
+    root_delta: i32,
     minimum: u16,
 ) -> Option<u16> {
-    let floor = min_extent(node, orientation, minimum);
-    // A constrained layout can hide part of the tree, so the current extent can
-    // already sit below the minimum. No move starts from that state.
-    if extent < floor {
-        return None;
+    /// One subtree that still has to move, with its extent and its cells.
+    struct Task<'tree, S> {
+        node: &'tree mut Node<S>,
+        extent: u16,
+        delta: i32,
     }
-    let requested = i32::from(extent) + delta;
-    if requested < i32::from(floor) {
-        return None;
-    }
-    let next = u16::try_from(requested).ok()?;
-    match node {
-        Node::Leaf(_) => {}
-        Node::Split {
-            orientation: axis,
-            first_weight,
-            first,
-            second,
-            ..
-        } if *axis == orientation => {
-            let (first_min, second_min) = child_minima(first, second, orientation, minimum);
-            let head = first_extent(extent, *first_weight, first_min, second_min);
-            let (near, near_extent, far, far_extent) = match end {
-                ChildSide::First => (first, head, second, extent - head),
-                ChildSide::Second => (second, extent - head, first, head),
-            };
-            // The pane at the moved end gives or takes the cells first. It stops
-            // at its own minimum, and the rest moves the divider between the two
-            // children, so the next pane along absorbs it.
-            let near_floor = i32::from(min_extent(near, orientation, minimum));
-            let near_delta =
-                (i32::from(near_extent) + delta).max(near_floor) - i32::from(near_extent);
-            let near_next = move_edge(near, orientation, near_extent, end, near_delta, minimum)?;
-            let far_next = move_edge(
-                far,
-                orientation,
-                far_extent,
-                end,
-                delta - near_delta,
-                minimum,
-            )?;
-            debug_assert_eq!(
-                u32::from(near_next) + u32::from(far_next),
-                u32::from(next),
-                "the two children divide the new extent of the split node"
-            );
-            let head_next = match end {
-                ChildSide::First => near_next,
-                ChildSide::Second => far_next,
-            };
-            *first_weight = split_weight(head_next, next);
+    // The new extent of every subtree follows from its parent before the
+    // parent descends, so a work list replaces the recursion. A subtree that
+    // fails ends the whole move, and the caller discards the staged tree.
+    let mut result = None;
+    let mut tasks = vec![Task {
+        node: root,
+        extent: root_extent,
+        delta: root_delta,
+    }];
+    while let Some(Task {
+        node,
+        extent,
+        delta,
+    }) = tasks.pop()
+    {
+        let floor = min_extent(node, orientation, minimum);
+        // A constrained layout can hide part of the tree, so the current extent
+        // can already sit below the minimum. No move starts from that state.
+        if extent < floor {
+            return None;
         }
-        Node::Split { first, second, .. } => {
-            // The axis crosses this divider, so both children hold the extent of
-            // the node, and both move the same end by the same cells.
-            move_edge(first, orientation, extent, end, delta, minimum)?;
-            move_edge(second, orientation, extent, end, delta, minimum)?;
+        let requested = i32::from(extent) + delta;
+        if requested < i32::from(floor) {
+            return None;
+        }
+        let next = u16::try_from(requested).ok()?;
+        result.get_or_insert(next);
+        match node {
+            Node::Leaf(_) => {}
+            Node::Split {
+                orientation: axis,
+                first_weight,
+                first,
+                second,
+                ..
+            } => {
+                if *axis != orientation {
+                    // The axis crosses this divider, so both children hold the
+                    // extent of the node, and both move the same end by the same
+                    // cells.
+                    tasks.push(Task {
+                        node: &mut **second,
+                        extent,
+                        delta,
+                    });
+                    tasks.push(Task {
+                        node: &mut **first,
+                        extent,
+                        delta,
+                    });
+                    continue;
+                }
+                let (first_min, second_min) = child_minima(first, second, orientation, minimum);
+                let head = first_extent(extent, *first_weight, first_min, second_min);
+                let (near, near_extent, far, far_extent) = match end {
+                    ChildSide::First => (first, head, second, extent - head),
+                    ChildSide::Second => (second, extent - head, first, head),
+                };
+                // The pane at the moved end gives or takes the cells first. It
+                // stops at its own minimum, and the rest moves the divider
+                // between the two children, so the next pane along absorbs it.
+                let near_floor = i32::from(min_extent(near, orientation, minimum));
+                let near_delta =
+                    (i32::from(near_extent) + delta).max(near_floor) - i32::from(near_extent);
+                let far_delta = delta - near_delta;
+                let near_next = u16::try_from(i32::from(near_extent) + near_delta).ok()?;
+                let far_next = u16::try_from(i32::from(far_extent) + far_delta).ok()?;
+                debug_assert_eq!(
+                    u32::from(near_next) + u32::from(far_next),
+                    u32::from(next),
+                    "the two children divide the new extent of the split node"
+                );
+                let head_next = match end {
+                    ChildSide::First => near_next,
+                    ChildSide::Second => far_next,
+                };
+                *first_weight = split_weight(head_next, next);
+                tasks.push(Task {
+                    node: &mut **far,
+                    extent: far_extent,
+                    delta: far_delta,
+                });
+                tasks.push(Task {
+                    node: &mut **near,
+                    extent: near_extent,
+                    delta: near_delta,
+                });
+            }
         }
     }
-    Some(next)
+    result
 }
 
 /// Moves the divider of one split node of a staged tree by `delta` cells.
@@ -904,16 +1036,8 @@ fn move_divider<S>(
 
 /// Returns the named split node of one subtree.
 fn split_node_mut<S>(node: &mut Node<S>, id: SplitId) -> Option<&mut Node<S>> {
-    if matches!(node, Node::Split { id: node_id, .. } if *node_id == id) {
-        return Some(node);
-    }
-    let Node::Split { first, second, .. } = node else {
-        return None;
-    };
-    match split_node_mut(first, id) {
-        Some(found) => Some(found),
-        None => split_node_mut(second, id),
-    }
+    let path = node.split_path(id)?;
+    node.descend_mut(&path)
 }
 
 /// The region that holds the input focus.
