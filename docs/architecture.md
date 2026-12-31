@@ -591,6 +591,10 @@ patch release must not intentionally break a documented public facade.
   `TextBuffer::file_content`, which ends text that is not empty with a line
   ending. `TextBuffer::added_line_ending` names the ending that the load added.
   The byte limit counts that ending (D-012).
+- `kvim_embed::WorktreeInput` adds `FocusGained`, and `kvim_terminal::TerminalEvent`
+  adds `FocusGained`. A host forwards the focus-gained event of its terminal, and the
+  editor checks its loaded files against the disk. `kvim_terminal::RestoreStep` adds
+  `FocusReporting`.
 - `kvim_embed::MemoryEditor::text` returns the text that a save writes, so it
   ends with a line ending also when the host text had none. A host text that
   would pass the byte limit with that ending is refused (D-012).
