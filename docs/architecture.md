@@ -131,6 +131,43 @@ under `./target` with the changed value:
 Every test must pass under each value. Run `nix flake check` to confirm the
 result, not to find the cause.
 
+## Tests, Time, And Simulation
+
+A test waits for an event or runs on a paused clock. It never waits for a
+quiet time. The rules:
+
+- A test of an in-memory service starts the Tokio clock paused
+  (`#[tokio::test(start_paused = true)]`), so a deadline costs no real time and
+  a silence probe ends as soon as every task is idle. A test that drives a real
+  child process, a real file watcher, or a blocking thread that holds the clock
+  keeps the real clock, or it moves the paused clock with `advance`.
+- A test waits for the result that it expects, and the nextest kill time stops a
+  hung test. No test wraps a wait in a fixed window as a guard.
+- A host or a test learns that a facade editor waits for nothing from
+  `WorktreeEditor::has_outstanding_work`, not from a quiet time.
+- Production code that only feeds a timer or a deadline reads
+  `tokio::time::Instant`, so it follows the paused clock. A pure measurement,
+  such as the elapsed time that the `kvim` loop hands to the session, reads
+  `std::time::Instant`.
+
+Three seeded simulators check the invariants that example tests cannot reach.
+Each runs one seed to one exact run, checks its invariants after every step,
+prints the failing seed and the last steps, and proves each fault class with a
+"sometimes" check over all runs of the suite:
+
+| Simulator | Crate | World | Invariants |
+|---|---|---|---|
+| `sim_tests` | `kvim-runtime` | the worker service, with jobs that park until a step releases them | one event for each accepted request, saturation exactly when every permit is held, no value for a cancelled optional job, the gate accepts only the newest request of a slot |
+| `session_sim_tests` | `kvim-language` | one language session over the in-memory server, which answers late, twice, with an error, or never | one outcome for each query, an applied answer belongs to the newest buffer revision, a stale query never reaches the server |
+| `sim_tests` | `kvim-workspace` | one file on a real directory, with injected write failures and external writes | the disk holds the old text, the new text, or the first bytes of a write in place, a conflict changes nothing, a buffer counts as saved only after a committed save |
+
+`KVIM_SIM_SEED=<seed>` replays one seed, and `KVIM_SIM_SEEDS=<count>` explores
+the seeds 0 to `count - 1`. A seed that once failed joins the fixed list of its
+simulator with the code revision that fixed it, and it stays there. The seed
+count, the step count, and the fault rates of each simulator are temporary
+(D-022) until the decider rules on them. The simulators are test code and ship
+in no build.
+
 ## Dependency Direction
 
 The dependency direction is one-way, and Cargo enforces it:
