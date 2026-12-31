@@ -158,10 +158,8 @@ pub enum TerminalEvent {
     FocusGained,
     /// The terminal reported input that no binding accepts.
     ///
-    /// A key with an unsupported modifier and a paste block above
-    /// [`PASTE_BYTES_MAX`](kvim_keymap::PASTE_BYTES_MAX) both reach this
-    /// event. The editor resets its pending grammar instead of running the
-    /// binding of the unmodified key or inserting part of the block.
+    /// A key with an unsupported modifier reaches this event. The editor resets
+    /// its pending grammar instead of running the binding of the unmodified key.
     Unsupported,
 }
 
@@ -388,9 +386,7 @@ where
                 | EventRejection::MouseShift
                 | EventRejection::Paste(PasteError::Empty),
             ) => Read::Skipped,
-            Err(EventRejection::Key(_) | EventRejection::Paste(PasteError::TooLong { .. })) => {
-                Read::Event(Ok(TerminalEvent::Unsupported))
-            }
+            Err(EventRejection::Key(_)) => Read::Event(Ok(TerminalEvent::Unsupported)),
         })
     }
 }

@@ -10,7 +10,7 @@ use crossterm::event::{
 };
 use futures_util::stream;
 
-use kvim_keymap::{KeyCode, PASTE_BYTES_MAX};
+use kvim_keymap::KeyCode;
 
 use super::*;
 
@@ -569,16 +569,6 @@ async fn a_rejected_key_reaches_the_editor_as_unsupported_input() {
         KeyModifiers::SUPER | KeyModifiers::CONTROL,
     );
     let mut source = source(vec![CrosstermEvent::Key(rejected)]);
-
-    assert!(matches!(
-        source.next_event().await,
-        Some(Ok(TerminalEvent::Unsupported))
-    ));
-}
-
-#[tokio::test]
-async fn a_paste_block_above_the_bound_reaches_the_editor_as_unsupported_input() {
-    let mut source = source(vec![CrosstermEvent::Paste("x".repeat(PASTE_BYTES_MAX + 1))]);
 
     assert!(matches!(
         source.next_event().await,

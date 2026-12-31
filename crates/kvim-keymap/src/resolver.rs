@@ -50,27 +50,15 @@ use crate::key::Key;
 use crate::registry::Registry;
 use crate::{BoundCommand, CommandMetadata, KeySequence, Scope};
 
-/// The largest paste that one resolution accepts.
-///
-/// A terminal paste arrives as one bounded block. The limit keeps one input
-/// event, one edit transaction, and one undo unit finite.
-pub const PASTE_BYTES_MAX: usize = 65_536;
-
 /// A rejected paste block.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum PasteError {
     /// The block held no text, so it carries no input.
     #[error("a paste block holds no text")]
     Empty,
-    /// The block held more bytes than one resolution accepts.
-    #[error("a paste block holds {bytes} bytes, but the maximum is {PASTE_BYTES_MAX}")]
-    TooLong {
-        /// The length of the rejected block in bytes.
-        bytes: usize,
-    },
 }
 
-/// One bounded, non-empty paste block.
+/// One non-empty paste block. The target of the paste bounds its size.
 ///
 /// A terminal reports a carriage return as the line separator inside a
 /// bracketed paste, so [`PasteText::new`] converts every `\r\n` and every
@@ -89,28 +77,22 @@ pub enum PasteError {
 pub struct PasteText(String);
 
 impl PasteText {
-    /// Builds a paste block and checks both bounds.
+    /// Builds a paste block.
     ///
     /// Converts every `\r\n` and every remaining lone `\r` of `text` to `\n`
-    /// before either bound applies, so the stored text is exactly the text
+    /// before storage, so the stored text is exactly the text
     /// that the editor inserts. A terminal reports a carriage return as the
     /// line separator inside a bracketed paste, and the buffer counts a lone
     /// `\r` as text, so an unconverted block would arrive as one line.
     ///
     /// # Errors
     ///
-    /// Returns [`PasteError::Empty`] for empty text and [`PasteError::TooLong`]
-    /// for text above [`PASTE_BYTES_MAX`] after normalization.
+    /// Returns [`PasteError::Empty`] for empty text.
     pub fn new(text: &str) -> Result<Self, PasteError> {
         if text.is_empty() {
             return Err(PasteError::Empty);
         }
         let normalized = Self::normalize_line_separators(text);
-        if normalized.len() > PASTE_BYTES_MAX {
-            return Err(PasteError::TooLong {
-                bytes: normalized.len(),
-            });
-        }
         Ok(Self(normalized.into_owned()))
     }
 

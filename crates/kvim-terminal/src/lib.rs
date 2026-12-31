@@ -42,7 +42,7 @@ pub use events::{
 };
 pub use job::{JobControlSource, JobSignal, request_stop, stop_can_end, stop_process};
 pub use key::{KeyRejection, UnsupportedModifier, normalize_key_event};
-pub use kvim_keymap::{Chord, Key, KeyCode, PASTE_BYTES_MAX, PasteError, PasteText};
+pub use kvim_keymap::{Chord, Key, KeyCode, PasteError, PasteText};
 pub use lifecycle::{
     CrosstermControl, CursorShape, RestoreStep, TerminalControl, TerminalDamage, TerminalSession,
 };

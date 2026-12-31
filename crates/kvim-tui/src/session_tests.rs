@@ -769,3 +769,15 @@ fn dot_keeps_the_last_change_across_a_buffer_switch() {
     assert_eq!(text_of(&session, a), "Xalpha\n");
     assert_eq!(text_of(&session, b), "Xbeta\n");
 }
+
+#[test]
+fn a_paste_above_the_buffer_limit_is_refused_with_a_message() {
+    let (_directory, _path, mut session) = opened_file("session-paste-big", "main.rs", "one\n");
+    press(&mut session, 'i');
+    let text = "x".repeat(5 * 1024 * 1024);
+    let paste = kvim_terminal::PasteText::new(&text).expect("a paste has no bound of its own");
+    let _ = session.handle_event(TerminalEvent::Paste(paste), NOW);
+
+    assert_eq!(session.buffer().to_string(), "one\n");
+    assert_ne!(message(&session), "", "the refusal names the buffer limit");
+}

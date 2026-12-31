@@ -1034,8 +1034,9 @@ the line separator inside that event. `PasteText` converts every `\r\n` and
 every remaining `\r` of the block to `\n` before any bound applies. The stored
 block never holds a carriage return. The editor applies that block as one edit
 transaction and one undo unit, and it never runs a binding, an auto-indent
-rule, or an abbreviation over pasted text. `PasteText` carries the bound, so no
-paste exceeds `PASTE_BYTES_MAX` after normalization. An open question and an
+rule, or an abbreviation over pasted text. `PasteText` carries no
+bound: the target of the paste bounds the text, and a buffer that would pass its
+byte limit refuses the paste with the buffer-size message. An open question and an
 open prompt take the block first. An open question ignores it. Normal mode owns
 no text fallback, so a paste there changes no buffer.
 
@@ -1111,7 +1112,6 @@ wait.
   Behind a paste, the message line shows `the clipboard does not answer; kvim
   ignores further keys until the paste ends`. Behind a file operation, it shows
   `the file operation is not finished; kvim ignores further keys until it ends`.
-- A held host literal above `PASTE_BYTES_MAX` is ignored.
 
 [`clipboard.md`](clipboard.md) owns the paste behind the wait.
 [`responsiveness.md`](responsiveness.md) owns the bound.

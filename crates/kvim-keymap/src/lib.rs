@@ -102,7 +102,7 @@ pub use pointer::{
 };
 pub use registry::{Registry, RegistryError};
 pub use resolver::{
-    Dispatch, DispatchContext, Input, PASTE_BYTES_MAX, PasteError, PasteText, Resolver, StepBack,
-    TypedText, WhichKeyView,
+    Dispatch, DispatchContext, Input, PasteError, PasteText, Resolver, StepBack, TypedText,
+    WhichKeyView,
 };
 pub use sequence::{KeySequence, SEQUENCE_KEYS_MAX, SequenceError};

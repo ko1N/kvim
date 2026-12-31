@@ -77,9 +77,9 @@ impl HeldInput {
     /// Returns the bytes of the pasted or literal text that the input carries.
     fn paste_bytes(&self) -> u64 {
         match self {
-            Self::Event(TerminalEvent::Paste(text))
-            | Self::Literal(text)
-            | Self::Paste(text) => text.as_str().len() as u64,
+            Self::Event(TerminalEvent::Paste(text)) | Self::Literal(text) | Self::Paste(text) => {
+                text.as_str().len() as u64
+            }
             _ => 0,
         }
     }

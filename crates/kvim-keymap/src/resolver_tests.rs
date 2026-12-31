@@ -296,13 +296,16 @@ fn a_paste_follows_the_text_fallback_of_the_focused_scope() {
 }
 
 #[test]
-fn a_paste_block_states_both_of_its_bounds() {
+fn a_paste_block_of_any_length_is_accepted() {
     assert_eq!(PasteText::new(""), Err(PasteError::Empty));
-    let long = "a".repeat(super::PASTE_BYTES_MAX + 1);
-    assert!(matches!(
-        PasteText::new(&long),
-        Err(PasteError::TooLong { .. })
-    ));
+    let long = "a".repeat(1 << 20);
+    assert_eq!(
+        PasteText::new(&long)
+            .expect("the target bounds a paste")
+            .as_str()
+            .len(),
+        1 << 20
+    );
     assert_eq!(
         PasteText::new("x").map(|text| text.as_str().len()),
         Ok(1_usize)
@@ -330,26 +333,6 @@ fn a_paste_block_converts_mixed_carriage_returns_in_one_block() {
     assert_eq!(
         PasteText::new("one\r\ntwo\rthree\nfour").map(|text| text.as_str().to_owned()),
         Ok("one\ntwo\nthree\nfour".to_owned())
-    );
-}
-
-#[test]
-fn normalization_lets_a_crlf_block_fit_that_would_not_fit_unnormalized() {
-    // Every `\r\n` pair collapses to one `\n`, so a block whose raw
-    // length exceeds the bound can still fit once normalized.
-    let pairs = super::PASTE_BYTES_MAX;
-    let text = "\r\n".repeat(pairs);
-    let pasted = PasteText::new(&text).expect("the normalized block fits the bound");
-    assert_eq!(pasted.as_str().len(), pairs);
-}
-
-#[test]
-fn a_paste_block_above_the_bound_after_normalization_still_reports_too_long() {
-    let pairs = super::PASTE_BYTES_MAX + 1;
-    let text = "\r\n".repeat(pairs);
-    assert_eq!(
-        PasteText::new(&text),
-        Err(PasteError::TooLong { bytes: pairs })
     );
 }
 
