@@ -59,12 +59,6 @@ fn run_files(session: &mut Session) {
     }
 }
 
-fn run_recovery(session: &mut Session) {
-    while let Some(checkpoint) = session.take_recovery_checkpoint() {
-        let _ = session.apply_recovery_checkpoint(checkpoint.run());
-    }
-}
-
 fn events(session: &mut Session) -> Vec<EditorEvent> {
     std::iter::from_fn(|| session.take_event())
         .map(|published| published.event)
@@ -138,7 +132,7 @@ fn a_crash_leaves_a_recovery_record_of_an_outside_file() {
     edit(&mut session, "../out/far.txt");
     type_an_edit(&mut session);
     let typed = session.buffer().to_string();
-    run_recovery(&mut session);
+    run_recovery_work(&mut session);
     drop(session);
 
     let mut session = reaching(&base);
@@ -153,7 +147,7 @@ fn a_crash_leaves_a_recovery_record_of_an_outside_file() {
     session
         .decide_recovery(&identity, RecoveryDecision::Restore)
         .expect("the candidate is listed");
-    run_recovery(&mut session);
+    run_recovery_work(&mut session);
     assert_eq!(session.buffer().to_string(), typed);
 }
 

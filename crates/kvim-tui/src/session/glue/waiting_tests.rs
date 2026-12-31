@@ -90,13 +90,6 @@ fn unconfirmed(session: &mut Session) -> Vec<String> {
         .collect()
 }
 
-/// Runs the queued recovery jobs, as the driver does before the editor ends.
-fn run_recovery(session: &mut Session) {
-    while let Some(checkpoint) = session.take_recovery_checkpoint() {
-        let _ = session.apply_recovery_checkpoint(checkpoint.run());
-    }
-}
-
 #[test]
 fn ctrl_c_stops_a_load_drops_the_held_keys_and_keeps_the_buffer() {
     for (line, stopped) in [
@@ -278,7 +271,7 @@ fn ctrl_c_quits_at_once_when_only_a_save_holds_the_quit() {
         directory.write("b.txt", "one\n");
         let mut session = recovery_session(&directory, &path);
         modify(&mut session, &directory, files);
-        run_recovery(&mut session);
+        run_recovery_work(&mut session);
         // `:qa!` waits for the save that runs.
         if line == "qa!" {
             run_command(&mut session, "w");
@@ -307,7 +300,7 @@ fn ctrl_c_quits_at_once_when_only_a_save_holds_the_quit() {
             };
             assert_eq!(note, &expected, "{line}");
         }
-        run_recovery(&mut session);
+        run_recovery_work(&mut session);
         holds_texts(&directory, &vec!["xone\n"; files.len()]);
     }
 }

@@ -583,6 +583,7 @@ pub(super) fn run_file_request(session: &mut Session) {
     let _ = session.apply_file_result(request.run());
 }
 
+/// Runs the queued recovery jobs, as the driver does before the editor ends.
 pub(super) fn run_recovery_work(session: &mut Session) {
     while let Some(checkpoint) = session.take_recovery_checkpoint() {
         let _ = session.apply_recovery_checkpoint(checkpoint.run());
@@ -793,11 +794,7 @@ pub(super) fn highlights(session: &Session) -> usize {
 
 /// Opens one file in a session that has no state directory.
 pub(super) fn opened(name: &str, text: &str) -> (TempDir, Session) {
-    let directory = TempDir::new("session-language");
-    let path = directory.write(name, text);
-    let mut session = file_session(&directory.path);
-    session.open_path(path);
-    run_file_request(&mut session);
+    let (directory, _, session) = opened_file("session-language", name, text);
     (directory, session)
 }
 
@@ -1149,10 +1146,7 @@ pub(super) fn resize(session: &mut Session, columns: u16, rows: u16) {
 
 /// Returns the frame without any blank, so wrapped rows compare as one text.
 pub(super) fn frame_letters(session: &Session) -> String {
-    frame_text(session)
-        .chars()
-        .filter(|value| !value.is_whitespace())
-        .collect()
+    letters(&frame_text(session))
 }
 
 pub(super) fn letters(text: &str) -> String {
