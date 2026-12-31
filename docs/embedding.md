@@ -61,13 +61,8 @@ The `worktree` constructor owns a private Tokio executor and isolated worker
 and process capacity. `WorktreeCapacity::new(workers, processes)` rejects only a
 zero count. The result queue has no capacity argument.
 
-Migration: `WorktreeCapacity::new` lost its `completions` argument, and the
-constants `COMPLETION_CAPACITY_MAX`, `WORKER_CAPACITY_MAX`, and
-`PROCESS_CAPACITY_MAX` and the `CapacityError::Completions` variant of the
-old maxima are gone. Pass `(workers, processes)` only.
-`kvim-path` also lost the `PathComponentsLimit` and
-`CanonicalPathComponentsLimit` variants, because the byte bound always refuses
-first (D-022).
+See the [migration notes](architecture.md#migration-notes) for the removed
+capacity maxima.
 
 Hosts call `dispatch`, await `ready`, pass the opaque
 `WorktreeCompletion` to `apply`, and consume `shutdown`. A timed-out shutdown

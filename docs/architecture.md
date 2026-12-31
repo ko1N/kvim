@@ -700,6 +700,15 @@ patch release must not intentionally break a documented public facade.
   `question_awaits_frame`, and it reports each open question (D-012).
 - No key and no pointer event answers a facade dialog before the host renders it,
   and after an area change until the next render (D-012).
+- `WorktreeCapacity::new` lost its `completions` argument. The constants
+  `COMPLETION_CAPACITY_MAX`, `WORKER_CAPACITY_MAX`, and `PROCESS_CAPACITY_MAX`
+  and the `CapacityError::Completions` variant of the old maxima are gone. Pass
+  `(workers, processes)` only. `kvim-path` also lost the `PathComponentsLimit`
+  and `CanonicalPathComponentsLimit` variants, because the byte bound always
+  refuses first (D-022).
+- `kvim_embed::FILE_SIDEBAR_SEARCH_CHARS_MAX`, `WORKSPACE_OPERATION_PATHS_MAX`,
+  and `FileSidebarOperationError::QueryTooLong` are gone. A sidebar search query
+  and a workspace operation have no size bound (D-022).
 
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays
