@@ -905,3 +905,87 @@ fn the_long_sentences_of_each_document_only_shrink() {
     }
     assert_none("the long sentences of a document changed", &offenders);
 }
+
+/// The file that holds the limits that have no anchor yet.
+const LIMIT_ANCHORS_BASELINE: &str = "crates/kvim/tests/limit_anchors.txt";
+
+/// Returns the public limit constants of the workspace that name no anchor.
+///
+/// A limit names its anchor when its doc comment cites a decision, an anchor,
+/// or a structure, or when a document names the constant in a code span.
+fn unanchored_limits() -> BTreeSet<String> {
+    let names: Vec<String> = crate_directories()
+        .iter()
+        .filter_map(|directory| directory.file_name()?.to_str().map(str::to_owned))
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let documented: String = documents().iter().map(|path| read(path)).collect();
+    let mut found = BTreeSet::new();
+    for path in production_sources(&names) {
+        let text = read(&path);
+        let lines: Vec<&str> = text.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
+            let line = line.trim_start();
+            let Some(rest) = line
+                .strip_prefix("pub const ")
+                .or_else(|| line.strip_prefix("pub(crate) const "))
+                .or_else(|| line.strip_prefix("pub(super) const "))
+            else {
+                continue;
+            };
+            let Some((name, kind)) = rest.split_once(':') else {
+                continue;
+            };
+            let kind = kind.trim_start();
+            let integer = kind.starts_with('u') || kind.starts_with("NonZero");
+            let limit = ["_MAX", "_LIMIT", "_CAP", "_CAPACITY"]
+                .iter()
+                .any(|suffix| name.contains(suffix));
+            if !integer || !limit {
+                continue;
+            }
+            let doc: String = lines[..index]
+                .iter()
+                .rev()
+                .take_while(|above| {
+                    above.trim_start().starts_with("///") || above.trim_start().starts_with("#[")
+                })
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let anchored = ["D-0", "nchor", "tructure"]
+                .iter()
+                .any(|word| doc.contains(word))
+                || documented.contains(&format!("`{name}`"));
+            if !anchored {
+                found.insert(name.to_owned());
+            }
+        }
+    }
+    assert!(
+        !found.is_empty() || documented.len() > 1000,
+        "the sweep read the limits"
+    );
+    found
+}
+
+#[test]
+fn the_limits_without_an_anchor_only_shrink() {
+    // D-022: every limit names its anchor. Until the limits plan ends, the
+    // baseline holds the limits that do not. A new limit needs its anchor, and a
+    // limit that gains one leaves the baseline.
+    let baseline: BTreeSet<String> = read(&root().join(LIMIT_ANCHORS_BASELINE))
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect();
+    let current = unanchored_limits();
+    let mut offenders: Vec<String> = current
+        .difference(&baseline)
+        .map(|name| format!("{name} names no anchor: cite a decision, an anchor, or a structure in its doc comment"))
+        .collect();
+    offenders.extend(baseline.difference(&current).map(|name| {
+        format!("{name} has an anchor or no longer exists: remove it from the baseline")
+    }));
+    assert_none("the limits without an anchor changed", &offenders);
+}
