@@ -243,10 +243,8 @@ pub struct Session {
     /// preview each replace the job that they supersede instead of adding a
     /// second one.
     analysis_pending: Option<AnalysisTarget>,
-    recovery: Recovery,
-    /// The injected directory of the persistent undo files and the recovery
-    /// records. A session without it writes and reads neither.
-    state_directory: Option<PathBuf>,
+    /// The recovery lanes and the injected state directory.
+    recovery: RecoveryState,
     /// The language-server requests, diagnostics, and per-buffer settings.
     ///
     /// The session never speaks the protocol. It builds bounded requests, and
@@ -420,8 +418,7 @@ impl Session {
             languages: LanguageRegistry::first_release(),
             analysis: BTreeMap::new(),
             analysis_pending: None,
-            recovery: Recovery::default(),
-            state_directory: None,
+            recovery: RecoveryState::default(),
             language: LanguageState::default(),
             source_change_emphasis: None,
             source_change_generation: SourceChangeGeneration::new(),
@@ -454,7 +451,7 @@ impl Session {
 
     #[must_use]
     pub(super) fn with_state_directory(mut self, directory: PathBuf) -> Self {
-        self.state_directory = Some(directory);
+        self.recovery.state_directory = Some(directory);
         self
     }
 
@@ -1652,7 +1649,7 @@ use pickers::CompletionWalk;
 use pointer::{PointerScrollTarget, PointerState, SidebarClickState};
 pub(crate) use prompt::PromptLine;
 use question::QuestionInput;
-use recovery::Recovery;
+use recovery::RecoveryState;
 pub use recovery::{
     RecoveryCheckpointResult, RecoveryDecision, RecoveryDecisionError, RecoveryIdentity,
     RecoveryOutcome, RecoveryRefused, RecoveryStatus,

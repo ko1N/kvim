@@ -280,7 +280,7 @@ impl Session {
                 root: Arc::clone(&self.root),
                 path,
                 files,
-                state_directory: self.state_directory.clone(),
+                state_directory: self.recovery.state_directory.clone(),
                 recovery: self.recovery_lookup(),
             }),
             pending,

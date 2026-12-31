@@ -151,7 +151,7 @@ impl Session {
                     trigger: ReloadTrigger::Read,
                 }],
                 files: self.settings.files,
-                state_directory: self.state_directory.clone(),
+                state_directory: self.recovery.state_directory.clone(),
             }),
             PendingFile::Reload {
                 targets: vec![PendingReload {
@@ -217,7 +217,7 @@ impl Session {
             FileRequest::Reload(ReloadRequest {
                 targets,
                 files: self.settings.files,
-                state_directory: self.state_directory.clone(),
+                state_directory: self.recovery.state_directory.clone(),
             }),
             PendingFile::Reload {
                 targets: pending,

@@ -747,7 +747,7 @@ impl Session {
         let revision = file.text().revision();
         let snapshot = file.text().clone();
         let files = self.settings.files;
-        let state_directory = self.state_directory.clone();
+        let state_directory = self.recovery.state_directory.clone();
         let (expected, intent) = match goal {
             SaveGoal::Own(intent) => (file.identity(), *intent),
             SaveGoal::Approved(found) => (Some(*found), SaveIntent::Checked),

@@ -204,13 +204,16 @@ struct Listing {
 
 /// The bounded recovery state of the loaded buffers.
 #[derive(Debug, Default)]
-pub(super) struct Recovery {
+pub(super) struct RecoveryState {
     pub(super) lanes: BTreeMap<RecoveryLane, Lane>,
     candidates: BTreeMap<BufferId, Listing>,
     /// The number of candidates that this session listed.
     listed: u64,
     /// The number of the next detached lane.
     detached: u32,
+    /// The injected directory of the persistent undo files and the recovery
+    /// records. A session without it writes and reads neither.
+    pub(super) state_directory: Option<PathBuf>,
 }
 
 /// One recovery job that the committing worker must run.
@@ -422,7 +425,7 @@ fn status_of(file: &FileBuffer, listed: &UndecidedRecord) -> RecoveryStatus {
     }
 }
 
-impl Recovery {
+impl RecoveryState {
     /// Reports whether the buffer still asks about this record, which is the
     /// newest one that it lists.
     fn asks_about(&self, identity: &RecoveryIdentity) -> bool {
@@ -553,7 +556,7 @@ impl Session {
         };
         let (true, Some(state_directory), Some(target)) = (
             self.settings.files.recovery_enabled && self.access != EditorAccess::ViewOnly,
-            self.state_directory.as_ref(),
+            self.recovery.state_directory.as_ref(),
             file.target(),
         ) else {
             let message = format!("{} holds no recovery record", file.name());
@@ -706,7 +709,8 @@ impl Session {
         let Some(file) = self.buffers.get(buffer) else {
             return;
         };
-        let (Some(state_directory), Some(target)) = (self.state_directory.as_ref(), file.target())
+        let (Some(state_directory), Some(target)) =
+            (self.recovery.state_directory.as_ref(), file.target())
         else {
             return;
         };
@@ -762,7 +766,7 @@ impl Session {
         if !self.settings.files.recovery_enabled {
             return;
         }
-        let Some(state_directory) = self.state_directory.as_ref() else {
+        let Some(state_directory) = self.recovery.state_directory.as_ref() else {
             return;
         };
         let handle = RecoveryHandle::new(state_directory.clone(), to.clone());

@@ -72,7 +72,7 @@ impl Session {
                         trigger: ReloadTrigger::Refresh(identity),
                     }],
                     files: self.settings.files,
-                    state_directory: self.state_directory.clone(),
+                    state_directory: self.recovery.state_directory.clone(),
                 }),
                 PendingFile::SourceChangeReload {
                     target: PendingReload {
@@ -96,7 +96,7 @@ impl Session {
                 root: Arc::clone(&self.root),
                 path: FilePath::Contained(path),
                 files,
-                state_directory: self.state_directory.clone(),
+                state_directory: self.recovery.state_directory.clone(),
                 recovery: self.recovery_lookup(),
             }),
             PendingFile::SourceChangeOpen {
@@ -181,7 +181,7 @@ impl Session {
                 root: Arc::clone(&self.root),
                 path: FilePath::Contained(path),
                 files,
-                state_directory: self.state_directory.clone(),
+                state_directory: self.recovery.state_directory.clone(),
                 recovery: self.recovery_lookup(),
             }),
             PendingFile::SourcePresentation(presentation),
