@@ -66,12 +66,15 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   Done. `NotResident` and `TextRead` are the read result. `TextBuffer::pin_lines` pins line ranges with one page on each side.
   A conversion of the rope never fails, because the rope converts from its tree. `Display` still writes the whole text.
 
-- [ ] Slice 3: Pass the read result through `kvim-editor` and the readers of `kvim-tui` and `kvim-language`
+- [x] Slice 3: Pass the read result through `kvim-editor` and the readers of `kvim-tui` and `kvim-language`
   Goal: Motions, operators, text objects, search, the renderer, and the language glue return `NotResident` instead of reading far text.
   Acceptance: Every function stays pure. The workspace builds. This slice is split by crate when it passes 300 changed lines.
   Verification: `cargo check` of the highest consumer, and the changed unit tests.
   Depends on: 2
   Parallel: yes by crate after the `kvim-editor` part
+  Done, in one commit for each crate. `EditingState::apply` and each other reader of `kvim-editor` return `TextRead`.
+  An action of the session that no worker serves yet ends with one report, and a frame ends at a window whose text is not resident.
+  A memory editor of `kvim-embed` pins no line, so its reads cannot fail.
 
 - [ ] Slice 4: Run a command that needs far text on a worker
   Goal: The session runs a command on a copy. With `NotResident` it holds the input and runs the same command on a worker over a snapshot. `Ctrl-C` stops it.

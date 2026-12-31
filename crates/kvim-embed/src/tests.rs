@@ -234,6 +234,7 @@ fn pointer_click_wheel_and_drag_use_surface_cells() {
         editor
             .editing
             .selection(&editor.buffer, &editor.window)
+            .unwrap()
             .is_some()
     );
 }
@@ -255,6 +256,7 @@ fn a_wheel_during_a_drag_scrolls_and_keeps_the_selection_updating() {
         editor
             .editing
             .selection(&editor.buffer, &editor.window)
+            .unwrap()
             .is_some()
     );
 }
@@ -325,6 +327,7 @@ fn plain_click_cancels_visual_and_keeps_a_fresh_drag_anchor() {
         editor
             .editing
             .selection(&editor.buffer, &editor.window)
+            .unwrap()
             .is_none()
     );
 
@@ -333,6 +336,7 @@ fn plain_click_cancels_visual_and_keeps_a_fresh_drag_anchor() {
     let Selection::Characterwise(range) = editor
         .editing
         .selection(&editor.buffer, &editor.window)
+        .unwrap()
         .expect("the later drag creates a fresh selection")
     else {
         panic!("a pointer drag creates a characterwise selection");
@@ -351,6 +355,7 @@ fn reverse_drag_retains_the_original_press_anchor() {
     let selection = editor
         .editing
         .selection(&editor.buffer, &editor.window)
+        .unwrap()
         .expect("dragging enters Visual mode");
     let Selection::Characterwise(range) = selection else {
         panic!("a pointer drag creates a characterwise selection");
@@ -380,7 +385,8 @@ fn source_mapping_honors_horizontal_offset_and_clamps_line_end() {
     let mut editor = no_number_editor("a界bc\n", Rect::new(0, 0, 5, 1));
     editor
         .editing
-        .move_to(&editor.buffer, &mut editor.window, 0, 1);
+        .move_to(&editor.buffer, &mut editor.window, 0, 1)
+        .unwrap();
     editor.window = editor.window.with_left_column(1);
     assert_eq!(editor.source_at_cell(CellPosition::new(0, 0)).column, 1);
     assert_eq!(editor.source_at_cell(CellPosition::new(1, 0)).column, 1);

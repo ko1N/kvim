@@ -72,7 +72,7 @@ pub use worktree::{
 use std::num::{NonZeroU16, NonZeroU32};
 use std::time::Duration;
 
-use kvim_core::{BufferBytesMax, LoadError, TextBuffer};
+use kvim_core::{BufferBytesMax, LoadError, TextBuffer, TextRead};
 use kvim_editor::{CommandOutcome, EditContext, EditingState, Registers, Viewport, WindowState};
 use kvim_input::{Command, Mode, is_register_name};
 pub use kvim_keymap::{
@@ -343,7 +343,7 @@ impl MemoryEditor {
     /// returns an empty text.
     #[must_use]
     pub fn text(&self) -> String {
-        self.buffer.file_content()
+        self.buffer.file_content().held()
     }
 
     /// Returns the active modal editing mode.
@@ -448,7 +448,7 @@ impl MemoryEditor {
             register,
         );
         self.reconcile_window();
-        Ok(outcome.outcome())
+        Ok(outcome.held().outcome())
     }
 
     /// Applies literal text when Insert mode owns text input.
@@ -470,6 +470,7 @@ impl MemoryEditor {
         let outcome = match self
             .editing
             .insert_text(&mut context, &mut self.window, text)
+            .held()
             .outcome()
         {
             CommandOutcome::Changed => LiteralOutcome::Changed,
@@ -540,18 +541,24 @@ impl MemoryEditor {
                 let rows = usize::from(self.settings.mouse.scroll_rows)
                     .saturating_mul(usize::from(wheel.ticks()));
                 self.window = match wheel.direction() {
-                    PointerWheelDirection::Up => self.window.scrolled_up(
-                        &self.buffer,
-                        rows,
-                        self.editing.column_limit(),
-                        &self.settings.display,
-                    ),
-                    PointerWheelDirection::Down => self.window.scrolled_down(
-                        &self.buffer,
-                        rows,
-                        self.editing.column_limit(),
-                        &self.settings.display,
-                    ),
+                    PointerWheelDirection::Up => self
+                        .window
+                        .scrolled_up(
+                            &self.buffer,
+                            rows,
+                            self.editing.column_limit(),
+                            &self.settings.display,
+                        )
+                        .held(),
+                    PointerWheelDirection::Down => self
+                        .window
+                        .scrolled_down(
+                            &self.buffer,
+                            rows,
+                            self.editing.column_limit(),
+                            &self.settings.display,
+                        )
+                        .held(),
                     PointerWheelDirection::Left | PointerWheelDirection::Right => {
                         return PointerOutcome::Ignored;
                     }
@@ -574,10 +581,12 @@ impl MemoryEditor {
                     Mode::Visual | Mode::VisualLine | Mode::VisualBlock
                 ) {
                     self.editing
-                        .enter_mode(&self.buffer, &mut self.window, Mode::Normal);
+                        .enter_mode(&self.buffer, &mut self.window, Mode::Normal)
+                        .held();
                 }
                 self.editing
-                    .move_to(&self.buffer, &mut self.window, source.line, source.column);
+                    .move_to(&self.buffer, &mut self.window, source.line, source.column)
+                    .held();
                 self.settle_indent();
                 self.pointer_drag = if geometry.is_text_column(position.column()) {
                     PointerDragState::Dragging { anchor: source }
@@ -592,19 +601,25 @@ impl MemoryEditor {
                 };
                 let rows = usize::from(self.settings.mouse.scroll_rows);
                 if position.row() < self.area.y {
-                    self.window = self.window.scrolled_up(
-                        &self.buffer,
-                        rows,
-                        self.editing.column_limit(),
-                        &self.settings.display,
-                    );
+                    self.window = self
+                        .window
+                        .scrolled_up(
+                            &self.buffer,
+                            rows,
+                            self.editing.column_limit(),
+                            &self.settings.display,
+                        )
+                        .held();
                 } else if position.row() >= self.area.bottom() {
-                    self.window = self.window.scrolled_down_to_last_page(
-                        &self.buffer,
-                        rows,
-                        self.editing.column_limit(),
-                        &self.settings.display,
-                    );
+                    self.window = self
+                        .window
+                        .scrolled_down_to_last_page(
+                            &self.buffer,
+                            rows,
+                            self.editing.column_limit(),
+                            &self.settings.display,
+                        )
+                        .held();
                 }
                 self.settle_indent();
                 let geometry = text_surface_geometry(self.area, &self.buffer, &self.settings);
@@ -621,13 +636,17 @@ impl MemoryEditor {
                 );
                 let head = self.source_at_cell(position);
                 self.editing
-                    .move_to(&self.buffer, &mut self.window, anchor.line, anchor.column);
+                    .move_to(&self.buffer, &mut self.window, anchor.line, anchor.column)
+                    .held();
                 self.editing
-                    .enter_mode(&self.buffer, &mut self.window, Mode::Normal);
+                    .enter_mode(&self.buffer, &mut self.window, Mode::Normal)
+                    .held();
                 self.editing
-                    .enter_mode(&self.buffer, &mut self.window, Mode::Visual);
+                    .enter_mode(&self.buffer, &mut self.window, Mode::Visual)
+                    .held();
                 self.editing
-                    .move_to(&self.buffer, &mut self.window, head.line, head.column);
+                    .move_to(&self.buffer, &mut self.window, head.line, head.column)
+                    .held();
                 self.reconcile_window();
                 PointerOutcome::Changed
             }
@@ -709,7 +728,7 @@ impl MemoryEditor {
             .expect("the line is clamped to the buffer");
         let text_x = geometry.text_x();
         let offset = usize::from(position.column().saturating_sub(text_x));
-        let text = self.buffer.line_text(line_index);
+        let text = self.buffer.line_text(line_index).held();
         let tab_width = usize::from(self.settings.indent.tab_width.get());
         let first_cell = terminal_column(&text, tab_width, self.window.left_column());
         let column = layout_row(
@@ -719,8 +738,10 @@ impl MemoryEditor {
             usize::from(geometry.text_width().get()),
         )
         .get(offset)
-        .map_or(self.buffer.line_len_chars(line_index), |cell| cell.column)
-        .min(self.buffer.line_len_chars(line_index));
+        .map_or(self.buffer.line_len_chars(line_index).held(), |cell| {
+            cell.column
+        })
+        .min(self.buffer.line_len_chars(line_index).held());
         SourcePosition { line, column }
     }
 
@@ -734,7 +755,10 @@ impl MemoryEditor {
             language_indent_width: None,
             registers: &mut self.registers,
         };
-        let _ = self.editing.leave_indent(&mut context, &mut self.window);
+        let _ = self
+            .editing
+            .leave_indent(&mut context, &mut self.window)
+            .held();
     }
 
     fn reconcile_window(&mut self) {
@@ -744,9 +768,12 @@ impl MemoryEditor {
             NonZeroU16::new(self.area.height).expect("validated geometry has a nonzero height"),
             width,
         );
-        self.window = self.window.reconciled(&self.buffer, &self.settings.display);
+        self.window = self
+            .window
+            .reconciled(&self.buffer, &self.settings.display)
+            .held();
         let cursor = self.window.cursor();
-        let text = self.buffer.line_text(cursor.line());
+        let text = self.buffer.line_text(cursor.line()).held();
         let left = reconcile_left_column(
             &text,
             usize::from(self.settings.indent.tab_width.get()),
@@ -937,7 +964,7 @@ impl MemoryEditor {
                 .buffer
                 .line_index(line_number)
                 .expect("the render loop bounds the line index");
-            let text = self.buffer.line_text(line);
+            let text = self.buffer.line_text(line).held();
             let tab_width = usize::from(self.settings.indent.tab_width.get());
             let first_cell = terminal_column(&text, tab_width, viewport.left_column());
             let row = layout_row(&text, tab_width, first_cell, text_width);
@@ -971,7 +998,7 @@ impl MemoryEditor {
         let cursor_y = area.y
             + u16::try_from(cursor.line().get().saturating_sub(viewport.first_line()))
                 .unwrap_or(u16::MAX);
-        let cursor_text = self.buffer.line_text(cursor.line());
+        let cursor_text = self.buffer.line_text(cursor.line()).held();
         let tab_width = usize::from(self.settings.indent.tab_width.get());
         let first_cell = terminal_column(&cursor_text, tab_width, viewport.left_column());
         let cursor_cell = terminal_column(&cursor_text, tab_width, cursor.column().get());
@@ -984,6 +1011,21 @@ impl MemoryEditor {
         );
         cells[cursor].set_style(Style::default().add_modifier(Modifier::REVERSED));
         Ok(RenderOutcome { cursor })
+    }
+}
+
+/// One read of the text of a memory editor.
+///
+/// A memory editor holds its complete text in a rope and pins no line, so each
+/// read reaches its text. See `docs/large-files.md`.
+trait Held<T> {
+    /// Returns the value of the read.
+    fn held(self) -> T;
+}
+
+impl<T> Held<T> for TextRead<T> {
+    fn held(self) -> T {
+        self.expect("a memory editor holds its complete text")
     }
 }
 
