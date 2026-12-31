@@ -630,9 +630,9 @@ Target workflow: agent-orchestration
   operator. Decide this with the limits for editing.
 - `session.rs` keeps the active buffer next to the focused window. The `Session` split
   removes the copy (about 100 lines).
-- A reload from the disk drops the undo history of the open buffer. Neovim keeps it, so
+- Done in plan 002 ([`002-follow-mode.md`](002-follow-mode.md)): an outside change is one undo step, and `u` brings back the old text. Before: a reload from the disk dropped the undo history of the open buffer. Neovim keeps it, so
   `u` brings back the text before the reload. The next item includes the repair.
-- One rule for outside changes to an open file (D-020). kvim applies each
+- Done in plan 002 ([`002-follow-mode.md`](002-follow-mode.md)): `docs/changes.md` holds the merge rule. Before: one rule for outside changes to an open file (D-020). kvim applies each
   outside change as one undo step and merges it with the unsaved lines. It shows a conflict
   only where both changed the same lines. Maschine works on saved files and gives no file
   seam. A selection prompt first saves a file that holds unsaved changes. This changes the
@@ -740,7 +740,7 @@ Target workflow: agent-orchestration
   words of 2026-12-25: "Maybe we can make them more similar and improve both on the other
   implementation if we find gaps in either implementation". Send each new finding about
   Maschine to its session.
-- Follow mode (user idea of 2026-12-27): "a follow mode that follows and highlights code
+- Done in plan 002 ([`002-follow-mode.md`](002-follow-mode.md)): `Space gf` and the change marks of `docs/changes.md`. Before: follow mode (user idea of 2026-12-27): "a follow mode that follows and highlights code
   change as they come in". The user calls it independent of the Maschine integration, but
   entangled with it. It needs its own plan and a design that the user approves. The source
   of a change is any program: the file watcher reports it, and Maschine can later name the
