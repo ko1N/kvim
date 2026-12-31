@@ -646,7 +646,7 @@ patch release must not intentionally break a documented public facade.
     `DIALOG_DIRECT_KEYS_MAX` constants. `kvim_embed` also drops its re-exports of the
     `DIALOG_*` ones, and `kvim_embed` and `kvim_tui` drop `FILE_SIDEBAR_ROWS_MAX` and
     `FILE_SIDEBAR_LABEL_CHARS_MAX`.
-  - `kvim_ui` errors: `SplitError::WindowLimit` and `DepthLimit`; `TabError::Limit`;
+  - `kvim_ui` errors: `SplitError::WindowLimit` and `DepthLimit`; `TabError` (the type: `TabStrip::open` returns `()`, and a label above `TAB_LABEL_CHARS_MAX` keeps its start and ends in the new `TAB_LABEL_CLIP_MARK`);
     `BandError` (the type); `WhichKeyError::Hints`, `Text`, and `Legend`;
     `SidebarError::Rows`, `RowHeight`, `Depth`, `Sections`, `Label`, and `VisibleOutput`;
     `DialogError::QuestionChars`, `BodyLines`, `BodyLineChars`, `Choices`,

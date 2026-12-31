@@ -12,12 +12,9 @@ enum Surface {
 
 fn strip() -> TabStrip<Surface> {
     let mut tabs = TabStrip::default();
-    tabs.open(Surface::Chat, "Chat")
-        .expect("the label is short");
-    tabs.open(Surface::Editor, "Editor")
-        .expect("the label is short");
-    tabs.open(Surface::Review, "Review")
-        .expect("the label is short");
+    tabs.open(Surface::Chat, "Chat");
+    tabs.open(Surface::Editor, "Editor");
+    tabs.open(Surface::Review, "Review");
     tabs
 }
 
@@ -31,14 +28,12 @@ fn the_first_tab_of_one_strip_owns_it() {
     assert!(tabs.is_empty());
     assert_eq!(tabs.active(), None);
 
-    tabs.open(Surface::Chat, "Chat")
-        .expect("the label is short");
+    tabs.open(Surface::Chat, "Chat");
     assert_eq!(tabs.active(), Some(&Surface::Chat));
     assert_eq!(tabs.len(), 1);
 
     // A later tab opens behind it and changes no active tab.
-    tabs.open(Surface::Editor, "Editor")
-        .expect("the label is short");
+    tabs.open(Surface::Editor, "Editor");
     assert_eq!(tabs.active(), Some(&Surface::Chat));
     assert_eq!(labels(&tabs), vec!["Chat", "Editor"]);
 }
@@ -46,8 +41,7 @@ fn the_first_tab_of_one_strip_owns_it() {
 #[test]
 fn one_identity_opens_one_tab_and_renames_it() {
     let mut tabs = strip();
-    tabs.open(Surface::Editor, "src/main.rs")
-        .expect("the label is short");
+    tabs.open(Surface::Editor, "src/main.rs");
 
     assert_eq!(tabs.len(), 3, "the identity opened no second tab");
     assert_eq!(labels(&tabs), vec!["Chat", "src/main.rs", "Review"]);
@@ -72,8 +66,7 @@ fn the_walk_cycles_in_both_directions() {
 #[test]
 fn a_strip_of_one_tab_walks_to_nothing_new() {
     let mut tabs = TabStrip::default();
-    tabs.open(Surface::Chat, "Chat")
-        .expect("the label is short");
+    tabs.open(Surface::Chat, "Chat");
 
     assert!(!tabs.select_next());
     assert!(!tabs.select_previous());
@@ -87,9 +80,7 @@ fn a_selection_names_one_tab_and_refuses_every_other_identity() {
     assert_eq!(tabs.active(), Some(&Surface::Review));
 
     let mut without = TabStrip::default();
-    without
-        .open(Surface::Chat, "Chat")
-        .expect("the label is short");
+    without.open(Surface::Chat, "Chat");
     assert!(!without.select(&Surface::Editor));
     assert_eq!(without.active(), Some(&Surface::Chat));
 }
@@ -105,8 +96,7 @@ fn a_close_keeps_one_active_tab_while_the_strip_holds_any() {
 
     // Closing a tab that follows the active one keeps the active tab.
     tabs.select(&Surface::Chat);
-    tabs.open(Surface::Review, "Review")
-        .expect("the label is short");
+    tabs.open(Surface::Review, "Review");
     assert!(tabs.close(&Surface::Review));
     assert_eq!(tabs.active(), Some(&Surface::Chat));
 
@@ -128,31 +118,25 @@ fn a_close_keeps_one_active_tab_while_the_strip_holds_any() {
 fn a_strip_holds_any_number_of_tabs() {
     let mut tabs: TabStrip<usize> = TabStrip::default();
     for index in 0..1_000 {
-        tabs.open(index, "tab").expect("the label holds");
+        tabs.open(index, "tab");
     }
     assert_eq!(tabs.len(), 1_000);
 }
 
 #[test]
-fn a_label_stays_inside_its_bound() {
+fn a_long_label_keeps_its_start_and_ends_in_the_clip_mark() {
     let mut tabs: TabStrip<usize> = TabStrip::default();
+    let fits = "x".repeat(TAB_LABEL_CHARS_MAX);
+    tabs.open(0, &fits);
+    tabs.open(1, &"y".repeat(TAB_LABEL_CHARS_MAX + 1));
+    tabs.open(2, "");
 
-    assert_eq!(
-        tabs.open(0, ""),
-        Err(TabError::Label {
-            actual: 0,
-            max: TAB_LABEL_CHARS_MAX,
-        })
-    );
-    let long = "x".repeat(TAB_LABEL_CHARS_MAX + 1);
-    assert_eq!(
-        tabs.open(0, &long),
-        Err(TabError::Label {
-            actual: TAB_LABEL_CHARS_MAX + 1,
-            max: TAB_LABEL_CHARS_MAX,
-        })
-    );
-    assert!(tabs.is_empty(), "a refused tab reaches no strip");
+    let labels: Vec<&str> = tabs.tabs().map(|tab| tab.label).collect();
+    assert_eq!(labels[0], fits);
+    assert_eq!(labels[1].chars().count(), TAB_LABEL_CHARS_MAX);
+    assert!(labels[1].starts_with("yyyy"));
+    assert!(labels[1].ends_with(TAB_LABEL_CLIP_MARK));
+    assert_eq!(labels[2], "", "an empty label draws the padding alone");
 }
 
 #[test]
@@ -201,9 +185,8 @@ fn the_render_callback_draws_every_visible_tab() {
 #[test]
 fn a_tab_with_wide_characters_takes_the_cells_of_its_label() {
     let mut tabs = TabStrip::default();
-    tabs.open(Surface::Chat, "漢字表")
-        .expect("the label is short");
-    tabs.open(Surface::Editor, "b").expect("the label is short");
+    tabs.open(Surface::Chat, "漢字表");
+    tabs.open(Surface::Editor, "b");
 
     // Three wide characters take six cells, and the padding takes two more.
     let placements = tabs.placements(Rect::new(0, 0, 30, 1));

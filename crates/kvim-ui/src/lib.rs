@@ -163,7 +163,7 @@ pub use sidebar::{
     ParentScanRow, RowKind, SidebarAction, SidebarCanvas, SidebarError, SidebarEvent, SidebarInput,
     SidebarPlacement, SidebarRow, SidebarState, parent_row,
 };
-pub use tabs::{TAB_LABEL_CHARS_MAX, Tab, TabError, TabPlacement, TabStrip};
+pub use tabs::{TAB_LABEL_CHARS_MAX, TAB_LABEL_CLIP_MARK, Tab, TabPlacement, TabStrip};
 pub use which_key::{
     WHICH_KEY_BODY_SHARE, WHICH_KEY_COLUMN_ROWS_MAX, WhichKeyError, WhichKeyFooter, WhichKeyIcon,
     WhichKeyLegendEntry, WhichKeyMarker, WhichKeyOverlay, WhichKeyOverlayRow, WhichKeyPlacement,

@@ -43,7 +43,7 @@ const STRIP: Rect = Rect {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut tabs = TabStrip::default();
     for surface in [Surface::Chat, Surface::Editor, Surface::Review] {
-        tabs.open(surface, surface.label())?;
+        tabs.open(surface, surface.label());
     }
 
     // The first tab owns the strip, so a host always holds one active surface.

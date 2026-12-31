@@ -23,12 +23,15 @@ use thiserror::Error;
 
 use crate::cells::text_cells;
 
-/// The largest number of characters that one tab label holds.
+/// The largest number of characters that one tab label shows.
 ///
-/// This is a layout value, not a limit on content: a tab is one cell of a
-/// strip of fixed height, and the identity of the surface stays reachable
-/// through the strip whatever the label says.
+/// This is a layout value, not a limit on content: a longer label keeps its
+/// start and ends in [`TAB_LABEL_CLIP_MARK`], and the identity of the surface
+/// stays reachable through the strip whatever the label says.
 pub const TAB_LABEL_CHARS_MAX: usize = 32;
+
+/// The mark that ends a label that [`TAB_LABEL_CHARS_MAX`] clipped.
+pub const TAB_LABEL_CLIP_MARK: char = '…';
 
 /// The number of cells that one tab pads on each side of its label.
 const TAB_PADDING_CELLS: u16 = 1;
@@ -53,19 +56,6 @@ pub struct TabPlacement<'a, T> {
     pub area: Rect,
 }
 
-/// Why one strip refused one tab.
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
-pub enum TabError {
-    /// The label holds no character, or more than the bound.
-    #[error("a tab label holds one to {max} characters, and this one holds {actual}")]
-    Label {
-        /// The number of characters that the label holds.
-        actual: usize,
-        /// The bound that a label stays inside.
-        max: usize,
-    },
-}
-
 /// One strip of named surfaces.
 ///
 /// The strip holds the order that the host opened, one active tab, and nothing
@@ -85,9 +75,9 @@ pub enum TabError {
 /// }
 ///
 /// let mut tabs = TabStrip::default();
-/// tabs.open(Surface::Chat, "Chat")?;
-/// tabs.open(Surface::Editor, "Editor")?;
-/// tabs.open(Surface::Review, "Review")?;
+/// tabs.open(Surface::Chat, "Chat");
+/// tabs.open(Surface::Editor, "Editor");
+/// tabs.open(Surface::Review, "Review");
 ///
 /// // The first tab that a strip opens owns it.
 /// assert_eq!(tabs.active(), Some(&Surface::Chat));
@@ -105,7 +95,6 @@ pub enum TabError {
 /// // tab as long as it holds any, so the last tab falls back to its neighbour.
 /// tabs.close(&Surface::Review);
 /// assert_eq!(tabs.active(), Some(&Surface::Editor));
-/// # Ok::<(), kvim_ui::TabError>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TabStrip<T> {
@@ -130,36 +119,35 @@ impl<T> Default for TabStrip<T> {
     }
 }
 
+/// Returns the label as the strip keeps it: whole, or clipped with its mark.
+fn clipped_label(label: &str) -> String {
+    if label.chars().count() <= TAB_LABEL_CHARS_MAX {
+        return label.to_owned();
+    }
+    let mut clipped: String = label.chars().take(TAB_LABEL_CHARS_MAX - 1).collect();
+    clipped.push(TAB_LABEL_CLIP_MARK);
+    clipped
+}
+
 impl<T: PartialEq> TabStrip<T> {
     /// Opens one tab, or renames the tab that already holds this identity.
     ///
     /// The first tab of one strip becomes the active tab, so a strip that holds
     /// a tab always holds an active one.
     ///
-    /// # Errors
-    ///
-    /// Returns [`TabError::Label`] for a label outside its bound. The number of
-    /// tabs has no bound of its own: the strip clips what it draws at its width.
-    pub fn open(&mut self, id: T, label: &str) -> Result<(), TabError> {
-        let characters = label.chars().count();
-        if characters == 0 || characters > TAB_LABEL_CHARS_MAX {
-            return Err(TabError::Label {
-                actual: characters,
-                max: TAB_LABEL_CHARS_MAX,
-            });
-        }
+    /// A label above [`TAB_LABEL_CHARS_MAX`] characters keeps its start and ends
+    /// in [`TAB_LABEL_CLIP_MARK`]. The number of tabs has no bound of its own:
+    /// the strip places the tabs that its rectangle holds whole.
+    pub fn open(&mut self, id: T, label: &str) {
+        let label: Box<str> = clipped_label(label).into();
         if let Some(entry) = self.tabs.iter_mut().find(|entry| entry.id == id) {
-            entry.label = label.into();
-            return Ok(());
+            entry.label = label;
+            return;
         }
-        self.tabs.push(Entry {
-            id,
-            label: label.into(),
-        });
+        self.tabs.push(Entry { id, label });
         if self.active.is_none() {
             self.active = Some(0);
         }
-        Ok(())
     }
 
     /// Closes the tab of one identity and reports whether the strip held it.
