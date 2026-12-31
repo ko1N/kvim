@@ -990,5 +990,4 @@ fn render_editor(
 }
 
 #[cfg(test)]
-#[path = "memory_editor_tests.rs"]
 mod tests;
