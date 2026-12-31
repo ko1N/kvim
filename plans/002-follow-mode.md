@@ -50,12 +50,13 @@ Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
   Parallel: no - every later slice reads it
   Done. The review refused `imara-diff`, because it adds a second `hashbrown` version. `similar` 3.3.0 passed, and slice 2 adds it to the manifest.
 
-- [ ] Slice 2: Add the line difference and the three-way merge to `kvim-core`
+- [x] Slice 2: Add the line difference and the three-way merge to `kvim-core`
   Goal: Pure functions return the hunks between two ropes and one edit transaction for them. A second function merges a base, the buffer, and the file, and names each conflict.
   Acceptance: A transaction turns the old text into the new text for every input. Lines compare without their line ending. The functions read no file and hold no clock.
   Verification: Unit tests with fixed cases, and one seeded random test that applies each transaction and compares the texts.
   Depends on: 1
   Parallel: yes - `kvim-core` only
+  Done. `line_difference` and `merge_three_way` return hunks and one transaction. A line whose ending alone changed is in no hunk, and the transaction still changes its ending. The example `merge_outside_change.rs` shows both.
 
 - [x] Slice 3: Name the changed files in a watch burst
   Goal: `WatchBatch` holds the set of changed files beside its directories. An ignored path enters neither set.
