@@ -1408,6 +1408,8 @@ learn that it failed. See [`responsiveness.md`](responsiveness.md).
 
 ## Binding Documents
 
+- [`decisions.md`](decisions.md) owns every decision of the project, each with its
+  date, alternatives, and consequences.
 - [`neovim-parity.md`](neovim-parity.md) owns the behavior choices that follow from
   Neovim and the user's configuration.
 - [`text-model.md`](text-model.md) owns text coordinates, edit transactions,

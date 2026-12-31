@@ -19,7 +19,8 @@ can be lower validated values inside those caps. See
 [`responsiveness.md`](responsiveness.md), [`files.md`](files.md), and
 [`language-services.md`](language-services.md).
 
-The defaults match the reference Neovim setup at `~/.config/nvim`.
+The defaults match the Neovim behavior that [`neovim-parity.md`](neovim-parity.md)
+records (D-007).
 
 ## Structure
 
