@@ -1047,14 +1047,14 @@ fn picker_click_selects_the_clicked_result_without_reaching_the_buffer() {
 #[test]
 fn decorative_float_passes_click_through_to_the_buffer() {
     let mut session = with_text(&["alpha", "beta", "gamma"]);
-    session.float = Some(Float::text("note", "decoration"));
+    session.language_wait.show_float(Float::text("note", "decoration"));
     assert_eq!(session.handle_event(click(10, 4), NOW), Redraw::Needed);
     assert_eq!(
         session.cursor().line().get(),
         3.min(session.buffer().line_count() - 1)
     );
     assert!(
-        session.float.is_some(),
+        session.language_wait.float().is_some(),
         "pointer input keeps decoration open"
     );
 }
@@ -1158,7 +1158,7 @@ fn sidebar_wheel_stays_at_bottom_through_time_only_frames_then_selection_reconci
     let names: Vec<String> = (0..32).map(|index| format!("file-{index:02}.rs")).collect();
     let entry_refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let mut session = sidebar_session(&entry_refs);
-    session.float = Some(Float::text("note", "decorative overlay"));
+    session.language_wait.show_float(Float::text("note", "decorative overlay"));
     let area = session
         .sidebar
         .region
@@ -1334,7 +1334,7 @@ fn completion_overlay_intercepts_wheel_before_the_buffer() {
 fn decorative_float_passes_wheel_through_to_the_buffer() {
     let mut session = with_text(&(0..40).map(|_| "line").collect::<Vec<_>>());
     type_keys(&mut session, "gg");
-    session.float = Some(Float::text("note", "decorative overlay"));
+    session.language_wait.show_float(Float::text("note", "decorative overlay"));
     let window = session.windows.focused_window();
     let before = first_line(&session, window);
 
@@ -1344,7 +1344,7 @@ fn decorative_float_passes_wheel_through_to_the_buffer() {
     );
     assert!(first_line(&session, window) > before);
     assert!(
-        session.float.is_some(),
+        session.language_wait.float().is_some(),
         "pointer input does not close decoration"
     );
 }

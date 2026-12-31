@@ -518,7 +518,8 @@ impl Session {
             self.set_message("no hover information", MessageLevel::Info);
             return Redraw::Needed;
         }
-        self.float = Some(Float::hover(HOVER_TITLE, &answers));
+        self.language_wait
+            .show_float(Float::hover(HOVER_TITLE, &answers));
         Redraw::Needed
     }
 
@@ -653,7 +654,8 @@ impl Session {
         // complete buffer, so a name never appears or disappears as the cursor
         // moves between two positions.
         let naming = self.language.findings(self.active()).naming();
-        self.float = Some(Float::diagnostics(DIAGNOSTIC_TITLE, &found, naming));
+        self.language_wait
+            .show_float(Float::diagnostics(DIAGNOSTIC_TITLE, &found, naming));
         Redraw::Needed
     }
 
@@ -685,15 +687,6 @@ impl Session {
         self.language.set_format_on_save(buffer, next);
         self.set_message(next.message(), MessageLevel::Info);
         Redraw::Needed
-    }
-
-    /// Closes the open float and reports whether one was open.
-    pub(super) fn close_float(&mut self) -> Redraw {
-        if self.float.take().is_some() {
-            Redraw::Needed
-        } else {
-            Redraw::Skipped
-        }
     }
 }
 

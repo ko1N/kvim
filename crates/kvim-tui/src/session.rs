@@ -58,15 +58,15 @@ use super::embed::{
     InputRequest, Reduction, ReductionOutcome, Refusal, fits,
 };
 use super::jumps::JumpDirection;
-use super::language::{AfterSave, DiagnosticJump, Float, LanguageRequest, LanguageState};
+use super::language::{AfterSave, DiagnosticJump, LanguageRequest, LanguageState};
 use super::overlay::WhichKeyView;
 use super::recent_buffers::RecentBuffers;
 use super::theme::Theme;
 use super::tree::{TreeChange, TreeRefusal};
 use super::window::{WindowOutcome, Windows};
 
+use waiting::SaveWait;
 pub(crate) use waiting::StoppedWork;
-use waiting::{SaveWait, Wait};
 pub use waiting::{UnconfirmedWrite, WAIT_NOTICE_DELAY};
 
 #[cfg(test)]
@@ -122,10 +122,8 @@ pub(super) static PLATFORM_WATCHER: tokio::sync::Mutex<()> = tokio::sync::Mutex:
 /// assert_eq!(session.buffer().to_string(), "x\n");
 /// ```
 pub struct Session {
-    /// The wait that the notice counts, while one runs.
-    wait: Option<Wait>,
-    /// The findings of an older text that the active buffer shows.
-    older_findings: Option<OlderFindings>,
+    /// The wait for a language server: its notice, the older findings, the float.
+    language_wait: LanguageWait,
     /// The jobs that `Ctrl-C` gave up and the driver has not cancelled yet.
     stopped_work: Vec<StoppedWork>,
     /// The message line, the log, the notifications, the outbox and outcome of
@@ -177,8 +175,6 @@ pub struct Session {
     confirmation: Confirmations,
     /// The host-owned command line session and the host probe of `:diagnostics`.
     host: HostCommandLine,
-    /// The open floating overlay of the language services.
-    float: Option<Float>,
     /// The pointer gestures that span several events.
     pointer: PointerState,
     run: RunState,
@@ -246,7 +242,7 @@ use focus_follow::FocusFollow;
 pub(crate) use held_input::HELD_INPUTS_MAX;
 use held_input::{HeldInput, InputHold};
 use host_command::HostCommandLine;
-use language_wait::{OlderFindings, PositionQuestion};
+use language_wait::{LanguageWait, PositionQuestion};
 pub use messages::{Message, MessageLevel};
 use pickers::PickerSlot;
 use pointer::{PointerScrollTarget, PointerState, SidebarClickState};

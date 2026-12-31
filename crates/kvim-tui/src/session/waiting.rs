@@ -25,22 +25,14 @@ use super::file_ops::BlockingFile;
 use super::file_ops::reload::ReloadOrigin;
 use super::file_ops::save::{FormatBeforeSave, SaveAllRun, SaveGoal, SaveStep};
 use super::{
-    AfterSave, ClipboardWork, ConfirmedAction, FileRequestFailure, InputRequest, Message,
-    MessageLevel, PendingFile, Redraw, Reduction, RunEnd, Session, UnsavedChanges, WaitingWrite,
+    AfterSave, ClipboardWork, ConfirmedAction, FileRequestFailure, InputRequest, MessageLevel,
+    PendingFile, Redraw, Reduction, RunEnd, Session, UnsavedChanges, WaitingWrite,
 };
 
 /// The wait after which the message line names what kvim waits for.
 ///
 /// The user agreed this value (D-023).
 pub const WAIT_NOTICE_DELAY: Duration = Duration::from_secs(1);
-
-/// One continuous wait of the user.
-#[derive(Debug)]
-pub(super) struct Wait {
-    since: Duration,
-    /// The notice that this wait showed last, or that an unread error held back.
-    noticed: Option<String>,
-}
 
 /// One background job that the driver must give up.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -769,7 +761,7 @@ impl Session {
     }
 
     /// Returns what the user waits for, as the notice names it.
-    fn waiting_notice(&self) -> Option<String> {
+    pub(super) fn waiting_notice(&self) -> Option<String> {
         if self.confirmation.open.is_some() {
             return None;
         }
@@ -880,59 +872,6 @@ impl Session {
         self.drop_obsolete_question();
         let findings = self.refresh_older_findings();
         self.refresh_wait_notice().or(findings)
-    }
-
-    fn refresh_wait_notice(&mut self) -> Redraw {
-        let Some(text) = self.waiting_notice() else {
-            self.wait = None;
-            if self
-                .out
-                .messages
-                .message
-                .as_ref()
-                .is_some_and(Message::is_wait_notice)
-            {
-                self.out.messages.message = None;
-                self.note_redraw(Redraw::Needed);
-                return Redraw::Needed;
-            }
-            return Redraw::Skipped;
-        };
-        let now = self.out.clock;
-        let wait = self.wait.get_or_insert(Wait {
-            since: now,
-            noticed: None,
-        });
-        if now.saturating_sub(wait.since) < WAIT_NOTICE_DELAY
-            || wait.noticed.as_ref() == Some(&text)
-        {
-            return Redraw::Skipped;
-        }
-        wait.noticed = Some(text.clone());
-        // An error that the user has not answered with a key stays.
-        if self
-            .out
-            .messages
-            .message
-            .as_ref()
-            .is_some_and(Message::is_unread)
-        {
-            return Redraw::Skipped;
-        }
-        self.set_message(text, MessageLevel::Info);
-        if let Some(message) = &mut self.out.messages.message {
-            message.wait_notice = true;
-        }
-        self.note_redraw(Redraw::Needed);
-        Redraw::Needed
-    }
-
-    /// Returns the time at which the notice of the running wait appears.
-    pub(super) fn wait_deadline(&self) -> Option<Duration> {
-        self.wait
-            .as_ref()
-            .filter(|wait| wait.noticed.is_none())
-            .map(|wait| wait.since.saturating_add(WAIT_NOTICE_DELAY))
     }
 
     /// Records that the user pressed a key over the shown message.

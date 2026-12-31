@@ -412,7 +412,7 @@ impl Session {
             settings: &self.env.settings,
             languages: self.analysis.languages,
             language: &self.language,
-            older_findings: self.older_findings,
+            older_findings: self.language_wait.older_findings(),
             instance: self.env.instance,
             access: self.env.access,
         })
@@ -509,7 +509,7 @@ impl Session {
             analysis: &self.analysis.buffers,
             languages: self.analysis.languages,
             language: &self.language,
-            older_findings: self.older_findings,
+            older_findings: self.language_wait.older_findings(),
             source_change_emphasis: self.source.change_emphasis.as_ref(),
             source_presentation: self.source.presentation.as_ref(),
             editing: &self.editing,
@@ -517,7 +517,7 @@ impl Session {
             prompt: self.prompt.line.as_ref(),
             confirmation: self.confirmation.open.as_ref(),
             message: self.out.messages.message.as_ref(),
-            float: self.float.as_ref(),
+            float: self.language_wait.float(),
             which_key: self.out.messages.which_key.rows().map(|rows| WhichKeyView {
                 rows,
                 pending: self.resolver.pending_keys(),

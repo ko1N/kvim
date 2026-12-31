@@ -10,6 +10,7 @@ mod clipboard_ops;
 mod confirm;
 mod held_input;
 mod host_command;
+mod language_wait;
 mod pickers;
 mod pointer;
 mod prompt;

@@ -5,21 +5,21 @@
 //! withdraw it, and the servers receive `$/cancelRequest`. The findings of an
 //! older text stay visible, and the statusline names them after the notice
 //! delay. See `docs/language-services.md` and `docs/responsiveness.md`.
+//!
+//! [`LanguageWait`] owns what that wait shows: the notice of a running wait,
+//! the state of findings that describe an older text, and the float of the
+//! last answer. The coordinator passes the facts in as values.
 
 use std::time::Duration;
 
 use kvim_core::BufferRevision;
-use kvim_language::DocumentPosition;
 use kvim_workspace::BufferId;
 
+use super::messages::{Message, MessageLevel};
+use super::out::Sinks;
+use super::types::Redraw;
 use super::waiting::WAIT_NOTICE_DELAY;
-use super::{MessageLevel, Redraw, Session, document_position};
-use crate::language::{
-    LanguageNotice, LanguageQuery, LanguageRequest, Origin, PendingQuery, QueryPurpose,
-};
-
-/// The name of a server before the question reached one.
-const UNKNOWN_SERVER: &str = "the language server";
+use crate::language::Float;
 
 /// One question about the symbol under the cursor.
 #[derive(Clone, Copy, Debug)]
@@ -28,6 +28,14 @@ pub(super) enum PositionQuestion {
     Definition,
     /// Show the hover text of the symbol.
     Hover,
+}
+
+/// One continuous wait of the user.
+#[derive(Debug)]
+pub(super) struct Wait {
+    since: Duration,
+    /// The notice that this wait showed last, or that an unread error held back.
+    noticed: Option<String>,
 }
 
 /// The findings of an older text that the active buffer shows.
@@ -49,186 +57,112 @@ impl OlderFindings {
     }
 }
 
-impl Session {
-    /// Asks one question about the symbol under the cursor.
+/// What the wait for a language server shows.
+#[derive(Default)]
+pub(super) struct LanguageWait {
+    /// The wait that the notice counts, while one runs.
+    wait: Option<Wait>,
+    /// The findings of an older text that the active buffer shows.
+    older: Option<OlderFindings>,
+    /// The open floating overlay of the language services.
+    float: Option<Float>,
+}
+
+impl LanguageWait {
+    /// Shows or removes the notice of a wait, after one transition.
     ///
-    /// The newer question replaces a waiting position question. A waiting
-    /// format keeps its place, because a save waits for it.
-    pub(super) fn ask_at_cursor(&mut self, question: PositionQuestion) -> Redraw {
-        if self.formats_through_server() {
-            self.set_message(
-                "one language question is already running",
-                MessageLevel::Warning,
-            );
-            return Redraw::Needed;
-        }
-        let replaced = self.drop_position_question();
-        let buffer = self.active();
-        let Some(file) = self.buffers.get(buffer) else {
-            debug_assert!(false, "the session always keeps the active buffer loaded");
-            return replaced;
+    /// `text` is what the wait names now, or `None` while nothing waits. The
+    /// session reads no clock, so the wait counts from the elapsed time that the
+    /// sinks hold.
+    pub(super) fn refresh_notice(&mut self, text: Option<String>, out: &mut Sinks) -> Redraw {
+        let Some(text) = text else {
+            self.wait = None;
+            if out
+                .messages
+                .message
+                .as_ref()
+                .is_some_and(Message::is_wait_notice)
+            {
+                out.messages.message = None;
+                out.redraw(Redraw::Needed);
+                return Redraw::Needed;
+            }
+            return Redraw::Skipped;
         };
-        let Some(path) = self.document_path(buffer) else {
-            return self.report_language_notice(LanguageNotice::NoServer);
-        };
-        let text = file.text();
-        let revision = text.revision();
-        let position = document_position(text, self.cursor().position(text));
-        let origin = Origin {
-            buffer,
-            window: self.windows.focused_window(),
-            revision,
-        };
-        let (purpose, query) = match question {
-            PositionQuestion::Definition => (
-                QueryPurpose::Definition(position),
-                LanguageQuery::Definition(position),
-            ),
-            PositionQuestion::Hover => (
-                QueryPurpose::Hover(position),
-                LanguageQuery::Hover(position),
-            ),
-        };
-        self.language.pending = Some(PendingQuery::new(origin, purpose, path.clone()));
-        self.queue_language(LanguageRequest::Query {
-            buffer,
-            path,
-            revision,
-            query,
+        let now = out.clock;
+        let wait = self.wait.get_or_insert(Wait {
+            since: now,
+            noticed: None,
         });
-        replaced
-    }
-
-    /// Reports whether a save waits for the format of a language server.
-    pub(super) fn formats_through_server(&self) -> bool {
-        self.language
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.asked_at().is_none())
-    }
-
-    /// Withdraws a waiting position question, and removes its notice.
-    pub(super) fn drop_position_question(&mut self) -> Redraw {
-        if self
-            .language
-            .pending
-            .as_ref()
-            .is_none_or(|pending| pending.asked_at().is_none())
+        if now.saturating_sub(wait.since) < WAIT_NOTICE_DELAY
+            || wait.noticed.as_ref() == Some(&text)
         {
             return Redraw::Skipped;
         }
-        // The next wait counts its own time.
+        wait.noticed = Some(text.clone());
+        // An error that the user has not answered with a key stays.
+        if out
+            .messages
+            .message
+            .as_ref()
+            .is_some_and(Message::is_unread)
+        {
+            return Redraw::Skipped;
+        }
+        out.message(text, MessageLevel::Info);
+        if let Some(message) = &mut out.messages.message {
+            message.wait_notice = true;
+        }
+        out.redraw(Redraw::Needed);
+        Redraw::Needed
+    }
+
+    /// Returns the time at which the notice of the running wait appears.
+    pub(super) fn deadline(&self) -> Option<Duration> {
+        self.wait
+            .as_ref()
+            .filter(|wait| wait.noticed.is_none())
+            .map(|wait| wait.since.saturating_add(WAIT_NOTICE_DELAY))
+    }
+
+    /// Ends the wait, so the next wait counts its own time, and removes its
+    /// notice from the message line. Reports whether a notice was removed.
+    pub(super) fn end_wait(&mut self, out: &mut Sinks) -> bool {
         self.wait = None;
-        let notice = self
-            .out
+        let notice = out
             .messages
             .message
             .as_ref()
             .is_some_and(|message| message.wait_notice);
         if notice {
-            self.out.messages.message = None;
+            out.messages.message = None;
         }
-        self.abandon_query().or(if notice {
-            Redraw::Needed
-        } else {
-            Redraw::Skipped
-        })
-    }
-
-    /// Withdraws a position question whose place the user left.
-    pub(super) fn drop_obsolete_question(&mut self) {
-        let obsolete = self.language.pending.as_ref().is_some_and(|pending| {
-            pending
-                .asked_at()
-                .is_some_and(|position| !self.still_asks_at(pending.origin, position))
-        });
-        if obsolete {
-            // A position question releases without a visible change.
-            let _ = self.abandon_query();
-        }
-    }
-
-    /// Reports whether the cursor still stands where one question was asked.
-    pub(super) fn still_asks_at(&self, origin: Origin, position: DocumentPosition) -> bool {
-        self.still_asks(origin)
-            && self.buffers.get(origin.buffer).is_some_and(|file| {
-                let text = file.text();
-                document_position(text, self.cursor().position(text)) == position
-            })
-    }
-
-    /// Tells the servers to stop the work of one released question.
-    pub(super) fn withdraw_question(&mut self, pending: &PendingQuery) {
-        if pending.is_queued() {
-            self.language.drop_queued_question();
-            return;
-        }
-        let queries = pending.unanswered();
-        if !queries.is_empty() {
-            self.queue_language(LanguageRequest::Withdraw {
-                path: pending.path.clone(),
-                queries,
-            });
-        }
-    }
-
-    /// Returns the notice of a waiting position question.
-    pub(super) fn question_notice(&self, stops: bool) -> Option<String> {
-        let what = format!("waiting for {}", self.asked_server()?);
-        Some(if stops {
-            format!("{what}; Ctrl-C stops waiting")
-        } else {
-            what
-        })
-    }
-
-    /// Stops the wait for a position question, as `Ctrl-C` does.
-    pub(super) fn stop_question(&mut self, stops: bool) -> Option<Redraw> {
-        if !stops {
-            return None;
-        }
-        let server = self.asked_server()?;
-        // The message below replaces the notice of this wait.
-        let _ = self.drop_position_question();
-        self.set_message(format!("stopped waiting for {server}"), MessageLevel::Info);
-        Some(Redraw::Needed)
-    }
-
-    /// Returns the name of the server that a position question waits for.
-    fn asked_server(&self) -> Option<&'static str> {
-        let pending = self.language.pending.as_ref()?;
-        pending.asked_at()?;
-        Some(
-            pending
-                .unanswered()
-                .first()
-                .map_or(UNKNOWN_SERVER, |query| query.server.server()),
-        )
+        notice
     }
 
     /// Starts, shows, or ends the state of findings that describe an older text.
     ///
-    /// The state appears after the notice delay without a newer text, so an
-    /// answer that follows a key shows nothing.
-    pub(super) fn refresh_older_findings(&mut self) -> Redraw {
-        let buffer = self.active();
-        let behind = self.buffers.get(buffer).and_then(|file| {
-            let revision = file.text().revision();
-            self.language
-                .report_owed(buffer, revision)
-                .then_some(revision)
-        });
-        let was_shown = self.older_findings.is_some_and(|older| older.shown);
+    /// `behind` is the revision of the active buffer while its findings are
+    /// owed, and `None` while they are current. The state appears after the
+    /// notice delay without a newer text, so an answer that follows a key shows
+    /// nothing.
+    pub(super) fn refresh_older(
+        &mut self,
+        buffer: BufferId,
+        behind: Option<BufferRevision>,
+        out: &mut Sinks,
+    ) -> Redraw {
+        let was_shown = self.older.is_some_and(|older| older.shown);
         let Some(revision) = behind else {
-            self.older_findings = None;
+            self.older = None;
             return if was_shown {
                 Redraw::Needed
             } else {
                 Redraw::Skipped
             };
         };
-        let now = self.out.clock;
-        let older = match self.older_findings {
+        let now = out.clock;
+        let older = match self.older {
             Some(older)
                 if older.buffer == buffer && (older.shown || older.revision == revision) =>
             {
@@ -242,18 +176,46 @@ impl Session {
             },
         };
         let shown = older.shown || now.saturating_sub(older.since) >= WAIT_NOTICE_DELAY;
-        self.older_findings = Some(OlderFindings { shown, ..older });
+        self.older = Some(OlderFindings { shown, ..older });
         if shown == was_shown {
             return Redraw::Skipped;
         }
-        self.note_redraw(Redraw::Needed);
+        out.redraw(Redraw::Needed);
         Redraw::Needed
     }
 
     /// Returns the time at which the state of older findings appears.
-    pub(super) fn older_findings_deadline(&self) -> Option<Duration> {
-        self.older_findings
+    pub(super) fn older_deadline(&self) -> Option<Duration> {
+        self.older
             .filter(|older| !older.shown)
             .map(|older| older.since.saturating_add(WAIT_NOTICE_DELAY))
     }
+
+    /// Returns the findings of an older text that the active buffer shows.
+    pub(super) const fn older_findings(&self) -> Option<OlderFindings> {
+        self.older
+    }
+
+    /// Returns the open float, if one is open.
+    pub(super) const fn float(&self) -> Option<&Float> {
+        self.float.as_ref()
+    }
+
+    /// Opens one float, which replaces the open one.
+    pub(super) fn show_float(&mut self, float: Float) {
+        self.float = Some(float);
+    }
+
+    /// Closes the open float and reports whether one was open.
+    pub(super) fn close_float(&mut self) -> Redraw {
+        if self.float.take().is_some() {
+            Redraw::Needed
+        } else {
+            Redraw::Skipped
+        }
+    }
 }
+
+#[cfg(test)]
+#[path = "language_wait_tests.rs"]
+mod tests;

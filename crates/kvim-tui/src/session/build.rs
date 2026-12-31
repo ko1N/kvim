@@ -75,8 +75,7 @@ impl Session {
                 recent
             },
             files: FileOps::default(),
-            wait: None,
-            older_findings: None,
+            language_wait: LanguageWait::default(),
             stopped_work: Vec::new(),
             windows: Windows::new(
                 active,
@@ -98,7 +97,6 @@ impl Session {
             prompt: PromptState::default(),
             confirmation: Confirmations::default(),
             host: HostCommandLine::new(),
-            float: None,
             pointer: PointerState::default(),
             run: RunState::Running,
         };
