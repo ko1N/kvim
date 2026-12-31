@@ -573,6 +573,38 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   entry.
 - Owning architecture section: [Architecture](architecture.md), Nix And Packaging
 
+**D-039 - Session parts own their behavior and return effects to one coordinator**
+- Status: Accepted
+- Decision: Each part of the `Session` of `kvim-tui` is a unit. A unit is one type under
+  `crates/kvim-tui/src/session/` that owns its state and the methods on it. A unit never
+  receives `&mut Session`. It receives the sinks (`Sinks`: message line, log, reduction
+  outcome, outbox), the host facts (`Env`), and plain values or one context struct of at
+  most six fields. A unit that needs another unit to change state returns a bounded list
+  of typed effects. `Session` applies each effect at once, in order, inside the same
+  reduction, in one applier function for each effect type. `Session` keeps the struct,
+  the construction, the event loop, the key resolution, the command routing, the edit
+  transaction, and the buffer close. The file operations, the save, the reload, the open,
+  the tree change, and the write queue are one unit. The sidebar and the recovery are
+  separate units.
+- Alternatives considered: Keep the owned data types of Phase B with all behavior in
+  `impl Session`. Return effects for every report, including messages and redraws. Queue
+  effects and apply them after the reduction. One unit for files, close, sidebar, and
+  recovery together. A command family enum in `kvim-input`.
+- Rationale: After Phase B, 458 of 573 functions under `session/` still take the whole
+  `Session`, so every test builds a complete session. Messages and redraws have about 170
+  call sites and touch three fields, so a passed sink is cheaper than an effect.
+  Immediate application keeps the order of today's call stack and keeps all visible state
+  under the one event-loop owner. The call graph shows one cycle among the file operations
+  and only start calls from the sidebar and queue calls into the recovery. The close
+  writes eight fields, so it is coordinator work. The which-key groups of `kvim-input` do
+  not match the dispatch families, and `kvim-input` is a supported external package.
+- Consequences/constraints: A unit file does not name `Session`. No effect is stored in a
+  field or survives a reduction. An effect list holds at most four effects; a fifth is a
+  programming error. New unit tests build only the unit. The existing session tests keep
+  their expectations and move to `session/glue/`. `Session` keeps every public function
+  and signature, so the embedding interface does not change.
+- Owning architecture section: [Architecture](architecture.md), State Ownership
+
 ## Agent Integration
 
 **D-015 - kvim takes Maschine as a library and adapts to it**

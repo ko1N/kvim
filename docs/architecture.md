@@ -959,6 +959,25 @@ candidate leaves the previous visible state usable.
 [`responsiveness.md`](responsiveness.md) owns the bounds, request identity,
 publication gates, latency budgets, and shutdown order for this rule.
 
+### Session Units
+
+The `Session` of `kvim-tui` is a coordinator over units (D-039). A unit is one type that
+owns its state and its behavior in its own file. A unit file does not name `Session`.
+
+A unit gets three kinds of input. `Sinks` holds the message line, the log, the reduction
+outcome, and the outbox. `Env` holds the read-only host facts. Plain values or one
+context struct of at most six fields carry the rest. A unit never takes `&mut Session`.
+
+A unit returns an effect list only when it needs another unit or the coordinator to
+change state. The list holds at most four effects. `Session` applies each effect at once,
+in order, in the same reduction, before the reduction ends. One applier function serves
+each effect type. No effect is stored in a field or queued.
+
+The layout is `session/<unit>.rs` for the unit and `session/glue/<unit>.rs` for the
+`impl Session` part. The glue part holds the host entry points, the delegates, and the
+applier. The coordinator keeps the event loop, the key resolution, the command routing,
+the edit transaction, and the buffer close. `docs/decisions.md` owns the reasons.
+
 ## Dependency Ledger
 
 Each entry records what local code the dependency replaces, where the

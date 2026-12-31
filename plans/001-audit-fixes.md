@@ -424,6 +424,31 @@ Target workflow: agent-orchestration
   Depends on: 31
   Parallel: no - session.rs
 
+- [ ] Slice 32b: Split `Session` into testable units (Phase C)
+  Goal: Each part is a unit with its own state and behavior, tested without a `Session`. `Session` only coordinates (D-039).
+  Acceptance: The goal holds. No unit file names `Session`. `session.rs` is about 330 lines. Every public function of `Session` keeps its signature.
+  Verification: All kvim-tui tests with no changed expectation, unit tests of each unit, and `session_random_tests` after every step. The final step runs the deferred checks.
+  Depends on: 33
+  Parallel: partly - C1 to C3 and C13 to C16 are serial. C4 to C12a run together, each in its own files.
+  Steps:
+  - C1: Split `session.rs` into `build`, `host_api`, `event_loop`, `keys`, and `dispatch`. Move only.
+  - C2: Add `Sinks`, `Env`, and `Effects`. Rename the fields. Keep one-line delegates.
+  - C3: Route commands through a private `CommandFamily`. Add `dispatch_tests.rs`.
+  - C4: `SearchState` and `PickerSlot`.
+  - C5: `PromptState` with `PromptEffect`.
+  - C6: `Confirmations` with `ConfirmEffect`.
+  - C7: `ClipboardState` with `ClipboardEffect`.
+  - C8: `AnalysisState`, `HostCommandLine`, and `SourceView`, one commit each.
+  - C9: `InputHold` and `LanguageWait`.
+  - C10: `PointerState` press, drag, release, and wheel.
+  - C11: `SidebarState` with `TreeEffect`.
+  - C12a: `RecoveryState` lanes and events.
+  - C12b: `RecoveryState` question and decision with `RecoveryEffect`.
+  - C13: `FileOps` core with `FileEffect` and `FileCx`. Needs C6, C9, C11, and C12b.
+  - C14: Save, save all, and format before save as effects.
+  - C15: Reload, open, discards, tree change, and the quit queries, in two commits.
+  - C16: Closeout. Remove single-caller delegates. Add effect-order tests. Run every deferred check.
+
 - [ ] Slice 33: Remove copies and keep error causes
   Goal: One owner for each helper. Errors keep their cause.
   Acceptance: Every finding is fixed: ARCH-9, CONF-7, CONF-10, CONF-14.
