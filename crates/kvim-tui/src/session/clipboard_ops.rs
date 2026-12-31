@@ -7,13 +7,14 @@ use std::mem;
 use std::num::NonZeroU32;
 
 use kvim_clipboard::{ClipboardFailure, ClipboardNotice, ClipboardRead};
-use kvim_editor::{AutoIndent, EditingState, RegisterValue, WindowState};
+use kvim_editor::{EditingState, RegisterValue, Registers, WindowState};
 use kvim_input::Command;
 use kvim_runtime::{ProcessOutput, ProcessRequest};
-use kvim_workspace::BufferId;
+use kvim_workspace::{BufferId, Buffers};
 
-use super::Session;
+use super::effect::{Effects, Step};
 use super::messages::MessageLevel;
+use super::out::Sinks;
 use super::types::Redraw;
 use crate::clipboard::{ClipboardAccess, ClipboardStep, SessionClipboard, register_value};
 use crate::language::Origin;
@@ -86,9 +87,12 @@ pub(super) struct PendingPaste {
 /// cursor while the clipboard read ran (D-017).
 #[derive(Debug)]
 pub(super) struct PasteTarget {
-    origin: Origin,
-    view: WindowState,
-    editing: EditingState,
+    /// The buffer, the window, and the text revision of the key.
+    pub(super) origin: Origin,
+    /// The window state at the moment of the key.
+    pub(super) view: WindowState,
+    /// The editing state at the moment of the key.
+    pub(super) editing: EditingState,
 }
 
 /// How far the pending system clipboard operation has progressed.
@@ -118,7 +122,7 @@ pub(super) enum ClipboardActivity {
 
 impl ClipboardActivity {
     /// Holds one operation until the event loop takes its command.
-    fn queue(&mut self, request: ProcessRequest, work: ClipboardWork) {
+    pub(super) fn queue(&mut self, request: ProcessRequest, work: ClipboardWork) {
         *self = Self::Queued { request, work };
     }
 
@@ -126,7 +130,7 @@ impl ClipboardActivity {
     ///
     /// Returns the command exactly once, because the operation leaves the
     /// queued state with it.
-    fn dispatch(&mut self) -> Option<ProcessRequest> {
+    pub(super) fn dispatch(&mut self) -> Option<ProcessRequest> {
         match mem::replace(self, Self::Idle) {
             Self::Queued { request, work } => {
                 *self = Self::Running { work };
@@ -153,42 +157,68 @@ impl ClipboardActivity {
     }
 }
 
-impl Session {
+/// What the clipboard unit needs from the session for one call.
+pub(super) struct ClipboardCx<'a> {
+    /// The registers whose unnamed value the system clipboard mirrors.
+    pub(super) registers: &'a mut Registers,
+    /// The buffers that a paste can land in.
+    pub(super) buffers: &'a Buffers,
+    /// The active buffer, where a paste without a target would land.
+    pub(super) active: BufferId,
+    /// The message line and the reduction outcome.
+    pub(super) out: &'a mut Sinks,
+}
+
+/// What the clipboard unit asks the coordinator to change.
+#[derive(Debug)]
+#[must_use]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one effect moves once, so the size gap costs one copy"
+)]
+pub(super) enum ClipboardEffect {
+    /// Apply one paste through the edit transaction, then report the notice.
+    Paste {
+        /// Where the paste lands.
+        target: PasteTarget,
+        /// The paste command that the key named.
+        command: Command,
+        /// The count that the key named.
+        count: Option<NonZeroU32>,
+        /// The register that the key named.
+        register: Option<char>,
+        /// The notice that follows the paste.
+        notice: Option<ClipboardNotice>,
+    },
+    /// Report one notice after the effects before it.
+    Notice(Option<ClipboardNotice>),
+}
+
+impl ClipboardState {
     /// Takes the clipboard command that the bounded process service must run.
-    ///
-    /// The event loop never runs a clipboard command itself, so the command
-    /// leaves the session as a request and returns as one output. See
-    /// `docs/responsiveness.md`.
-    pub fn take_clipboard_request(&mut self) -> Option<ProcessRequest> {
-        self.clipboard.activity.dispatch()
+    pub(super) fn take_request(&mut self) -> Option<ProcessRequest> {
+        self.activity.dispatch()
     }
 
     /// Applies the output of one clipboard command.
     ///
-    /// A refused submission and a failed command both reach this entry point as
-    /// a typed failure. A failed write keeps the unnamed register, and a failed
-    /// read falls back to it, so no clipboard failure loses editor data. See
-    /// `docs/clipboard.md`.
-    #[must_use]
-    pub fn apply_clipboard_result(
+    /// The result is obsolete when a newer operation displaced this one.
+    pub(super) fn apply_result(
         &mut self,
         output: Result<ProcessOutput, ClipboardFailure>,
-    ) -> Redraw {
-        let Some(work) = self.clipboard.activity.finish() else {
-            // A newer operation displaced this one, so its output is obsolete.
-            return Redraw::Skipped;
+        cx: &mut ClipboardCx<'_>,
+    ) -> Step<ClipboardEffect> {
+        let Some(work) = self.activity.finish() else {
+            return Step::done(Redraw::Skipped);
         };
         match work {
             ClipboardWork::Copy(value) => {
-                let notice = self.clipboard.system.finish_copy(&value, output);
-                self.report_clipboard(notice)
+                let notice = self.system.finish_copy(&value, output);
+                Step::done(Self::report(cx.out, notice))
             }
             ClipboardWork::Paste(paste) => {
-                let read = self.clipboard.system.finish_read(output);
-                let pasted = self.publish_paste(paste, read);
-                // The held input after the paste must find a new register value
-                // already queued for the system clipboard.
-                self.reconcile_clipboard().or(pasted)
+                let read = self.system.finish_read(output);
+                self.publish_paste(paste, read, cx)
             }
         }
     }
@@ -198,81 +228,68 @@ impl Session {
     /// A yank, a delete, and a change all write the unnamed register, so the
     /// register revision alone reports every value that the system clipboard
     /// must receive. See `docs/clipboard.md`.
-    pub(super) fn reconcile_clipboard(&mut self) -> Redraw {
-        if self.registers.revision() == self.clipboard.revision {
-            return Redraw::Skipped;
+    pub(super) fn reconcile(&mut self, cx: &mut ClipboardCx<'_>) -> Step<ClipboardEffect> {
+        if cx.registers.revision() == self.revision {
+            return Step::done(Redraw::Skipped);
         }
-        let redraw = match self.registers.unnamed().cloned() {
-            Some(value) => self.start_clipboard(ClipboardWork::Copy(value)),
-            None => Redraw::Skipped,
+        let step = match cx.registers.unnamed().cloned() {
+            Some(value) => self.start(ClipboardWork::Copy(value), cx),
+            None => Step::done(Redraw::Skipped),
         };
         // A displaced paste can write the register again with the value that it
         // read from the system clipboard, and that value needs no write back.
-        self.clipboard.revision = self.registers.revision();
-        redraw
+        self.revision = cx.registers.revision();
+        step
     }
 
     /// Starts one clipboard operation and resolves the one it displaces.
-    pub(super) fn start_clipboard(&mut self, work: ClipboardWork) -> Redraw {
+    pub(super) fn start(
+        &mut self,
+        work: ClipboardWork,
+        cx: &mut ClipboardCx<'_>,
+    ) -> Step<ClipboardEffect> {
         match work {
             ClipboardWork::Copy(value) => {
-                let displaced = self.abandon_clipboard();
-                let started = match self.clipboard.system.copy(&value) {
-                    ClipboardStep::Done(notice) => self.report_clipboard(notice),
-                    ClipboardStep::Waiting(request) => {
-                        self.defer_clipboard(request, ClipboardWork::Copy(value))
+                let mut step = self.abandon(cx);
+                match self.system.copy(&value) {
+                    ClipboardStep::Done(notice) => {
+                        // A displaced paste applies before this report.
+                        if step.effects.is_empty() {
+                            step.redraw = Self::report(cx.out, notice).or(step.redraw);
+                        } else {
+                            step.effects.push(ClipboardEffect::Notice(notice));
+                        }
                     }
-                };
-                started.or(displaced)
+                    ClipboardStep::Waiting(request) => {
+                        self.activity.queue(request, ClipboardWork::Copy(value));
+                    }
+                }
+                step
             }
             // The boundary reads nothing while the newest value of kvim is not
             // proven to be in the system clipboard. Such a paste finishes at
             // once from the register and displaces no write.
-            ClipboardWork::Paste(paste) => match self.clipboard.system.read() {
-                ClipboardStep::Done(read) => self.publish_paste(paste, read),
+            ClipboardWork::Paste(paste) => match self.system.read() {
+                ClipboardStep::Done(read) => self.publish_paste(paste, read, cx),
                 ClipboardStep::Waiting(request) => {
-                    let displaced = self.abandon_clipboard();
-                    self.defer_clipboard(request, ClipboardWork::Paste(paste))
-                        .or(displaced)
+                    let step = self.abandon(cx);
+                    self.activity.queue(request, ClipboardWork::Paste(paste));
+                    step
                 }
             },
         }
     }
 
-    /// Holds one operation until the bounded process service returns its output.
-    fn defer_clipboard(&mut self, request: ProcessRequest, work: ClipboardWork) -> Redraw {
-        self.clipboard.activity.queue(request, work);
-        Redraw::Skipped
-    }
-
     /// Resolves the pending clipboard operation from internal state alone.
-    fn abandon_clipboard(&mut self) -> Redraw {
-        match self.clipboard.activity.finish() {
+    pub(super) fn abandon(&mut self, cx: &mut ClipboardCx<'_>) -> Step<ClipboardEffect> {
+        match self.activity.finish() {
             // The unnamed register still holds the value, so a dropped write
             // loses nothing.
-            None | Some(ClipboardWork::Copy(_)) => Redraw::Skipped,
+            None | Some(ClipboardWork::Copy(_)) => Step::done(Redraw::Skipped),
             Some(ClipboardWork::Paste(paste)) => {
-                self.publish_paste(paste, ClipboardRead::Fallback(None))
+                self.publish_paste(paste, ClipboardRead::Fallback(None), cx)
             }
         }
-    }
-
-    /// Records where the paste of the current key lands.
-    pub(super) fn paste_target(&self) -> Option<PasteTarget> {
-        // The file sidebar owns every key while it holds the focus.
-        if self.sidebar_has_focus() {
-            return None;
-        }
-        let window = self.windows.focused_window();
-        Some(PasteTarget {
-            origin: Origin {
-                buffer: self.active(),
-                window,
-                revision: self.active_buffer().text().revision(),
-            },
-            view: self.windows.state(window)?,
-            editing: self.editing.clone(),
-        })
     }
 
     /// Reports whether one resolved name selects a register beside the unnamed one.
@@ -284,11 +301,16 @@ impl Session {
         !matches!(register, None | Some('"'))
     }
 
-    /// Applies one paste over the register value that the read resolved.
+    /// Resolves one paste over the register value that the read resolved.
     ///
     /// A value from the system clipboard becomes the unnamed register first, so
     /// an external copy pastes exactly like a kvim yank.
-    fn publish_paste(&mut self, paste: PendingPaste, read: ClipboardRead) -> Redraw {
+    fn publish_paste(
+        &mut self,
+        paste: PendingPaste,
+        read: ClipboardRead,
+        cx: &mut ClipboardCx<'_>,
+    ) -> Step<ClipboardEffect> {
         let PendingPaste {
             command,
             count,
@@ -297,14 +319,14 @@ impl Session {
         } = paste;
         let buffer = target
             .as_ref()
-            .map_or(self.active(), |target| target.origin.buffer);
+            .map_or(cx.active, |target| target.origin.buffer);
         let notice = match read {
             ClipboardRead::Value(value) => {
-                if self.buffers.get(buffer).is_some() {
-                    self.registers.set_unnamed(register_value(value));
+                if cx.buffers.get(buffer).is_some() {
+                    cx.registers.set_unnamed(register_value(value));
                     // The value came from the system clipboard, so it needs no
                     // write back.
-                    self.clipboard.revision = self.registers.revision();
+                    self.revision = cx.registers.revision();
                 }
                 None
             }
@@ -313,82 +335,35 @@ impl Session {
             ClipboardRead::Fallback(notice) => notice,
         };
         let Some(target) = target else {
-            return self.report_clipboard(notice);
+            return Step::done(Self::report(cx.out, notice));
         };
-        let applied = self.paste_at(target, command, count, register);
-        applied.or(self.report_clipboard(notice))
-    }
-
-    /// Applies one paste at the place of its key.
-    ///
-    /// A text change under the paste, such as a reload or a format, moves the
-    /// recorded position. The paste then lands at the cursor that the window
-    /// holds now, and it is dropped when the window left that buffer.
-    fn paste_at(
-        &mut self,
-        target: PasteTarget,
-        command: Command,
-        count: Option<NonZeroU32>,
-        register: Option<char>,
-    ) -> Redraw {
-        let PasteTarget {
-            origin,
-            view,
-            mut editing,
-        } = target;
-        let Some(file) = self.buffers.get(origin.buffer) else {
-            return Redraw::Skipped;
-        };
-        let unchanged = file.text().revision() == origin.revision;
-        let window =
-            (self.windows.buffer(origin.window) == Some(origin.buffer)).then_some(origin.window);
-        let mut state = match window.and_then(|window| self.windows.state(window)) {
-            Some(current) if unchanged => view.resized(
-                current.viewport().height_rows(),
-                current.viewport().width_cells(),
-            ),
-            Some(current) => current,
-            None if unchanged => view,
-            None => return Redraw::Skipped,
-        };
-        let outcome = self.edit_buffer(
-            origin.buffer,
-            window,
-            &mut editing,
-            &mut state,
-            |editing, context, window| {
-                editing.apply_indented_with_register(
-                    context,
-                    window,
-                    command,
-                    count,
-                    AutoIndent::PreviousLine,
-                    register,
-                )
-            },
-        );
-        if window == Some(self.windows.focused_window()) {
-            self.editing = editing;
-            self.sync_context();
+        Step {
+            redraw: Redraw::Skipped,
+            effects: Effects::one(ClipboardEffect::Paste {
+                target,
+                command,
+                count,
+                register,
+                notice,
+            }),
         }
-        self.report(outcome)
     }
 
     /// Reports one clipboard notice on the message line.
     ///
     /// Every notice describes a clipboard that did not receive or return the
     /// value. The editor register still holds it, so the level stays a warning.
-    fn report_clipboard(&mut self, notice: Option<ClipboardNotice>) -> Redraw {
+    pub(super) fn report(out: &mut Sinks, notice: Option<ClipboardNotice>) -> Redraw {
         let Some(notice) = notice else {
             return Redraw::Skipped;
         };
-        self.set_message(notice.to_string(), MessageLevel::Warning);
+        out.message(notice.to_string(), MessageLevel::Warning);
         Redraw::Needed
     }
 
     /// Reports whether a waiting paste lands in this buffer.
     pub(super) fn paste_targets(&self, buffer: BufferId) -> bool {
-        match &self.clipboard.activity {
+        match &self.activity {
             ClipboardActivity::Queued {
                 work: ClipboardWork::Paste(paste),
                 ..

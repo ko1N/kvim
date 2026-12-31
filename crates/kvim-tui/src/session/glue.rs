@@ -6,5 +6,6 @@
 //! effects (D-039). The unit files of the later steps move their `impl Session`
 //! blocks here.
 
+mod clipboard_ops;
 mod confirm;
 mod prompt;
