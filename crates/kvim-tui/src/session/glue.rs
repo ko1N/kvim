@@ -12,3 +12,4 @@ mod pickers;
 mod pointer;
 mod prompt;
 mod search;
+mod sidebar;

@@ -1,122 +1,221 @@
-//! Tests for the file tree of the session.
+//! Tests of the file-tree unit. They build the unit, the sinks, and the host
+//! facts, never a complete session.
 
-use std::path::Path;
-
-use kvim_path::WorktreeRelativePath;
-use kvim_terminal::{Key, KeyCode, TerminalEvent};
-use kvim_ui::SidebarSide;
+use kvim_input::{Command, TreePrompt};
+use kvim_workspace::BufferId;
 use kvim_workspace::temp::TempDir;
-use kvim_workspace::{
-    BufferPathUpdate, DurableOutcome, FileOperation, MutationOutcome, Overwrite, RecoveryBaseline,
-    WorkspaceResult,
-};
 
 use super::*;
-use crate::session::test_support::*;
+use crate::session::test_unit::{env, message_of, sinks};
 
-#[test]
-fn the_focused_file_tree_answers_the_resize_keys() {
-    // The sidebar owns its own binding scope, so the resize keys must live in
-    // that scope as well as in the Normal scope.
-    let mut session = session(120, 20);
-    session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char('e'))), NOW);
-    let width = |session: &Session| {
-        session
-            .windows()
-            .sidebar(SidebarSide::Right)
-            .expect("`Ctrl-E` opens the file tree")
-            .width_cells()
+/// Builds the window tree of an editor with one buffer.
+fn windows(env: &Env) -> Windows {
+    Windows::new(BufferId::new(1), env.area, env.settings.windows)
+}
+
+/// Builds the unit over one empty workspace directory.
+fn unit(directory: &TempDir) -> (SidebarState, Env) {
+    let env = env(&directory.path);
+    (SidebarState::new(Arc::clone(&env.root)), env)
+}
+
+/// Applies one command to a unit and returns the step, or `None` when the unit
+/// does not own the command.
+fn command(
+    state: &mut SidebarState,
+    env: &Env,
+    out: &mut Sinks,
+    command: Command,
+) -> Option<Step<TreeEffect>> {
+    let windows = windows(env);
+    let mut cx = SidebarCx {
+        env,
+        windows: &windows,
+        out,
     };
-    let opened = width(&session);
-
-    assert_eq!(
-        session.handle_event(TerminalEvent::Key(Key::ctrl_alt(KeyCode::Char('h'))), NOW),
-        Redraw::Needed
-    );
-    assert_eq!(width(&session), opened + 6, "the inner border moves left");
-
-    assert_eq!(
-        session.handle_event(TerminalEvent::Key(Key::ctrl_alt(KeyCode::Char('l'))), NOW),
-        Redraw::Needed
-    );
-    assert_eq!(width(&session), opened, "the inner border moves back");
+    state.command(command, None, &mut cx)
 }
 
 #[test]
-fn a_rename_moves_the_own_and_the_undecided_record() {
-    let directory = TempDir::new("session-recovery-rename");
-    let path = directory.write("main.rs", "disk\n");
-    write_recovery_for_open_file(
-        &directory,
-        &path,
-        RecoveryBaseline::saved("disk\n"),
-        "recovered\n",
-    );
-    let mut session = recovery_session(&directory, &path);
-    type_keys(&mut session, "iA");
-    press_code(&mut session, KeyCode::Esc);
-    run_recovery_work(&mut session);
-    let moved = directory.join("moved.rs");
-    std::fs::rename(&path, &moved).expect("the test renames the file");
-
-    let buffer = session.active();
-    let _ = session.apply_workspace_result(WorkspaceResult::Mutated {
-        outcome: DurableOutcome::Committed(MutationOutcome {
-            replaced: Vec::new(),
-            updates: vec![BufferPathUpdate {
-                buffer,
-                path: moved.clone(),
-            }],
-            changed: Vec::new(),
-            selection: None,
-            moved: Vec::new(),
-        }),
-    });
-    run_recovery_work(&mut session);
-
-    // Both records left the old path, and no further edit was needed.
-    drop(session);
-    let reopened = recovery_session(&directory, &moved);
-    assert_eq!(reopened.recovery_candidates().len(), 2);
-    holds_texts_of_any_name(&directory, &["Adisk\n", "recovered\n"]);
-    let identity = reopened.pending_recovery().expect("the records moved");
-    assert_eq!(identity.path().as_path(), Path::new("moved.rs"));
-}
-
-#[test]
-fn a_rename_through_a_linked_directory_moves_the_record_of_an_unloaded_file() {
-    let directory = TempDir::new("session-recovery-linked-rename");
-    std::fs::create_dir(directory.join("sub")).expect("the test creates a directory");
-    std::os::unix::fs::symlink("sub", directory.join("alias")).expect("links are supported");
-    let path = directory.write("sub/main.rs", "disk\n");
-    write_recovery_for_open_file(
-        &directory,
-        &path,
-        RecoveryBaseline::saved("disk\n"),
-        "recovered\n",
-    );
-    let mut session = file_session(&directory.path).with_state_directory(directory.join("state"));
-    let rename = FileOperation::Rename {
-        from: WorktreeRelativePath::new("alias/main.rs").expect("the path is relative"),
-        to: WorktreeRelativePath::new("alias/moved.rs").expect("the path is relative"),
-    };
-
-    // The new session reads its root directory first.
-    while let Some(request) = session.take_workspace_request() {
-        let _ = session.apply_workspace_result(request.run());
+fn a_command_that_starts_a_prompt_returns_the_prompt_effect() {
+    let directory = TempDir::new("sidebar-unit-prompt");
+    let (mut state, env) = unit(&directory);
+    let mut out = sinks();
+    for (key, prompt) in [
+        (Command::TreeSearch, TreePrompt::Search),
+        (Command::TreeAddFile, TreePrompt::AddFile),
+        (Command::TreeAddDirectory, TreePrompt::AddDirectory),
+        (Command::TreeRename, TreePrompt::Rename),
+    ] {
+        let step = command(&mut state, &env, &mut out, key).expect("the tree owns the command");
+        assert_eq!(step.redraw, Redraw::Skipped);
+        let effects: Vec<TreeEffect> = step.effects.drain().collect();
+        assert!(
+            matches!(effects.as_slice(), [TreeEffect::Prompt(opened)] if *opened == prompt),
+            "{key:?}: {effects:?}"
+        );
     }
-    let change = crate::tree::TreeChange {
-        operation: rename,
-        named: Vec::new(),
-    };
-    let _ = session.queue_tree_mutation(change, Overwrite::Refuse);
-    let request = session
-        .take_workspace_request()
-        .expect("the rename queued one request");
-    let _ = session.apply_workspace_result(request.run());
-    run_recovery_work(&mut session);
+}
 
-    drop(session);
-    let reopened = recovery_session(&directory, &directory.join("sub/moved.rs"));
-    assert_eq!(reopened.recovery_candidates().len(), 1);
+#[test]
+fn the_search_keys_return_the_match_effect_of_their_direction() {
+    let directory = TempDir::new("sidebar-unit-match");
+    let (mut state, env) = unit(&directory);
+    let mut out = sinks();
+    for (key, direction) in [
+        (Command::SearchNext, SearchDirection::Forward),
+        (Command::SearchPrevious, SearchDirection::Backward),
+    ] {
+        let step = command(&mut state, &env, &mut out, key).expect("the tree owns the command");
+        let effects: Vec<TreeEffect> = step.effects.drain().collect();
+        assert!(
+            matches!(effects.as_slice(), [TreeEffect::SelectMatch(found)] if *found == direction),
+            "{key:?}: {effects:?}"
+        );
+    }
+}
+
+#[test]
+fn the_save_key_and_the_window_keys_leave_for_the_coordinator() {
+    let directory = TempDir::new("sidebar-unit-leave");
+    let (mut state, env) = unit(&directory);
+    let mut out = sinks();
+
+    let step = command(&mut state, &env, &mut out, Command::SaveBuffer).expect("owned");
+    assert!(matches!(
+        step.effects.drain().collect::<Vec<_>>().as_slice(),
+        [TreeEffect::SaveActive]
+    ));
+    for key in [
+        Command::CloseWindow,
+        Command::FocusWindowLeft,
+        Command::ResizeWindowUp,
+    ] {
+        let step = command(&mut state, &env, &mut out, key).expect("owned");
+        assert!(
+            matches!(
+                step.effects.drain().collect::<Vec<_>>().as_slice(),
+                [TreeEffect::Window(sent)] if *sent == key
+            ),
+            "{key:?}"
+        );
+    }
+}
+
+#[test]
+fn a_move_changes_only_the_tree_and_asks_nothing() {
+    let directory = TempDir::new("sidebar-unit-move");
+    let (mut state, env) = unit(&directory);
+    let mut out = sinks();
+
+    let step = command(&mut state, &env, &mut out, Command::MoveDown).expect("owned");
+
+    assert_eq!(step.redraw, Redraw::Needed);
+    assert!(step.effects.is_empty());
+    assert!(message_of(&out).is_none());
+}
+
+#[test]
+fn a_command_that_the_tree_does_not_own_falls_through() {
+    let directory = TempDir::new("sidebar-unit-foreign");
+    let (mut state, env) = unit(&directory);
+    let mut out = sinks();
+
+    assert!(command(&mut state, &env, &mut out, Command::PasteAfter).is_none());
+    assert!(!tree_owns(Command::PasteAfter));
+    assert!(tree_owns(Command::TreeDelete));
+}
+
+#[test]
+fn a_delete_without_a_selection_reports_the_refusal_and_asks_nothing() {
+    let directory = TempDir::new("sidebar-unit-delete");
+    let (mut state, env) = unit(&directory);
+    let mut out = sinks();
+
+    let step = command(&mut state, &env, &mut out, Command::TreeDelete).expect("owned");
+
+    assert_eq!(step.redraw, Redraw::Needed);
+    assert!(
+        step.effects.is_empty(),
+        "no question opens without an entry"
+    );
+    let message = message_of(&out).expect("the refusal reaches the message line");
+    assert_eq!(message.level(), MessageLevel::Warning);
+}
+
+#[test]
+fn a_prompt_line_that_names_no_file_returns_the_refusal_to_report() {
+    let directory = TempDir::new("sidebar-unit-add");
+    let (mut state, _env) = unit(&directory);
+
+    let step = state.prompt(TreePrompt::AddFile, "");
+
+    let effects: Vec<TreeEffect> = step.effects.drain().collect();
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [TreeEffect::Mutate(Err(TreeRefusal::EmptyName))]
+        ),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_search_prompt_starts_the_search_without_an_effect() {
+    let directory = TempDir::new("sidebar-unit-search");
+    let (mut state, _env) = unit(&directory);
+
+    let step = state.prompt(TreePrompt::Search, "main");
+
+    assert_eq!(step.redraw, Redraw::Needed);
+    assert!(step.effects.is_empty());
+}
+
+#[test]
+fn a_reveal_without_a_file_name_names_the_reason() {
+    let directory = TempDir::new("sidebar-unit-reveal");
+    let (mut state, env) = unit(&directory);
+    let mut windows = windows(&env);
+    let mut out = sinks();
+
+    state.reveal(None, &mut windows, &env, &mut out);
+
+    let message = message_of(&out).expect("the reveal reports");
+    assert_eq!(message.text(), NO_REVEAL_PATH_NOTE);
+}
+
+#[test]
+fn a_missing_git_command_reaches_the_message_line_once() {
+    let directory = TempDir::new("sidebar-unit-git");
+    let (mut state, _env) = unit(&directory);
+    let mut out = sinks();
+
+    let first = state.apply_git(Err(GitStatusFailure::CommandMissing), &mut out);
+    let second = state.apply_git(Err(GitStatusFailure::CommandMissing), &mut out);
+
+    assert_eq!(first, Redraw::Needed);
+    assert_eq!(second, Redraw::Skipped);
+    assert_eq!(
+        message_of(&out).map(|message| message.text()),
+        Some(GIT_MISSING_NOTE)
+    );
+}
+
+#[test]
+fn a_missing_watcher_is_reported_once_and_shares_its_flag_with_a_partial_watch() {
+    let directory = TempDir::new("sidebar-unit-watch");
+    let (mut state, _env) = unit(&directory);
+    let mut out = sinks();
+
+    assert_eq!(state.report_watch_unavailable(&mut out), Redraw::Needed);
+    assert_eq!(state.report_watch_unavailable(&mut out), Redraw::Skipped);
+    let partial = WatchCoverage {
+        refused: 2,
+        ..WatchCoverage::default()
+    };
+    assert_eq!(
+        state.report_watch_coverage(partial, &mut out),
+        Redraw::Skipped,
+        "one session shows one watch report"
+    );
 }
