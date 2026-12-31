@@ -30,8 +30,8 @@ use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
 
 use kvim_language::{
-    ANALYSIS_DEADLINE, FormattedDocument, FormatterFailure, LanguageEvent, LanguageServices,
-    LspError,
+    ANALYSIS_DEADLINE, FormattedDocument, FormatterFailure, FormatterFault, LanguageEvent,
+    LanguageServices, LspError,
 };
 use kvim_runtime::{
     EventReceiver, FileWatcher, ProcessOutput, ProcessPurpose, PublicationGate, RequestSlot,
@@ -1085,7 +1085,8 @@ fn submit_format_work(
         EditorWork(WorkResult::Format(request.publish(&output)))
     });
     if submitted.is_err() {
-        return editor.apply_format_result(Err(FormatterFailure::Unavailable));
+        return editor
+            .apply_format_result(Err(FormatterFailure::Failed(FormatterFault::Submission)));
     }
     Redraw::Skipped
 }

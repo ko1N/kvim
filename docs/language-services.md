@@ -2269,7 +2269,7 @@ The rule gives the user three readable outcomes:
 |---|---|---|
 | The save wrote formatted content, or no format ran | `"<path>" <lines>L, <bytes>B written` | Info |
 | The formatter is not installed | `the formatter is not installed, so the file holds unformatted content; ` before the same report | Info |
-| The formatter produced no usable document | `the formatter failed, so the file holds unformatted content; ` before the same report | Warning |
+| The formatter produced no usable document | `the formatter failed, so the file holds unformatted content (<cause>); ` before the same report | Warning |
 
 A formatting server that is not installed gives the second outcome, as a
 missing formatter program does.

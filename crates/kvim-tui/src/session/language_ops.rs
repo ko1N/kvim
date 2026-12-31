@@ -13,8 +13,8 @@ use kvim_core::{BufferRevision, EditTransaction, TextBuffer};
 use kvim_editor::{EditContext, EditingState, Viewport, WindowState};
 use kvim_language::{
     DiagnosticSet, DocumentPosition, FormatEdits, FormattedDocument, FormatterFailure,
-    LanguageEvent, LanguageOutcome, LanguageRequestId, LanguageServerId, LspError, content_changes,
-    document_position,
+    FormatterFault, LanguageEvent, LanguageOutcome, LanguageRequestId, LanguageServerId, LspError,
+    content_changes, document_position,
 };
 use kvim_workspace::BufferId;
 
@@ -438,7 +438,10 @@ impl Session {
                     // A save must never depend on a language server, so a lost
                     // formatter answer still writes the buffer content. The
                     // save report names that the file holds that content.
-                    None => (Redraw::Skipped, FormatBeforeSave::Failed),
+                    None => (
+                        Redraw::Skipped,
+                        FormatBeforeSave::Failed(FormatterFault::NoAnswer),
+                    ),
                 };
                 self.finish_format(pending.origin.buffer, save, None, format)
                     .or(redraw)
@@ -589,7 +592,7 @@ impl Session {
             // The user typed while the formatter ran, so its answer describes
             // content that the buffer no longer holds.
             Err(FormatterFailure::Obsolete) => return Redraw::Skipped,
-            Err(FormatterFailure::NotInstalled | FormatterFailure::Unavailable) => {
+            Err(FormatterFailure::NotInstalled | FormatterFailure::Failed(_)) => {
                 debug_assert!(
                     false,
                     "a transaction of one document fails only for an obsolete buffer version"

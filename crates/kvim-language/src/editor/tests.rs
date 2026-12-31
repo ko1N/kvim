@@ -26,11 +26,11 @@ use super::{
     ANALYSIS_DEADLINE, ANALYSIS_DEPTH_MAX, ANALYSIS_HIGHLIGHT_SPANS_MAX, ANALYSIS_SOURCE_BYTES_MAX,
     ANALYSIS_SOURCE_LINES_MAX, Analysis, AnalysisError, AnalysisInput, BoundMeasure, BufferSyntax,
     CommentStyle, FORMATTER_ARGS_MAX, FORMATTER_OUTPUT_BYTES_MAX, FormatEdits, FormattedDocument,
-    FormatterArgument, FormatterDeclaration, FormatterFailure, FormatterRequest, Grammar,
-    HighlightLimits, IndentRule, IndentScope, JsonAdapter, LanguageAdapter, LanguageCatalogEntry,
-    LanguageFormatter, LanguageRegistry, MarkdownAdapter, NixAdapter, Publication, RegistryError,
-    RustAdapter, SyntaxHighlighter, SyntaxRole, SyntaxTree, buffer_position, buffer_span,
-    document_position,
+    FormatterArgument, FormatterDeclaration, FormatterFailure, FormatterFault, FormatterRequest,
+    Grammar, HighlightLimits, IndentRule, IndentScope, JsonAdapter, LanguageAdapter,
+    LanguageCatalogEntry, LanguageFormatter, LanguageRegistry, MarkdownAdapter, NixAdapter,
+    Publication, RegistryError, RustAdapter, SyntaxHighlighter, SyntaxRole, SyntaxTree,
+    buffer_position, buffer_span, document_position,
 };
 
 /// The node kind that a test adapter indents.
@@ -2394,17 +2394,17 @@ fn a_formatter_answer_that_kvim_cannot_use_changes_nothing() {
 
     assert_eq!(
         request.publish(&process_output(Some(1), b"{ }\n")),
-        Err(FormatterFailure::Unavailable),
+        Err(FormatterFailure::Failed(FormatterFault::ExitCode(Some(1)))),
         "a non-zero exit code reports a refusal"
     );
     assert_eq!(
         request.publish(&process_output(Some(0), &[0xff, 0xfe])),
-        Err(FormatterFailure::Unavailable),
+        Err(FormatterFailure::Failed(FormatterFault::NotUtf8)),
         "bytes that are not UTF-8 name no document"
     );
     assert_eq!(
         request.publish(&process_output(Some(0), b"")),
-        Err(FormatterFailure::Unavailable),
+        Err(FormatterFailure::Failed(FormatterFault::EmptyOutput)),
         "a program that writes nothing formatted nothing"
     );
     assert_eq!(

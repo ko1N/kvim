@@ -6,7 +6,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use kvim_language::{FormattedDocument, FormatterFailure, FormatterRequest, LanguageFormatter};
+use kvim_language::{
+    FormattedDocument, FormatterFailure, FormatterFault, FormatterRequest, LanguageFormatter,
+};
 use kvim_workspace::{
     BufferId, DurableOutcome, FileBuffer, FileIdentity, FilePath, FileRequest, FileTarget,
     SaveApplyOutcome, SaveAsRequest, SaveError, SaveIntent, SaveRequest, SavedBuffer, WriteNotice,
@@ -171,8 +173,8 @@ pub(crate) enum FormatBeforeSave {
     Silent,
     /// The host holds no such program, which is a normal state.
     NotInstalled,
-    /// The formatter produced no usable document.
-    Failed,
+    /// The formatter produced no usable document, for the stated cause.
+    Failed(FormatterFault),
     /// The user stopped the format with `Ctrl-C`.
     Stopped,
 }
@@ -186,19 +188,19 @@ impl FormatBeforeSave {
     const fn of(failure: FormatterFailure) -> Self {
         match failure {
             FormatterFailure::NotInstalled => Self::NotInstalled,
-            FormatterFailure::Unavailable => Self::Failed,
+            FormatterFailure::Failed(fault) => Self::Failed(fault),
             FormatterFailure::Obsolete => Self::Silent,
         }
     }
 
     /// Returns the reason that the save report names after its own result.
     #[must_use]
-    const fn reason(self) -> Option<&'static str> {
+    fn reason(self) -> Option<String> {
         match self {
             Self::Silent => None,
-            Self::NotInstalled => Some(FORMATTER_MISSING_NOTE),
-            Self::Failed => Some(FORMATTER_FAILED_NOTE),
-            Self::Stopped => Some(FORMATTER_STOPPED_NOTE),
+            Self::NotInstalled => Some(FORMATTER_MISSING_NOTE.to_owned()),
+            Self::Failed(fault) => Some(format!("{FORMATTER_FAILED_NOTE} ({fault})")),
+            Self::Stopped => Some(FORMATTER_STOPPED_NOTE.to_owned()),
         }
     }
 
@@ -211,7 +213,7 @@ impl FormatBeforeSave {
     const fn level(self) -> MessageLevel {
         match self {
             Self::Silent | Self::NotInstalled | Self::Stopped => MessageLevel::Info,
-            Self::Failed => MessageLevel::Warning,
+            Self::Failed(_) => MessageLevel::Warning,
         }
     }
 }

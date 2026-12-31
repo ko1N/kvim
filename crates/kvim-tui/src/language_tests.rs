@@ -1781,7 +1781,7 @@ async fn a_failed_formatter_still_saves_the_buffer() {
     assert!(
         editor
             .message()
-            .starts_with("the formatter failed, so the file holds unformatted content; "),
+            .starts_with("the formatter failed, so the file holds unformatted content ("),
         "the save report names the failure: {}",
         editor.message()
     );
@@ -2052,7 +2052,7 @@ async fn a_failed_external_formatter_still_saves_the_buffer_and_reports_the_fail
     assert!(
         editor
             .message()
-            .starts_with("the formatter failed, so the file holds unformatted content; "),
+            .starts_with("the formatter failed, so the file holds unformatted content ("),
         "the save report names the failure: {}",
         editor.message()
     );
@@ -2073,7 +2073,7 @@ async fn a_failed_external_formatter_still_saves_the_buffer_and_reports_the_fail
     assert!(
         editor
             .message()
-            .starts_with("the formatter failed, so the file holds unformatted content; "),
+            .starts_with("the formatter failed, so the file holds unformatted content ("),
         "every save names the state of the file that it wrote: {}",
         editor.message()
     );

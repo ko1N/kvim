@@ -185,7 +185,7 @@ pub use document::{
 pub use fish::FishAdapter;
 pub use formatter::{
     FORMATTER_ARGS_MAX, FORMATTER_OUTPUT_BYTES_MAX, FormattedDocument, FormatterArgument,
-    FormatterDeclaration, FormatterFailure, FormatterRequest, LanguageFormatter,
+    FormatterDeclaration, FormatterFailure, FormatterFault, FormatterRequest, LanguageFormatter,
 };
 #[cfg(feature = "grammar-glsl")]
 pub use glsl::GlslAdapter;

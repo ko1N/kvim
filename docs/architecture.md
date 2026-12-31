@@ -817,6 +817,8 @@ patch release must not intentionally break a documented public facade.
     `ScrollDirection` and not a `down` flag.
   - `kvim_core::BufferRevision::from_parts` is gone. Build a revision with
     `BufferRevision::new(BufferGeneration::from_number(..), BufferVersion::from_number(..))`.
+  - `kvim_language::FormatterFailure::Unavailable` becomes `Failed(FormatterFault)`, and the
+    save report names the fault.
   - `kvim_keymap::PointerModifiers::new` is gone. Start from
     `PointerModifiers::NONE` and call `with_control`, `with_alt`, or
     `with_super_key`.

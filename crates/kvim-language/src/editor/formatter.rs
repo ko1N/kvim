@@ -103,17 +103,58 @@ pub enum FormatterFailure {
     /// The editor names this state once for each session, because it never
     /// changes while the editor runs.
     NotInstalled,
-    /// The formatter produced no usable document.
+    /// The formatter produced no usable document, for the stated cause.
     ///
     /// The program reported a non-zero exit code, wrote no text, wrote bytes
     /// that are not UTF-8, or wrote more than its output bound. The request may
     /// also have been cancelled or refused.
-    Unavailable,
+    Failed(FormatterFault),
     /// The buffer changed after the request.
     ///
     /// The answer describes content that the buffer no longer holds, so kvim
     /// discards it and keeps the content that the user typed.
     Obsolete,
+}
+
+/// The cause of a formatter run that produced no usable document.
+///
+/// The value is `Copy`, so it names the class of the failure and not the
+/// operating-system error below it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum FormatterFault {
+    /// The program reported a non-zero exit code, or none.
+    #[error("exit code {}", .0.map_or_else(|| "none".to_owned(), |code| code.to_string()))]
+    ExitCode(Option<i32>),
+    /// The program wrote bytes that are not UTF-8.
+    #[error("the output is not UTF-8")]
+    NotUtf8,
+    /// The program wrote nothing for a buffer that holds text.
+    #[error("the output is empty")]
+    EmptyOutput,
+    /// The formatted document is above the file size bound.
+    #[error("the output is above the file size limit")]
+    OutputTooLarge,
+    /// The request was cancelled.
+    #[error("the run was cancelled")]
+    Cancelled,
+    /// The request passed its deadline.
+    #[error("the run passed its deadline")]
+    Timeout,
+    /// The worker that ran the formatter failed.
+    #[error("the worker failed")]
+    Worker,
+    /// The process streams failed.
+    #[error("the process streams failed")]
+    ProcessIo,
+    /// The program wrote more than its output bound.
+    #[error("the output passed its bound")]
+    OutputLimit,
+    /// The process service refused the request.
+    #[error("the process service refused the run")]
+    Submission,
+    /// The language server gave no formatting edits.
+    #[error("the language server gave no edits")]
+    NoAnswer,
 }
 
 impl FormatterFailure {
@@ -125,12 +166,13 @@ impl FormatterFailure {
     pub const fn of(error: &RuntimeError) -> Self {
         match error {
             RuntimeError::ProcessSpawn(_) => Self::NotInstalled,
-            RuntimeError::Cancelled
-            | RuntimeError::Timeout
-            | RuntimeError::WorkerFailure(_)
-            | RuntimeError::ProcessRead(_)
-            | RuntimeError::ProcessWrite(_)
-            | RuntimeError::OutputLimit { .. } => Self::Unavailable,
+            RuntimeError::Cancelled => Self::Failed(FormatterFault::Cancelled),
+            RuntimeError::Timeout => Self::Failed(FormatterFault::Timeout),
+            RuntimeError::WorkerFailure(_) => Self::Failed(FormatterFault::Worker),
+            RuntimeError::ProcessRead(_) | RuntimeError::ProcessWrite(_) => {
+                Self::Failed(FormatterFault::ProcessIo)
+            }
+            RuntimeError::OutputLimit { .. } => Self::Failed(FormatterFault::OutputLimit),
         }
     }
 }
@@ -294,7 +336,7 @@ impl FormatterRequest {
     ///
     /// # Errors
     ///
-    /// Returns [`FormatterFailure::Unavailable`] when the program reported a
+    /// Returns [`FormatterFailure::Failed`] when the program reported a
     /// non-zero exit code, wrote bytes that are not UTF-8, wrote no text
     /// although the buffer holds text, or wrote a document above the maximum
     /// file size of `text-model.md`.
@@ -305,19 +347,21 @@ impl FormatterRequest {
         // Every formatter reports a refusal through its exit code. No branch
         // reads the message text of its standard error.
         if output.status_code != Some(0) {
-            return Err(FormatterFailure::Unavailable);
+            return Err(FormatterFailure::Failed(FormatterFault::ExitCode(
+                output.status_code,
+            )));
         }
-        let formatted =
-            std::str::from_utf8(&output.stdout).map_err(|_| FormatterFailure::Unavailable)?;
+        let formatted = std::str::from_utf8(&output.stdout)
+            .map_err(|_| FormatterFailure::Failed(FormatterFault::NotUtf8))?;
         // A program that writes nothing formatted nothing, so its answer would
         // empty a buffer that the user still holds.
         if formatted.is_empty() && !self.content.is_empty() {
-            return Err(FormatterFailure::Unavailable);
+            return Err(FormatterFailure::Failed(FormatterFault::EmptyOutput));
         }
         // A document above the file bound would build a buffer that kvim
         // refuses to load. See `docs/text-model.md`.
         if formatted.len() as u64 > FILE_BYTES_MAX {
-            return Err(FormatterFailure::Unavailable);
+            return Err(FormatterFailure::Failed(FormatterFault::OutputTooLarge));
         }
         // The answer is new text, so it follows a buffer that ends every line
         // with CRLF. A buffer with mixed endings takes the answer as it is.
