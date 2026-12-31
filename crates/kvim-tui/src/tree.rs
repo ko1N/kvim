@@ -51,6 +51,9 @@ use super::theme::{Theme, ThemeRole};
 /// The number of rows that the sidebar title occupies.
 pub(super) const TREE_TITLE_ROWS: u16 = 1;
 
+/// The mark that the header shows while a search still reads directories.
+const SEARCH_PROGRESS_MARK: &str = " …";
+
 /// The largest number of bytes that one entry name accepts.
 ///
 /// The bound protects the prompt line against a name that no filesystem
@@ -1744,7 +1747,13 @@ fn render_header(
         FileTreeIcons::Shown => format!("{} ", directory_icon(Expansion::Expanded).glyph),
     };
     let mark = " ".repeat(MARK_CELLS);
-    let header = format!("{mark}{glyph}{}", sidebar.root_label());
+    // A search that still reads directories marks the header as in progress.
+    let progress = if sidebar.tree().search_reads_waiting() > 0 {
+        SEARCH_PROGRESS_MARK
+    } else {
+        ""
+    };
+    let header = format!("{mark}{glyph}{}{progress}", sidebar.root_label());
     let band = Rect::new(area.x, area.y, area.width, TREE_TITLE_ROWS);
     target.set_style(band, theme.style(ThemeRole::Winbar));
     target.set_stringn(

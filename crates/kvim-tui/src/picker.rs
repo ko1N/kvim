@@ -351,6 +351,8 @@ pub(super) struct PickerState {
     first_row: usize,
     /// The state that the picker reports between the prompt and the results.
     notice: Option<&'static str>,
+    /// The message that names the ignore files the walk did not apply.
+    ignore_note: Option<String>,
 }
 
 impl PickerState {
@@ -370,6 +372,7 @@ impl PickerState {
             preview_pending: None,
             first_row: 0,
             notice: None,
+            ignore_note: None,
         };
         match kind {
             PickerKind::Files => state.source_outbox = Some(PickerRequest::Files { root }),
@@ -526,11 +529,15 @@ impl PickerState {
                 query,
                 candidates,
                 truncated,
+                oversized_ignore_files,
             } => {
                 if self.picker.kind() == PickerKind::Search && query != self.picker.query() {
                     return Redraw::Skipped;
                 }
                 self.picker.set_candidates(candidates, truncated);
+                self.ignore_note = (!oversized_ignore_files.is_empty()).then(|| {
+                    format!("ignore file too large: {}", oversized_ignore_files.join(", "))
+                });
                 self.publish_notice();
                 self.refresh_preview();
                 Redraw::Needed
@@ -614,7 +621,11 @@ impl PickerState {
 
     /// Returns the state that the picker reports below its prompt.
     pub(super) fn notice(&self) -> Option<&str> {
-        self.notice
+        match self.notice {
+            // The ignore files explain a short list better than "no result".
+            None | Some(NO_RESULT_NOTE | NO_PREVIEW_NOTE) => self.ignore_note.as_deref().or(self.notice),
+            notice => notice,
+        }
     }
 
     /// Queues one search for the current query.

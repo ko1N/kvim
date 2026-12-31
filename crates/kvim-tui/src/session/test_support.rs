@@ -461,6 +461,7 @@ pub(super) fn apply_completion_walk(session: &mut Session, files: Vec<Candidate>
             query: String::new(),
             candidates: files,
             truncated: false,
+            oversized_ignore_files: Vec::new(),
         }),
         Redraw::Skipped,
         "the list opens on the next completion key, so the frame is unchanged"

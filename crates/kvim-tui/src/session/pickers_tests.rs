@@ -243,6 +243,7 @@ fn a_walk_that_answers_a_closed_command_line_fills_no_list() {
             query: String::new(),
             candidates: walked_files(),
             truncated: false,
+            oversized_ignore_files: Vec::new(),
         }),
         Redraw::Skipped
     );

@@ -1266,6 +1266,29 @@ fn a_running_preview_highlight_keeps_the_shared_analysis_slot() {
 }
 
 #[test]
+fn an_oversized_ignore_file_is_named_in_the_picker_message() {
+    // A wide terminal keeps the whole message, because a split picker clips it
+    // at the width of its list column.
+    let (dir, mut session) = workspace_sized(240, HEIGHT);
+    let ignore = dir.file(".gitignore", "target\n");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&ignore)
+        .and_then(|file| file.set_len(kvim_workspace::IGNORE_FILE_BYTES_MAX + 1))
+        .expect("the temporary file grows");
+    open_picker(&mut session, "ff");
+    drain(&mut session);
+
+    let buffer = draw(&session);
+    let rows: Vec<String> = (0..HEIGHT).map(|y| row_of(&buffer, y)).collect();
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("ignore file too large: .gitignore")),
+        "the message names the file: {rows:?}"
+    );
+}
+
+#[test]
 fn a_search_that_the_output_limit_stopped_shows_its_first_part_and_says_so() {
     let (_dir, mut session) = workspace();
     open_picker(&mut session, "f/");

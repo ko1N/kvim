@@ -151,6 +151,9 @@ pub enum PickerResult {
         candidates: Vec<Candidate>,
         /// Reports whether the source stopped at one of its bounds.
         truncated: bool,
+        /// The ignore files that the walk did not apply, because they exceed
+        /// their byte bound. Each entry is the display path of one file.
+        oversized_ignore_files: Vec<String>,
     },
     /// One preview read finished.
     Preview {
@@ -199,7 +202,13 @@ impl PickerRequest {
         match self {
             Self::Files { root } => {
                 let outcome = walk_files(Arc::clone(&root), cancellation);
+                let oversized_ignore_files = outcome
+                    .oversized_ignore_files
+                    .iter()
+                    .map(|path| path.as_path().display().to_string())
+                    .collect();
                 PickerResult::Candidates {
+                    oversized_ignore_files,
                     query: String::new(),
                     candidates: outcome
                         .files
@@ -222,6 +231,7 @@ impl PickerRequest {
                     query,
                     candidates: Vec::new(),
                     truncated: false,
+                    oversized_ignore_files: Vec::new(),
                 }
             }
         }
@@ -239,6 +249,7 @@ impl PickerRequest {
                 query: String::new(),
                 candidates: Vec::new(),
                 truncated: false,
+                oversized_ignore_files: Vec::new(),
             };
         };
         let (candidates, truncated) = parse_matches(&root, &output.stdout);
@@ -248,6 +259,7 @@ impl PickerRequest {
             // The process service stopped a search that wrote more than the
             // output limit, and the parser stopped at the match bound.
             truncated: truncated || output.truncated,
+            oversized_ignore_files: Vec::new(),
         }
     }
 }
