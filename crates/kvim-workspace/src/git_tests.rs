@@ -11,7 +11,7 @@ use kvim_runtime::{
 use crate::temp::{TempDir, TempRepository, isolate_from_host};
 
 use super::{
-    GitStatus, GitStatusFailure, GitStatusRead, GitStatusRequest, GitStatusSnapshot,
+    GitHead, GitStatus, GitStatusFailure, GitStatusRead, GitStatusRequest, GitStatusSnapshot,
     GitUnavailable, RepositoryPrefix,
 };
 
@@ -443,6 +443,21 @@ fn the_status_flags_report_every_state_of_one_real_repository() {
     );
     assert_eq!(state("docs/clean.md"), None);
     assert_eq!(state("docs"), None, "a clean subtree reports nothing");
+}
+
+#[test]
+fn the_status_read_names_the_commit_of_head() {
+    let repository = TempRepository::new("git-head");
+    let unborn = read_status(repository.path()).expect("the directory is one repository");
+    assert_eq!(unborn.head(), Some(&GitHead::Unborn));
+
+    repository.file("one.txt", "one\n");
+    repository.commit("record one file");
+    let snapshot = read_status(repository.path()).expect("the directory is one repository");
+    let Some(GitHead::Commit(name)) = snapshot.head() else {
+        panic!("a repository with one commit names it");
+    };
+    assert!(name.len() >= 40 && name.chars().all(|c| c.is_ascii_hexdigit()));
 }
 
 #[test]

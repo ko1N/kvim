@@ -151,7 +151,7 @@ git rev-parse --show-prefix
 git config --list -z
 git ls-files --stage -z -- .
 git check-attr -z --stdin filter
-git status --porcelain=v2 -z \
+git status --porcelain=v2 -z --branch --no-ahead-behind \
     --ignored=traditional --untracked-files=normal \
     --ignore-submodules=dirty -- .
 ```
@@ -166,6 +166,8 @@ Each argument of the status command answers one requirement:
 |---|---|
 | `--porcelain=v2` | The format is stable for machines and names both halves of one change. |
 | `-z` | Records are NUL separated, so a name with a space, a quote, or a line break stays one entry. |
+| `--branch` | The header `# branch.oid` names the commit of `HEAD`, which the commit marks read against. |
+| `--no-ahead-behind` | The header counts no commits against the upstream, which would walk the history. |
 | `--ignored=traditional` | Git names one ignored directory instead of every file below it. |
 | `--untracked-files=normal` | Git collapses an untracked directory the same way. The ignored mode above collapses only while this mode does. |
 | `--ignore-submodules=dirty` | Git starts no command inside a submodule. |
@@ -184,6 +186,25 @@ entries.
 
 Git reports a directory outside a repository through its exit code. No branch of
 kvim reads the message text of `git`, of any other command, or of any error.
+
+## The Committed Text
+
+The commit marks of [`changes.md`](changes.md) compare a buffer with the text of
+its file at `HEAD`. One read names the object by the commit of the last status
+snapshot, so the text and the commit agree:
+
+```
+git cat-file --batch        (standard input: <commit>:./<path>)
+```
+
+The command carries the execution policy. `cat-file` converts no content without
+`--filters`, so it starts no filter (D-013). `./` names the path below the
+worktree root, which can sit below the top level of the repository. The answer
+`missing` means a new file, which the marks show as added as a whole. A tree or
+a submodule gives no marks. A path with a line break cannot be named on the
+batch input, so it gets no marks. An unborn `HEAD` needs no read: every file is
+new. A refused read, which includes a root outside a repository, shows no mark
+and reports nothing.
 
 ## The Recorded State
 
@@ -315,6 +336,7 @@ marks of the last successful read.
 | Output of the tracked and attribute listings | `OutputBound::Unbounded` | none | Both name every tracked file, so their size follows the repository. |
 | Output of one submodule command after the first | `OutputBound::Unbounded` | none | The listing follows the submodule. |
 | Output of the prefix read | `GIT_PREFIX_OUTPUT_BYTES_MAX` | `WORKTREE_PATH_BYTES_MAX` + 1 | The answer is one line: a suffix of the worktree root. |
+| Output of one committed text | `CommittedTextRequest` | `files.max_file_bytes` and one header line | The limit of a buffer. A longer text gives no marks (`docs/changes.md`). |
 | Deadline of one status command | none | none | A newer request, `Ctrl-C`, or the exit ends the read (D-023). |
 
 The parser is pure and defensive. It drops a record that names no known type and

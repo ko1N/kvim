@@ -23,6 +23,7 @@ use kvim_path::{WORKTREE_PATH_BYTES_MAX, WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{OutputBound, ProcessOutput, ProcessRequest};
 use thiserror::Error;
 
+use crate::git_committed::GitHead;
 use crate::git_filter::{ATTRIBUTE_ARGUMENTS, FilterDrivers, LIST_ARGUMENTS, write_paths};
 use crate::git_submodule::{SubmoduleState, SubmoduleStep, SubmoduleWalk};
 
@@ -111,9 +112,13 @@ const CHILD_VARIABLES: [(&str, &str); 5] = [
 const SYSTEM_CONFIGURATION_OFF: &str = "GIT_CONFIG_NOSYSTEM";
 
 /// The arguments of the bounded status read.
-const STATUS_ARGUMENTS: [&str; 8] = [
+const STATUS_ARGUMENTS: [&str; 10] = [
     "status",
     "--porcelain=v2",
+    // The header names the commit of `HEAD`, which the commit marks read
+    // against. The count against the upstream would cost a walk of history.
+    "--branch",
+    "--no-ahead-behind",
     // The records are NUL separated, so a name that holds a space, a quote, or
     // a line break still names one entry.
     "-z",
@@ -766,6 +771,8 @@ pub struct GitStatusSnapshot {
     entries: BTreeMap<PathBuf, GitStatus>,
     /// The state that one collapsed directory record covers below itself.
     subtrees: BTreeMap<PathBuf, GitStatus>,
+    /// The commit of `HEAD`, or `None` when the read reported none.
+    head: Option<GitHead>,
 }
 
 impl GitStatusSnapshot {
@@ -793,12 +800,17 @@ impl GitStatusSnapshot {
             root,
             entries: BTreeMap::new(),
             subtrees: BTreeMap::new(),
+            head: None,
         };
         let records: Vec<&[u8]> = stdout.split(|byte| *byte == 0).collect();
         let mut index = 0;
         while index < records.len() {
             let record = records[index];
             index += 1;
+            if let Some(head) = GitHead::parse_header(record) {
+                snapshot.head = Some(head);
+                continue;
+            }
             // A renamed entry writes its original path as one further record,
             // which names no state of its own. The type prefix decides that
             // before the decoding, so a name that is not UTF-8 cannot make the
@@ -835,6 +847,12 @@ impl GitStatusSnapshot {
     #[must_use]
     pub fn root(&self) -> &WorktreeRoot {
         &self.root
+    }
+
+    /// Returns the commit of `HEAD` that the read reported.
+    #[must_use]
+    pub const fn head(&self) -> Option<&GitHead> {
+        self.head.as_ref()
     }
 
     /// Returns the state of one entry, or `None` while Git reports none.
