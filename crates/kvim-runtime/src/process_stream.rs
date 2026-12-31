@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::ChildStdout;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::process::{OutputCapture, PipeEnd, read_bounded, spawn, write_input};
 use super::{
@@ -38,10 +38,16 @@ pub enum ProcessPart {
 /// waits for [`PartDemand::ask_next`]. A call while an earlier call still waits
 /// adds nothing. So the queue holds only the parts that the consumer asked for
 /// and has not taken yet.
-#[derive(Clone, Debug)]
+///
+/// The consumer owns the stream through this value. Dropping it ends the
+/// command, as a cancellation of the request does, so a closed list stops its
+/// process.
+#[derive(Debug)]
 pub struct PartDemand {
     /// One permit for each part that the consumer asked for.
     credits: Arc<Semaphore>,
+    /// Ends the command when the consumer drops its demand.
+    _release: DropGuard,
 }
 
 impl PartDemand {
@@ -137,6 +143,7 @@ where
             .map_err(|_| SubmitError::Saturated(SaturatedResource::Processes))?;
         // The first part needs no request, so a short output arrives at once.
         let credits = Arc::new(Semaphore::new(1));
+        let released = CancellationToken::new();
         self.event_sender.accept();
         self.tasks.spawn(run_streamed_process(
             Stream {
@@ -144,13 +151,17 @@ where
                 process,
                 part_bytes,
                 credits: Arc::clone(&credits),
+                released: released.clone(),
             },
             map,
             process_permit,
             self.event_sender.clone(),
             self.shutdown.clone(),
         ));
-        Ok(PartDemand { credits })
+        Ok(PartDemand {
+            credits,
+            _release: released.drop_guard(),
+        })
     }
 }
 
@@ -164,6 +175,8 @@ struct Stream {
     part_bytes: NonZeroUsize,
     /// The parts that the consumer asked for.
     credits: Arc<Semaphore>,
+    /// Cancelled when the consumer dropped its demand.
+    released: CancellationToken,
 }
 
 async fn run_streamed_process<T, F>(
@@ -179,6 +192,7 @@ async fn run_streamed_process<T, F>(
     let request = stream.request.clone();
     let cancellation = request.cancellation();
     let deadline: Option<Duration> = stream.process.deadline;
+    let released = stream.released.clone();
     let result = if cancellation.is_cancelled() || shutdown.is_cancelled() {
         Err(RuntimeError::Cancelled)
     } else {
@@ -189,6 +203,7 @@ async fn run_streamed_process<T, F>(
                 Err(RuntimeError::Cancelled)
             },
             () = cancellation.cancelled() => Err(RuntimeError::Cancelled),
+            () = released.cancelled() => Err(RuntimeError::Cancelled),
             result = execute_streamed(stream, &mut map, &results) => result,
             () = expired(deadline) => Err(RuntimeError::Timeout),
         }
@@ -219,6 +234,7 @@ where
         process,
         part_bytes,
         credits,
+        released: _,
     } = stream;
     let mut child = spawn(&process)?;
     let stdin = child

@@ -144,6 +144,7 @@ reads one part and waits until the consumer asks for it. The pipe then fills,
 and the full pipe stops the command. So a streamed list needs no output bound.
 `Runtime::submit_streamed_process` starts it, and `PartDemand::ask_next` asks
 for the next part. A cancellation ends the command also while it waits.
+A consumer that drops its `PartDemand` ends the command too, so a closed list stops its process.
 
 [`files.md`](files.md) owns picker, file, tree, and workspace-watch limits.
 [`language-services.md`](language-services.md) owns analysis and protocol

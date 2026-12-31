@@ -95,6 +95,24 @@ async fn a_stream_waits_for_its_consumer_and_a_cancellation_ends_it() {
     runtime.shutdown().await;
 }
 
+#[tokio::test]
+async fn dropping_the_demand_ends_the_command() {
+    let (runtime, mut events) = runtime();
+    let gate = PublicationGate::default();
+    let request = gate.begin(RequestSlot::new(1), &runtime.cancellation_root());
+    // The command writes nothing, so only the drop can end it.
+    let demand = runtime
+        .submit_streamed_process(request, shell("sleep 60"), PART_BYTES, |part| part)
+        .unwrap();
+
+    drop(demand);
+    assert!(matches!(
+        events.recv().await.unwrap().result,
+        Err(RuntimeError::Cancelled)
+    ));
+    runtime.shutdown().await;
+}
+
 /// Takes every part of one stream and asks for each next one.
 async fn collect(
     events: &mut crate::EventReceiver<ProcessPart>,
