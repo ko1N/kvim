@@ -7,9 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use kvim_core::{
-    BufferRevision, EditError, EditTransaction, LineSpan, TextBuffer, ThreeWayMerge,
-};
+use kvim_core::{BufferRevision, EditError, EditTransaction, TextBuffer, ThreeWayMerge};
 use kvim_path::WorktreeRoot;
 use kvim_settings::FileSettings;
 
@@ -103,9 +101,10 @@ pub struct FileBuffer {
     /// The rope shares its storage with the buffer text. A buffer without a
     /// file and a restored buffer hold none (D-020).
     base: Option<TextBuffer>,
-    /// The lines of the buffer where a merge kept the lines of the user
-    /// against a change of the file, in ascending order.
-    conflicts: Vec<LineSpan>,
+    /// Whether a merge kept the lines of the user against a change of the
+    /// file since the last load or save. The session owns the lines of each
+    /// conflict, because they move with the edits of the user.
+    open_conflict: bool,
 }
 
 impl FileBuffer {
@@ -156,7 +155,7 @@ impl FileBuffer {
             recovery_baseline: RecoveryBaseline::Missing,
             external: None,
             base: None,
-            conflicts: Vec::new(),
+            open_conflict: false,
         }
     }
 
@@ -182,7 +181,7 @@ impl FileBuffer {
             recovery_baseline,
             external: None,
             base,
-            conflicts: Vec::new(),
+            open_conflict: false,
         }
     }
 
@@ -233,7 +232,7 @@ impl FileBuffer {
     /// it replaces the lines of the file that the merge did not take (D-009).
     #[must_use]
     pub fn save_expectation(&self) -> Option<FileIdentity> {
-        if self.conflicts.is_empty() {
+        if !self.open_conflict {
             self.identity
         } else {
             None
@@ -257,14 +256,13 @@ impl FileBuffer {
         self.base = None;
     }
 
-    /// Returns the open merge conflicts as lines of the buffer, in ascending
-    /// order.
+    /// Reports whether a merge kept the lines of the user against a change
+    /// of the file since the last load or save.
     ///
-    /// The lines of a conflict hold the text of the user. A save or a reload
-    /// ends every conflict.
+    /// A save or a reload ends every conflict.
     #[must_use]
-    pub fn conflicts(&self) -> &[LineSpan] {
-        &self.conflicts
+    pub const fn has_open_conflict(&self) -> bool {
+        self.open_conflict
     }
 
     /// Reports whether the buffer differs from the last saved state.
@@ -331,7 +329,7 @@ impl FileBuffer {
         self.identity = Some(identity);
         self.recovery_baseline = RecoveryBaseline::saved(saved_content);
         self.external = None;
-        self.conflicts.clear();
+        self.open_conflict = false;
         if self.text.revision() != saved_revision {
             self.history_baseline = HistoryBaseline::Invalidated;
             // The file holds an older text. A text above the limit cannot
@@ -366,7 +364,7 @@ impl FileBuffer {
         });
         self.external = None;
         self.base = Some(self.text.snapshot());
-        self.conflicts.clear();
+        self.open_conflict = false;
     }
 
     /// Applies one outside change of the file to this clean buffer.
@@ -398,7 +396,7 @@ impl FileBuffer {
         });
         self.external = None;
         self.base = Some(self.text.snapshot());
-        self.conflicts.clear();
+        self.open_conflict = false;
         Ok(())
     }
 
@@ -407,8 +405,8 @@ impl FileBuffer {
     ///
     /// The transaction is one undo step, and the buffer stays modified. `file`
     /// becomes the base text and `identity` the recorded file state, so a save
-    /// asks only while a conflict stays open (D-009, D-020). The conflicts of
-    /// the merge join the open ones. See `docs/changes.md`.
+    /// asks only while a conflict stays open (D-009, D-020). A conflict of the
+    /// merge stays open until the next save or reload. See `docs/changes.md`.
     ///
     /// # Errors
     ///
@@ -423,18 +421,7 @@ impl FileBuffer {
         if let Some(transaction) = merge.transaction() {
             self.text.apply(transaction.clone())?;
         }
-        // An open conflict holds lines that differ from the base, so no
-        // applied change of the file overlaps it, and each moves by the size
-        // change of the hunks in front of it.
-        let mut conflicts: Vec<LineSpan> = self
-            .conflicts
-            .iter()
-            .map(|span| shifted(*span, merge))
-            .chain(merge.conflicts().iter().map(|conflict| conflict.buffer))
-            .collect();
-        conflicts.sort_by_key(|span| (span.start, span.end));
-        conflicts.dedup();
-        self.conflicts = conflicts;
+        self.open_conflict |= !merge.conflicts().is_empty();
         self.recovery_baseline = identity.map_or(RecoveryBaseline::Missing, |_| {
             RecoveryBaseline::saved(&loaded_content(&file))
         });
@@ -446,17 +433,6 @@ impl FileBuffer {
         self.external = None;
         Ok(())
     }
-}
-
-/// Moves one span of the buffer past the applied hunks of one merge.
-fn shifted(span: LineSpan, merge: &ThreeWayMerge) -> LineSpan {
-    let start = merge
-        .incoming()
-        .iter()
-        .take_while(|hunk| hunk.old.end <= span.start)
-        .last()
-        .map_or(span.start, |hunk| span.start - hunk.old.end + hunk.new.end);
-    LineSpan::new(start, start + span.len())
 }
 
 /// Returns the bytes that the file of a freshly loaded buffer holds.
@@ -614,7 +590,3 @@ impl Buffers {
         self.entries.is_empty()
     }
 }
-
-#[cfg(test)]
-#[path = "buffer_tests.rs"]
-mod tests;

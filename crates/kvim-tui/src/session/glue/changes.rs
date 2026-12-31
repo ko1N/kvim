@@ -3,7 +3,7 @@
 //! An outside change records its hunks, each edit moves the ranges, and a
 //! cursor move of the user onto a range ends it. See `docs/changes.md`.
 
-use kvim_core::LineHunk;
+use kvim_core::{LineHunk, LineSpan};
 use kvim_editor::Cursor;
 use kvim_ui::WindowId;
 use kvim_workspace::BufferId;
@@ -37,6 +37,28 @@ impl Session {
             buffer,
             text.revision().generation(),
             hunks,
+            file_counts(text).0,
+        );
+    }
+
+    /// Records the lines where a merge kept the lines of the user.
+    ///
+    /// The conflicts paint whatever `changes.incoming_highlights` holds,
+    /// because a save asks about them (D-009). The caller moved the older
+    /// ranges over the merge first.
+    pub(in crate::session) fn record_conflicts(&mut self, buffer: BufferId, spans: &[LineSpan]) {
+        if spans.is_empty() {
+            return;
+        }
+        let Some(file) = self.buffers.get(buffer) else {
+            debug_assert!(false, "the caller names a loaded buffer");
+            return;
+        };
+        let text = file.text();
+        self.incoming.record_conflicts(
+            buffer,
+            text.revision().generation(),
+            spans,
             file_counts(text).0,
         );
     }

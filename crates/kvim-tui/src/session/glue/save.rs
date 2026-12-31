@@ -806,6 +806,8 @@ impl Session {
             self.language.mark_resync(buffer);
         }
         if !copy {
+            // The save wrote the lines of each conflict.
+            self.incoming.end_conflicts(buffer);
             self.notify_saved(buffer, saved.content);
         }
         // A current save deletes the record of the session. A stale one writes

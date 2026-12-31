@@ -75,7 +75,7 @@ fn a_conflict_paints_with_its_role_in_a_focused_and_an_unfocused_window() {
     let generation = session.buffer().revision().generation();
     session
         .incoming
-        .record_conflicts(buffer, generation, &[LineSpan::new(1, 2)]);
+        .record_conflicts(buffer, generation, &[LineSpan::new(1, 2)], 2);
 
     let conflict = role_background(ThemeRole::Conflict);
     assert_ne!(conflict, role_background(ThemeRole::Incoming));

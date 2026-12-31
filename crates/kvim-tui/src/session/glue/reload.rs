@@ -6,12 +6,13 @@
 
 use std::path::Path;
 
-use kvim_core::TextBuffer;
+use kvim_core::{LineSpan, TextBuffer};
 use kvim_editor::ColumnLimit;
 use kvim_ui::WindowId;
 use kvim_workspace::{
-    BufferId, ExternalChange, FileBuffer, FileIdentity, FileRequest, OpenError, OpenedFile,
-    MergedChange, OutsideChange, ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger, ReloadedBuffer,
+    BufferId, ExternalChange, FileBuffer, FileIdentity, FileRequest, MergedChange, OpenError,
+    OpenedFile, OutsideChange, ReloadOutcome, ReloadRequest, ReloadTarget, ReloadTrigger,
+    ReloadedBuffer,
 };
 
 use crate::session::Session;
@@ -321,9 +322,18 @@ impl Session {
             self.advance_syntax(buffer, &before, after, transaction);
             self.synchronize_language(buffer, &before, after, transaction);
             self.move_findings(buffer, &before);
+            self.move_incoming(buffer);
+            self.record_incoming(buffer, change.merge.incoming());
             self.forget_source_emphasis(buffer, origin);
             self.text_changed(buffer, None);
         }
+        let spans: Vec<LineSpan> = change
+            .merge
+            .conflicts()
+            .iter()
+            .map(|conflict| conflict.buffer)
+            .collect();
+        self.record_conflicts(buffer, &spans);
         if conflicts > 0 {
             let lines = if conflicts == 1 { "change" } else { "changes" };
             self.set_message(

@@ -111,19 +111,32 @@ fn moved_ranges_that_touch_join() {
 }
 
 #[test]
-fn a_cursor_on_a_range_ends_it_and_a_conflict_stays() {
+fn a_cursor_on_a_range_ends_it_and_a_conflict_stays_until_a_save() {
     let mut changes = recorded(&[hunk((1, 3), (1, 3))], 10);
-    changes.record_conflicts(BUFFER, FIRST, &[LineSpan::new(5, 7), LineSpan::new(8, 8)]);
+    changes.record_conflicts(
+        BUFFER,
+        FIRST,
+        &[LineSpan::new(5, 7), LineSpan::new(8, 8)],
+        10,
+    );
     assert!(!changes.mark_seen(BUFFER, FIRST, 0));
     assert!(!changes.mark_seen(BUFFER, FIRST, 5), "a conflict stays");
     assert!(changes.mark_seen(BUFFER, FIRST, 2));
-    assert_eq!(runs(&changes), [(5, 7, Conflict)]);
+    // A conflict without lines of the buffer marks the line after it.
+    assert_eq!(runs(&changes), [(5, 7, Conflict), (8, 9, Conflict)]);
+    changes.end_conflicts(BUFFER);
+    assert!(runs(&changes).is_empty());
 }
 
 #[test]
 fn an_overlap_with_a_conflict_joins_as_a_conflict_and_a_touch_does_not() {
     let mut changes = recorded(&[hunk((1, 3), (1, 3)), hunk((6, 7), (6, 7))], 10);
-    changes.record_conflicts(BUFFER, FIRST, &[LineSpan::new(2, 4), LineSpan::new(7, 8)]);
+    changes.record_conflicts(
+        BUFFER,
+        FIRST,
+        &[LineSpan::new(2, 4), LineSpan::new(7, 8)],
+        10,
+    );
     assert_eq!(
         runs(&changes),
         [(1, 4, Conflict), (6, 7, Incoming), (7, 8, Conflict)]
@@ -148,7 +161,7 @@ fn a_new_generation_ends_every_range() {
 #[test]
 fn the_kind_of_a_line_reads_the_ascending_ranges() {
     let mut changes = recorded(&[hunk((1, 3), (1, 3))], 10);
-    changes.record_conflicts(BUFFER, FIRST, &[LineSpan::new(5, 6)]);
+    changes.record_conflicts(BUFFER, FIRST, &[LineSpan::new(5, 6)], 10);
     let ranges = changes.ranges(BUFFER, FIRST);
     let kinds: Vec<_> = (0..7).map(|line| kind_of(ranges, line)).collect();
     assert_eq!(

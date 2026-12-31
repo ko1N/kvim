@@ -170,11 +170,25 @@ fn a_changed_file_of_a_dirty_buffer_merges_into_its_snapshot() {
     let ReloadOutcome::Merged(change) = checked(&loaded, trigger) else {
         panic!("the dirty buffer merges the file");
     };
-    assert_eq!(change.merge.conflicts().len(), 1, "both changed the first line");
-    assert_eq!(change.merge.incoming().len(), 1, "the added last line applies");
+    assert_eq!(
+        change.merge.conflicts().len(),
+        1,
+        "both changed the first line"
+    );
+    assert_eq!(
+        change.merge.incoming().len(),
+        1,
+        "the added last line applies"
+    );
     assert_eq!(change.identity, loaded.target.identity().expect("readable"));
-    let transaction = change.merge.transaction().expect("the file added a line").clone();
-    buffer.apply(transaction).expect("the transaction fits its snapshot");
+    let transaction = change
+        .merge
+        .transaction()
+        .expect("the file added a line")
+        .clone();
+    buffer
+        .apply(transaction)
+        .expect("the transaction fits its snapshot");
     assert_eq!(buffer.to_string(), "ONE\ntwo\nthree\nfour\n");
     assert_eq!(change.file.to_string(), "1\ntwo\nthree\nfour\n");
 }

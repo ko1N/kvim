@@ -163,24 +163,40 @@ impl IncomingChanges {
     }
 
     /// Marks the lines of each conflict of one merge.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the merge of a dirty buffer records conflicts")
-    )]
+    ///
+    /// The spans name lines of the buffer text of `line_count` lines after
+    /// the merge. A conflict whose buffer side holds no line marks the line
+    /// after it, as a deletion does.
     pub(crate) fn record_conflicts(
         &mut self,
         buffer: BufferId,
         generation: BufferGeneration,
         spans: &[LineSpan],
+        line_count: usize,
     ) {
-        for span in spans.iter().filter(|span| !span.is_empty()) {
-            self.add(
-                buffer,
-                generation,
-                span.start,
-                span.end,
-                ChangeKind::Conflict,
-            );
+        for span in spans {
+            let (first, end) = if !span.is_empty() {
+                (span.start, span.end)
+            } else if line_count == 0 {
+                continue;
+            } else {
+                let line = span.start.min(line_count - 1);
+                (line, line + 1)
+            };
+            self.add(buffer, generation, first, end, ChangeKind::Conflict);
+        }
+    }
+
+    /// Ends every conflict of one buffer, because a save wrote its lines.
+    pub(crate) fn end_conflicts(&mut self, buffer: BufferId) {
+        let Some(changes) = self.buffers.get_mut(&buffer) else {
+            return;
+        };
+        changes
+            .ranges
+            .retain(|range| range.kind != ChangeKind::Conflict);
+        if changes.ranges.is_empty() {
+            self.buffers.remove(&buffer);
         }
     }
 

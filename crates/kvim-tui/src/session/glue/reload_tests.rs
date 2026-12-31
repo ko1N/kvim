@@ -3,7 +3,7 @@
 use ratatui::layout::Rect;
 use tokio_util::sync::CancellationToken;
 
-use kvim_core::{EditTransaction, LineSpan, TextChange};
+use kvim_core::{EditTransaction, TextChange};
 use kvim_input::Mode;
 use kvim_path::WorktreeRelativePath;
 use kvim_settings::EditorSettings;
@@ -13,6 +13,7 @@ use kvim_workspace::{
     BufferPathUpdate, DurableOutcome, ExternalChange, MutationOutcome, WorkspaceResult,
 };
 
+use crate::changes::ChangeKind;
 use crate::language::LanguageRequest;
 use crate::session::test_root;
 use crate::source_presentation::{SourceAnnotation, SourcePresentation};
@@ -656,6 +657,24 @@ fn run_command(session: &mut Session, command: &str) {
     run_file_request(session);
 }
 
+/// Returns the conflict runs of the active buffer as `(first, end)`.
+///
+/// Each run also keeps a save asking (D-009).
+fn conflicts(session: &Session) -> Vec<(usize, usize)> {
+    let runs: Vec<_> = session
+        .incoming
+        .ranges(session.active(), session.buffer().revision().generation())
+        .iter()
+        .filter(|range| range.kind() == ChangeKind::Conflict)
+        .map(|range| (range.first(), range.end()))
+        .collect();
+    assert_eq!(
+        !runs.is_empty(),
+        session.active_buffer().has_open_conflict()
+    );
+    runs
+}
+
 #[test]
 fn an_outside_change_beside_the_unsaved_lines_merges_as_one_undo_step() {
     let (directory, path, mut session) = edited_file("session-merge-beside");
@@ -664,10 +683,20 @@ fn an_outside_change_beside_the_unsaved_lines_merges_as_one_undo_step() {
     std::fs::write(&path, "one\ntwo\nthree\nfour\n").expect("the file is writable");
     run_watch_reload(&mut session, &directory.path);
     assert_eq!(session.buffer().to_string(), "xone\ntwo\nthree\nfour\n");
-    assert!(session.buffer().is_modified(), "the unsaved line stays unsaved");
+    assert!(
+        session.buffer().is_modified(),
+        "the unsaved line stays unsaved"
+    );
     assert_eq!(session.buffer().revision().generation(), generation);
     assert_eq!(external(&session), None);
-    assert!(session.active_buffer().conflicts().is_empty());
+    assert!(conflicts(&session).is_empty());
+    let incoming: Vec<_> = session
+        .incoming
+        .ranges(session.active(), generation)
+        .iter()
+        .map(|range| (range.first(), range.end(), range.kind()))
+        .collect();
+    assert_eq!(incoming, [(3, 4, ChangeKind::Incoming)]);
 
     press(&mut session, 'u');
     assert_eq!(session.buffer().to_string(), "xone\ntwo\nthree\n");
@@ -717,7 +746,7 @@ fn a_conflict_keeps_the_lines_of_the_user_without_markers() {
         "the change beside the conflict applies, and the user's line stays"
     );
     assert!(session.buffer().is_modified());
-    assert_eq!(session.active_buffer().conflicts(), [LineSpan::new(0, 1)]);
+    assert_eq!(conflicts(&session), [(0, 1)]);
     assert_eq!(external(&session), None);
     assert_eq!(
         message(&session),
@@ -731,7 +760,12 @@ fn a_conflict_keeps_the_lines_of_the_user_without_markers() {
         session.buffer().to_string(),
         "xone\ntwo\nthree\nfour\nfive\n"
     );
-    assert_eq!(session.active_buffer().conflicts(), [LineSpan::new(0, 1)]);
+    assert_eq!(conflicts(&session), [(0, 1)]);
+
+    // An edit of the user moves the conflict with its lines.
+    type_keys(&mut session, "Onew");
+    press_code(&mut session, KeyCode::Esc);
+    assert_eq!(conflicts(&session), [(1, 2)]);
 }
 
 #[test]
@@ -740,7 +774,7 @@ fn a_save_with_an_open_conflict_asks_and_the_forced_save_does_not() {
 
     std::fs::write(&path, "ONE!\ntwo\nthree\n").expect("the file is writable");
     run_watch_reload(&mut session, &directory.path);
-    assert_eq!(session.active_buffer().conflicts().len(), 1);
+    assert!(session.active_buffer().has_open_conflict());
 
     run_command(&mut session, "w");
     assert_eq!(
@@ -760,7 +794,7 @@ fn a_save_with_an_open_conflict_asks_and_the_forced_save_does_not() {
         std::fs::read_to_string(&path).expect("the file exists"),
         "xone\ntwo\nthree\n"
     );
-    assert!(session.active_buffer().conflicts().is_empty());
+    assert!(conflicts(&session).is_empty(), "the save ends the conflict");
     assert!(!session.buffer().is_modified());
 }
 
