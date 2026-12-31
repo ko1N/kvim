@@ -76,7 +76,7 @@ mod named;
 #[cfg(feature = "services")]
 pub use file::{
     FileChange, FileIdentity, FileNode, FileTarget, LoadedFile, OpenError, SaveError, SaveIntent,
-    SavedFile, WriteEnd, WriteNotice, identity, load, load_named, render_content, save,
+    SavedFile, WriteEnd, WriteNotice, load, load_named, render_content,
 };
 #[cfg(feature = "services")]
 pub use named::NamedPathError;

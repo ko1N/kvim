@@ -189,8 +189,7 @@ impl Simulation {
         if let Some(point) = fault {
             inject_failure(point);
         }
-        let outcome = file::save(
-            &self.target,
+        let outcome = self.target.save(
             &content,
             self.expected,
             intent,
@@ -209,7 +208,7 @@ impl Simulation {
                 if on_disk != content {
                     self.fail("a committed save left another content on disk");
                 }
-                let observed = file::identity(&self.target).expect("the file is readable");
+                let observed = self.target.identity().expect("the file is readable");
                 if observed != Some(saved.identity) {
                     self.fail("a committed save returned an identity that is not the file's");
                 }
@@ -264,7 +263,7 @@ impl Simulation {
                 // the file again before the next save.
                 self.clean = false;
                 self.disk = on_disk;
-                self.expected = file::identity(&self.target).expect("the file is readable");
+                self.expected = self.target.identity().expect("the file is readable");
                 self.external_since = false;
             }
         }

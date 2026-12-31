@@ -7,7 +7,7 @@ use kvim_settings::FileSettings;
 
 use super::*;
 use crate::temp::TempDir;
-use crate::{FileTarget, OpenError, SaveError, SaveIntent, identity, load_named, save};
+use crate::{FileTarget, OpenError, SaveError, SaveIntent, load_named};
 use kvim_path::WorktreeRoot;
 use std::sync::Arc;
 
@@ -93,10 +93,9 @@ fn save_after(change: impl FnOnce(&TempDir), label: &str) -> (TempDir, Result<()
     )
     .expect("a missing file opens empty");
     fs::write(base.join("out/deep/note"), "first\n").expect("the test writes the file");
-    let expected = identity(&loaded.target).expect("the file is readable");
+    let expected = loaded.target.identity().expect("the file is readable");
     change(&base);
-    let outcome = save(
-        &loaded.target,
+    let outcome = loaded.target.save(
         "mine\n",
         expected,
         SaveIntent::Checked,

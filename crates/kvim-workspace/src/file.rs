@@ -495,7 +495,67 @@ impl FileTarget {
         }
     }
 
-    /// [`save`], which also reports to the notice of the caller.
+    /// Reads the current state of one file without reading its content.
+    ///
+    /// A path that holds no file is not a failure. The result is then `None`, which
+    /// [`FileIdentity::compare`] reads as a missing file.
+    ///
+    /// The call blocks. Run it on the bounded worker service only.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OpenError::Read`] when the metadata read failed for another reason
+    /// than a missing file.
+    pub fn identity(&self) -> Result<Option<FileIdentity>, OpenError> {
+        let metadata = match &self.place {
+            Place::Inside { root, .. } => {
+                let resolved = self.validate_stored_target()?;
+                root.directory().metadata(resolved.path().as_path())
+            }
+            Place::Outside { directory, name } => {
+                if real_path(&self.absolute)? != self.absolute {
+                    return Err(OpenError::Named(NamedPathError::Replaced));
+                }
+                open_outside(directory).and_then(|(handle, _)| handle.metadata(name))
+            }
+        };
+        match metadata {
+            Ok(metadata) => Ok(Some(FileIdentity::from_metadata(&metadata))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(OpenError::Read(error)),
+        }
+    }
+
+    /// Replaces one file with the buffer content.
+    ///
+    /// The `expected` identity is the state that kvim observed at load time or
+    /// after the last save. A different current state is a conflict, so the save
+    /// changes nothing. [`SaveIntent`] states which refusals the save passes over.
+    ///
+    /// A file with several hard links, a file whose owner or group a new file
+    /// cannot take, and a file in a directory that refuses writes, is written in
+    /// place after a backup copy. Every other file is replaced by a rename. The
+    /// backup copy lies beside the file, or below `state_directory` when the
+    /// directory of the file takes none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaveError::Conflict`] for an external change,
+    /// [`SaveError::ReadOnly`] for a file without write permission, and the write
+    /// or replace failure. An unchanged outcome leaves the original file as it was.
+    pub fn save(
+        &self,
+        content: &str,
+        expected: Option<FileIdentity>,
+        intent: SaveIntent,
+        files: &FileSettings,
+        state_directory: Option<&Path>,
+    ) -> DurableOutcome<SavedFile, SaveError> {
+        let notice = WriteNotice::default();
+        self.save_noting(content, expected, intent, files, state_directory, &notice)
+    }
+
+    /// [`FileTarget::save`], which also reports to the notice of the caller.
     pub(crate) fn save_noting(
         &self,
         content: &str,
@@ -821,37 +881,6 @@ fn loaded(
     })
 }
 
-/// Reads the current state of one file without reading its content.
-///
-/// A path that holds no file is not a failure. The result is then `None`, which
-/// [`FileIdentity::compare`] reads as a missing file.
-///
-/// The call blocks. Run it on the bounded worker service only.
-///
-/// # Errors
-///
-/// Returns [`OpenError::Read`] when the metadata read failed for another reason
-/// than a missing file.
-pub fn identity(target: &FileTarget) -> Result<Option<FileIdentity>, OpenError> {
-    let metadata = match &target.place {
-        Place::Inside { root, .. } => {
-            let resolved = target.validate_stored_target()?;
-            root.directory().metadata(resolved.path().as_path())
-        }
-        Place::Outside { directory, name } => {
-            if real_path(&target.absolute)? != target.absolute {
-                return Err(OpenError::Named(NamedPathError::Replaced));
-            }
-            open_outside(directory).and_then(|(handle, _)| handle.metadata(name))
-        }
-    };
-    match metadata {
-        Ok(metadata) => Ok(Some(FileIdentity::from_metadata(&metadata))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(OpenError::Read(error)),
-    }
-}
-
 /// The outcome of one successful save.
 #[derive(Debug)]
 pub struct SavedFile {
@@ -859,35 +888,6 @@ pub struct SavedFile {
     pub target: FileTarget,
     /// The observed state of the new file.
     pub identity: FileIdentity,
-}
-
-/// Replaces one file with the buffer content.
-///
-/// The `expected` identity is the state that kvim observed at load time or
-/// after the last save. A different current state is a conflict, so the save
-/// changes nothing. [`SaveIntent`] states which refusals the save passes over.
-///
-/// A file with several hard links, a file whose owner or group a new file
-/// cannot take, and a file in a directory that refuses writes, is written in
-/// place after a backup copy. Every other file is replaced by a rename. The
-/// backup copy lies beside the file, or below `state_directory` when the
-/// directory of the file takes none.
-///
-/// # Errors
-///
-/// Returns [`SaveError::Conflict`] for an external change,
-/// [`SaveError::ReadOnly`] for a file without write permission, and the write
-/// or replace failure. An unchanged outcome leaves the original file as it was.
-pub fn save(
-    target: &FileTarget,
-    content: &str,
-    expected: Option<FileIdentity>,
-    intent: SaveIntent,
-    files: &FileSettings,
-    state_directory: Option<&Path>,
-) -> DurableOutcome<SavedFile, SaveError> {
-    let notice = WriteNotice::default();
-    target.save_noting(content, expected, intent, files, state_directory, &notice)
 }
 
 /// What the worker of one write tells a caller that no longer waits for it.

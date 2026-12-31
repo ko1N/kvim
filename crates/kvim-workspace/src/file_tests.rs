@@ -25,8 +25,7 @@ fn save_loaded(
     content: &str,
     intent: SaveIntent,
 ) -> DurableOutcome<SavedFile, SaveError> {
-    save(
-        &loaded.target,
+    loaded.target.save(
         content,
         loaded.identity,
         intent,
@@ -300,14 +299,9 @@ fn save_with_state(
     state: Option<&Path>,
 ) -> DurableOutcome<SavedFile, SaveError> {
     let files = FileSettings::default();
-    save(
-        &loaded.target,
-        "new\n",
-        loaded.identity,
-        intent,
-        &files,
-        state,
-    )
+    loaded
+        .target
+        .save("new\n", loaded.identity, intent, &files, state)
 }
 
 #[test]
@@ -451,7 +445,7 @@ fn a_named_pipe_blocks_neither_a_load_nor_a_save() {
             let name = WorktreeRelativePath::new("a").expect("the name is relative");
             (
                 load(&root, &name, &files).map(drop),
-                save(&target, "new\n", None, SaveIntent::Force, &files, None),
+                target.save("new\n", None, SaveIntent::Force, &files, None),
             )
         });
 

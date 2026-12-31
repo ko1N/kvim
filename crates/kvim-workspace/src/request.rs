@@ -410,7 +410,7 @@ impl ReloadTarget {
         files: &FileSettings,
         state_directory: Option<&Path>,
     ) -> Result<ReloadOutcome, OpenError> {
-        let current = file::identity(&self.target)?;
+        let current = self.target.identity()?;
         let change = match self.trigger {
             // A file that does not exist carries no text to read. The buffer holds
             // the only copy, so it keeps its text and stays editable.

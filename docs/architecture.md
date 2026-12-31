@@ -932,6 +932,9 @@ patch release must not intentionally break a documented public facade.
     `kvim_ui::CandidateCoverage` in place of the `truncated` flag. A host passes
     `CandidateCoverage::Complete` for `false` and `Truncated` for `true`, or
     `CandidateCoverage::from_truncated(flag)`.
+  - `kvim_workspace::identity(&target)` and `kvim_workspace::save(&target, ...)` are the
+    methods `FileTarget::identity` and `FileTarget::save`. A caller writes
+    `target.identity()` and `target.save(...)` with the remaining arguments.
 
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays

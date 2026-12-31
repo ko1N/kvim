@@ -161,15 +161,16 @@ fn a_save_replaces_the_file_and_keeps_its_permissions() {
         fs::set_permissions(&path, Permissions::from_mode(0o640)).expect("the file is owned");
     }
 
-    let saved = file::save(
-        &loaded.target,
-        "new content\n",
-        loaded.identity,
-        file::SaveIntent::Checked,
-        &FileSettings::default(),
-        None,
-    )
-    .expect("the recorded identity still matches");
+    let saved = loaded
+        .target
+        .save(
+            "new content\n",
+            loaded.identity,
+            file::SaveIntent::Checked,
+            &FileSettings::default(),
+            None,
+        )
+        .expect("the recorded identity still matches");
     assert_eq!(
         fs::read_to_string(&path).expect("the file exists"),
         "new content\n"
@@ -195,15 +196,16 @@ fn a_save_leaves_no_temporary_file_behind() {
     let root = root(&directory);
     let loaded =
         load_path(&root, &directory, &path, &FileSettings::default()).expect("the file is small");
-    file::save(
-        &loaded.target,
-        "new\n",
-        loaded.identity,
-        file::SaveIntent::Checked,
-        &FileSettings::default(),
-        None,
-    )
-    .expect("the save succeeds");
+    loaded
+        .target
+        .save(
+            "new\n",
+            loaded.identity,
+            file::SaveIntent::Checked,
+            &FileSettings::default(),
+            None,
+        )
+        .expect("the save succeeds");
 
     let entries: Vec<PathBuf> = fs::read_dir(&directory.path)
         .expect("the directory exists")
@@ -267,8 +269,7 @@ fn an_external_change_becomes_a_conflict_instead_of_an_overwrite() {
 
     fs::write(&path, "another program wrote this\n").expect("the file is writable");
     assert!(matches!(
-        file::save(
-            &loaded.target,
+        loaded.target.save(
             "kvim wrote this\n",
             loaded.identity,
             file::SaveIntent::Checked,
@@ -295,8 +296,7 @@ fn a_file_that_appeared_after_the_open_becomes_a_conflict() {
 
     fs::write(&path, "another program created this\n").expect("the directory is writable");
     assert!(matches!(
-        file::save(
-            &loaded.target,
+        loaded.target.save(
             "kvim wrote this\n",
             loaded.identity,
             file::SaveIntent::Checked,
@@ -316,8 +316,7 @@ fn an_atomic_save_failure_after_rename_is_indeterminate() {
         load_path(&root, &directory, &path, &FileSettings::default()).expect("the file loads");
 
     inject_failure(FailurePoint::SaveAfterRename);
-    let outcome = file::save(
-        &loaded.target,
+    let outcome = loaded.target.save(
         "new\n",
         loaded.identity,
         file::SaveIntent::Checked,
@@ -345,8 +344,7 @@ fn a_partial_direct_save_is_indeterminate() {
     };
 
     inject_failure(FailurePoint::SaveDirectPartial);
-    let outcome = file::save(
-        &loaded.target,
+    let outcome = loaded.target.save(
         "new\n",
         loaded.identity,
         file::SaveIntent::Checked,
@@ -374,8 +372,7 @@ fn a_direct_save_sync_failure_is_indeterminate_for_empty_content() {
     };
 
     inject_failure(FailurePoint::SaveDirectSync);
-    let outcome = file::save(
-        &loaded.target,
+    let outcome = loaded.target.save(
         "",
         loaded.identity,
         file::SaveIntent::Checked,
@@ -404,14 +401,7 @@ fn a_non_atomic_save_can_create_a_new_file() {
         ..FileSettings::default()
     };
 
-    let outcome = file::save(
-        &target,
-        "new\n",
-        None,
-        file::SaveIntent::Checked,
-        &settings,
-        None,
-    );
+    let outcome = target.save("new\n", None, file::SaveIntent::Checked, &settings, None);
 
     assert!(matches!(outcome, DurableOutcome::Committed(_)));
     assert_eq!(fs::read_to_string(path).expect("the file exists"), "new\n");
@@ -460,15 +450,16 @@ fn a_save_through_a_symlink_replaces_the_target_file() {
     let root = root(&directory);
     let loaded = load_path(&root, &directory, &link, &FileSettings::default())
         .expect("the target is a small file");
-    let saved = file::save(
-        &loaded.target,
-        "new\n",
-        loaded.identity,
-        file::SaveIntent::Checked,
-        &FileSettings::default(),
-        None,
-    )
-    .expect("the save succeeds");
+    let saved = loaded
+        .target
+        .save(
+            "new\n",
+            loaded.identity,
+            file::SaveIntent::Checked,
+            &FileSettings::default(),
+            None,
+        )
+        .expect("the save succeeds");
 
     assert_eq!(
         fs::read_to_string(&target).expect("the target exists"),
@@ -1115,15 +1106,16 @@ mod confinement {
                 .as_path(),
             std::path::Path::new("actual/nested/new.rs")
         );
-        file::save(
-            &loaded.target,
-            "new\n",
-            None,
-            file::SaveIntent::Checked,
-            &FileSettings::default(),
-            None,
-        )
-        .expect("the validated existing parent accepts the new file");
+        loaded
+            .target
+            .save(
+                "new\n",
+                None,
+                file::SaveIntent::Checked,
+                &FileSettings::default(),
+                None,
+            )
+            .expect("the validated existing parent accepts the new file");
         assert_eq!(
             fs::read_to_string(directory.join("actual/nested/new.rs"))
                 .expect("the new file exists"),
@@ -1143,8 +1135,7 @@ mod confinement {
         symlink("replacement.rs", &target).expect("the temporary directory supports links");
 
         assert!(matches!(
-            file::save(
-                &loaded.target,
+            loaded.target.save(
                 "editor\n",
                 loaded.identity,
                 file::SaveIntent::Checked,
@@ -1218,8 +1209,7 @@ fn a_save_that_cannot_sync_its_directory_is_not_committed() {
     .expect("the target resolves");
 
     inject_failure(FailurePoint::SaveDirectorySync);
-    let outcome = file::save(
-        &loaded.target,
+    let outcome = loaded.target.save(
         "new\n",
         loaded.identity,
         file::SaveIntent::Checked,
