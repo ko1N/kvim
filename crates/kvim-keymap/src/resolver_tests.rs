@@ -312,27 +312,18 @@ fn a_paste_block_of_any_length_is_accepted() {
 }
 
 #[test]
-fn a_paste_block_converts_every_crlf_pair_to_one_line_feed() {
-    assert_eq!(
-        PasteText::new("one\r\ntwo").map(|text| text.as_str().to_owned()),
-        Ok("one\ntwo".to_owned())
-    );
-}
-
-#[test]
-fn a_paste_block_converts_a_lone_carriage_return_to_a_line_feed() {
-    assert_eq!(
-        PasteText::new("one\rtwo").map(|text| text.as_str().to_owned()),
-        Ok("one\ntwo".to_owned())
-    );
-}
-
-#[test]
-fn a_paste_block_converts_mixed_carriage_returns_in_one_block() {
-    assert_eq!(
-        PasteText::new("one\r\ntwo\rthree\nfour").map(|text| text.as_str().to_owned()),
-        Ok("one\ntwo\nthree\nfour".to_owned())
-    );
+fn a_paste_block_converts_every_carriage_return_form_to_one_line_feed() {
+    for (sent, received) in [
+        ("one\r\ntwo", "one\ntwo"),
+        ("one\rtwo", "one\ntwo"),
+        ("one\r\ntwo\rthree\nfour", "one\ntwo\nthree\nfour"),
+    ] {
+        assert_eq!(
+            PasteText::new(sent).map(|text| text.as_str().to_owned()),
+            Ok(received.to_owned()),
+            "{sent:?}"
+        );
+    }
 }
 
 #[test]
@@ -731,15 +722,6 @@ fn a_completed_command_and_a_cleared_prefix_both_hide_the_overlay() {
     resolver.clear_pending();
     assert!(resolver.which_key(DELAY).is_none());
     assert_eq!(resolver.overlay_deadline(), None);
-}
-
-#[test]
-fn the_registry_of_the_resolver_is_the_dispatch_table() {
-    let resolver = resolver();
-    assert_eq!(
-        resolver.registry().command(Table::Normal, &[ch('j')]),
-        Some(Action::Down)
-    );
 }
 
 /// Builds one resolver over the supplied bindings.

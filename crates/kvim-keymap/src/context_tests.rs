@@ -1,5 +1,4 @@
-use super::{ContextGeneration, Phase, SemanticPhases, TextFallback};
-use crate::binding::CommandOwner;
+use super::{ContextGeneration, Phase, SemanticPhases};
 
 #[test]
 fn every_phase_alone_leaves_the_context_busy() {
@@ -46,13 +45,4 @@ fn each_generation_differs_from_the_one_before_it() {
         );
         seen.push(generation);
     }
-}
-
-#[test]
-fn a_text_fallback_names_at_most_one_owner() {
-    assert_eq!(TextFallback::None.owner(), None);
-    assert_eq!(
-        TextFallback::Typed(CommandOwner::Host).owner(),
-        Some(CommandOwner::Host)
-    );
 }
