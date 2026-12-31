@@ -247,7 +247,7 @@ pub struct Session {
     ///
     /// At most one question waits, so a second request opens none. See
     /// `docs/input-actions.md`.
-    confirmation: Option<OpenQuestion>,
+    confirmation: Confirmations,
     /// The value of one environment variable, for a typed path.
     variables: fn(&str) -> Option<OsString>,
     /// The home directory, for a `~` in a typed path.
@@ -376,7 +376,7 @@ impl Session {
             source: SourceView::new(),
             search: SearchState::default(),
             prompt: PromptState::default(),
-            confirmation: None,
+            confirmation: Confirmations::default(),
             variables: no_variable,
             home_directory: None,
             file_reach: FileReach::default(),
@@ -840,11 +840,11 @@ impl Session {
         let mut redraw = Redraw::Skipped;
         // The question owns the keys above the prompt, so it closes first and
         // the prompt below it closes next.
-        match &self.confirmation {
+        match &self.confirmation.open {
             // A cancel is not the answer no, which lets a closing save close
             // its window. It drops the question and keeps the file.
             Some(OpenQuestion::Confirm(_)) if self.asks_about_result() => {
-                self.confirmation = None;
+                self.confirmation.open = None;
                 self.sync_context();
                 redraw = self.start_waiting().or(Redraw::Needed);
             }
@@ -1080,7 +1080,7 @@ impl Session {
             // and one undo unit. A float is decoration of one answer, so the
             // paste closes it exactly as a key does.
             TerminalEvent::Paste(text) => {
-                if self.confirmation.is_some() {
+                if self.confirmation.open.is_some() {
                     Redraw::Skipped
                 } else {
                     let closed = self.close_float();
@@ -1103,7 +1103,7 @@ impl Session {
             // so a rejected chord never runs the binding of its unmodified key.
             TerminalEvent::FocusGained => Redraw::Skipped,
             TerminalEvent::Unsupported => {
-                if self.confirmation.is_some() {
+                if self.confirmation.open.is_some() {
                     Redraw::Skipped
                 } else {
                     let resolution = self.resolver.unsupported();
@@ -1158,7 +1158,7 @@ impl Session {
             editing: &self.editing,
             search: self.search.active.as_ref(),
             prompt: self.prompt.line.as_ref(),
-            confirmation: self.confirmation.as_ref(),
+            confirmation: self.confirmation.open.as_ref(),
             message: self.messages.message.as_ref(),
             float: self.float.as_ref(),
             which_key: self.messages.which_key.as_deref().map(|rows| WhichKeyView {
@@ -1216,7 +1216,7 @@ impl Session {
             picker.set_preview_rows(usize::from(area.height));
         }
         // No key answers a question before a frame of the new size shows it.
-        if let Some(question) = &self.confirmation {
+        if let Some(question) = &self.confirmation.open {
             question.invalidate();
         }
         self.windows
@@ -1226,7 +1226,7 @@ impl Session {
 
     /// Resolves one key and applies the command, the prompt edit, or the text.
     fn handle_key(&mut self, key: Key, now: Duration) -> Redraw {
-        if self.confirmation.is_some() {
+        if self.confirmation.open.is_some() {
             return self.drive_confirmation_key(dialog_key(key));
         }
         // A float is decoration of one answer, so the next key closes it.
@@ -1490,7 +1490,7 @@ impl Session {
     /// owner calls it.
     fn sync_context(&mut self) {
         let below = self.input_scope().context();
-        let context = if self.confirmation.is_some() {
+        let context = if self.confirmation.open.is_some() {
             below.open_confirmation()
         } else if let Some(prompt) = self.prompt.line.as_ref() {
             below.open_prompt(prompt.kind)
@@ -1582,7 +1582,7 @@ use clipboard_ops::{ClipboardActivity, ClipboardWork, PendingPaste};
 use close::UnsavedChanges;
 use command_line::no_variable;
 pub(crate) use confirm::ConfirmedAction;
-use confirm::{OpenQuestion, YesNo, dialog_key};
+use confirm::{Confirmations, OpenQuestion, YesNo, dialog_key};
 pub use file_ops::open::FileReach;
 use file_ops::save::RunEnd;
 use file_ops::{PendingFile, Waiting, WaitingWrite};

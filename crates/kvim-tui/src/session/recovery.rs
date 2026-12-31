@@ -601,14 +601,14 @@ impl Session {
     /// a mode, and while older input waits (D-017).
     pub(crate) fn reconcile_recovery_question(&mut self) -> Redraw {
         let mut redraw = Redraw::Skipped;
-        match &self.confirmation {
+        match &self.confirmation.open {
             Some(OpenQuestion::Confirm(_)) => return redraw,
             Some(OpenQuestion::Recovery(question)) => {
                 let identity = question.identity();
                 if identity.buffer == self.active() && self.recovery.asks_about(identity) {
                     return redraw;
                 }
-                self.confirmation = None;
+                self.confirmation.open = None;
                 self.sync_context();
                 redraw = Redraw::Needed;
             }
@@ -624,7 +624,7 @@ impl Session {
             && !self.holds_input()
             && !self.replays_input();
         if free && let Some(question) = self.next_recovery_question() {
-            self.confirmation = Some(OpenQuestion::Recovery(question));
+            self.confirmation.open = Some(OpenQuestion::Recovery(question));
             self.sync_context();
             redraw = Redraw::Needed;
         }
@@ -671,7 +671,7 @@ impl Session {
             QuestionInput::Moved => return Redraw::Needed,
             QuestionInput::Ignored => return Redraw::Skipped,
         };
-        let Some(OpenQuestion::Recovery(question)) = self.confirmation.take() else {
+        let Some(OpenQuestion::Recovery(question)) = self.confirmation.open.take() else {
             debug_assert!(false, "a recovery answer requires the open question");
             return Redraw::Skipped;
         };

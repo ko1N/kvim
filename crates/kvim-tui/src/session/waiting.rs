@@ -181,7 +181,7 @@ impl Session {
     /// Stops the current wait. `None` leaves the `Ctrl-C` to its binding.
     pub(super) fn stop_waiting_work(&mut self) -> Option<Redraw> {
         // A visible question takes the key, and it answers with the safe choice.
-        if self.confirmation.is_some() {
+        if self.confirmation.open.is_some() {
             return None;
         }
         self.stop_format_or_file_work().or_else(|| {
@@ -667,7 +667,7 @@ impl Session {
                 .map(|name| name.path.absolute(&self.root));
             saves.push((buffer, named));
         }
-        if let Some(OpenQuestion::Confirm(confirmation)) = &self.confirmation
+        if let Some(OpenQuestion::Confirm(confirmation)) = &self.confirmation.open
             && let ConfirmedAction::OverwriteChanged { buffer, run, .. } = &confirmation.action
         {
             saves.push((*buffer, None));
@@ -767,7 +767,7 @@ impl Session {
 
     /// Returns what the user waits for, as the notice names it.
     fn waiting_notice(&self) -> Option<String> {
-        if self.confirmation.is_some() {
+        if self.confirmation.open.is_some() {
             return None;
         }
         let name = |buffer: BufferId| {

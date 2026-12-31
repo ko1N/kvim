@@ -40,7 +40,7 @@ impl Session {
     }
 
     pub(super) fn handle_pointer(&mut self, pointer: PointerEvent, now: Duration) -> Redraw {
-        if self.confirmation.is_some() {
+        if self.confirmation.open.is_some() {
             return self.drive_confirmation_pointer(dialog_pointer_event(pointer));
         }
         match pointer.action() {

@@ -43,7 +43,7 @@ fn confirmation_pointer_uses_the_retained_non_zero_placement() {
 
     let mut target = CellBuffer::empty(Rect::new(0, 0, 47, 13));
     session
-        .confirmation
+        .confirmation.open
         .as_ref()
         .expect("the confirmation is open")
         .confirmation()
@@ -56,7 +56,7 @@ fn confirmation_pointer_uses_the_retained_non_zero_placement() {
             Style::default(),
         );
     let placement = session
-        .confirmation
+        .confirmation.open
         .as_ref()
         .and_then(OpenQuestion::placement)
         .expect("a successful frame publishes its exact placement");
@@ -90,7 +90,7 @@ fn confirmation_pointer_uses_the_retained_non_zero_placement() {
 
     session.open_confirmation("Delete one entry", ConfirmedAction::Report);
     session
-        .confirmation
+        .confirmation.open
         .as_ref()
         .expect("the second confirmation is open")
         .confirmation()
@@ -103,7 +103,7 @@ fn confirmation_pointer_uses_the_retained_non_zero_placement() {
             Style::default(),
         );
     let yes = session
-        .confirmation
+        .confirmation.open
         .as_ref()
         .and_then(OpenQuestion::placement)
         .expect("the second frame publishes a placement")
@@ -125,7 +125,7 @@ fn confirmation_pointer_consumes_popup_background_and_outside_input() {
     session.open_confirmation("Delete one entry", ConfirmedAction::Report);
     let _ = draw(&session);
     let placement = session
-        .confirmation
+        .confirmation.open
         .as_ref()
         .and_then(OpenQuestion::placement)
         .expect("the frame publishes a placement");
@@ -174,7 +174,7 @@ fn confirmation_pointer_needs_a_current_successful_frame() {
 
     let _ = draw(&session);
     let choice = session
-        .confirmation
+        .confirmation.open
         .as_ref()
         .and_then(OpenQuestion::placement)
         .expect("the frame publishes a placement")
@@ -192,7 +192,7 @@ fn confirmation_pointer_needs_a_current_successful_frame() {
     );
     assert!(
         session
-            .confirmation
+            .confirmation.open
             .as_ref()
             .and_then(OpenQuestion::placement)
             .is_none(),
@@ -212,7 +212,7 @@ fn a_too_small_confirmation_frame_publishes_no_pointer_placement() {
     let _ = draw(&session);
     assert!(
         session
-            .confirmation
+            .confirmation.open
             .as_ref()
             .and_then(OpenQuestion::placement)
             .is_none()

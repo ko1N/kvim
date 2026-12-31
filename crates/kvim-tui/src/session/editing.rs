@@ -29,7 +29,7 @@ impl Session {
     /// [`PromptEdit::of_command`] owns the prompt mapping. An open dialog
     /// consumes every command that reached this boundary.
     pub(super) fn route_to_open_line(&mut self, command: Command) -> Option<Redraw> {
-        if self.confirmation.is_some() {
+        if self.confirmation.open.is_some() {
             return Some(self.drive_confirmation_key(DialogKey::Unsupported));
         }
         // An open picker owns its own chords above the query line, so only the
@@ -378,7 +378,7 @@ impl Session {
         // Literal text names no target, so it never completes an operator.
         self.resolver.abort_operator();
         // An open dialog owns pasted text but does not treat it as an answer.
-        if self.confirmation.is_some() {
+        if self.confirmation.open.is_some() {
             return Redraw::Skipped;
         }
         if let Some(prompt) = self.prompt.line.as_mut() {

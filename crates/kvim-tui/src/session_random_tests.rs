@@ -249,7 +249,7 @@ fn run(seed: u64, trace: &mut Vec<String>, reached: &mut BTreeSet<Reached>) {
             key(&mut session, Key::ctrl(KeyCode::Char('c')), now);
         }
         // The user enlarges a terminal that cannot show the open question.
-        if session.confirmation.is_some() && area.height < 24 && random.below(4) == 0 {
+        if session.confirmation.open.is_some() && area.height < 24 && random.below(4) == 0 {
             trace.push("enlarge".to_owned());
             let grown = TerminalEvent::Resize {
                 columns: 80,

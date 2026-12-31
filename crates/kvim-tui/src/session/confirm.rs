@@ -114,6 +114,16 @@ pub(crate) enum ConfirmedAction {
     Report,
 }
 
+/// The confirmation slot of one session.
+///
+/// At most one question waits, so a second request opens none. See
+/// `docs/input-actions.md`.
+#[derive(Debug, Default)]
+pub(super) struct Confirmations {
+    /// The question that waits for a named choice, while one is open.
+    pub(super) open: Option<OpenQuestion>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum YesNo {
     Yes,
@@ -246,7 +256,7 @@ impl Session {
         question: impl Into<String>,
         action: ConfirmedAction,
     ) -> ConfirmationRequest {
-        if self.confirmation.is_some() {
+        if self.confirmation.open.is_some() {
             return ConfirmationRequest::Refused;
         }
         let question: String = question.into();
@@ -268,7 +278,7 @@ impl Session {
         .expect("Kvim's fixed yes/no dialog meets every published bound")
         .with_icon('⚠')
         .expect("the warning sign occupies one terminal cell");
-        self.confirmation = Some(OpenQuestion::Confirm(Confirmation {
+        self.confirmation.open = Some(OpenQuestion::Confirm(Confirmation {
             face: QuestionFace::new(Some(dialog), text, YES_NO),
             action,
         }));
@@ -280,14 +290,14 @@ impl Session {
     ///
     /// Input that the shell reads before that frame cannot answer it.
     pub(crate) fn question_awaits_frame(&self) -> bool {
-        self.confirmation
+        self.confirmation.open
             .as_ref()
             .is_some_and(OpenQuestion::awaits_frame)
     }
 
     /// Drives one portable key through the generic dialog.
     pub(super) fn drive_confirmation_key(&mut self, key: DialogKey) -> Redraw {
-        if let Some(OpenQuestion::Confirm(confirmation)) = &self.confirmation
+        if let Some(OpenQuestion::Confirm(confirmation)) = &self.confirmation.open
             && matches!(
                 confirmation.action,
                 ConfirmedAction::OverwriteChanged { .. }
@@ -306,7 +316,7 @@ impl Session {
                 _ => Redraw::Skipped,
             };
         }
-        let input = match self.confirmation.as_mut() {
+        let input = match self.confirmation.open.as_mut() {
             Some(OpenQuestion::Confirm(confirmation)) => confirmation.face.key(key),
             Some(OpenQuestion::Recovery(question)) => {
                 let input = question.face.key(key);
@@ -330,7 +340,7 @@ impl Session {
 
     /// Drives one portable pointer event through the last rendered placement.
     pub(super) fn drive_confirmation_pointer(&mut self, event: DialogPointerEvent) -> Redraw {
-        let input = match self.confirmation.as_mut() {
+        let input = match self.confirmation.open.as_mut() {
             Some(OpenQuestion::Confirm(confirmation)) => confirmation.face.pointer(event),
             Some(OpenQuestion::Recovery(question)) => {
                 let input = question.face.pointer(event);
@@ -346,7 +356,7 @@ impl Session {
 
     /// Closes the open confirmation and runs only its affirmative action.
     pub(super) fn answer_confirmation(&mut self, answer: YesNo) -> Redraw {
-        let Some(OpenQuestion::Confirm(confirmation)) = self.confirmation.take() else {
+        let Some(OpenQuestion::Confirm(confirmation)) = self.confirmation.open.take() else {
             debug_assert!(false, "an answer requires one open confirmation");
             return Redraw::Skipped;
         };
@@ -385,7 +395,7 @@ impl Session {
     /// answer.
     pub(super) fn asks_about_result(&self) -> bool {
         matches!(
-            &self.confirmation,
+            &self.confirmation.open,
             Some(OpenQuestion::Confirm(Confirmation {
                 action: ConfirmedAction::OverwriteChanged { .. }
                     | ConfirmedAction::Overwrite { .. },
@@ -427,8 +437,8 @@ impl Session {
         };
         // The record of a recovery question stays undecided, so kvim asks
         // about it again after this answer.
-        if matches!(self.confirmation, Some(OpenQuestion::Recovery(_))) {
-            self.confirmation = None;
+        if matches!(self.confirmation.open, Some(OpenQuestion::Recovery(_))) {
+            self.confirmation.open = None;
         }
         // A half-typed key sequence ends here, so it cannot run after the
         // answer.

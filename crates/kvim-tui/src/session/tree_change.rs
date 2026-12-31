@@ -277,7 +277,7 @@ impl Session {
         };
         // A change that waits for a save, or for the answer of its question
         // about a taken destination, changed nothing.
-        let asked = match &self.confirmation {
+        let asked = match &self.confirmation.open {
             Some(OpenQuestion::Confirm(confirmation)) => match &confirmation.action {
                 ConfirmedAction::Overwrite { change, .. } => Some(change),
                 _ => None,

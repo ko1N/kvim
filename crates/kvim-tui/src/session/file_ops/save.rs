@@ -515,7 +515,7 @@ impl Session {
             }
             _ => false,
         };
-        let asks = match &self.confirmation {
+        let asks = match &self.confirmation.open {
             Some(OpenQuestion::Confirm(Confirmation {
                 action: ConfirmedAction::OverwriteChanged { buffer, run, .. },
                 ..
