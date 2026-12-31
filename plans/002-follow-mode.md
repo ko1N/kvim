@@ -143,12 +143,14 @@ Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
   Depends on: 10
   Parallel: no - the public interface
 
-- [ ] Slice 12: Bring back the previous text of one change
+- [x] Slice 12: Bring back the previous text of one change
   Goal: `Space gu` replaces the lines of the change under the cursor with their previous text, as one undo step. On a conflict it takes the lines of the file.
   Acceptance: The key works for an incoming change, a commit change, and a conflict. `u` undoes it. A change whose base is gone reports that fact and changes nothing.
   Verification: Session tests for the three kinds and for undo.
   Depends on: 8
   Parallel: yes with 11 - the session keys only
+  Done. `session/glue/change_restore.rs` builds one line replacement, so one `u` undoes it. The replaced range ends, and so does a conflict.
+  An untracked file has no committed text, so `Space gu` changes nothing there. Commit marks of an older revision wait for the next comparison.
 
 - [ ] Slice 13: Close the plan
   Goal: Every deferred check runs once, on Linux and on macOS. The throwaway tests go, and the documents state the final behavior.
