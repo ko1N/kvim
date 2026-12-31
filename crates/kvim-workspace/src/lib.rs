@@ -39,6 +39,8 @@ mod mutation;
 #[cfg(feature = "services")]
 mod open;
 #[cfg(feature = "services")]
+mod paged;
+#[cfg(feature = "services")]
 mod picker;
 #[cfg(feature = "services")]
 mod picker_request;
@@ -96,6 +98,12 @@ pub use git_committed::{CommittedText, CommittedTextRequest, GitHead};
 pub use mutation::{
     BufferPathUpdate, FileOperation, MutationError, MutationOutcome, MutationPlan, NamedEntry,
     OpenBuffer, Overwrite, ReplacedBuffer, TakenDestination, TransferMode,
+};
+#[cfg(feature = "services")]
+pub use paged::{
+    INDEX_BATCH_PAGES, IndexBatch, IndexEnd, IndexOutcome, IndexRequest, PAGE_CACHE_BYTES,
+    PageReadError, PageRequest, PageResult, PageWant, PagedFile, ResidentPages, WorkerPages,
+    page_checksum,
 };
 #[cfg(feature = "services")]
 pub use picker::{

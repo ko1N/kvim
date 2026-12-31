@@ -128,12 +128,16 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   An edit at the end of a running load returns `PagedEditError::LoadingEnd`, and the session waits for the load.
   A line read scans one page. `tests/paged_simulation.rs` is the seeded test.
 
-- [ ] Slice 9: Add the index pass, the page reads, and the page cache to `kvim-workspace`
+- [x] Slice 9: Add the index pass, the page reads, and the page cache to `kvim-workspace`
   Goal: A worker builds the index in order and reports batches. A page service reads, checks the checksum and the identity, and keeps a cache of the threshold size.
   Acceptance: Each read is a positioned read. A short read, a failed checksum, and a changed identity give typed results. A pinned page never leaves the cache. `Ctrl-C` and a closed buffer stop the pass.
   Verification: Workspace tests with real files, including a file that shrinks and one that changes in place during the pass.
   Depends on: 8
   Parallel: yes with 10 - new unit `paged/`
+  Done. `IndexRequest` is the pass, `PageRequest` is the read, and `ResidentPages` is the cache and the source of the loop.
+  `WorkerPages` is the source of a worker. The checksum is the FNV-1a hash of `hash.rs`, so no crate enters.
+  `PAGE_CACHE_BYTES` holds 20 MiB. Slice 5 points it at the threshold constant.
+  The tests are `tests/paged.rs`, because the unit tests of this crate wait for slice 3.
 
 - [ ] Slice 10: Keep the page index for the next open
   Goal: The index is written to the state directory and validated by the file identity and one checksum.

@@ -50,6 +50,11 @@ rustix = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
 
 [dev-dependencies]
+# kvim crates
+#
+# The integration tests use the temporary-directory helper of this crate.
+kvim-workspace = { workspace = true, features = ["test-support"] }
+
 # The seeded simulator of the save path
 rand_chacha.workspace = true
 # Runtime

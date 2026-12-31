@@ -961,6 +961,7 @@ dependencies = [
  "kvim-runtime",
  "kvim-settings",
  "kvim-ui",
+ "kvim-workspace",
  "rand_chacha",
  "rustix",
  "thiserror",
