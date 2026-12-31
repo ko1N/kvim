@@ -259,6 +259,44 @@ fn a_partly_written_file_names_the_copy_of_its_old_text() {
 }
 
 #[test]
+fn a_save_reports_the_cause_of_a_failed_undo_file_write() {
+    let directory = TempDir::new("session-undo-warning");
+    let path = directory.write("main.rs", "one\n");
+    let mut session = file_session(&directory.path);
+
+    session.open_path(path);
+    run_file_request(&mut session);
+    press(&mut session, 'i');
+    type_keys(&mut session, "x");
+    press_code(&mut session, KeyCode::Esc);
+    session.handle_event(TerminalEvent::Key(Key::ctrl(KeyCode::Char('s'))), NOW);
+    refuse_language_requests(&mut session);
+    let request = session.take_file_request().expect("the save is queued");
+    let mut result = request.run();
+    let FileResult::Saved {
+        outcome: DurableOutcome::Committed(saved),
+        ..
+    } = &mut result
+    else {
+        panic!("the save succeeds");
+    };
+    saved.undo_warning = Some(kvim_workspace::UndoFileError::Write {
+        path: directory.path.join("state").join("main.kvu"),
+        source: std::io::Error::other("the disk is full"),
+    });
+
+    let _ = session.apply_file_result(result);
+
+    let shown = message(&session);
+    assert!(shown.contains("written"), "{shown}");
+    assert!(
+        shown.contains("cannot write the undo file: the disk is full"),
+        "{shown}"
+    );
+    assert!(!session.buffer().is_modified(), "the save itself stands");
+}
+
+#[test]
 fn write_quit_keeps_an_undone_stale_save_dirty_and_open() {
     let directory = TempDir::new("session-undone-stale-write-quit");
     let path = directory.write("main.rs", "one\n");

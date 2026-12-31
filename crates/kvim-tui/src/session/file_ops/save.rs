@@ -974,6 +974,7 @@ impl Session {
                 self.advance_save_all(run, SaveRun::Written)
             });
         };
+        let undo_warning = saved.undo_warning;
         let lines = saved.lines;
         let name = saved.target.as_path().display().to_string();
         let bytes = saved.bytes;
@@ -1005,11 +1006,18 @@ impl Session {
         // The message line clips at the terminal width, and a path is the one
         // unbounded part of the report. The reason therefore leads, so a narrow
         // terminal clips the path and never the state of the written file.
-        let report = match format.reason() {
+        let mut report = match format.reason() {
             Some(reason) => format!("{reason}; {written}"),
             None => written,
         };
-        self.set_save_report(report, format.level());
+        let mut level = format.level();
+        // The save is correct without its undo file, and editing goes on with
+        // the in-memory undo history. The report still names the cause.
+        if let Some(warning) = undo_warning {
+            report = format!("{report}; {warning}");
+            level = MessageLevel::Warning;
+        }
+        self.set_save_report(report, level);
         // The run writes one buffer at a time, so the completed save starts the
         // next one. Every queued save stays, so no follow-up step runs here.
         if let Some(run) = run {

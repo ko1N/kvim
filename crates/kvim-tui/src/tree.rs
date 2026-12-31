@@ -42,8 +42,8 @@ use kvim_workspace::{
 
 use super::buffer_view::{RegionFocus, ScrollbarView, paint_scrollbar};
 use super::file_sidebar::{
-    FileRow, FileRowIdentity, FileRowKind, FileRowNoticeKind, FileSidebarInput,
-    FileSidebarOutcome, LabelMatch, draw_file_row, label_offset_cells,
+    FileRow, FileRowIdentity, FileRowKind, FileRowNoticeKind, FileSidebarInput, FileSidebarOutcome,
+    LabelMatch, draw_file_row, label_offset_cells,
 };
 use super::icons::{directory_icon, row_icon};
 use super::theme::{Theme, ThemeRole};
