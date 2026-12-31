@@ -1111,7 +1111,14 @@ each effect type. No effect is stored in a field or queued.
 
 The layout is `session/<unit>.rs` for the unit and `session/glue/<unit>.rs` for the
 `impl Session` part. The glue part holds the host entry points, the delegates, and the
-applier. The coordinator keeps the event loop, the key resolution, the command routing,
+applier. A delegate stays only when several callers or a test use its name, or when it
+reaches a private applier. A glue file imports named items, never a glob of its unit.
+
+A unit keeps its fields private. Other files reach its state only through its methods,
+as the open question of `Confirmations` shows. Each unit call that returns more than one
+effect has a unit test of the effect order.
+
+The coordinator keeps the event loop, the key resolution, the command routing,
 the edit transaction, and the buffer close. `docs/decisions.md` owns the reasons.
 
 ## Dependency Ledger
