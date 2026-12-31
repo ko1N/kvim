@@ -418,7 +418,7 @@ impl Session {
         }
         // A formatting server holds no document of a buffer without a file, so
         // only an external formatter runs before the buffer has its name.
-        let external = match formatter(self.languages, Some(target.as_path())) {
+        let external = match formatter(self.analysis.languages, Some(target.as_path())) {
             Some(LanguageFormatter::External(declaration)) if !self.language.formats() => {
                 Some(declaration)
             }
@@ -577,7 +577,7 @@ impl Session {
         };
         let revision = file.text().revision();
         if let Some(LanguageFormatter::External(declaration)) =
-            formatter(self.languages, Some(&path))
+            formatter(self.analysis.languages, Some(&path))
         {
             // The run carries the exact text of this version, because the
             // answer replaces that text.
@@ -986,7 +986,7 @@ impl Session {
         if named {
             // The new name selects the language, so the colors and the server
             // read the buffer again.
-            self.analysis.remove(&buffer);
+            self.analysis.buffers.remove(&buffer);
             self.language.mark_resync(buffer);
         }
         if !copy {

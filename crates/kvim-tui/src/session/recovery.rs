@@ -1329,15 +1329,15 @@ impl Session {
             .expect("the worker listed only text inside this buffer's bound");
         self.language.mark_resync(buffer);
         self.language.forget_diagnostics(buffer);
-        if let Some(entry) = self.analysis.get_mut(&buffer) {
+        if let Some(entry) = self.analysis.buffers.get_mut(&buffer) {
             *entry = BufferAnalysis::default();
         }
         if self
-            .analysis_pending
+            .analysis.pending
             .as_ref()
             .is_some_and(|target| target.analyzes(buffer))
         {
-            self.analysis_pending = None;
+            self.analysis.pending = None;
         }
         self.text_changed(buffer, None);
         self.queue_recovery_checkpoint(buffer);

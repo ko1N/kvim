@@ -144,7 +144,7 @@ impl Session {
         buffer: BufferId,
     ) -> Option<LanguageFormatter> {
         let target = self.buffers.get(buffer)?.target();
-        let found = formatter(self.languages, target.map(FileTarget::as_path))?;
+        let found = formatter(self.analysis.languages, target.map(FileTarget::as_path))?;
         let unserved = target.is_some() && self.document_path(buffer).is_none();
         match found {
             LanguageFormatter::Server(_) if unserved => None,
@@ -483,7 +483,7 @@ impl Session {
         );
         self.recent.forget(scratch);
         self.language.forget(scratch);
-        self.analysis.remove(&scratch);
+        self.analysis.buffers.remove(&scratch);
         self.reconcile_viewports(None);
         Redraw::Needed
     }

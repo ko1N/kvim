@@ -4,6 +4,7 @@
 //! Parsing never runs on the event loop. A result for an obsolete buffer
 //! version is rejected. See `docs/language-services.md`.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use tokio_util::sync::CancellationToken;
@@ -11,13 +12,46 @@ use tokio_util::sync::CancellationToken;
 use kvim_core::{BufferRevision, EditTransaction, TextBuffer};
 use kvim_language::{
     Analysis, AnalysisError, AnalysisInput, BufferSyntax, HighlightSpan, LanguageAdapter,
-    Publication, SyntaxHighlighter, SyntaxTree,
+    LanguageRegistry, Publication, SyntaxHighlighter, SyntaxTree,
 };
 use kvim_workspace::{BufferId, PreviewKey};
 
 use super::Session;
 use super::messages::MessageLevel;
 use super::types::{JOB_ANALYSIS, JOB_OBSOLETE, Redraw};
+
+/// The syntax analysis of one session: its adapters, its highlighter, and the
+/// state of every buffer that an adapter serves.
+pub(super) struct AnalysisState {
+    /// The language adapters of this build. Only an adapter selects a path.
+    pub(super) languages: LanguageRegistry,
+    /// The highlighter that every analysis job of this session shares.
+    ///
+    /// One analysis runs at a time, so one highlighter keeps the compiled query
+    /// of each language that the session opened, and it releases every one of
+    /// them with the session.
+    pub(super) highlighter: Arc<Mutex<SyntaxHighlighter>>,
+    /// The analysis state of every buffer that a language adapter serves.
+    pub(super) buffers: BTreeMap<BufferId, BufferAnalysis>,
+    /// The text that the analysis job which runs now describes.
+    ///
+    /// One job runs at a time, so a newer buffer version and a newer picker
+    /// preview each replace the job that they supersede instead of adding a
+    /// second one.
+    pub(super) pending: Option<AnalysisTarget>,
+}
+
+impl AnalysisState {
+    /// Creates the state of a session that opened no buffer.
+    pub(super) fn new() -> Self {
+        Self {
+            languages: LanguageRegistry::first_release(),
+            highlighter: Arc::new(Mutex::new(SyntaxHighlighter::new())),
+            buffers: BTreeMap::new(),
+            pending: None,
+        }
+    }
+}
 
 /// The text that one analysis job describes.
 ///
@@ -163,7 +197,7 @@ impl Session {
         after: BufferRevision,
         applied: Option<&EditTransaction>,
     ) {
-        let Some(entry) = self.analysis.get_mut(&buffer) else {
+        let Some(entry) = self.analysis.buffers.get_mut(&buffer) else {
             return;
         };
         let Some((version, tree)) = entry.reuse.take() else {
@@ -207,18 +241,18 @@ impl Session {
     /// and asks for no further job.
     fn take_preview_analysis_request(&mut self) -> Option<AnalysisRequest> {
         let key = self.picker.open.as_ref()?.highlight_wanted()?.clone();
-        let Ok(adapter) = self.languages.adapter(key.path()) else {
+        let Ok(adapter) = self.analysis.languages.adapter(key.path()) else {
             // The empty answer paints exactly what the preview already paints,
             // so the frame needs no redraw.
             let _ = self.picker.open.as_mut()?.apply_highlight(&key, Vec::new());
             return None;
         };
         let target = AnalysisTarget::Preview(key);
-        if self.analysis_pending.as_ref() == Some(&target) {
+        if self.analysis.pending.as_ref() == Some(&target) {
             return None;
         }
         let source = self.picker.open.as_ref()?.preview_source()?;
-        self.analysis_pending = Some(target.clone());
+        self.analysis.pending = Some(target.clone());
         Some(AnalysisRequest {
             target,
             adapter,
@@ -227,7 +261,7 @@ impl Session {
             source: AnalysisSource::Preview(source),
             revision: BufferRevision::default(),
             reuse: None,
-            highlighter: Arc::clone(&self.highlighter),
+            highlighter: Arc::clone(&self.analysis.highlighter),
         })
     }
 
@@ -244,18 +278,18 @@ impl Session {
     /// would ever finish. The preview covers the buffer while it runs, so it
     /// keeps the slot and the buffer job follows it.
     fn take_buffer_analysis_request(&mut self) -> Option<AnalysisRequest> {
-        if matches!(self.analysis_pending, Some(AnalysisTarget::Preview(_))) {
+        if matches!(self.analysis.pending, Some(AnalysisTarget::Preview(_))) {
             return None;
         }
         let buffer = self.active();
         let file = self.buffers.get(buffer)?;
-        let adapter = self.languages.adapter(file.path()?).ok()?;
+        let adapter = self.analysis.languages.adapter(file.path()?).ok()?;
         let revision = file.text().revision();
         let target = AnalysisTarget::Buffer { buffer, revision };
-        if self.analysis_pending.as_ref() == Some(&target) {
+        if self.analysis.pending.as_ref() == Some(&target) {
             return None;
         }
-        let entry = self.analysis.entry(buffer).or_default();
+        let entry = self.analysis.buffers.entry(buffer).or_default();
         if entry
             .syntax
             .analysis()
@@ -269,7 +303,7 @@ impl Session {
             .as_ref()
             .filter(|(reuse_version, _)| *reuse_version == revision)
             .map(|(_, tree)| tree.clone());
-        self.analysis_pending = Some(target.clone());
+        self.analysis.pending = Some(target.clone());
         Some(AnalysisRequest {
             target,
             adapter,
@@ -277,7 +311,7 @@ impl Session {
             source: AnalysisSource::Buffer(file.text().snapshot()),
             revision,
             reuse,
-            highlighter: Arc::clone(&self.highlighter),
+            highlighter: Arc::clone(&self.analysis.highlighter),
         })
     }
 
@@ -292,7 +326,7 @@ impl Session {
     /// file lost its highlighting. See `docs/responsiveness.md`.
     #[must_use]
     pub fn apply_analysis_result(&mut self, result: AnalysisResult) -> Redraw {
-        self.analysis_pending = None;
+        self.analysis.pending = None;
         match result.target {
             AnalysisTarget::Buffer { buffer, revision } => {
                 self.publish_buffer_analysis(buffer, revision, result.outcome)
@@ -330,7 +364,7 @@ impl Session {
                 return self.fail_buffer_analysis(buffer, revision);
             }
         };
-        let Some(entry) = self.analysis.get_mut(&buffer) else {
+        let Some(entry) = self.analysis.buffers.get_mut(&buffer) else {
             debug_assert!(
                 false,
                 "the session creates the entry when it builds the job"
@@ -388,7 +422,7 @@ impl Session {
         if current != Some(revision) {
             return Redraw::Skipped;
         }
-        let entry = self.analysis.entry(buffer).or_default();
+        let entry = self.analysis.buffers.entry(buffer).or_default();
         let painted = !entry.highlights().is_empty();
         *entry = BufferAnalysis {
             failed: Some(revision),
@@ -406,7 +440,7 @@ impl Session {
     /// The buffer keeps its previous spans, and the next transition asks for the
     /// job again.
     pub fn abandon_analysis_request(&mut self) {
-        self.analysis_pending = None;
+        self.analysis.pending = None;
     }
 
     /// Reports that one analysis job ended without a result, for example at
@@ -415,7 +449,7 @@ impl Session {
     /// A second job of the same text would end the same way, so the session
     /// asks for none until the text changes.
     pub fn fail_analysis_request(&mut self) -> Redraw {
-        match self.analysis_pending.take() {
+        match self.analysis.pending.take() {
             Some(AnalysisTarget::Buffer { buffer, revision }) => {
                 self.fail_buffer_analysis(buffer, revision)
             }

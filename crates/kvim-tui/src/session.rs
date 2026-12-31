@@ -31,7 +31,7 @@ use std::ffi::OsString;
 use std::num::NonZeroU16;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use ratatui::Frame;
@@ -44,7 +44,7 @@ use kvim_input::{
     BindingScope, Command, CommandAuthority, InputContextSnapshot, Mode, PasteText,
     PendingOperator, PromptEdit, PromptKind, Registry, Resolution, Resolver, StepBack,
 };
-use kvim_language::{LanguageRegistry, SyntaxHighlighter, document_position};
+use kvim_language::document_position;
 use kvim_path::WorktreeRoot;
 use kvim_settings::EditorSettings;
 use kvim_terminal::{Key, KeyCode, PointerAction, PointerButton, TerminalEvent};
@@ -146,12 +146,6 @@ pub struct Session {
     settings: EditorSettings,
     theme: Theme,
     root: Arc<WorktreeRoot>,
-    /// The highlighter that every analysis job of this session shares.
-    ///
-    /// One analysis runs at a time, so one highlighter keeps the compiled query
-    /// of each language that the session opened, and it releases every one of
-    /// them with the session.
-    highlighter: Arc<Mutex<SyntaxHighlighter>>,
     buffers: Buffers,
     /// The buffer that the session last followed to the focused window.
     follow: FocusFollow,
@@ -209,16 +203,8 @@ pub struct Session {
     /// The input that waits behind a paste (D-017).
     hold: InputHold,
     resolver: Resolver,
-    /// The language adapters of this build. Only an adapter selects a path.
-    languages: LanguageRegistry,
-    /// The analysis state of every buffer that a language adapter serves.
-    analysis: BTreeMap<BufferId, BufferAnalysis>,
-    /// The text that the analysis job which runs now describes.
-    ///
-    /// One job runs at a time, so a newer buffer version and a newer picker
-    /// preview each replace the job that they supersede instead of adding a
-    /// second one.
-    analysis_pending: Option<AnalysisTarget>,
+    /// The language adapters, the highlighter, and the analysis of every buffer.
+    analysis: AnalysisState,
     /// The recovery lanes and the injected state directory.
     recovery: RecoveryState,
     /// The language-server requests, diagnostics, and per-buffer settings.
@@ -321,7 +307,6 @@ impl Session {
             settings,
             theme: Theme::new(),
             root: Arc::clone(&root),
-            highlighter: Arc::new(Mutex::new(SyntaxHighlighter::new())),
             buffers,
             follow: FocusFollow::new(active),
             recent: {
@@ -355,9 +340,7 @@ impl Session {
             clipboard: ClipboardState::default(),
             hold: InputHold::default(),
             resolver: Resolver::new(registry, settings.input),
-            languages: LanguageRegistry::first_release(),
-            analysis: BTreeMap::new(),
-            analysis_pending: None,
+            analysis: AnalysisState::new(),
             recovery: RecoveryState::default(),
             language: LanguageState::default(),
             source: SourceView::new(),
@@ -906,7 +889,7 @@ impl Session {
             windows: &self.windows,
             mode: self.editing.mode(),
             settings: &self.settings,
-            languages: self.languages,
+            languages: self.analysis.languages,
             language: &self.language,
             older_findings: self.older_findings,
             instance: self.instance,
@@ -1136,8 +1119,8 @@ impl Session {
             picker: self.picker.open.as_ref(),
             buffers: &self.buffers,
             active: self.active(),
-            analysis: &self.analysis,
-            languages: self.languages,
+            analysis: &self.analysis.buffers,
+            languages: self.analysis.languages,
             language: &self.language,
             older_findings: self.older_findings,
             source_change_emphasis: self.source.change_emphasis.as_ref(),
@@ -1564,7 +1547,7 @@ mod types;
 mod waiting;
 
 pub use analysis::{AnalysisRequest, AnalysisResult};
-use analysis::{AnalysisTarget, BufferAnalysis};
+use analysis::AnalysisState;
 use clipboard_ops::{ClipboardState, ClipboardWork, PendingPaste};
 use close::UnsavedChanges;
 use command_line::no_variable;
