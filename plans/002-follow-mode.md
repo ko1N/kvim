@@ -1,6 +1,6 @@
 # Follow Mode
 
-Status: Draft, pending the user's answers to the open questions of the design
+Status: Approved
 Target workflow: agent-orchestration
 Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
 
@@ -14,8 +14,8 @@ Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
 ## Constraints
 
 - `docs/decisions.md` and `docs/neovim-parity.md` are binding.
-- The user approves the design before slice 1 starts (D-031). The slices assume the recommended answers.
-  Another answer changes the slices that the section "Risks And Questions" names.
+- The user approved the design on 2026-12-31 and took each recommended answer (D-045).
+  `docs/changes.md` is the binding document.
 - The plan runs on the branch `follow-mode`. Nobody pushes it without a request.
 - Each limit has an anchor, or the design has no limit (D-022). The design holds the table.
 - The event loop reads no file and runs no Git command.
@@ -42,12 +42,13 @@ Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
 
 ### Foundations
 
-- [ ] Slice 1: Record the design and review the difference crate
+- [x] Slice 1: Record the design and review the difference crate
   Goal: `docs/changes.md` holds the approved design as a binding document. `docs/decisions.md` records each answer of the user. The D-011 review decides between `imara-diff` and an own Myers difference.
   Acceptance: `files.md`, `git.md`, `windows.md`, `input-actions.md`, `settings.md`, and `embedding.md` link to the new document. No document describes the old reload rule as the target.
   Verification: `cargo nextest run -p kvim --test source_rules`, and the supply-chain check for a new crate.
   Depends on: the approval of the user
   Parallel: no - every later slice reads it
+  Done. The review refused `imara-diff`, because it adds a second `hashbrown` version. `similar` 3.3.0 passed, and slice 2 adds it to the manifest.
 
 - [ ] Slice 2: Add the line difference and the three-way merge to `kvim-core`
   Goal: Pure functions return the hunks between two ropes and one edit transaction for them. A second function merges a base, the buffer, and the file, and names each conflict.
@@ -143,10 +144,8 @@ Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
 
 ## Risks And Questions
 
-- The design lists twelve open questions. The slices assume the recommended answers.
-- Questions 1 and 10 change slices 9 and 10. Questions 2 and 3 change slice 10. Question 4 changes slice 6.
-- Questions 6 and 7 change slice 7. Question 8 changes slice 5. Question 9 removes slice 12. Question 11 changes slice 8.
-- Question 12 adds a limit to slice 10 only when the user names a value.
+- The user answered the twelve questions of the design with the recommended answers (D-045). No question is open.
+- Slice 2 adds `similar` to `[workspace.dependencies]` and runs `cargo deny check`.
 - Slices 4 and 5 change the reload path, which protects unsaved work. They get the most careful review.
 - The watcher tests depend on the platform, so slice 13 runs them on macOS.
 

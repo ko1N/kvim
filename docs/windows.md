@@ -57,6 +57,9 @@ the background, so syntax and diagnostic foreground information remains visible 
 unfocused split windows. Emphasis reserves no panel row. A one-row source area therefore keeps
 its only source row.
 
+[`changes.md`](changes.md) owns the incoming highlights, which take the place of this
+emphasis (D-045).
+
 The focused window owns cursor and viewport placement. Successful emphasis places the cursor on
 the first line of the first range and reconciles that line into view. It changes no source text,
 character position, offset, or line mapping.
@@ -1539,6 +1542,9 @@ A diagnostic names a buffer line. A row after the last buffer line holds no
 buffer line. So the two can never compete for the cell. The row decides which
 value applies, and a diagnostic that reaches past the last line marks no row
 after it.
+
+A change against the last commit takes no sign. It colors the line number
+instead, so the sign column stays with the diagnostics. See [`changes.md`](changes.md).
 
 The sidebar is not a buffer window. It shows no end-of-buffer marker and no
 diagnostic sign. See [`files.md`](files.md).

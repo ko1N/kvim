@@ -227,6 +227,8 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   come often. On 2026-12-26 the user chose "Merge both".
 - Consequences/constraints: The rule needs its own design, and the user sees that design
   before the implementation. Until then, the present reload rule stays.
+- Amendment (2026-12-31, user): The design is part of `docs/changes.md`, and the user
+  approved it (D-045).
 - Owning architecture section: [Reload](files.md#reload)
 
 **D-026 - Large files work as in Sublime Text**
@@ -376,6 +378,37 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   - "after that is done i want you to build the follow mode (sublime mode will be after
     that)".
 - Owning architecture section: none; the plans own the order.
+
+**D-045 - The design of follow mode and of the change marks**
+- Status: Accepted
+- Decision: `docs/changes.md` is the approved design. The user took these answers:
+  - Follow covers every file of the workspace that no ignore rule names. It opens a file
+    that no buffer holds.
+  - The window that held the focus at the key follows. Other windows never move.
+  - `Space gf` turns follow on and off. A cursor move or an edit of the user in the
+    follow window pauses it, and only `Space gf` resumes.
+  - A change is seen when the cursor of the user reached one of its lines, or by
+    `Space gx`.
+  - The highlights of outside changes exist without follow. Follow is off at the start.
+  - The base of the commit marks is `HEAD`.
+  - The commit marks always show as colors of the line numbers. A setting turns them off.
+  - A merge conflict keeps the lines of the user with a conflict color. kvim writes no
+    conflict markers.
+  - `Space gu` brings back the previous text of one change.
+  - Follow opens files in one preview buffer.
+  - The keys are `Space gf`, `]c`, `[c`, `Space gc`, `Space gp`, `Space gu`, and
+    `Space gx`.
+  - The newest change always wins in the follow window. No minimum time for one file
+    exists.
+- Alternatives considered: The design draft names one or two alternatives for each answer,
+  in `plans/002-follow-mode-design.md`.
+- Rationale: On 2026-12-31 the user approved the design and took each recommended answer.
+  The design uses no timer and no limit without an anchor (D-022).
+- Consequences/constraints: The design includes the merge of D-020. The line difference
+  uses the `similar` crate (D-011). `imara-diff` failed the review, because it needs a
+  second version of `hashbrown`. `emphasize_source_change` of the facade ends when
+  `report_source_change` exists (D-012).
+- Owning architecture section: [Changes And Follow Mode](changes.md)
 
 **D-025 - kvim reads each submodule with the same protection**
 - Status: Accepted

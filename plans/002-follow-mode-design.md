@@ -1,6 +1,7 @@
 # Follow Mode Design
 
-Status: Draft, pending the user's answers to the open questions
+Status: Approved by the user on 2026-12-31 (D-045)
+Binding document: [`docs/changes.md`](../docs/changes.md); it wins where the two differ
 Design lead: Fable (D-031)
 Slice plan: [`002-follow-mode.md`](002-follow-mode.md)
 
@@ -174,9 +175,9 @@ the label. Without a host, the label is empty, and nothing else differs.
 | Facade | `kvim-embed` | `report_source_change`, the follow state, and the six actions. |
 | Binding document | new `docs/changes.md` | `files.md` keeps the reload check and links to it. |
 
-The line difference uses the `imara-diff` crate with the histogram algorithm, as Helix and
-gitoxide do. The first slice reviews it under D-011. A refusal there means an own Myers
-difference in `kvim-core`.
+The line difference uses the `similar` crate with the Myers algorithm. The D-011 review
+refused `imara-diff`: it needs `hashbrown` 0.15, a second version beside 0.17, which the
+policy forbids. The three-way merge is own code in `kvim-core`.
 
 ### The Path Of One Outside Change
 
@@ -262,57 +263,23 @@ No value here needs a decision of the user. The dwell time of open question 12 w
   The difference compares lines without their line ending. A filtered file shows the mark `?` and no commit marks.
 - **Cost of the difference.** A file with many repeated lines is the slow case. The job has no deadline, and a newer revision replaces it.
 - **The public interface.** The end of `emphasize_source_change` breaks a host that uses it. Maschine is the known host.
-- **A new dependency.** `imara-diff` needs the review of D-011.
+- **A new dependency.** `similar` passed the review of D-011.
 - **Seen by the cursor.** A user who reads without moving the cursor keeps the highlights. `Space gx` is the answer.
 - **Watch gaps.** A directory without a watch reports no change (Watch Coverage). Follow misses its files, and the present report names the gap.
 
-## Open Questions
+## Answered Questions
 
-Each question has a recommended answer (R) and alternatives (A, B).
+On 2026-12-31 the user took the recommended answer for each of the twelve questions (D-045).
 
-1. **Which files does follow mode follow?**
-   R: Every file of the workspace that no ignore rule names. The follow window opens a file that no buffer holds.
-   A: Loaded buffers only; other files appear in the change list alone.
-   B: Every file, also ignored ones such as build output.
-2. **Which window follows?**
-   R: The window that held the focus when you pressed the key. Other windows never move.
-   A: Always the focused window, so the follow moves with your focus.
-   B: A new split that kvim opens for the follow and closes with it.
-3. **What pauses the follow, and what resumes it?**
-   R: `Space gf` toggles it. A cursor move or an edit of yours in the follow window also pauses it, and only `Space gf` resumes.
-   A: Only the key pauses; your moves in the follow window are overridden by the next change.
-   B: A move of yours pauses, and the follow resumes by itself when the focus leaves that window.
-4. **When did you "see" a change, so that its highlight ends?**
-   R: When your cursor reached one of its lines (also by `]c`), or by `Space gx` for the whole buffer.
-   A: When the lines were visible in the focused window and you pressed any key.
-   B: Never by itself; only `Space gx` or a commit ends a highlight.
-5. **Do the highlights exist without follow?**
-   R: Yes. Outside changes are always highlighted, and follow only adds the moving view. Follow is off at the start.
-   A: Highlights exist only while follow is on.
-   B: As R, but follow is on at the start.
-6. **Which text is the base of "since the last commit"?**
-   R: `HEAD`, as your words say. A staged change still shows.
-   A: The index, as `gitsigns.nvim` does; a staged change then shows no mark.
-   B: A key switches between both.
-7. **Are the commit marks always visible?**
-   R: Yes, as colors of the line numbers, with a setting to turn them off. No separate view exists.
-   A: Off until a key turns them on.
-   B: As signs in the sign column, which a diagnostic of the same line then hides.
-8. **How does a conflict of the merge show (D-020)?**
-   R: The buffer keeps your lines with a conflict color. `Space gp` shows the lines of the file, and `Space gu` takes them.
-   A: kvim writes Git conflict markers with both versions into the buffer.
-   B: kvim asks at the conflict, as Neovim asks for the whole file.
-9. **Does the plan include the key that brings back the previous text of one change (`Space gu`)?**
-   R: Yes, as the last slice. It is the "reject" of an agent edit.
-   A: No; leave it for the Maschine integration.
-10. **What happens to the files that follow opened?**
-    R: One preview buffer: the next followed file replaces it, unless you moved or edited in it.
-    A: Each stays as a normal buffer.
-    B: All of them close when follow turns off.
-11. **Are these keys right: `Space gf`, `]c`, `[c`, `Space gc`, `Space gp`, `Space gu`, `Space gx`?**
-    R: Yes. Does your Neovim configuration already bind keys for `gitsigns.nvim` that kvim should copy instead?
-    A: You name other keys.
-12. **Many files change within a second. Does the follow window show each one?**
-    R: Yes, the newest change always wins, with no minimum time for one file. This needs no limit.
-    A: A minimum time for each file. No anchor exists for that value, so you would name it (D-022).
-    B: While changes arrive faster than one burst, the window stays, and it jumps when they stop.
+1. Follow covers every file of the workspace that no ignore rule names, and it opens files.
+2. The window that held the focus at the key follows. Other windows never move.
+3. `Space gf` toggles. A cursor move or an edit in the follow window pauses, and only `Space gf` resumes.
+4. A change is seen when the cursor reached one of its lines, or by `Space gx`.
+5. The highlights exist without follow. Follow is off at the start.
+6. The base of the commit marks is `HEAD`.
+7. The commit marks always show as colors of the line numbers. A setting turns them off.
+8. A conflict keeps the user's lines with a conflict color. `Space gp` shows the file's lines, and `Space gu` takes them.
+9. The plan includes `Space gu`.
+10. Follow uses one preview buffer.
+11. The keys are `Space gf`, `]c`, `[c`, `Space gc`, `Space gp`, `Space gu`, and `Space gx`.
+12. The newest change always wins. No minimum time for one file exists.

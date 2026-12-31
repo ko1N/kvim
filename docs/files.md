@@ -582,6 +582,10 @@ A save writes a missing file again, because that file holds no content to lose.
 
 ## Reload
 
+[`changes.md`](changes.md) owns the target rule for an outside change (D-020, D-045).
+An outside change then applies as one undo step, also to a buffer with unsaved lines.
+This section describes the reload that the code holds until then.
+
 kvim keeps every open buffer current with its file. The workspace watch above
 publishes one coalesced burst for each window of change. Every burst starts one
 bounded check of every loaded buffer against its file. A content change names no
@@ -1246,6 +1250,9 @@ thousands. The watcher therefore collects events for `WATCH_COALESCE_WINDOW` and
 publishes one burst for that window. Then kvim coalesces itself instead of
 adding a debouncer dependency. It does so because the burst is a small pure
 accumulation over typed values. It tests without a filesystem.
+
+[`changes.md`](changes.md) adds the changed files to the burst, because follow mode
+needs each path.
 
 The burst names the directories whose listing may have changed. `Created`,
 `Removed`, `Renamed`, and `Unknown` name the directory of the path. `Modified`

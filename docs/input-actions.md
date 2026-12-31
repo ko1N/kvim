@@ -1804,6 +1804,9 @@ the adaptive split rule.
 See [`language-services.md`](language-services.md) for the behavior behind these
 commands.
 
+[`changes.md`](changes.md#navigation) names the keys of the change marks and of follow
+mode (D-045). They join the tables of this document with their actions.
+
 ### Source Presentation
 
 | Keys | Command | Modes | Profile |

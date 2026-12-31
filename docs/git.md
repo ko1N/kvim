@@ -9,6 +9,10 @@ Kvim reads the repository. It never writes it. It has no stage, unstage, revert,
 discard, or comment-persistence operation. Every Git command gives up optional
 locks, so a read changes no file inside `.git`.
 
+[`changes.md`](changes.md) owns the read of the committed text of one file and the
+commit marks (D-045). That read follows the execution policy below. Its key
+`Space gu` changes buffer lines only, so kvim still writes nothing to the repository.
+
 `git` is the first external command of the first release beside `rg`,
 `rust-analyzer`, and the clipboard command. It comes from the host platform.
 [`architecture.md`](architecture.md) owns the packaging rule for an external

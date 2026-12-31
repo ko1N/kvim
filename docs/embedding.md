@@ -428,6 +428,9 @@ and diagnostics. It names one contained path and a bounded, nonempty ordered lis
 inclusive ranges. Construction rejects zero, reversed, over-bound, empty, and oversized input.
 Kvim never clamps a range. Emphasis is visible only while its exact path is active.
 
+[`changes.md`](changes.md#the-facade-and-the-hook-for-a-host) names the call
+`report_source_change`, which takes the place of this emphasis (D-045).
+
 `WorktreeEditor::emphasize_source_change` refuses a dirty current target and a different dirty
 active file. For a clean current target, it queues a safe reload and validates ranges against the
 post-reload text. For another clean target, it queues normal bounded open work. The method returns

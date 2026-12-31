@@ -264,3 +264,6 @@ loader parses, validates, and realizes user values. It then constructs the same
 typed `EditorSettings` value. Every field in this document must stay overridable
 by that loader. Do not add a value that only a loader could set. Do not add
 standalone adjustable behavior outside `EditorSettings`.
+
+[`changes.md`](changes.md#settings) names the `ChangeSettings` group for the change
+marks and follow mode (D-045). It joins `EditorSettings` with that feature.

@@ -1257,6 +1257,20 @@ core-owned `IndentPolicy`, so `kvim-core` does not depend on `kvim-settings`.
   - Future consideration: move to `ropey` 2.0 after that line reaches a stable
     release. Confirm the character-index API before the move.
 
+### The Line Difference
+
+- `similar` 3.3
+  - Replaces: a local Myers difference over the lines of two texts.
+  - May run: in `kvim-core` only, inside the pure functions that
+    [`changes.md`](changes.md) names. A worker calls them, never the event loop.
+  - Cost: compile time of one crate without a required dependency. The license is
+    Apache-2.0. Only the features that the line difference needs are enabled, and
+    no optional dependency.
+  - Review (D-011): release 3.3.0 is older than 14 days, holds no advisory, and
+    needs Rust 1.85. Its deadline option stays unused (D-023).
+  - Alternatives considered: `imara-diff` 0.2 needs `hashbrown` 0.15 beside the
+    present 0.17, and the policy permits no such duplicate.
+
 ### Grapheme Clusters
 
 This dependency runs inside `kvim-editor`, because the cursor rule of
