@@ -14,9 +14,9 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   `Space x` still unloads the buffer. The user's Neovim configuration is the
   reference, and kvim matches its buffer and window keys closely.
 - Alternatives considered: Keep `Space q` and `Ctrl-Q` as a buffer close.
-- Rationale: "when i have 2 splits open and i press space+q i expect the split to
-  close, not the buffer to unload in both splits". "we should match the bindings
-  of my nvim config closely".
+- Rationale: "when i have 2 splits open and i press space+q i expect the split to close,
+  not the buffer to unload in both splits". The user also said: "we should match the
+  bindings of my nvim config closely".
 - Consequences/constraints: In the file-tree sidebar, the same keys hide the
   sidebar, because the sidebar owns `CloseWindow`. `Command::CloseBuffer` has
   no key.
@@ -35,8 +35,8 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   extending the selection.
 - Alternatives considered: Cancel the drag on a wheel event (the previous
   behavior).
-- Rationale: The user reported it as a bug: "when i drag the mouse to select text
-  and i scroll the selection hangs and wont select anything anymore."
+- Rationale: The user reported a bug. The user said: "when i drag the mouse to select
+  text and i scroll the selection hangs and wont select anything anymore."
 - Consequences/constraints: Key, paste, resize, release, a lost target, and an
   overlay change still cancel the drag.
 - Owning architecture section: [Pointer input](input-actions.md)
@@ -69,10 +69,10 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   program. On 2026-12-25 the user chose "4,096 key presses".
 - Consequences/constraints: The paste lands at the cursor and in the buffer of the key
   press. A failed clipboard read also releases the held keys.
-- Amendment (2026-12-25, user): Input also waits, with the same bound, while a file that
-  the user opened loads and while a save that closes a window runs. A plain save makes no
-  input wait. The user chose "Yes, keys wait" and knows that a slow formatter can hold the
-  keys for up to 10 seconds after `:wq`.
+- Amendment (2026-12-25, user): Input also waits, with the same bound. It waits while a
+  file that the user opened loads. It also waits while a save that closes a window runs.
+  A plain save makes no input wait. The user chose "Yes, keys wait" and knows that a slow
+  formatter can hold the keys for up to 10 seconds after `:wq`.
 - Amendment (2026-12-26, user): The wait after `:wq` can take about 40 seconds while a
   language server starts. The user chose "Wait", so the file is always formatted. The user
   approved the message "the file operation is not finished; kvim ignores further keys until
@@ -80,19 +80,18 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
 - Amendment (2026-12-27, Fable): The bound is 16,380 held inputs, the typeahead of Neovim
   (4 * 0xfff). One input is at least one byte, so kvim never holds less than Neovim. The
   Linux and macOS terminal buffers no longer set the value. The held pastes and literals
-  also stay within the byte limit of one file in total, because more text than one buffer
-  holds can never land. A paste over that sum is ignored with the same message. The
-  messages stay as approved.
+  also stay within the byte limit of one file in total. More text than one buffer holds
+  can never land. A paste over that sum is ignored with the same message. The messages
+  stay as approved.
 - Owning architecture section: [Held Input](input-actions.md#held-input)
 
 ## Files
 
 **D-003 - A quit refuses while any open buffer holds unsaved changes**
 - Status: Accepted
-- Decision: The close of the last window refuses while any open buffer holds
-  unsaved changes, visible or hidden. kvim stays open and shows a message that
-  names the first unsaved file. The user saves or discards the changes, and then
-  quits again.
+- Decision: The close of the last window refuses while any open buffer holds unsaved
+  changes, visible or hidden. kvim stays open. It shows a message that names the first
+  unsaved file. The user saves or discards the changes, and then quits again.
 - Alternatives considered: Ask one question that lists every unsaved file (the
   recommended option). Ask one question for each file.
 - Rationale: The previous close asked for the visible buffer only, so a quit lost
@@ -198,11 +197,11 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   2026-12-25 the user chose "Up to 8 per file".
 - Consequences/constraints: Existing records stay valid as the first record. The record
   format does not change. A save, `:q!`, and `:e!` delete the record of the session only.
-- Amendment (2026-12-27, Fable): One file has at most 588 records, the number of swap names
-  that Neovim tries for one file. The name index is a `u16`, and a scan lists the directory
-  once instead of probing each name. The warning text stays, with the new number: "{name}
-  holds 588 recovery records; new edits have no crash protection until you restore or discard
-  one with :recover".
+- Amendment (2026-12-27, Fable): One file has at most 588 records, the number of swap
+  names that Neovim tries for one file. The name index is a `u16`, and a scan lists the
+  directory once instead of probing each name. The warning text stays. The number
+  changes: "{name} holds 588 recovery records; new edits have no crash protection until
+  you restore or discard one with :recover".
 - Owning architecture section: [Unsaved-Edit Recovery](files.md#unsaved-edit-recovery)
 
 **D-019 - A lock file marks the recovery record of a running editor**
@@ -248,12 +247,13 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   files, and `syntect` colors the large files and the files that still load. The design
   names the rule that picks the engine.
 - Amendment (2026-12-27, user): kvim does not load a very large file completely. It reads
-  the parts that it shows or searches, and the edits lie over the unchanged file. The user
-  said: "for very large files we should not load the complete file but rather stream it
-  (mem mapped file maybe) like sublime did." The design chooses between a memory map and
-  paged reads. A memory map ends kvim with SIGBUS when another program shortens the file,
-  and follow mode watches exactly such changes, so the design must exclude that failure.
-  The size above which a file counts as large needs an anchor (D-022).
+  the parts that it shows or searches, and the edits lie over the unchanged file. The
+  design chooses between a memory map and paged reads. A memory map ends kvim with SIGBUS
+  when another program shortens the file. Follow mode watches exactly such changes. So
+  the design must exclude that failure. The size above which a file counts as large needs
+  an anchor (D-022). The user said:
+  - "for very large files we should not load the complete file but rather stream it (mem
+    mapped file maybe) like sublime did."
 - Owning architecture section: [Text Model](text-model.md)
 
 **D-027 - kvim opens and saves every file that the user names**
@@ -354,8 +354,8 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   package or its own program. Redesign it.
 - Rationale: The view is a separate mode inside the editor that takes every key. On
   2026-12-27 the user said: "I don't really use it and if so I'd prefer it to be a
-  seperate tool", and that the one host that uses it "is dead". The user chose "Delete
-  completely".
+  seperate tool". The user also said that the one host that uses it "is dead". The user
+  chose "Delete completely".
 - Consequences/constraints: kvim has no diff until the follow mode exists. That mode can
   show each change since the last commit in the normal windows. The old code stays in the
   Git history.
@@ -448,13 +448,14 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   on the machine does not count. All limits need to be anchored to something real that's
   not tied to a specific machine or setup".
 - Consequences/constraints: Each constant names its anchor. A time, a memory size, or a
-  file count that was read on one machine can show that a limit is wrong, but it cannot
-  justify the value. When no anchor exists, first look for a design without the limit. The
-  reasons of D-017, D-018, and D-021 need a check against this rule.
-- Amendment (2026-12-26, user): Fable chooses the limits of kvim, as in D-007. A limit with
-  such an anchor needs no question to the user. The user said: "The limits can be chosen by
-  consulting fable and the rule is clear, no need to consult me on those limits if they are
-  anchored". A limit without an anchor still needs the user.
+  file count that was read on one machine can show that a limit is wrong. It cannot
+  justify the value. When no anchor exists, first look for a design without the limit.
+  The reasons of D-017, D-018, and D-021 need a check against this rule.
+- Amendment (2026-12-26, user): Fable chooses the limits of kvim, as in D-007. A limit
+  with such an anchor needs no question to the user. A limit without an anchor still
+  needs the user. The user said:
+  - "The limits can be chosen by consulting fable and the rule is clear, no need to
+    consult me on those limits if they are anchored".
 - Amendment (2026-12-26, user): Some limits can go away only after a large design change,
   for example the 4 MiB file limit. These changes get their own plan after the audit fixes.
   Until then the present value stays, and a comment marks it as temporary. No new value
@@ -491,9 +492,9 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   file with hard links, so kvim prints the path of the backup copy at its exit.
 - Amendment (2026-12-26, user): kvim exits with a failure status when a save is unconfirmed
   or was given up. The user chose "Report failure", so that for example `git commit` stops.
-- Amendment (2026-12-27, user): The report and the failure status also cover a create, delete,
-  rename, copy, or move of the file tree without a confirmed result. The user chose "Yes, tell
-  me".
+- Amendment (2026-12-27, user): The report and the failure status also cover these file
+  tree operations without a confirmed result: create, delete, rename, copy, and move. The
+  user chose "Yes, tell me".
 - Owning architecture section: [Responsiveness](responsiveness.md)
 
 **D-032 - A panic of a worker restores the terminal, and the running editor sets it up again**
@@ -503,7 +504,7 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   draws a complete frame. The editor does not end.
 - Alternatives considered: End the editor in an orderly way after a worker panic. Restore
   only for the thread that owns the terminal.
-- Rationale: On macOS a panic cannot unwind and aborts the process, so a hook that acts
+- Rationale: On macOS a panic cannot unwind and aborts the process. So a hook that acts
   only for the owner thread would leave the terminal in raw mode after a worker panic
   there. The hook cannot know whether the process survives. An exit would close windows
   with unsaved text for a failure that the runtime already contains as one failed
@@ -526,11 +527,11 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   matches answer most searches, and the reader narrows the query for the rest. A larger
   limit only moves the failure. The stream is the final design, and the plan "Remove the
   remaining limits" owns it (D-022); this rule holds until then and adds no limit.
-- Consequences/constraints: A caller that asks for the first part must drop a last
-  record that the limit cut. An exit code of a truncated output is that of a stopped
-  command. A selector identity must name the same entry in the old list and in the new
-  one; a host that uses list positions as identities places the selection itself, as
-  the picker of `kvim-workspace` does.
+- Consequences/constraints: A caller that asks for the first part must drop a last record
+  that the limit cut. An exit code of a truncated output is that of a stopped command. A
+  selector identity must name the same entry in the old list and in the new one. A host
+  that uses list positions as identities places the selection itself, as the picker of
+  `kvim-workspace` does.
 - Owning architecture section: [Responsiveness](responsiveness.md), Runtime Bounds;
   [Files](files.md), Pickers
 
@@ -550,11 +551,11 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
 
 **D-036 - CI saves the mbx and Cargo caches only from the default branch**
 - Status: Accepted
-- Decision: Only `validate` saves, only on a push to the default branch; every other
-  job restores. The mbx key is OS, architecture, a hash of `rust-toolchain.toml` and
-  `flake.lock`, and a hash of `Cargo.lock`, with the compiler hash as the restore
-  prefix. The Cargo entry keys on `Cargo.lock`. `MBX_TARGET_VIEWS=0` keeps Cargo outputs
-  out of the cached directory. `mbx gc --max-size 833MB` caps each mbx entry: half of
+- Decision: Only `validate` saves, only on a push to the default branch; every other job
+  restores. The mbx key is OS, architecture, a hash of `rust-toolchain.toml` and
+  `flake.lock`, and a hash of `Cargo.lock`, with the compiler hash as the restore prefix.
+  The Cargo entry keys on `Cargo.lock`. `MBX_TARGET_VIEWS=0` keeps Cargo outputs out of
+  the cached directory. `mbx gc --max-size 833MB` caps each mbx entry. The cap is half of
   the 10 GB GitHub quota (5 GB) over 6 saved entries (Nix store, mbx, and Cargo on two
   systems). Recompute after the first CI run from `gh cache list`. CI runs in the `ci`
   shell; the `msrv` job has no mbx.
@@ -607,14 +608,14 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
 - Decision: Each part of the `Session` of `kvim-tui` is a unit. A unit is one type under
   `crates/kvim-tui/src/session/` that owns its state and the methods on it. A unit never
   receives `&mut Session`. It receives the sinks (`Sinks`: message line, log, reduction
-  outcome, outbox), the host facts (`Env`), and plain values or one context struct of at
-  most six fields. A unit that needs another unit to change state returns a bounded list
-  of typed effects. `Session` applies each effect at once, in order, inside the same
-  reduction, in one applier function for each effect type. `Session` keeps the struct,
-  the construction, the event loop, the key resolution, the command routing, the edit
-  transaction, and the buffer close. The file operations, the save, the reload, the open,
-  the tree change, and the write queue are one unit. The sidebar and the recovery are
-  separate units.
+  outcome, outbox) and the host facts (`Env`). It also receives plain values or one
+  context struct of at most six fields. A unit that needs another unit to change state
+  returns a bounded list of typed effects. `Session` applies each effect at once, in
+  order, inside the same reduction, in one applier function for each effect type.
+  `Session` keeps the struct, the construction, the event loop, the key resolution, the
+  command routing, the edit transaction, and the buffer close. The file operations, the
+  save, the reload, the open, the tree change, and the write queue are one unit. The
+  sidebar and the recovery are separate units.
 - Alternatives considered: Keep the owned data types of Phase B with all behavior in
   `impl Session`. Return effects for every report, including messages and redraws. Queue
   effects and apply them after the reduction. One unit for files, close, sidebar, and
@@ -711,16 +712,18 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
   for language servers and for Tree-sitter stays in both projects for now.
 - Alternatives considered: Move Maschine to the Rust version of kvim. Share the
   duplicate code before the integration.
-- Rationale: On 2026-12-25 the user said: "I think we should take maschine as a library
-  so if anything we move kvim (I know there's duplicate lsp code and treesitter code but
-  we have to live with that duplication for now)".
+- Rationale: On 2026-12-25 the user said:
+  - "I think we should take maschine as a library so if anything we move kvim"
+  - "(I know there's duplicate lsp code and treesitter code but we have to live with that
+    duplication for now)".
 - Consequences/constraints: Maschine needs Rust 1.100.1, so the integration raises the
   Rust version of kvim.
 - Owning architecture section: none yet; the integration plan adds it.
 - Amendment (2026-12-25, user): The new Rust version also applies to hosts that embed
   kvim. The user said: "embedding kvim can move the rust version, we always want to move
   forward in most projects."
-- Amendment (2026-12-25, user): Maschine becomes an optional feature of kvim that is on by
-  default, so that a host can opt out. The user said: "Maybe for embedding it would be
-  good to make Maschine an optional (but default enabled) feature so users of kvim can opt
-  out". The integration plan defines the feature and tests kvim without it.
+- Amendment (2026-12-25, user): Maschine becomes an optional feature of kvim that is on
+  by default, so that a host can opt out. The integration plan defines the feature and
+  tests kvim without it. The user said:
+  - "Maybe for embedding it would be good to make Maschine an optional (but default
+    enabled) feature so users of kvim can opt out".
