@@ -24,9 +24,10 @@ remains below that root. A new target resolves through its nearest existing
 parent below the root. Tree and picker traversal never crosses the root and never
 loops through links.
 
-The file tree, the search, the Git marks, and the file operations of the tree
-stay inside the root. [Files Outside The Root](#files-outside-the-root) states
-how a file command reaches a file beyond it.
+The file tree and its search stay inside the root. The Git marks stay inside it
+too. The file operations of the tree do as well. [Files Outside The
+Root](#files-outside-the-root) states how a file command reaches a file beyond
+it.
 
 A delete, a rename, and a move act on the last name of a path itself (D-010).
 `WorktreeRoot::resolve_entry` resolves the directories above that name and keeps
@@ -87,12 +88,12 @@ A tree operation acts on a link itself, also when the link leads outside.
 The standalone binary selects one root before the editor opens. One session
 holds exactly one root, and the capability boundary of that root never moves.
 
-An argument that names an existing directory selects that directory as the root
-and opens no file, exactly as a run from inside that directory does. A run
-without an argument takes the working directory.
+An argument that names an existing directory selects it as the root and opens no
+file. A run from inside that directory does the same. A run without an argument
+takes the working directory.
 
-An argument that names a file keeps the working directory as the root while the
-file resolves below it, so a run inside a project keeps that project.
+An argument that names a file keeps the working directory as the root. The file
+resolves below it. A run inside a project keeps that project.
 
 An argument that names a file outside the working directory brings its own root
 instead. The binary takes the deepest existing ancestor directory of the
@@ -122,11 +123,11 @@ the run, and the message names that directory.
 A repository or the user can name a path that is no regular file. A plain open
 of a named pipe without a peer waits without an end. Each open of such a path
 therefore passes `O_NONBLOCK`, checks the kind on the open descriptor, and then
-clears the flag, so a later read waits for its data as usual. One function of
+clears the flag. A later read waits for its data as usual. One function of
 `kvim-workspace` owns this rule. It serves the load, the reload, the preview,
-the ignore files, the tree copy, the in-place save, and the state
-files. A directory, a named pipe, a socket, and a device give a typed refusal.
-An open that waits for a network drive is not part of this rule.
+the ignore files, the tree copy, the in-place save, and the state files. A
+directory, a named pipe, a socket, and a device give a typed refusal. An open
+that waits for a network drive is not part of this rule.
 
 ## File Operations
 
@@ -140,18 +141,18 @@ reaching a buffer state that a newer operation already replaced. A create,
 delete, rename, copy, or move of the file tree is such an operation too.
 
 A file operation that the user asks for waits for the running one, and then
-starts (D-017). The running one can be a background check, a write, a write of
-every modified buffer, a tree change, or a file that the host presents. Each end
-of it starts the waiting operation: success, failure, refusal, cancellation, and
-timeout. A write
-of every modified buffer ends completely first. A save that closes a window also
-waits for the format of an earlier save, because one format runs at a time. The
-waiting operation acts on the target that exists when it starts.
+starts (D-017). The running one can be a background check, a write, or a write
+of every modified buffer. It can also be a tree change or a file that the host
+presents. Each end of it starts the waiting operation: success, failure,
+refusal, cancellation, and timeout. A write of every modified buffer ends
+completely first. A save that closes a window also waits for the format of an
+earlier save, because one format runs at a time. The waiting operation acts on
+the target that exists when it starts.
 
 An operation that discards text, closes a buffer or a window, or quits sees the
-state after every save that the user asked for before it, as in Neovim. It waits
-while such a save formats, waits, or writes. The save of each buffer in this table
-counts:
+state after every earlier save that the user asked for. This matches Neovim. It
+waits while such a save formats, waits, or writes. The save of each buffer in
+this table counts:
 
 | Operation | Saves that it waits for |
 |---|---|
@@ -160,11 +161,11 @@ counts:
 | An unload or a close of a buffer | that buffer |
 | `:qa`, `:qa!`, and a close that ends the editor | every buffer |
 
-A close of the file sidebar touches no buffer and waits for nothing. An operation
-that no save affects runs at once. After the wait, `:e`, `:q`, and `:qa` follow
-their usual rules: a failed save leaves the buffer modified, so they ask or
-refuse, and `:q!`, `:qa!`, and `:e!` discard. A window or a buffer that is gone,
-and a window that shows another buffer, stay as they are.
+A close of the file sidebar touches no buffer and waits for nothing. An
+operation that no save affects runs at once. After the wait, `:e`, `:q`, and
+`:qa` follow their usual rules. A failed save leaves the buffer modified, so
+they ask or refuse. `:q!`, `:qa!`, and `:e!` discard. A window or a buffer that
+is gone, and a window that shows another buffer, stay as they are.
 
 A save that formatted while another file operation started waits for that
 operation and then writes. It is not refused.
@@ -174,8 +175,8 @@ operation and then writes. It is not refused.
 A tree change and a save never run at once, also for unrelated paths. A rule
 about paths would need the filesystem, which the event loop never reads.
 
-- A tree change waits for every save that the user asked for before it, also for
-  its format and for its question about a changed file.
+-  A tree change waits for every save that the user asked for before it. It also
+  waits for the format of that save and for its question about a changed file.
 - A save that the user asks for during a tree change waits for that change, its
   format included. It then writes the path that the buffer holds after it.
 - Input waits from the request of a tree change until its result, as for an open
@@ -189,9 +190,9 @@ about paths would need the filesystem, which the event loop never reads.
 
 Three operations can wait at most:
 
-- One operation that input waits for: an open, a reload, a close, a quit, a tree
-  change, or a save that closes a window. [`input-actions.md`](input-actions.md#held-input)
-  owns that wait.
+-  Input waits for an open, a reload, a close, a quit, a tree change, or a save
+  that closes a window. [`input-actions.md`](input-actions.md#held-input) owns
+  that wait.
 - Two writes. They run first, in their order. One is a plain write. The other is
   a closing save that `Ctrl-C` released, so both requested writes happen.
 
@@ -232,9 +233,9 @@ collections, because each entry names a path that the operation touched.
 
 Atomic save becomes committed when the directory that holds the renamed file is
 synchronized. A failure of that synchronization, or a metadata or readback
-failure after the rename, is indeterminate. A write in place, which a direct
-save and a save of a linked file use, becomes indeterminate when it starts to
-truncate the file, including empty-content and synchronization failures.
+failure after the rename, is indeterminate. A write in place becomes
+indeterminate when it starts to truncate the file, including empty-content and
+synchronization failures. A direct save and a save of a linked file use it.
 Temporary cleanup failure also makes the result indeterminate because kvim
 cannot prove the staging state was removed.
 
@@ -271,21 +272,22 @@ completed load compares the resolved target again before publication.
 Opening a path that holds no file starts an empty buffer. The first save writes
 a new file at that path.
 
-A buffer records its dirty state, the line ending of its first line, and the
-file metadata that kvim observed at load time or at the last successful save. A
-save writes the buffer text, which ends with a line ending unless the buffer
-holds no line. See [`text-model.md`](text-model.md). The recovery baseline of a
-loaded buffer names the bytes of the file, which can lack that last ending.
+A buffer records its dirty state, and the line ending of its first line. It also
+records the file metadata that kvim observed at load time or at the last
+successful save. A save writes the buffer text, which ends with a line ending
+unless the buffer holds no line. See [`text-model.md`](text-model.md). The
+recovery baseline of a loaded buffer names the bytes of the file, which can lack
+that last ending.
 
 Unloading a buffer removes it from the buffer list, as Neovim's `:bd` does. The
 focused window moves to the previously used buffer, as `:bd` shows the alternate
-buffer. The session keeps one use order of its loaded buffers. The replacement is
-the most recently used other buffer, or the lowest-identity other buffer when the
-order holds none. Every other window that shows the buffer closes. Windows that
-show other buffers, and sidebars, stay. kvim stages the replacement buffer before
-the removal, and it creates one empty buffer when the list holds no other buffer
-(D-001). The buffer close uses the same replacement. kvim refuses to unload a buffer that holds unsaved
-changes.
+buffer. The session keeps one use order of its loaded buffers. The replacement
+is the most recently used other buffer, or the lowest-identity other buffer when
+the order holds none. Every other window that shows the buffer closes. Windows
+that show other buffers, and sidebars, stay. kvim stages the replacement buffer
+before the removal. It creates one empty buffer when the list holds no other
+buffer (D-001). The buffer close uses the same replacement. kvim refuses to
+unload a buffer that holds unsaved changes.
 
 Closing a buffer performs the same removal, but every window that shows the
 buffer moves to the replacement and none closes. The two also differ in what the
@@ -320,21 +322,21 @@ The save procedure is:
 6. Record the new file metadata with the buffer.
 7. Clear the dirty state if the live buffer still has the saved revision.
 
-A save deletes the recovery record of the session only after step 5, so a power
-loss cannot remove both the new text and its record.
+A save deletes the recovery record of the session only after step 5. A power
+loss therefore cannot remove both the new text and its record.
 
 Some network and user-space file systems offer no directory synchronization and
-refuse it with `EINVAL`, `ENOTSUP`, `EOPNOTSUPP`, or `ENOSYS`. kvim then treats
-the step as done, because no retry can make the entry more durable there. Every
-other error of step 5 makes the save indeterminate. The recovery directory
-follows the same rule, and one function owns it for both.
+refuse it with `EINVAL`, `ENOTSUP`, `EOPNOTSUPP`, or `ENOSYS`. Then kvim treats
+the step as done. No retry can make the entry more durable there. Every other
+error of step 5 makes the save indeterminate. The recovery directory follows the
+same rule, and one function owns it for both.
 
 The rename replaces the file in one step, so a reader never observes a partial
-file. kvim preserves the existing file permissions and resolves a symlink to its
-target before it replaces the file, so the link stays. A symbolic link never
-causes a write in place. Only the cases of [Write In Place](#write-in-place)
-do: a hard link, an owner or a group that a new file cannot take, and a
-directory that takes no new file.
+file. Then kvim preserves the existing file permissions. It resolves a symlink
+to its target before it replaces the file, so the link stays. A symbolic link
+never causes a write in place. Only the cases of [Write In
+Place](#write-in-place) do. They are a hard link, an owner or a group that a new
+file cannot take, and a directory that takes no new file.
 
 ### Permissions
 
@@ -361,16 +363,16 @@ question was about. It therefore passes over that one change and no later one,
 and it keeps the read-only refusal.
 
 A forced save of a read-only file of another user in a writable directory
-replaces the file, so the new file belongs to the writer, as in Neovim.
+replaces the file. The new file belongs to the writer, as in Neovim.
 
 Some file systems hold no file modes. They give each entry the mode of the
-mount. The Linux FAT and exFAT drivers accept a mode change there and ignore it,
-but they refuse it to a user that does not own the entry. A network or user
-space file system can also refuse it. A refused change of the mode of an entry
-that kvim just created therefore stops nothing when the entry has that mode
-already, or when its mode shows that the file system ignored the mode of the
-create. Every other refusal stops the operation, because the entry would be more
-open or less open than asked.
+mount. The Linux FAT and exFAT drivers accept a mode change there and ignore it.
+They refuse it to a user that does not own the entry. A network or user space
+file system can also refuse it. A refused change of the mode of an entry that
+kvim just created therefore stops nothing in two cases. The entry has that mode
+already, or its mode shows that the file system ignored the mode of the create.
+Every other refusal stops the operation, because the entry would be more open or
+less open than asked.
 
 ### Write In Place
 
@@ -388,14 +390,13 @@ The backup file lies beside the target, with the name `<name>~`. When a file
 already holds that name, or the name is too long, the backup takes a name of the
 form `.kvim-<process>-<counter>.bak`.
 
-A directory that takes no backup file sends it to `<state>/kvim/backup/`, as
-the `backupdir` list of Neovim does. kvim creates that directory with mode 0700.
-The name is the hash of the absolute target path, as for an
-[undo file](#location), followed by `~`. When a file already holds that name,
-the name takes a number before the `~`, from 2 up. kvim never replaces an
-existing file with a backup copy. A forced save of a
-read-only file adds the write bit of the owner for the write, and then it
-restores the mode.
+A directory that takes no backup file sends it to `<state>/kvim/backup/`, as the
+`backupdir` list of Neovim does. kvim creates that directory with mode 0700. The
+name is the hash of the absolute target path, as for an [undo file](#location),
+followed by `~`. When a file already holds that name, the name takes a number
+before the `~`, from 2 up. A backup copy never replaces an existing file. A
+forced save of a read-only file adds the write bit of the owner for the write,
+and then it restores the mode.
 
 A write in place is not atomic. When it fails after step 2, or the process
 stops, the backup file stays and holds the old content. The message of a failed
@@ -408,8 +409,8 @@ content and never leaves the temporary file in place.
 
 Each save binds its result to the complete buffer revision that produced the
 written content. If the live generation or edit version changes while the save
-runs, kvim records the written target and file identity but keeps the live
-buffer dirty. A stale `:wq` result keeps the window open.
+runs, kvim keeps the live buffer dirty. It still records the written target and
+file identity. A stale `:wq` result keeps the window open.
 
 Input waits while `:wq` or another closing save runs, as it waits while a file
 that the user opened loads (D-017). A plain `:w` makes no input wait. A close, a
@@ -454,10 +455,10 @@ names the active buffer alone and one question runs at a time. See
 message, and every buffer keeps its changes. On the last window, `:q` refuses
 while any open buffer holds unsaved changes, visible or hidden (D-003). `:qa`
 refuses for the same buffers. A refused quit shows the first unsaved buffer and
-names it. The order is the buffer of the focused window, then the buffers of the
-other windows from the first leaf, then the hidden buffers from the oldest. If a
-window shows the named buffer, that window takes the focus. If no window shows
-it, the focused window shows it.
+names it. The order is the buffer of the focused window. Then come the buffers
+of the other windows from the first leaf. The hidden buffers follow, from the
+oldest. If a window shows the named buffer, that window takes the focus. If no
+window shows it, the focused window shows it.
 
 The messages are:
 
@@ -471,7 +472,7 @@ The messages are:
 `:q!` discards the changes of the focused buffer when no other window shows it
 (D-008). The buffer then holds the content of its file and is clean, and the
 recovery record of the session goes away. A record that still waits for a
-decision stays (D-018). kvim reads the file through the reload path on the
+decision stays (D-018). Then kvim reads the file through the reload path on the
 worker, after a running file operation ends. A buffer without a file name, and a
 buffer whose file is gone, become empty. A read that fails for another reason
 keeps the text, the buffer stays modified, and the message line names the
@@ -510,11 +511,11 @@ then acts as `:q`.
 `:wa`, `:wa!`, `:wqa`, and `:xa` write every modified buffer in turn, as Neovim
 does. A changed file asks the question of its own save. A failed save, or a save
 that cannot start, does not end the run. The last report names the count of
-written buffers, the first failure, the count of further buffers that were not
-saved, and the count of modified buffers without a file name, for example
-`2 buffers written; cannot save ro.txt: the file is read-only; use :w! to write
-it`. `:wqa` and `:xa` then act as `:qa`, so a buffer that stays modified keeps
-the editor open.
+written buffers and the first failure. It also names the count of further
+buffers that were not saved and the count of modified buffers without a file
+name. An example is `2 buffers written; cannot save ro.txt: the file is
+read-only; use :w! to write it`. `:wqa` and `:xa` then act as `:qa`, so a buffer
+that stays modified keeps the editor open.
 
 ### Unconfirmed Saves
 
@@ -541,8 +542,8 @@ time, a move, and two unpacked files give such a pair. A save in place keeps the
 number, and the size and the time then show the change.
 
 One comparison of the recorded identity with the current identity answers both
-directions: the save reads it before it overwrites a file, and the reload reads
-it before it replaces a buffer. The comparison has three typed results:
+directions. The save reads it before it overwrites a file. The reload reads it
+before it replaces a buffer. The comparison has three typed results:
 
 | Result | Recorded state | Current state |
 |---|---|---|
@@ -564,8 +565,8 @@ overwrites it without a question (D-009). Without an approval, the buffer stays
 dirty and usable.
 
 The question is `<name> changed on disk. Overwrite it? (y/n)`. Every save that
-is not forced asks it: a command, a key, a save before a close, each file of a
-write of every modified buffer, and a save after a format.
+is not forced asks it: a command, a key, or a save before a close. So does each
+file of a write of every modified buffer, and so does a save after a format.
 
 - `y` writes, when the file still holds the content that the question was about.
   A later change asks again.
@@ -583,9 +584,9 @@ A save writes a missing file again, because that file holds no content to lose.
 
 kvim keeps every open buffer current with its file. The workspace watch above
 publishes one coalesced burst for each window of change. Every burst starts one
-bounded check of every loaded buffer against its file, because a content change
-names no path and a removed entry names only its directory. The check is one
-file operation on the bounded worker service, like an open and a save, so the
+bounded check of every loaded buffer against its file. A content change names no
+path, and a removed entry names only its directory. The check is one file
+operation on the bounded worker service, like an open and a save, so the
 terminal event loop reads no file.
 
 The same check covers a file outside the root. No watcher observes its directory,
@@ -637,11 +638,11 @@ visible row. Both clamp to the new text, so a file that became shorter leaves no
 cursor and no viewport beyond its end. A reload also ends a pointer drag over the
 buffer, so a later drag event selects nothing until the next press.
 
-A reload replaces the whole buffer, so the reloaded buffer retains its stable
+A reload replaces the whole buffer. The reloaded buffer retains its stable
 `BufferId`, increases its monotonic generation, restarts its undo history, and
 starts its version sequence again. The persistent undo file is not part of the
-reload: kvim writes it at save time, and its content check rejects a record that
-no longer describes the file. Every text-derived result carries the buffer
+reload. Its writer runs at save time. Its content check rejects a record that no
+longer describes the file. Every text-derived result carries the buffer
 identity, generation, and version. The editor rejects a result from an older
 generation even when its version matches.
 
@@ -651,24 +652,23 @@ previous generation cannot replace newer text even when both edit versions are
 zero.
 
 The language server receives the reloaded text as one document synchronization
-that carries the complete reloaded buffer revision. kvim drops every queued
-change of that buffer, so no obsolete generation or version reaches the server.
-See
+that carries the complete reloaded buffer revision. Then kvim drops every queued
+change of that buffer. No obsolete generation or version reaches the server. See
 [`language-services.md`](language-services.md).
 
 A background check reports nothing when it finds nothing that the editor cannot
-follow, and a refused or failed background check reports nothing at all, because
-the user never asked for it. The next burst checks again.
+follow. A refused or failed background check reports nothing at all, because the
+user never asked for it. The next burst checks again.
 
 `:e` without a path is the manual form of the same operation for the buffer of
 the focused window. It reads the file whatever its identity holds. `:e` asks
 before it replaces a buffer that holds an unsaved change, because the file then
 replaces the only copy of that work. The answer `y` reads the file and discards
 the change, and every other answer keeps the buffer. The question names the
-buffer, and the answer reads the file of that named buffer, never of the focused
-window, because an open that completes while the question waits makes another
-buffer active. `:e!` discards the change without a question. `:e <path>` keeps
-its own meaning and opens another file.
+buffer. The answer reads the file of that named buffer, never of the focused
+window. An open that completes while the question waits makes another buffer
+active. `:e!` discards the change without a question. `:e <path>` keeps its own
+meaning and opens another file.
 
 ## Persistent Undo Files
 
@@ -692,15 +692,15 @@ a warning to the editor log. A `WorktreeEditor` host sets
 the value with `WorktreeEditorBuilder::state_directory`
 ([`embedding.md`](embedding.md)).
 
-An undo file holds the text of the edited file. kvim therefore writes each undo
-file with mode 0600, through a temporary file and a rename, and it creates each
+An undo file holds the text of the edited file. Therefore kvim writes each undo
+file with mode 0600, through a temporary file and a rename. It creates each
 missing state directory with mode 0700. The recovery records and their lock
 files follow the same rule.
 
 `<state directory>/kvim` itself is closed to other users. When kvim uses it, and
 it belongs to the user and grants any access to the group or to others, kvim
 gives it mode 0700. The modes of the files below it stay, because the closed
-directory protects them. kvim never changes the state directory itself or
+directory protects them. Still, kvim never changes the state directory itself or
 another directory that exists. A refused change is no error.
 
 The name of one undo file is the 64-bit FNV-1a hash of the absolute target
@@ -731,8 +731,8 @@ editing session.
 
 The current format version is 1. Every value is little-endian.
 
-The record holds no redo history above the saved state. kvim writes the file at
-save time, and the saved state is then the newest state.
+The record holds no redo history above the saved state. At save time kvim writes
+the file, and the saved state is the newest state.
 
 ### Invalidation
 
@@ -794,9 +794,10 @@ A version 2 record stores the `KVIMRECV` magic, complete target path, disk
 baseline, buffer revision, recovered text length and hash, and complete UTF-8
 text. The baseline is either `Missing` or the saved file length and content
 hash. The reader rejects a record with an unsupported version, malformed header,
-target mismatch, invalid baseline, non-UTF-8 text, incorrect length or hash, or
-a value above the realized recovery and file-size limits. A record that is valid
-but above a configured limit is not listed, and its name is not free.
+target mismatch, or invalid baseline. It also rejects non-UTF-8 text, incorrect
+length or hash, or a value above the realized recovery and file-size limits. A
+record that is valid but above a configured limit is not listed, and its name is
+not free.
 
 The writer writes a complete replacement record to a temporary file in the
 recovery directory. It synchronizes that file and atomically renames it over
@@ -807,7 +808,7 @@ commit. An interrupted or invalid record never replaces live buffer text.
 
 ### Lock Files
 
-A session that opens a file for editing takes one record name and holds an
+A session that opens a file for editing takes one record name. It holds an
 exclusive operating-system lock on a lock file beside it, `<hash>.lock` or
 `<hash>.N.lock`, while the buffer is loaded (D-019). A locked name belongs to a
 running editor. The system releases the lock at the end of the process, so the
@@ -902,11 +903,11 @@ dialog asks about the newest one first. Discard then asks about the next one.
 Restore and Later stop. A buffer asks once for each open.
 
 With several records, the dialog shows the position and the total. The count
-belongs to one round of questions: an open or `:recover` starts it at 1, and the
-total is the number of records at that moment. When the file work of a Restore or
-a Discard fails, or kvim does not accept the decision, a warning names `:logs`
-and the record stays.
-[`neovim-parity.md`](neovim-parity.md#message-texts) owns each text.
+belongs to one round of questions. An open or `:recover` starts it at 1. The
+total is the number of records at that moment. When the file work of a Restore
+or a Discard fails, or kvim does not accept the decision, a warning names
+`:logs`. The record stays. [`neovim-parity.md`](neovim-parity.md#message-texts)
+owns each text.
 
 `:rec[over]` reads the records of the active file again on a worker and asks. It
 works on a modified buffer. It keeps the record name and the lock of the session.
@@ -919,7 +920,8 @@ filesystem-free and has no recovery behavior. See
 ### Questions In A Small Window
 
 One rule holds for each question of kvim: a confirmation and the recovery
-question. kvim draws the first form that shows the complete text and its answers.
+question. Then kvim draws the first form that shows the complete text and its
+answers.
 
 1. The dialog, when the body of the window holds it.
 2. Rows at the bottom of the editor, as many as the text needs. Rows break between
@@ -934,7 +936,7 @@ question about a changed file keeps its stricter keys.
 A key answers only a question that the last frame showed. In the third form, no
 key and no pointer event answers. A resize needs a new frame first. The `kvim`
 binary passes each key that already waits in the terminal to the editor before
-the first frame of a question, so a key that the user typed before the question
+the first frame of a question. A key that the user typed before the question
 decides nothing. The open question ignores that key. The question draws above
 each other layer, also above the picker.
 
@@ -972,8 +974,8 @@ Every row of the sidebar holds the same five parts, from the left edge:
 3. Two glyph cells. They hold the icon of the entry, or the expansion marker of
    a directory while the tree hides its icons.
 4. The name of the entry, and the suffix of the row state behind it.
-5. One Git mark cell at the right edge. Every row reserves it, and a row without
-   a recorded Git state keeps it blank, so one mark never moves a name and never
+5.  One Git mark cell at the right edge. Every row reserves it. A row without a
+   recorded Git state keeps it blank. So one mark never moves a name and never
    covers one. When text reaches this cell, the final three visible text cells
    fade toward the row background. Short text keeps its normal color.
    [`git.md`](git.md) owns the marks and their states.
@@ -984,12 +986,12 @@ closes it with an elbow. The theme colors the guides through their own role, so
 they never read as one name.
 
 The header row names the workspace root. It shortens the home directory of the
-user to `~`, as the reference shell does, and it carries an open-directory
-glyph in the same cells that an entry row uses. The sidebar reads the home
-directory once, when it opens, so the render path performs no ambient read.
+user to `~`, as the reference shell does. It carries an open-directory glyph in
+the same cells that an entry row uses. The sidebar reads the home directory
+once, when it opens, so the render path performs no ambient read.
 
 The selected row paints one band over the complete width of the sidebar, so the
-reader finds it at any indent depth, and it marks the left edge of that band.
+reader finds it at any indent depth. It also marks the left edge of that band.
 The sidebar leaves every row below the last entry empty. It shows no
 end-of-buffer marker, because that marker belongs to a buffer window.
 [`windows.md`](windows.md) owns the marker rule.
@@ -1023,7 +1025,7 @@ the title color, because its state rolls up from the entries below it and names
 no change of the directory itself.
 
 A held entry carries the mode of the file-operation clipboard, never two
-separate flags, so the row can never report a cut and a copy at one time. The
+separate flags. So the row can never report a cut and a copy at one time. The
 suffix is ` (cut)` for a move and ` (copied)` for a copy. The tree reads the one
 file-operation clipboard for this state and keeps no second copy of it.
 
@@ -1031,7 +1033,7 @@ An omitted row and an incomplete row must not read alike. A count of hidden
 entries reports a choice of the reader, so it stays quiet. A truncated or a
 failed read keeps entries out that the reader expects, so it warns.
 
-The tree search marks every matched name over the state of its row, so a match
+The tree search marks every matched name over the state of its row. So a match
 inside a dimmed or held entry still reads as one match. The public sidebar row
 reports this bounded span as a zero-based start and length in Unicode
 scalar-value characters of its label. These values are not byte offsets or
@@ -1047,7 +1049,7 @@ file extension and on a well-known file name, such as `Cargo.lock` or
 `.gitignore`. A well-known name wins over the extension, and every other file
 receives one default icon. A directory carries an open icon or a closed icon,
 which follows its expansion state. [`architecture.md`](architecture.md) records
-this one narrow exception to the language-adapter rule: an icon never selects a
+this one narrow exception to the language-adapter rule. An icon never selects a
 parser, an indent rule, a comment token, or a language server.
 
 The table covers Rust, Lua, TOML, YAML, JSON, Nix, lock files, Markdown, shell
@@ -1061,9 +1063,9 @@ one-cell glyph from this table, so a host can reproduce Kvim's painter without
 copying the table. See [`windows.md`](windows.md).
 
 The same table also holds one icon for each which-key command group: search,
-code, window, buffer, file tree, and one default icon for every other command.
-`input` names the group of a command, and this table names the glyph and the
-role, so no interface value reaches the input layer. See
+code, window, buffer, and file tree. It holds one default icon for every other
+command. `input` names the group of a command, and this table names the glyph
+and the role, so no interface value reaches the input layer. See
 [`input-actions.md`](input-actions.md).
 
 An icon needs a patched font. The `file tree icons` setting turns the icons off
@@ -1080,12 +1082,12 @@ aligned.
 The tree hides an entry whose name starts with a full stop, and the names
 `.DS_Store` and `thumbs.db`. One command shows every entry again.
 
-Every directory counts the entries that this policy keeps out of its own rows,
-and closes its entries with one row that names the count, for example
-`(5 hidden items)`. The count reports the existing decision. It never changes
-which entries the policy hides, and a directory that hides none carries no such
-row. The row names no entry, so the selection never rests on it. The policy that
-shows every entry needs no count, so the rows lose it again.
+Every directory counts the entries that this policy keeps out of its own rows.
+It closes its entries with one row that names the count, for example `(5 hidden
+items)`. The count reports the existing decision. It never changes which entries
+the policy hides, and a directory that hides none carries no such row. The row
+names no entry, so the selection never rests on it. The policy that shows every
+entry needs no count, so the rows lose it again.
 
 ### Tree Search
 
@@ -1094,21 +1096,21 @@ every name that holds the query, compared without case, and one key pair moves
 the selection between the marks in row order. The move wraps at the first and
 the last match, as `n` and `N` wrap in a buffer window.
 
-A match may sit below a directory that is closed, or inside a directory that
-the tree never listed. The search therefore reads the directories of every
-loaded listing through the bounded worker service, never on the event loop, and
-it opens the directories above each match.
+A match may sit below a directory that is closed, or inside a directory that the
+tree never listed. The search therefore reads the directories of every loaded
+listing through the bounded worker service, never on the event loop. It opens
+the directories above each match.
 
-The tree records the owner of every open directory before it opens anything, so
-the end of a search is one commit instead of a rollback: every directory that
-the search opened closes, and every directory that the user opened stays open.
-A directory that the user opens while the search runs therefore survives the
-end of that search. `Esc` and `Ctrl-C` both end the search, and an empty query
-ends it as well.
+The tree records the owner of every open directory before it opens anything. So
+the end of a search is one commit instead of a rollback. Every directory that
+the search opened closes. Every directory that the user opened stays open. A
+directory that the user opens while the search runs therefore survives the end
+of that search. `Esc` and `Ctrl-C` both end the search, and an empty query ends
+it as well.
 
-The sidebar header shows `… ` before the root path while a directory read
-waits: an open directory without its first listing, or a read of a search. A
-refresh of a listed directory keeps its old listing and shows no mark.
+The sidebar header shows `… ` before the root path while a directory read waits.
+The wait is for an open directory without its first listing, or for a read of a
+search. A refresh of a listed directory keeps its old listing and shows no mark.
 
 kvim reads no Git ignore rules for the tree in the first release. The dimmed
 generated names above are a fixed presentation list, not a Git ignore rule.
@@ -1133,18 +1135,17 @@ first.
 
 `Path::file_stem` decides where the stem ends. A name with no dot, such as
 `Makefile`, places the cursor at the end, because the whole name is the stem.
-The leading dot of a dotfile is not an extension separator, so `.gitignore`
-keeps its whole name as the stem and its cursor opens at the end too, and
-`.config.toml` keeps `.config` as its stem. A name with more than one dot,
-such as `archive.tar.gz`, places the cursor before the LAST dot, after
-`archive.tar`, because kvim holds no table of compound extensions such as
-`.tar.gz`, and such a table would be a second vocabulary to maintain. The
-seed adds no directory part, because a rename resolves the typed name against
-the directory of the selected entry. The add-file and add-directory prompts
-start empty, because they name a new entry, not an existing one. A rename
-prompt while no entry is selected also starts empty; the submitted name then
-reports the same refusal that an empty prompt reported before the seed
-existed.
+The leading dot of a dotfile is not an extension separator. So `.gitignore`
+keeps its whole name as the stem and its cursor opens at the end too.
+`.config.toml` keeps `.config` as its stem. A name with more than one dot, such
+as `archive.tar.gz`, places the cursor before the LAST dot, after `archive.tar`.
+This is because kvim holds no table of compound extensions such as `.tar.gz`.
+Such a table would be a second vocabulary to maintain. The seed adds no
+directory part, because a rename resolves the typed name against the directory
+of the selected entry. The add-file and add-directory prompts start empty,
+because they name a new entry, not an existing one. A rename prompt while no
+entry is selected also starts empty. The submitted name then reports the same
+refusal that an empty prompt reported before the seed existed.
 
 The add-file prompt reads one path below the destination directory, not only
 one name, so one key creates every form of new entry:
@@ -1157,35 +1158,35 @@ one name, so one key creates every form of new entry:
 | `a/b/c/` | The directories `a`, `a/b`, and `a/b/c` |
 
 A separator at the end of the text makes the last name a directory. A text that
-ends with no separator makes the last name the kind of the command, which is a
-file for the add-file prompt and a directory for the add-directory prompt. Every
-name before the last one names a directory.
+ends with no separator makes the last name the kind of the command. That kind is
+a file for the add-file prompt and a directory for the add-directory prompt.
+Every name before the last one names a directory.
 
 Only `/` divides the names, because kvim runs on macOS and on Linux. A backslash
 is an ordinary character of one name there, so `a\b` creates one entry whose
 name holds the backslash.
 
 Every name of the path obeys the rules that one entry name obeys. The prompt
-refuses an empty text, a name above the byte bound, a path above the component
-bound, a name of `.` or `..`, a separator at the start, and two separators
-beside each other.
+refuses an empty text, a name above the byte bound, and a path above the
+component bound. It also refuses a name of `.` or `..`, a separator at the
+start, and two separators beside each other.
 
 A directory of the path that the workspace already holds needs no create, and
 the operation creates only the missing levels. A level that holds a file
 refuses the whole operation and names that file, because no entry can live
 inside a file.
 
-The rename prompt still reads one entry name and refuses a path, because a
-rename resolves the typed name against the directory of the selected entry.
+The rename prompt still reads one entry name and refuses a path. A rename
+resolves the typed name against the directory of the selected entry.
 
 The add-file prompt covers the add-directory prompt, so the key preset binds one
 add key only. The `tree-add-directory` command stays published for an embedding
 host. See [`input-actions.md`](input-actions.md).
 
 The tree runs one workspace operation at a time, as the file operations do. The
-event loop takes the next directory read after every completed operation, so the
-reads of one reveal or one refresh reach the worker in order. A cancelled,
-timed out, or refused operation changes no workspace state and no buffer.
+event loop takes the next directory read after every completed operation. So the
+reads of one reveal or one refresh reach the worker in order. A cancelled, timed
+out, or refused operation changes no workspace state and no buffer.
 
 kvim applies one completed mutation as one transition. The transition updates
 the path of every affected buffer, refreshes only the changed directories, and
@@ -1216,41 +1217,41 @@ The `runtime` module owns the watcher, because it is the one portable boundary
 for the `notify` dependency. See [`architecture.md`](architecture.md). The
 watcher converts every platform event into one typed value, and no `notify` type
 crosses that boundary. The typed kinds are `Created`, `Removed`, `Renamed`,
-`Modified`, and `Unknown`, which a platform reports when it names no kind.
-Each event resolves against the watcher instance's `WorktreeRoot` before
-publication. An outside, escaping, or cross-root event is dropped and marks the
-next published burst as incomplete. Resolution proves confinement only. The
-published event keeps its lexical path, so a link event refreshes the directory
-that contains the link instead of the directory that contains its target.
+`Modified`, and `Unknown`, which a platform reports when it names no kind. Each
+event resolves against the watcher instance's `WorktreeRoot` before publication.
+An outside, escaping, or cross-root event is dropped and marks the next
+published burst as incomplete. Resolution proves confinement only. The published
+event keeps its lexical path. So a link event refreshes the directory that
+contains the link instead of the directory that contains its target.
 
 The watcher runs its platform callback and one coalescing task beside the event
 loop. The loop reads one published burst as it reads a language event, and it
 performs no filesystem work of its own.
 
 The start of the watcher places no watch and reads no directory. The coalescing
-task performs the registration, on a blocking thread, so the editor draws its
+task performs the registration on a blocking thread. So the editor draws its
 first frame before the first watch exists and a large workspace delays no frame.
 [`responsiveness.md`](responsiveness.md) owns the start-up ordering.
 
 No watch covers the window between the first frame and the completed
 registration. The coalescing task therefore publishes one burst of `Dropped` as
-it opens its stream. The sidebar then reads every expanded directory again, and
-the editor checks every loaded buffer against its file, so a change inside the
+it opens its stream. The sidebar then reads every expanded directory again. The
+editor checks every loaded buffer against its file. So a change inside the
 window reaches the editor through those reads. The burst follows the
 registration, so every change after it reaches a watch and no change falls
 between the two.
 
 One logical change writes many platform events, and one compiler run writes
 thousands. The watcher therefore collects events for `WATCH_COALESCE_WINDOW` and
-publishes one burst for that window. kvim coalesces itself instead of adding a
-debouncer dependency, because the burst is a small pure accumulation over typed
-values and it tests without a filesystem.
+publishes one burst for that window. Then kvim coalesces itself instead of
+adding a debouncer dependency. It does so because the burst is a small pure
+accumulation over typed values. It tests without a filesystem.
 
 The burst names the directories whose listing may have changed. `Created`,
 `Removed`, `Renamed`, and `Unknown` name the directory of the path. `Modified`
 names no directory, because the entries of that directory stay the same. A burst
-records a content change instead, and the sidebar asks for the repository state
-again, as a save and a mutation already do. [`git.md`](git.md) owns the refresh
+records a content change instead. The sidebar asks again for the repository
+state, as a save and a mutation already do. [`git.md`](git.md) owns the refresh
 triggers.
 
 The tree reads only the directories that the burst named. Every read takes the
@@ -1271,7 +1272,7 @@ after the first frame, and adds one watch for each directory that stays. It
 reads no directory below an ignored name. Every watch covers one directory
 alone, so the platform adds no watch of its own inside an ignored subtree. One
 recursive watch over the root would read that subtree instead. Linux then adds
-one kernel watch for each directory below the root, so a repository with a large
+one kernel watch for each directory below the root. So a repository with a large
 build output directory costs tens of thousands of system calls. Such a
 repository also reaches the watch limit of the host. The registration then
 covers a part of the workspace, and the Watch Coverage section below owns that
@@ -1292,12 +1293,12 @@ bound, and the Watch Coverage section below owns its report. A directory that
 the process cannot read loses its subtree, and a platform that also refuses the
 watch of that directory loses its entries. Its parent still reports every change
 of the directory itself, so one refused directory never stops the watch. A
-symbolic link adds no watch, because the entry type names the link itself, so no
-link watches one tree twice and no link builds a cycle. The walk therefore reads
-each directory once. Every path of the walk is a worktree path, so the path
-bound of that type ends a chain of directories. A directory whose path that type
-refuses carries no watch, and the walk reports it as a gap. The owner of the
-watch stops a walk at a shutdown (D-023).
+symbolic link adds no watch, because the entry type names the link itself. So no
+link watches one tree twice, and no link builds a cycle. The walk therefore
+reads each directory once. Every path of the walk is a worktree path, so the
+path bound of that type ends a chain of directories. A directory whose path that
+type refuses carries no watch, and the walk reports it as a gap. The owner of
+the watch stops a walk at a shutdown (D-023).
 
 
 Linux reports a full event queue of the kernel as one event without a path.
@@ -1319,7 +1320,7 @@ each directory that it names, and one full walk of each new subtree.
 The task adds the new watches in one batch, and it adds them before it publishes
 the burst. The consumer then reads the named directory while the new watch
 already runs, so no change escapes both the read and the watch. The task also
-holds the set of watched directories, so a burst that names an unchanged
+holds the set of watched directories. So a burst that names an unchanged
 directory adds no path, opens no batch, and rebuilds no event stream.
 
 The later registration follows the same rules as the walk at start. The
@@ -1349,13 +1350,13 @@ shows one watch report.
 The registration runs after the first frame, so a host that refuses the root
 refuses it there. The coalescing task then ends and closes its published stream.
 The event loop reads that end as the report that no watcher observes the
-workspace, and it names the state once, as a refused start already does.
+workspace. It names the state once, as a refused start already does.
 
 ### Watch Coverage
 
 One registration can cover a part of the workspace. The platform refuses one
 watch at the watch limit of the host. The walk also leaves out a directory that
-no watch can name: its path passes the path bound, its name is not UTF-8, or it
+no watch can name. Its path passes the path bound, its name is not UTF-8, or it
 does not stay inside the worktree. Both causes leave a directory of the
 workspace without a watch, and both keep every other feature of the editor.
 
@@ -1367,7 +1368,7 @@ workspace names no gap, so a complete watch reports nothing.
 The burst that opens the stream carries the coverage of the first registration.
 The report therefore reaches the editor with the first published value, before
 the user changes one file. Every later batch carries its own coverage with the
-burst of the same window, so a directory that appears after the start reports
+burst of the same window. So a directory that appears after the start reports
 its own gap as well.
 
 A directory that another program removed between the walk and the watch call is
@@ -1453,10 +1454,9 @@ disk. Validation checks:
 One create may name directories that the workspace does not hold yet. The plan
 then holds one create for each missing level, from the top down, and one create
 for the entry itself. The path carries the component bound of `kvim-path`, so
-that bound also bounds the number of creates of one plan. A failure of one
-level removes every entry that the same call already made, so the reader learns
-which level failed and the workspace keeps the state that it held before the
-call.
+that bound also bounds the number of creates of one plan. A failure of one level
+removes every entry that the same call already made. So the reader learns which
+level failed, and the workspace keeps the state that it held before the call.
 
 A rename prompt, a delete question, and the file-operation clipboard name an
 entry with its kind: file or directory, and link or not. A change acts on that
@@ -1465,9 +1465,9 @@ change. The tree refuses it when it shows the difference, and the worker checks
 again.
 
 A rename or a move that changes only the spelling of a name, such as its case,
-is a plain rename on a file system that ignores the case. The identity of the
-entry decides this, not the text of the two names. A hard link is listed under
-its own name, so it stays a taken destination.
+is a plain rename. This holds on a file system that ignores the case. The
+identity of the entry decides this, not the text of the two names. A hard link
+is listed under its own name, so it stays a taken destination.
 
 A mutation plan contains capability-relative operations only. Kvim revalidates
 every source, parent, and destination immediately before commit. It never
@@ -1515,8 +1515,8 @@ the target stays.
 
 A removal destroys data, so kvim asks the user before it removes an entry. The
 question names the entry, or the number of entries. A cancelled question removes
-nothing and changes no workspace state. kvim stages the removal when the answer
-arrives, not when the question opens, so an entry that disappeared meanwhile
+nothing and changes no workspace state. The removal is staged when the answer
+arrives, not when the question opens. So an entry that disappeared meanwhile
 reaches no worker. [`input-actions.md`](input-actions.md) owns the keys of the
 question.
 
@@ -1538,9 +1538,9 @@ therefore follows the result of the operation that the user asked for, not a
 key alone. [`input-actions.md`](input-actions.md) owns that rule.
 
 The answer carries the destinations that the question named, with the kind that
-the first staging observed. kvim stages the operation again and replaces exactly
-those destinations. The world can change while the question waits, so the second
-staging decides again:
+the first staging observed. Then kvim stages the operation again and replaces
+exactly those destinations. The world can change while the question waits, so
+the second staging decides again:
 
 - a destination that became free needs no overwrite and takes the free path,
 - a destination that changed its kind refuses the mutation, so no answer
@@ -1574,12 +1574,12 @@ every renamed entry. A failed removal after the commit leaves one hidden
 temporary entry, which the default visibility rule keeps out of the tree.
 
 An overwrite adds one step to the commit. The commit renames the entry that
-holds an approved destination to a temporary name beside itself, which parks it,
-and it then gives that destination to the staged entry. A failure of any later
-step puts every parked entry back under its own name, so a failed overwrite
-leaves the destination unchanged. The commit removes the parked entries only
-after every destination holds its new entry. An overwrite therefore never
-destroys the destination before the replacement is complete.
+holds an approved destination to a temporary name beside itself, which parks it.
+It then gives that destination to the staged entry. A failure of any later step
+puts every parked entry back under its own name, so a failed overwrite leaves
+the destination unchanged. The commit removes the parked entries only after
+every destination holds its new entry. An overwrite therefore never destroys the
+destination before the replacement is complete.
 
 A directory never receives itself or one of its descendants. The check compares
 the resolved entries, so a link cannot hide that case. The recovery record of a
@@ -1609,8 +1609,8 @@ records the intent only and the paste builds the move. A cancelled paste leaves
 the source unchanged. The tree marks the row of every held entry, so the reader
 sees the pending operation.
 
-kvim releases the held entries after one completed workspace mutation, so one
-cut never moves the same entry twice and no row reports an operation that
+kvim releases the held entries after one completed workspace mutation. So one
+cut never moves the same entry twice, and no row reports an operation that
 already finished. `Esc` and `Ctrl-C` in the sidebar cancel the pending operation
 together with the tree search, which releases the held entries as well.
 
@@ -1645,25 +1645,26 @@ An optional header row names the result list with a centered `Results`. The
 result list ascends from that header, so the best match sits next to the prompt.
 An optional hint row below the results names the picker keys. A terminal too
 short for the title row, the header row, and the hint row drops all three
-together and keeps at least one result row.
+together. It keeps at least one result row.
 
 A wide layout gives the preview 75 percent of the width, on the right, under its
 own centered title. That title names the file of the selected row. No region
 carries a divider glyph: one blank row and one blank column separate the
 regions. See [`windows.md`](windows.md).
 
-One result row paints its columns from the left edge: the selection marker, the
-icon of the file, the filename, the line of a search match, the directory that
-holds the file, and the matched text of a search row. Every column clips at the
-right edge, so a narrow result column writes no cell outside the row. Every row
-reserves a two-cell marker column, selected or not, so the icons and the
-filenames of every row line up on one column. The selected row fills the
-complete row with an accent band and writes the marker glyph in that column.
+One result row paints its columns from the left edge. They are the selection
+marker, the icon of the file, the filename, and the line of a search match. The
+directory that holds the file and the matched text of a search row follow. Every
+column clips at the right edge, so a narrow result column writes no cell outside
+the row. Every row reserves a two-cell marker column, selected or not, so the
+icons and the filenames of every row line up on one column. The selected row
+fills the complete row with an accent band and writes the marker glyph in that
+column.
 
 A directory that is too long for its row loses its end. The directory of a file
-[outside the root](#files-outside-the-root) loses its start instead, and a `<`
-marks the cut, because its end tells where the file is. A query matches the
-directory as the row shows it before the cut.
+[outside the root](#files-outside-the-root) loses its start instead. A `<` marks
+the cut, because its end tells where the file is. A query matches the directory
+as the row shows it before the cut.
 
 The filename normally carries the title color and the directory a dim color, so
 the reader finds the name first. A selected row keeps the readable foreground of
@@ -1682,27 +1683,27 @@ column shows the results alone, over the complete width.
 
 ### Ranking
 
-`kvim-fuzzy` owns the scoring rule and the ranking rule: `score_candidate`
-scores one candidate against one query, and `rank` turns those scores into
-one ordered list of source indexes. Neither name a path, a buffer, or a
-picker, so a host that ranks a list of its own values holds the same rule
-without this charter. [`architecture.md`](architecture.md) records the crate.
-Consumers call `kvim-fuzzy` directly instead of through a workspace wrapper.
+`kvim-fuzzy` owns the scoring rule and the ranking rule. `score_candidate`
+scores one candidate against one query. `rank` turns those scores into one
+ordered list of source indexes. Neither name a path, a buffer, or a picker. So a
+host that ranks a list of its own values holds the same rule without this
+charter. [`architecture.md`](architecture.md) records the crate. Consumers call
+`kvim-fuzzy` directly instead of through a workspace wrapper.
 
 `Picker` keeps the file, search, and buffer vocabulary alone: the candidate
 list, the accepted target, and the preview. Its query, its ranking, its match
-list, and its selection live inside one `kvim_ui::Selector`, the
-domain-neutral mechanism that also serves a host of its own vocabulary.
-`Picker` and `Selector<R>` both use `kvim_fuzzy::rank`, so the rule that turns
-a score into an ordered list exists in one place. Command-line completion also
-calls that rule directly over borrowed workspace candidates.
+list, and its selection live inside one `kvim_ui::Selector`. It is the
+domain-neutral mechanism that also serves a host of its own vocabulary. `Picker`
+and `Selector<R>` both use `kvim_fuzzy::rank`, so the rule that turns a score
+into an ordered list exists in one place. Command-line completion also calls
+that rule directly over borrowed workspace candidates.
 [`architecture.md`](architecture.md) records the layer edges.
 
 The fuzzy match is a subsequence match without case. Each matched character
-scores by its position: a character that follows the previous match scores most,
-a character at the start of one word scores next, and every other character
-scores least. The characters between the first and the last match cost one point
-each, so a dense match ranks above a spread match.
+scores by its position. A character that follows the previous match scores most.
+A character at the start of one word scores next. Every other character scores
+least. The characters between the first and the last match cost one point each,
+so a dense match ranks above a spread match.
 
 The match runs against the filename first, and a match there receives the weight
 `FUZZY_NAME_WEIGHT`, because the row shows the filename first. Only a query that
@@ -1715,16 +1716,16 @@ order:
 2. then the shorter row,
 3. then the earlier candidate of the source.
 
-The source order is deterministic: the walk returns its directories in the tree
-order, `rg` returns its matches in its own output order, and the buffer list
-ascends by buffer identity. An empty query keeps that source order.
+The source order is deterministic. The walk returns its directories in the tree
+order. `rg` returns its matches in its own output order. The buffer list ascends
+by buffer identity. An empty query keeps that source order.
 
 The search picker sends its query to `rg`, so its rows already answer the query.
 It applies no second filter over the filenames.
 
 The selection follows its candidate across one refiltering while the query still
 keeps that candidate. A selection that the query drops returns to the best row.
-The selection also follows its candidate into a replaced candidate list, so a
+The selection also follows its candidate into a replaced candidate list. So a
 list that a source sends again never moves the reader to another entry. A
 candidate that the new list does not hold returns the selection to the best row.
 
@@ -1738,11 +1739,12 @@ The file picker walks the workspace through the same bounded directory reader as
 the file tree. It drops every file that the Git ignore rules name, and it always
 drops the `.git` directory.
 
-The walk reads the `.gitignore` file of every visited directory. It supports this
-pattern subset: a comment line, an empty line, a negation with `!`, a
-directory-only pattern with a trailing `/`, an anchored pattern with a leading
-`/` or with an inner `/`, and the globs `?`, `*`, and `**`. The innermost ignore
-file decides first, and the last matching pattern of one file wins.
+The walk reads the `.gitignore` file of every visited directory. It supports
+this pattern subset. It has a comment line, an empty line, and a negation with
+`!`. It has a directory-only pattern with a trailing `/` and an anchored pattern
+with a leading `/` or with an inner `/`. It has the globs `?`, `*`, and `**`.
+The innermost ignore file decides first, and the last matching pattern of one
+file wins.
 
 A pattern matches by path component, as in Git. `?` and `*` stay inside one
 component. A component `**` names any number of directories, and none too:
@@ -1815,7 +1817,8 @@ answer whose key no longer names the selection changes nothing. A preview that
 still waits for its answer, and a preview of a file that no language adapter
 serves, both paint plain text. The matched-line marker of a search preview
 paints over the highlight. [`language-services.md`](language-services.md) owns
-the analysis job and the slot that it shares with the buffer highlight.
+the analysis job. The same document owns the slot that the job shares with the
+buffer highlight.
 
 ### Picker Bounds
 
@@ -1844,6 +1847,6 @@ so it runs at most one search and one preview at a time.
 ## Supported Files
 
 kvim loads regular UTF-8 files. It rejects a directory target, a device file, a
-binary file, an unsupported encoding, and an oversized file with a typed result
-and a clear message. See [`text-model.md`](text-model.md) for the size limit and
-the encoding policy.
+binary file, an unsupported encoding, and an oversized file. Each rejection has
+a typed result and a clear message. See [`text-model.md`](text-model.md) for the
+size limit and the encoding policy.
