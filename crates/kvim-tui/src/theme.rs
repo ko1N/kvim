@@ -61,10 +61,12 @@ const DIALOG_FOOTER_BACKGROUND: Color = Color::Rgb(0x1e, 0x22, 0x2b);
 /// The color of an error message.
 const ERROR: Color = Color::Rgb(0xdb, 0x4b, 0x4b);
 
-/// The band behind one changed line that a host emphasizes.
-const SOURCE_CHANGE_BACKGROUND: Color = Color::Rgb(0x1b, 0x2b, 0x25);
+/// The band behind one line of an incoming change.
+const INCOMING_BACKGROUND: Color = Color::Rgb(0x1b, 0x2b, 0x25);
 
-/// The color of a warning message.
+/// The band behind one line that the user and the file both changed.
+const CONFLICT_BACKGROUND: Color = Color::Rgb(0x37, 0x22, 0x2c);
+
 /// The number color of a line that the commit does not hold.
 const COMMIT_ADDED: Color = Color::Rgb(0x26, 0x6d, 0x6a);
 
@@ -74,6 +76,7 @@ const COMMIT_CHANGED: Color = Color::Rgb(0x53, 0x6c, 0x9e);
 /// The number color of the line after lines that the commit held.
 const COMMIT_DELETED: Color = Color::Rgb(0xb2, 0x55, 0x5b);
 
+/// The color of a warning message.
 const WARNING: Color = Color::Rgb(0xe0, 0xaf, 0x68);
 
 /// The color of an informational message.
@@ -169,8 +172,10 @@ pub enum ThemeRole {
     Selection,
     /// A cell inside one search match.
     SearchMatch,
-    /// A source line in one settled source change.
-    SourceChangeEmphasis,
+    /// A source line of an incoming change that the user did not see yet.
+    Incoming,
+    /// A source line that the user and the file both changed.
+    Conflict,
     /// A source line in the selected generic presentation annotation.
     SourcePresentation,
     /// The compact generic source-presentation panel.
@@ -353,7 +358,8 @@ impl Theme {
             ThemeRole::Cursor => Style::new().add_modifier(Modifier::REVERSED),
             ThemeRole::Selection => Style::new().bg(SELECTION_BACKGROUND),
             ThemeRole::SearchMatch => Style::new().fg(TEXT).bg(SEARCH_BACKGROUND),
-            ThemeRole::SourceChangeEmphasis => Style::new().bg(SOURCE_CHANGE_BACKGROUND),
+            ThemeRole::Incoming => Style::new().bg(INCOMING_BACKGROUND),
+            ThemeRole::Conflict => Style::new().bg(CONFLICT_BACKGROUND),
             ThemeRole::SourcePresentation => Style::new().fg(TEXT).bg(SELECTION_BACKGROUND),
             ThemeRole::SourcePresentationPanel => Style::new().fg(TEXT).bg(SURFACE),
             ThemeRole::CurrentSearchMatch => {

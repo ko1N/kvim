@@ -2434,7 +2434,7 @@ async fn source_change_to_another_file_makes_retained_presentation_dormant() {
     assert!(!dormant_text.contains("first note"));
     assert_eq!(
         dormant[(5, 1)].style().bg,
-        Theme::new().style(ThemeRole::SourceChangeEmphasis).bg
+        Theme::new().style(ThemeRole::Incoming).bg
     );
     assert_ne!(
         dormant[(5, 1)].style().bg,

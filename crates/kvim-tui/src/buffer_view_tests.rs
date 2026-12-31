@@ -48,6 +48,7 @@ fn draw(text: &str, highlights: &[HighlightSpan]) -> CellBuffer {
         diagnostics: &[],
         removed: &[],
         source_change_emphasis: &[],
+        changes: &[],
         source_presentation: None,
         commit_marks: None,
         focus: RegionFocus::Unfocused,
@@ -82,6 +83,7 @@ fn source_change_emphasis_paints_background_without_hiding_source_foreground() {
         diagnostics: &[],
         removed: &[],
         source_change_emphasis: &ranges,
+        changes: &[],
         source_presentation: None,
         commit_marks: None,
         focus: RegionFocus::Unfocused,
@@ -92,10 +94,7 @@ fn source_change_emphasis_paints_background_without_hiding_source_foreground() {
     let mut target = CellBuffer::empty(AREA);
     render_window(&mut target, AREA, Theme::new(), &view);
     let text_style = target[(5, 1)].style();
-    assert_eq!(
-        text_style.bg,
-        Theme::new().style(ThemeRole::SourceChangeEmphasis).bg
-    );
+    assert_eq!(text_style.bg, Theme::new().style(ThemeRole::Incoming).bg);
     assert_eq!(text_style.fg, Theme::new().style(ThemeRole::Text).fg);
 }
 
@@ -161,6 +160,7 @@ fn winbar_of(
         diagnostics: &[],
         removed: &[],
         source_change_emphasis: &[],
+        changes: &[],
         source_presentation: None,
         commit_marks: None,
         focus: RegionFocus::Focused,
@@ -238,6 +238,7 @@ fn scrollbar_renders_only_the_track_when_the_buffer_fully_fits() {
         diagnostics: &[],
         removed: &[],
         source_change_emphasis: &[],
+        changes: &[],
         source_presentation: None,
         commit_marks: None,
         focus: RegionFocus::Unfocused,
@@ -275,6 +276,7 @@ fn scrollbar_renders_track_and_overflow_thumb_without_changing_the_winbar_width(
         diagnostics: &[],
         removed: &[],
         source_change_emphasis: &[],
+        changes: &[],
         source_presentation: None,
         commit_marks: None,
         focus: RegionFocus::Unfocused,
@@ -466,6 +468,7 @@ fn draw_marked(text: &str, diagnostics: &[Diagnostic], width: u16) -> CellBuffer
         diagnostics: &diagnostics,
         removed: &[],
         source_change_emphasis: &[],
+        changes: &[],
         source_presentation: None,
         commit_marks: None,
         focus: RegionFocus::Unfocused,
@@ -680,6 +683,7 @@ fn a_selection_ends_at_the_last_character_of_every_line() {
         diagnostics: &[],
         removed: &[],
         source_change_emphasis: &[],
+        changes: &[],
         source_presentation: None,
         commit_marks: None,
         focus: RegionFocus::Unfocused,
@@ -775,6 +779,7 @@ fn each_commit_mark_colors_the_number_of_its_line() {
             diagnostics: &[],
             removed: &[],
             source_change_emphasis: &[],
+            changes: &[],
             source_presentation: None,
             commit_marks: marks,
             focus,

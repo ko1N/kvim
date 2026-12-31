@@ -37,10 +37,11 @@ mod buffer_view;
 #[cfg(feature = "editor")]
 mod cells;
 #[cfg(feature = "editor")]
+mod changes;
+#[cfg(feature = "editor")]
 mod chrome;
 #[cfg(feature = "editor")]
 mod clipboard;
-#[cfg(feature = "editor")]
 mod commit_marks;
 #[cfg(feature = "editor")]
 mod completion;

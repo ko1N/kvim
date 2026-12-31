@@ -265,7 +265,7 @@ impl Session {
             return Redraw::Skipped;
         };
         let before = loaded.text().snapshot();
-        let (_hunks, transaction) = change.difference.into_parts();
+        let (hunks, transaction) = change.difference.into_parts();
         if loaded
             .follow_file(transaction.clone(), &change.file, change.identity)
             .is_err()
@@ -281,6 +281,8 @@ impl Session {
         self.advance_syntax(buffer, &before, after, transaction.as_ref());
         self.synchronize_language(buffer, &before, after, transaction.as_ref());
         self.move_findings(buffer, &before);
+        self.move_incoming(buffer);
+        self.record_incoming(buffer, &hunks);
         self.forget_source_emphasis(buffer, origin);
         self.text_changed(buffer, None);
         Redraw::Needed

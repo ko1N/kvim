@@ -576,6 +576,7 @@ impl Session {
         self.files.discards.remove(&id);
         self.language.forget(id);
         self.analysis.buffers.remove(&id);
+        self.incoming.forget(id);
     }
 
     /// Shows one loaded buffer in the focused window.

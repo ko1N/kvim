@@ -87,6 +87,7 @@ impl Session {
         if !preserves_sidebar_click {
             self.pointer.set_sidebar_click(SidebarClickState::Idle);
         }
+        let place = self.cursor_place();
         let redraw = match event {
             TerminalEvent::Key(key) => self.handle_key(key, now),
             // One paste block is one input, so it becomes one edit transaction
@@ -124,6 +125,7 @@ impl Session {
                 }
             }
         };
+        let redraw = self.mark_seen_by_cursor(place).or(redraw);
         let settled = self.settle(now).or(redraw);
         self.note_redraw(settled);
         settled

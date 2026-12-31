@@ -166,6 +166,8 @@ pub struct Session {
     source: SourceView,
     /// The commit marks of each buffer and the jobs that keep them.
     commit: CommitMarks,
+    /// The incoming changes of each buffer that the user did not see yet.
+    incoming: IncomingChanges,
     /// The accepted search query.
     search: SearchState,
     /// The prompt line and the workspace walk that completes its path.
@@ -231,6 +233,7 @@ mod tree_change;
 mod types;
 mod waiting;
 
+use crate::changes::IncomingChanges;
 use analysis::AnalysisState;
 pub use analysis::{AnalysisRequest, AnalysisResult};
 use clipboard_ops::{ClipboardState, ClipboardWork, PendingPaste};

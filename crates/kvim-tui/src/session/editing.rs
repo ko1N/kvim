@@ -327,6 +327,7 @@ impl Session {
                 }
             }
             self.move_findings(buffer, &before);
+            self.move_incoming(buffer);
             self.text_changed(buffer, owner);
             self.queue_recovery_checkpoint(buffer);
         }

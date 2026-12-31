@@ -29,7 +29,10 @@ fn unborn_file(label: &str, settings: EditorSettings) -> (TempDir, Session) {
 #[test]
 fn the_commit_marks_setting_turns_the_marks_off() {
     let (_on_directory, mut on) = unborn_file("session-commit-on", EditorSettings::default());
-    assert!(on.take_commit_text_job().is_none(), "a new file needs no read");
+    assert!(
+        on.take_commit_text_job().is_none(),
+        "a new file needs no read"
+    );
     assert!(on.visible().commit_marks.marks(on.active()).is_some());
 
     let mut settings = EditorSettings::default();

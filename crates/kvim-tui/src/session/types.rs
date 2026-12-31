@@ -35,6 +35,7 @@ use crate::tree::TreeSidebar;
 use crate::window::Windows;
 
 use super::commit_marks::CommitMarks;
+use crate::changes::IncomingChanges;
 
 /// The name of the buffer analysis in the editor log.
 ///
@@ -270,6 +271,8 @@ pub(crate) struct Visible<'a> {
     pub(crate) source_presentation: Option<&'a SourcePresentation>,
     /// The commit marks of every buffer.
     pub(crate) commit_marks: &'a CommitMarks,
+    /// The incoming changes of every buffer.
+    pub(crate) incoming: &'a IncomingChanges,
     pub(crate) editing: &'a EditingState,
     pub(crate) search: Option<&'a ActiveSearch>,
     pub(crate) prompt: Option<&'a PromptLine>,

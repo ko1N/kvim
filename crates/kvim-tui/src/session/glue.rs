@@ -6,6 +6,7 @@
 //! effects (D-039). The unit files of the later steps move their `impl Session`
 //! blocks here.
 mod analysis;
+mod changes;
 mod clipboard_ops;
 mod commit_marks;
 mod completion_walk;

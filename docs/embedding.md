@@ -441,7 +441,7 @@ editor returns `SourceChangeEmphasisError::Exhausted` for every later request. C
 reloads, and file switches still invalidate queued completion identities while exhausted.
 
 Successful completion replaces only the old emphasis, places the cursor at the first range, and
-makes that line visible. Kvim paints all ranges with the `SourceChangeEmphasis` semantic theme
+makes that line visible. Kvim paints all ranges with the `Incoming` semantic theme
 role. It reserves no panel row and changes no source text, offset, or line mapping. Cursor movement
 leaves emphasis visible. A later emphasis replaces it. A source edit, external reload outside this
 operation, file switch, or `clear_source_change_emphasis` clears it. No timer affects it.

@@ -52,7 +52,7 @@ buffer text, and terminal colors stay outside the tree.
 
 A worktree editor can hold settled source-change emphasis independently from source presentation,
 diagnostics, search, and Visual selection. Kvim paints every inclusive range with the semantic
-`SourceChangeEmphasis` theme role only while the emphasis path is active. The role changes only
+`Incoming` theme role only while the emphasis path is active. The role changes only
 the background, so syntax and diagnostic foreground information remains visible in focused and
 unfocused split windows. Emphasis reserves no panel row. A one-row source area therefore keeps
 its only source row.
@@ -1340,6 +1340,8 @@ roles. A new role belongs here first, and its color stays in code.
 | CommitAdded | The number of a line that the committed text does not hold |
 | CommitChanged | The number of a line that differs from the committed text |
 | CommitDeleted | The number of the line after lines that the committed text held |
+| Incoming | The background of a line of an incoming change |
+| Conflict | The background of a line that the user and the file both changed |
 | DialogDim | The dimmed editor body behind a modal dialog |
 | DialogRail | The full-height rail of a modal dialog |
 | DialogIcon | The optional severity glyph on the title row of a modal dialog |

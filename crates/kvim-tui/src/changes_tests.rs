@@ -1,0 +1,168 @@
+//! Tests for the incoming changes of a buffer.
+
+use super::*;
+
+const BUFFER: BufferId = BufferId::new(1);
+const FIRST: BufferGeneration = BufferGeneration::from_number(0);
+const SECOND: BufferGeneration = BufferGeneration::from_number(1);
+
+fn hunk(old: (usize, usize), new: (usize, usize)) -> LineHunk {
+    LineHunk {
+        old: LineSpan::new(old.0, old.1),
+        new: LineSpan::new(new.0, new.1),
+    }
+}
+
+fn splice(first: usize, removed: usize, inserted: usize) -> LineSplice {
+    LineSplice {
+        first,
+        removed,
+        inserted,
+    }
+}
+
+/// Returns the runs of the buffer as `(first, end, kind)`.
+fn runs(changes: &IncomingChanges) -> Vec<(usize, usize, ChangeKind)> {
+    changes
+        .ranges(BUFFER, FIRST)
+        .iter()
+        .map(|range| (range.first(), range.end(), range.kind()))
+        .collect()
+}
+
+fn recorded(hunks: &[LineHunk], line_count: usize) -> IncomingChanges {
+    let mut changes = IncomingChanges::default();
+    changes.record(BUFFER, FIRST, hunks, line_count);
+    changes
+}
+
+use ChangeKind::{Conflict, Incoming};
+
+#[test]
+fn each_hunk_marks_its_new_lines_and_a_deletion_marks_the_line_after_it() {
+    let changes = recorded(
+        &[
+            hunk((1, 2), (1, 3)),
+            hunk((4, 4), (5, 6)),
+            hunk((8, 10), (9, 9)),
+        ],
+        12,
+    );
+    assert_eq!(
+        runs(&changes),
+        [(1, 3, Incoming), (5, 6, Incoming), (9, 10, Incoming)]
+    );
+
+    // A deletion at the end of the text marks the last line, and an empty
+    // text marks nothing.
+    assert_eq!(
+        runs(&recorded(&[hunk((3, 5), (3, 3))], 3)),
+        [(2, 3, Incoming)]
+    );
+    assert!(runs(&recorded(&[hunk((0, 2), (0, 0))], 0)).is_empty());
+}
+
+#[test]
+fn a_second_change_of_the_same_lines_joins_the_first_range() {
+    let mut changes = recorded(&[hunk((2, 4), (2, 4))], 10);
+    changes.record(BUFFER, FIRST, &[hunk((3, 6), (3, 6))], 10);
+    changes.record(BUFFER, FIRST, &[hunk((6, 7), (6, 7))], 10);
+    assert_eq!(runs(&changes), [(2, 7, Incoming)]);
+}
+
+#[test]
+fn an_edit_moves_the_ranges_and_a_removed_range_ends() {
+    let mut changes = recorded(&[hunk((2, 4), (2, 4)), hunk((8, 9), (8, 9))], 12);
+    // Two lines arrive above both ranges.
+    changes.follow_edit(BUFFER, FIRST, &[splice(0, 0, 2)]);
+    assert_eq!(runs(&changes), [(4, 6, Incoming), (10, 11, Incoming)]);
+    // A line arrives inside the first range, which grows.
+    changes.follow_edit(BUFFER, FIRST, &[splice(5, 0, 1)]);
+    assert_eq!(runs(&changes), [(4, 7, Incoming), (11, 12, Incoming)]);
+    // A line arrives right behind a range, which keeps its size.
+    changes.follow_edit(BUFFER, FIRST, &[splice(7, 0, 1)]);
+    assert_eq!(runs(&changes), [(4, 7, Incoming), (12, 13, Incoming)]);
+    // The deletion of the front of a range keeps the rest of it.
+    changes.follow_edit(BUFFER, FIRST, &[splice(3, 2, 0)]);
+    assert_eq!(runs(&changes), [(3, 5, Incoming), (10, 11, Incoming)]);
+    // The deletion of all lines of a range ends it.
+    changes.follow_edit(BUFFER, FIRST, &[splice(9, 3, 0)]);
+    assert_eq!(runs(&changes), [(3, 5, Incoming)]);
+    // A replacement of the tail keeps the front alone.
+    changes.follow_edit(BUFFER, FIRST, &[splice(4, 2, 3)]);
+    assert_eq!(runs(&changes), [(3, 4, Incoming)]);
+    changes.follow_edit(BUFFER, FIRST, &[splice(3, 1, 0)]);
+    assert!(runs(&changes).is_empty());
+}
+
+#[test]
+fn the_splices_of_one_change_apply_in_order() {
+    let mut changes = recorded(&[hunk((5, 6), (5, 6))], 10);
+    // The second splice names lines as the first one left them.
+    changes.follow_edit(BUFFER, FIRST, &[splice(0, 1, 0), splice(4, 0, 2)]);
+    assert_eq!(runs(&changes), [(6, 7, Incoming)]);
+}
+
+#[test]
+fn moved_ranges_that_touch_join() {
+    let mut changes = recorded(&[hunk((1, 2), (1, 2)), hunk((3, 4), (3, 4))], 6);
+    changes.follow_edit(BUFFER, FIRST, &[splice(2, 1, 0)]);
+    assert_eq!(runs(&changes), [(1, 3, Incoming)]);
+}
+
+#[test]
+fn a_cursor_on_a_range_ends_it_and_a_conflict_stays() {
+    let mut changes = recorded(&[hunk((1, 3), (1, 3))], 10);
+    changes.record_conflicts(BUFFER, FIRST, &[LineSpan::new(5, 7), LineSpan::new(8, 8)]);
+    assert!(!changes.mark_seen(BUFFER, FIRST, 0));
+    assert!(!changes.mark_seen(BUFFER, FIRST, 5), "a conflict stays");
+    assert!(changes.mark_seen(BUFFER, FIRST, 2));
+    assert_eq!(runs(&changes), [(5, 7, Conflict)]);
+}
+
+#[test]
+fn an_overlap_with_a_conflict_joins_as_a_conflict_and_a_touch_does_not() {
+    let mut changes = recorded(&[hunk((1, 3), (1, 3)), hunk((6, 7), (6, 7))], 10);
+    changes.record_conflicts(BUFFER, FIRST, &[LineSpan::new(2, 4), LineSpan::new(7, 8)]);
+    assert_eq!(
+        runs(&changes),
+        [(1, 4, Conflict), (6, 7, Incoming), (7, 8, Conflict)]
+    );
+}
+
+#[test]
+fn a_new_generation_ends_every_range() {
+    let mut changes = recorded(&[hunk((1, 3), (1, 3))], 10);
+    assert!(changes.ranges(BUFFER, SECOND).is_empty());
+    assert!(!changes.mark_seen(BUFFER, SECOND, 1));
+    changes.follow_edit(BUFFER, SECOND, &[]);
+    assert!(runs(&changes).is_empty());
+
+    let mut changes = recorded(&[hunk((1, 3), (1, 3))], 10);
+    changes.record(BUFFER, SECOND, &[hunk((5, 6), (5, 6))], 10);
+    let ranges = changes.ranges(BUFFER, SECOND);
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(ranges[0].first(), 5);
+}
+
+#[test]
+fn the_kind_of_a_line_reads_the_ascending_ranges() {
+    let mut changes = recorded(&[hunk((1, 3), (1, 3))], 10);
+    changes.record_conflicts(BUFFER, FIRST, &[LineSpan::new(5, 6)]);
+    let ranges = changes.ranges(BUFFER, FIRST);
+    let kinds: Vec<_> = (0..7).map(|line| kind_of(ranges, line)).collect();
+    assert_eq!(
+        kinds,
+        [
+            None,
+            Some(Incoming),
+            Some(Incoming),
+            None,
+            None,
+            Some(Conflict),
+            None
+        ]
+    );
+    changes.forget(BUFFER);
+    assert!(runs(&changes).is_empty());
+}

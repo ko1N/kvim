@@ -21,6 +21,7 @@ use kvim_ui::{BandRank, BandSegment, ChromeBand};
 use kvim_workspace::ExternalChange;
 
 use super::cells::{RowCell, layout_row, terminal_column, text_cells, truncate_cells_left};
+use super::changes::{ChangeKind, ChangeRange, kind_of};
 use super::chrome::draw_band;
 use super::commit_marks::LineMarks;
 use super::source_change_emphasis::SourceChangeRange;
@@ -249,6 +250,8 @@ pub(super) struct WindowView<'a> {
     pub(super) removed: &'a [&'a Diagnostic],
     /// All settled-change ranges, inclusive and zero-based.
     pub(super) source_change_emphasis: &'a [SourceChangeRange],
+    /// The incoming changes and conflicts of the buffer, ascending.
+    pub(super) changes: &'a [ChangeRange],
     /// One selected generic source line range, inclusive and zero-based.
     pub(super) source_presentation: Option<(usize, usize)>,
     /// The commit marks of the buffer, or `None` while it has none.
@@ -330,8 +333,9 @@ struct LineOverlays {
     roles: Vec<ColumnRole>,
     /// The diagnostic severities of the line, in ascending column order.
     marked: Vec<ColumnSeverity>,
-    /// Whether settled source-change emphasis marks this line.
-    changed: bool,
+    /// The change that marks this line: an incoming change, a conflict, or
+    /// settled source-change emphasis, which paints as an incoming change.
+    changed: Option<ChangeKind>,
     /// Whether generic source presentation marks this line.
     presented: bool,
 }
@@ -706,11 +710,13 @@ impl RowPainter<'_> {
             selected: self.view.selected_columns(index, line_len),
             roles: line_roles(self.view.highlights, line, &content),
             marked: line_severities(self.view.diagnostics, line, &content),
-            changed: self
-                .view
-                .source_change_emphasis
-                .iter()
-                .any(|range| line >= range.first_line() && line <= range.last_line()),
+            changed: kind_of(self.view.changes, line).or_else(|| {
+                self.view
+                    .source_change_emphasis
+                    .iter()
+                    .any(|range| line >= range.first_line() && line <= range.last_line())
+                    .then_some(ChangeKind::Incoming)
+            }),
             presented: self
                 .view
                 .source_presentation
@@ -751,8 +757,12 @@ impl RowPainter<'_> {
         {
             style = style.patch(self.theme.style(ThemeRole::Syntax(found.role)));
         }
-        if overlays.changed {
-            style = style.patch(self.theme.style(ThemeRole::SourceChangeEmphasis));
+        let changed = overlays.changed.map(|kind| match kind {
+            ChangeKind::Incoming => ThemeRole::Incoming,
+            ChangeKind::Conflict => ThemeRole::Conflict,
+        });
+        if let Some(role) = changed {
+            style = style.patch(self.theme.style(role));
         }
         if overlays.presented {
             style = style.patch(self.theme.style(ThemeRole::SourcePresentation));
