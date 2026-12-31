@@ -32,7 +32,8 @@ use kvim_terminal::{Key, KeyCode, TerminalEvent};
 use kvim_workspace::temp::TempDir;
 
 use crate::language::{
-    FLOAT_COLUMNS_MAX, FLOAT_ROWS_MAX, Float, LanguageRequest, dispatch_request,
+    FLOAT_COLUMNS_MAX, FLOAT_ROWS_MAX, Float, LanguageRequest, changes_exceed_text,
+    dispatch_request,
 };
 use crate::markup::{FloatLine, FloatStyle};
 use crate::overlay::float_lines;
@@ -2509,4 +2510,26 @@ async fn a_failed_pull_reaches_the_log_and_not_the_message_line() {
             .any(|row| row.contains("failed: the language server returned JSON-RPC error -32603")),
         "{rows:?}"
     );
+}
+
+#[test]
+fn many_small_changes_cost_more_than_the_complete_text() {
+    use kvim_language::{ContentChange, DocumentPosition, SourceSpan};
+
+    let change = |text: &str| ContentChange {
+        span: SourceSpan::new(DocumentPosition::new(0, 0), DocumentPosition::new(0, 0)),
+        text: text.to_owned(),
+    };
+
+    // One change stays incremental, also in a document that is smaller than its
+    // message.
+    assert!(!changes_exceed_text(&[change("x")], 1_000));
+    assert!(!changes_exceed_text(&[change("x")], 3));
+    // A replace over every line of a small document costs more than the text.
+    let many: Vec<ContentChange> = (0..200).map(|_| change("")).collect();
+    assert!(changes_exceed_text(&many, 10_000));
+    // The same changes stay incremental when the document is large.
+    assert!(!changes_exceed_text(&many, 1_000_000));
+    // No changes cost nothing.
+    assert!(!changes_exceed_text(&[], 0));
 }

@@ -31,6 +31,37 @@ use kvim_workspace::{BufferId, SaveIntent};
 use super::finding_moves::{Finding, MovedFindings, Replaced};
 use super::findings::FindingIndex;
 
+/// The bytes that the protocol spends on one change beside its text.
+///
+/// One incremental change carries a range of four numbers and the replacement
+/// text. The fixed part is `{"range":{"start":{"line":N,"character":N},
+/// "end":{"line":N,"character":N}},"text":""}` with numbers of up to six digits,
+/// which is 96 bytes.
+const CHANGE_OVERHEAD_BYTES: usize = 96;
+
+/// Reports whether the complete text is smaller than these changes.
+///
+/// A transaction of many small edits, such as a replace over every line, costs
+/// more as incremental changes than as the document itself. The session then
+/// opens the document again with its exact text instead of sending the changes
+/// (D-022: no count bound, and the smaller message wins). One change always
+/// stays incremental, because a fresh open makes the server analyze the
+/// document again from nothing.
+#[must_use]
+pub(super) fn changes_exceed_text(changes: &[ContentChange], text_bytes: usize) -> bool {
+    if changes.len() < 2 {
+        return false;
+    }
+    let mut cost = 0_usize;
+    for change in changes {
+        cost = cost.saturating_add(change.text.len().saturating_add(CHANGE_OVERHEAD_BYTES));
+        if cost > text_bytes {
+            return true;
+        }
+    }
+    false
+}
+
 /// The rows that one floating overlay shows below its title.
 ///
 /// The float sits beside the cursor, so it covers buffer text that the reader

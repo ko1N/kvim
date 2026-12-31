@@ -26,6 +26,7 @@ use crate::embed::{EditorAccess, Refusal};
 use crate::language::{
     AcceptedQuery, Answer, DiagnosticJump, Float, FormatOnSave, LanguageNotice, LanguageRequest,
     LanguageRequestKind, Origin, PendingPosition, PendingQuery, QueryPurpose, QueryState,
+    changes_exceed_text,
 };
 use crate::log::LogSource;
 
@@ -61,6 +62,11 @@ impl Session {
             self.language.mark_resync(buffer);
             return;
         };
+        // The complete text goes instead of changes that cost more than it.
+        if changes_exceed_text(&changes, before.len_bytes()) {
+            self.language.mark_resync(buffer);
+            return;
+        }
         self.queue_language(LanguageRequest::Change {
             buffer,
             path,
