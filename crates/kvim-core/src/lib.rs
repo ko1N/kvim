@@ -1,5 +1,5 @@
 //! Deterministic text model: rope buffer, validated coordinates, edit transactions, undo and redo,
-//! and the line difference of buffer texts.
+//! and the line difference and three-way merge of buffer texts.
 //!
 //! The crate performs no input and no output. A caller reads a file elsewhere
 //! and hands the text and a validated limit to [`TextBuffer::from_text`].
@@ -38,6 +38,7 @@ mod coordinates;
 mod difference;
 mod history;
 mod indent;
+mod merge;
 mod transaction;
 
 #[cfg(test)]
@@ -54,4 +55,5 @@ pub use coordinates::{
 pub use difference::{HunkKind, LineDifference, LineHunk, LineSpan, line_difference};
 pub use history::{HistoryMove, HistoryState, UNDO_HISTORY_ENTRIES_MAX, UndoStepId};
 pub use indent::{IndentPolicy, LineIndent, ShiftDirection};
+pub use merge::{MergeConflict, ThreeWayMerge, merge_three_way};
 pub use transaction::{CharRange, EditTransaction, TextChange, TransactionError};

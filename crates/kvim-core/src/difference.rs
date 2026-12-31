@@ -235,6 +235,11 @@ impl<'a> ChangeList<'a> {
         }
     }
 
+    /// Returns the buffer that the changes apply to.
+    pub(super) const fn target(&self) -> &'a TextBuffer {
+        self.target
+    }
+
     /// Replaces the target lines `lines` with the lines `source_lines` of
     /// `source`, each with its own ending.
     pub(super) fn replace(&mut self, lines: LineSpan, source: &TextBuffer, source_lines: LineSpan) {
