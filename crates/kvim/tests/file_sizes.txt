@@ -13,7 +13,6 @@ crates/kvim-runtime/src/lib.rs 1463
 crates/kvim-tui/src/driver.rs 1616
 crates/kvim-tui/src/embed.rs 1744
 crates/kvim-tui/src/language.rs 1465
-crates/kvim-tui/src/picker.rs 1256
 crates/kvim-tui/src/tree.rs 1750
 crates/kvim-ui/src/composer.rs 1261
 crates/kvim-ui/src/dialog.rs 1467

@@ -21,10 +21,10 @@ use kvim_workspace::{PickerResult, PickerSlot, Preview, PreviewKey, PreviewTarge
 
 use crate::cells::text_cells;
 use crate::icons::file_icon;
-use crate::picker::{
-    PREVIEW_WIDTH_PERCENT, PickerFailure, RESULT_COLUMN_GAP_CELLS, RESULT_ICON_CELLS,
-    RESULT_MARKER_CELLS, RESULT_SELECTED_MARKER, picker_areas,
+use crate::picker::row::{
+    RESULT_COLUMN_GAP_CELLS, RESULT_ICON_CELLS, RESULT_MARKER_CELLS, RESULT_SELECTED_MARKER,
 };
+use crate::picker::{PREVIEW_WIDTH_PERCENT, PickerFailure, picker_areas};
 use crate::session::{Redraw, Session, test_root};
 use crate::theme::{Theme, ThemeRole};
 
