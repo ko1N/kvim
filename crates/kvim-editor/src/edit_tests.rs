@@ -2789,7 +2789,7 @@ fn a_result_above_the_register_bound_is_refused_as_a_whole() {
         .set_unnamed(value("x".repeat(REGISTER_BYTES_MAX / 2 + 1)));
     assert_eq!(
         repeated.apply(Command::PasteAfter, count(2)),
-        CommandOutcome::Rejected
+        CommandOutcome::RegisterRejected
     );
     assert_eq!(repeated.text(), "a\n");
 
@@ -2801,7 +2801,7 @@ fn a_result_above_the_register_bound_is_refused_as_a_whole() {
         .set_unnamed(RegisterValue::blockwise(&rows).expect("the value is bounded"));
     assert_eq!(
         wide.apply(Command::PasteBefore, None),
-        CommandOutcome::Rejected
+        CommandOutcome::RegisterRejected
     );
     assert_eq!(wide.text(), "a\n");
 
@@ -2812,7 +2812,7 @@ fn a_result_above_the_register_bound_is_refused_as_a_whole() {
         .write(Some('a'), value("x".repeat(REGISTER_BYTES_MAX - 1)));
     assert_eq!(
         append.apply_with_register(Command::DeleteLine, None, Some('A')),
-        CommandOutcome::Rejected
+        CommandOutcome::RegisterRejected
     );
     assert_eq!(append.text(), "alpha\nbeta\n");
 }
