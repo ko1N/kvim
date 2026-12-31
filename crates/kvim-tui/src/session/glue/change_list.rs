@@ -5,10 +5,11 @@
 //! that a buffer holds leaves the incoming part when the buffer holds no
 //! incoming change any more. See `docs/changes.md`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use kvim_language::DocumentPosition;
 use kvim_path::WorktreeRelativePath;
+use kvim_runtime::WatchBatch;
 use kvim_workspace::{BufferId, Candidate, GitStatus};
 
 use crate::change_list::{ArmedStep, ListedFile, neighbor};
@@ -35,15 +36,29 @@ impl Session {
     ///
     /// A loaded buffer enters the list when its check records an incoming
     /// change. The setting `changes.incoming_highlights` off records nothing.
-    pub(in crate::session) fn note_watched_files(&mut self, files: Vec<PathBuf>) {
+    /// A file that an earlier burst created and this one shows gone leaves the
+    /// list, so the temporary file of an atomic write neither stays listed
+    /// nor counts for follow. The burst tells it, so the loop reads no file.
+    pub(in crate::session) fn note_watched_files(&mut self, batch: &WatchBatch) {
+        let files = batch.files();
         self.follow_burst(files.last().cloned());
-        if !self.env.settings.changes.incoming_highlights {
-            return;
-        }
-        for path in files {
-            if self.buffers.find_path(&path).is_none() {
-                self.change_list.note(path);
+        if self.env.settings.changes.incoming_highlights {
+            let created = batch.created_files();
+            for path in files {
+                if self.buffers.find_path(&path).is_some() {
+                    continue;
+                }
+                if created.binary_search(&path).is_ok() {
+                    self.change_list.note_created(path);
+                } else {
+                    self.change_list.note(path);
+                }
             }
+        }
+        // A file gone now still names its change above, so the end of the
+        // entry of a created file comes after it.
+        for path in batch.left_files() {
+            self.change_list.forget_passed(&path);
         }
     }
 

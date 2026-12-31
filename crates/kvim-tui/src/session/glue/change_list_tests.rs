@@ -2,12 +2,13 @@
 
 use std::sync::Arc;
 
-use kvim_runtime::ProcessOutput;
+use kvim_runtime::{ProcessOutput, WatchBatch, WatchEvent, WatchKind};
 use kvim_terminal::KeyCode;
 use kvim_workspace::{GitStatusRead, GitStatusRequest, PickerRequest, PreviewTarget};
 
 use super::*;
 use crate::session::glue::changes::{LAST_CHANGE_NOTE, NO_CHANGE_NOTE};
+use crate::session::test_root;
 use crate::session::test_support::*;
 
 /// Publishes one Git status whose records are `records`.
@@ -186,4 +187,48 @@ fn is_active(session: &Session, name: &str) -> bool {
         .active_buffer()
         .path()
         .is_some_and(|path| path.ends_with(name))
+}
+
+/// Reports one burst of `events` below the root, in order.
+fn burst_of(session: &mut Session, events: &[(&str, WatchKind)]) {
+    let root = session.env.root.as_path().to_path_buf();
+    let mut batch = WatchBatch::default();
+    for (name, kind) in events {
+        batch.push(
+            &WatchEvent::new(test_root(root.clone()), root.join(name), *kind)
+                .expect("the event lies below the session root"),
+        );
+    }
+    let _ = session.apply_watch_batch(&batch);
+}
+
+#[test]
+fn a_temporary_file_of_an_atomic_write_leaves_the_list_and_the_follow_count() {
+    let (directory, _path, mut session) = opened_file("session-change-temp", "main.rs", "a\n");
+    session.env.settings.changes.follow_opens_files = false;
+    let _ = session.toggle_follow();
+    let window = session.windows().focused_window();
+    directory.write("other.rs", "x\n");
+
+    // A writer such as `sed -i` creates its temporary file in one burst and
+    // renames it over its target in the next one.
+    burst_of(&mut session, &[(".other.rs.tmp", WatchKind::Created)]);
+    burst_of(
+        &mut session,
+        &[
+            (".other.rs.tmp", WatchKind::RenamedFrom),
+            ("other.rs", WatchKind::RenamedTo),
+        ],
+    );
+    // A file that existed before stays listed when it disappears.
+    burst_of(&mut session, &[("gone.rs", WatchKind::Removed)]);
+
+    assert_eq!(
+        session.follow_label(),
+        Some((window, "follow 2".to_owned())),
+        "the temporary file counts no change"
+    );
+    press(&mut session, ' ');
+    type_keys(&mut session, "gc");
+    assert_eq!(picker_rows(&session), ["  gone.rs", "  other.rs"]);
 }

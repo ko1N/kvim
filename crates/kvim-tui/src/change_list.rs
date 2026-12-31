@@ -6,7 +6,7 @@
 //! pure. See `docs/changes.md`.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use kvim_editor::Cursor;
@@ -21,6 +21,10 @@ use kvim_workspace::GitStatus;
 pub(crate) struct ChangeList {
     /// The newest change of each file, as a value of `clock`.
     incoming: BTreeMap<PathBuf, u64>,
+    /// The incoming files that a burst of the watcher showed created.
+    ///
+    /// Each one is a key of `incoming`, so that map bounds the set.
+    created: BTreeSet<PathBuf>,
     /// The count of changes that the list recorded.
     clock: u64,
     /// The step into another file that the last `]c` or `[c` named.
@@ -58,9 +62,29 @@ impl ChangeList {
         self.incoming.insert(path, self.clock);
     }
 
+    /// Records an incoming file that a burst showed created, as its newest
+    /// change.
+    pub(crate) fn note_created(&mut self, path: PathBuf) {
+        self.created.insert(path.clone());
+        self.note(path);
+    }
+
+    /// Ends the incoming entry of one file that a burst showed gone, when a
+    /// burst created it.
+    ///
+    /// Such a file is the temporary file of an atomic write, such as the one
+    /// of `sed -i`, that a later burst renamed away. A file that existed
+    /// before keeps its entry.
+    pub(crate) fn forget_passed(&mut self, path: &Path) {
+        if self.created.remove(path) {
+            self.incoming.remove(path);
+        }
+    }
+
     /// Ends the incoming entry of one file, because no change of it waits.
     pub(crate) fn forget(&mut self, path: &Path) {
         self.incoming.remove(path);
+        self.created.remove(path);
     }
 
     /// Names the step into another file that a second key takes.
