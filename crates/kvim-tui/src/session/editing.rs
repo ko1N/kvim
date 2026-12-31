@@ -72,13 +72,13 @@ impl Session {
             debug_assert!(false, "the focused window is always a leaf of the tree");
             return;
         };
-        if self.active == buffer {
+        if self.follow.followed == buffer {
             return;
         }
         // A waiting operator belongs to the buffer that its key named.
         self.resolver.abort_operator();
         self.leave_edited_buffer();
-        self.active = buffer;
+        self.follow.followed = buffer;
         self.recent.touch(buffer);
         self.debug_assert_recent_loaded();
         self.source_change_emphasis = None;
@@ -122,7 +122,7 @@ impl Session {
     /// The command line `:<number>` and a language-service jump both reach this
     /// entry point. The caller reconciles the viewports afterwards.
     pub(super) fn place_cursor(&mut self, line: usize, column: usize) {
-        let Some(active) = self.buffers.get(self.active) else {
+        let Some(active) = self.buffers.get(self.active()) else {
             debug_assert!(false, "the session always keeps the active buffer loaded");
             return;
         };
@@ -190,7 +190,7 @@ impl Session {
     fn indent_level(&self, byte: usize) -> AutoIndent {
         let revision = self.buffer().revision();
         self.analysis
-            .get(&self.active)
+            .get(&self.active())
             .and_then(|entry| entry.syntax.indent_level(revision, byte))
             .map_or(AutoIndent::PreviousLine, |level| {
                 AutoIndent::Levels(level.get())
@@ -254,7 +254,13 @@ impl Session {
             return CommandOutcome::Unhandled;
         };
         let mut editing = mem::take(&mut self.editing);
-        let outcome = self.edit_buffer(self.active, Some(window), &mut editing, &mut state, change);
+        let outcome = self.edit_buffer(
+            self.active(),
+            Some(window),
+            &mut editing,
+            &mut state,
+            change,
+        );
         self.editing = editing;
         outcome
     }
@@ -312,7 +318,7 @@ impl Session {
             *slot = *state;
         }
         if after != before.revision() {
-            if buffer == self.active {
+            if buffer == self.active() {
                 self.source_change_emphasis = None;
                 self.source_change_generation.invalidate();
                 if self.source_presentation_is_active() {
@@ -432,7 +438,7 @@ impl Session {
     pub(super) fn insert_indent(&mut self) -> Redraw {
         let indent = self.settings.indent;
         let text = if indent.expand_tab {
-            let columns = indent.indent_columns(self.language_indent_width(self.active));
+            let columns = indent.indent_columns(self.language_indent_width(self.active()));
             " ".repeat(usize::from(columns.get()))
         } else {
             "\t".to_owned()

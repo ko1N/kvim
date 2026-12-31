@@ -232,7 +232,7 @@ impl Session {
         let window = self.windows.focused_window();
         Some(PasteTarget {
             origin: Origin {
-                buffer: self.active,
+                buffer: self.active(),
                 window,
                 revision: self.active_buffer().text().revision(),
             },
@@ -263,7 +263,7 @@ impl Session {
         } = paste;
         let buffer = target
             .as_ref()
-            .map_or(self.active, |target| target.origin.buffer);
+            .map_or(self.active(), |target| target.origin.buffer);
         let notice = match read {
             ClipboardRead::Value(value) => {
                 if self.buffers.get(buffer).is_some() {

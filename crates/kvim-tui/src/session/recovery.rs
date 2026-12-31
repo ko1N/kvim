@@ -550,7 +550,7 @@ impl Session {
 
     /// Reads the records of the active file again, for `:recover`.
     pub(super) fn recover_active(&mut self) -> Redraw {
-        let buffer = self.active;
+        let buffer = self.active();
         let Some(file) = self.buffers.get(buffer) else {
             return Redraw::Skipped;
         };
@@ -607,7 +607,7 @@ impl Session {
             Some(OpenQuestion::Confirm(_)) => return redraw,
             Some(OpenQuestion::Recovery(question)) => {
                 let identity = question.identity();
-                if identity.buffer == self.active && self.recovery.asks_about(identity) {
+                if identity.buffer == self.active() && self.recovery.asks_about(identity) {
                     return redraw;
                 }
                 self.confirmation = None;
@@ -636,16 +636,16 @@ impl Session {
 
     /// Returns the question about the newest record of the focused buffer.
     fn next_recovery_question(&self) -> Option<RecoveryQuestion> {
-        let listing = self.recovery.candidates.get(&self.active)?;
+        let listing = self.recovery.candidates.get(&self.active())?;
         let Ask::Due { total } = listing.ask else {
             return None;
         };
         let position = total.saturating_sub(listing.records.len()) + 1;
         let first = listing.records.first()?;
-        let file = self.buffers.get(self.active)?;
+        let file = self.buffers.get(self.active())?;
         let identity = RecoveryIdentity {
             instance: self.instance,
-            buffer: self.active,
+            buffer: self.active(),
             serial: first.serial,
             path: file.target()?.location(),
         };
@@ -1361,7 +1361,7 @@ impl Session {
         self.recovery_candidates()
             .into_iter()
             .map(|(identity, _)| identity)
-            .find(|identity| identity.buffer == self.active)
+            .find(|identity| identity.buffer == self.active())
     }
 }
 

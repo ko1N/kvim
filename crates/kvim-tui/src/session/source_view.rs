@@ -59,7 +59,7 @@ impl Session {
             let Some(target) = active.target().cloned() else {
                 return Err(SourceChangeEmphasisRefusal::OpenFailed);
             };
-            let buffer = self.active;
+            let buffer = self.active();
             let revision = active.text().revision();
             let bytes_max = active.text().bytes_max();
             let identity = active.identity();
@@ -285,7 +285,7 @@ impl Session {
         let target = source_viewport_first_row(first, last, total_rows, rows);
         let current = viewport.first_line();
 
-        let Some(file) = self.buffers.get(self.active) else {
+        let Some(file) = self.buffers.get(self.active()) else {
             debug_assert!(false, "the session always keeps the active buffer loaded");
             return;
         };

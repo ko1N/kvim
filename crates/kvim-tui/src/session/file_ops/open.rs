@@ -221,7 +221,7 @@ impl Session {
     #[doc(hidden)]
     #[must_use]
     pub fn open_initial(&mut self, path: WorktreeRelativePath) -> Redraw {
-        let scratch = self.active;
+        let scratch = self.active();
         let pristine = self.buffers.len() == 1
             && self.active_buffer().name() == SCRATCH_BUFFER_NAME
             && self.active_buffer().path().is_none()
@@ -457,11 +457,13 @@ impl Session {
         });
         // A paste that waits for the clipboard lands in the buffer of its key,
         // so that scratch stays, exactly as an edited one does.
-        if !unchanged || self.paste_targets(scratch) || scratch == loaded || self.active != loaded {
+        if !unchanged || self.paste_targets(scratch) || scratch == loaded || self.active() != loaded
+        {
             return Redraw::Skipped;
         }
         debug_assert_eq!(
-            self.active, loaded,
+            self.active(),
+            loaded,
             "publishing an opened file makes its loaded buffer active"
         );
         debug_assert!(

@@ -247,7 +247,7 @@ impl Session {
         if matches!(self.analysis_pending, Some(AnalysisTarget::Preview(_))) {
             return None;
         }
-        let buffer = self.active;
+        let buffer = self.active();
         let file = self.buffers.get(buffer)?;
         let adapter = self.languages.adapter(file.path()?).ok()?;
         let revision = file.text().revision();

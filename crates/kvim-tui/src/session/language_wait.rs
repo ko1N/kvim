@@ -63,7 +63,7 @@ impl Session {
             return Redraw::Needed;
         }
         let replaced = self.drop_position_question();
-        let buffer = self.active;
+        let buffer = self.active();
         let Some(file) = self.buffers.get(buffer) else {
             debug_assert!(false, "the session always keeps the active buffer loaded");
             return replaced;
@@ -209,7 +209,7 @@ impl Session {
     /// The state appears after the notice delay without a newer text, so an
     /// answer that follows a key shows nothing.
     pub(super) fn refresh_older_findings(&mut self) -> Redraw {
-        let buffer = self.active;
+        let buffer = self.active();
         let behind = self.buffers.get(buffer).and_then(|file| {
             let revision = file.text().revision();
             self.language

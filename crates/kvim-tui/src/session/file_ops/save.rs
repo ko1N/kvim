@@ -327,10 +327,10 @@ impl Session {
             return redraw;
         }
         let save = OwnSave { then, intent };
-        if self.formats_before_save(self.active) {
-            return self.request_format(self.active, save);
+        if self.formats_before_save(self.active()) {
+            return self.request_format(self.active(), save);
         }
-        self.save_formatted(self.active, save, FormatBeforeSave::Silent)
+        self.save_formatted(self.active(), save, FormatBeforeSave::Silent)
     }
 
     /// Writes the active buffer to a path that the user named.
@@ -376,7 +376,7 @@ impl Session {
         if let Some(redraw) = self.defer_save(then, step) {
             return redraw;
         }
-        self.start_buffer_save(self.active, then, FormatBeforeSave::Silent, None, goal)
+        self.start_buffer_save(self.active(), then, FormatBeforeSave::Silent, None, goal)
     }
 
     /// Runs the format that a save to a path asked for.
@@ -469,14 +469,14 @@ impl Session {
                 if matches!(self.file_pending, Some(PendingFile::TreeChange { .. })) =>
             {
                 Some(self.wait_write(WaitingWrite::Buffer {
-                    buffer: self.active,
+                    buffer: self.active(),
                     step,
                     run: None,
                 }))
             }
             AfterSave::CloseWindow(window) if self.closing_save_blocked() => {
                 Some(self.wait_blocking(BlockingFile::CloseSave {
-                    buffer: self.active,
+                    buffer: self.active(),
                     window,
                     step,
                 }))

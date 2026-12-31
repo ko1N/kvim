@@ -77,7 +77,7 @@ impl Session {
     /// asks first, because the buffer text is then the only copy of that work.
     /// See `docs/files.md`.
     pub(in crate::session) fn reload_active(&mut self, unsaved: UnsavedChanges) -> Redraw {
-        self.reload_named(self.active, unsaved)
+        self.reload_named(self.active(), unsaved)
     }
 
     /// Reads the file of one buffer again, and asks before it loses work.
@@ -412,7 +412,7 @@ impl Session {
             };
         }
         // A waiting operator belongs to the text that its key named.
-        if buffer == self.active {
+        if buffer == self.active() {
             self.resolver.abort_operator();
         }
         // The press named a character of the previous text, so the drag ends.

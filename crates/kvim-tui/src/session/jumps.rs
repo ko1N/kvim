@@ -28,7 +28,7 @@ impl Session {
 
     /// Places the cursor at one protocol position of the active buffer.
     pub(super) fn move_to_position(&mut self, position: DocumentPosition) -> Redraw {
-        let Some(active) = self.buffers.get(self.active) else {
+        let Some(active) = self.buffers.get(self.active()) else {
             debug_assert!(false, "the session always keeps the active buffer loaded");
             return Redraw::Skipped;
         };
@@ -66,11 +66,11 @@ impl Session {
         let cursor = self.cursor();
         let path = self
             .buffers
-            .get(self.active)
+            .get(self.active())
             .and_then(FileBuffer::path)
             .map(Path::to_path_buf);
         JumpEntry::new(
-            self.active,
+            self.active(),
             path,
             cursor.line().get(),
             cursor.column().get(),
@@ -132,7 +132,7 @@ impl Session {
         let line = entry.line();
         let column = entry.column();
         if self.buffers.get(entry.buffer()).is_some() {
-            let shown = if entry.buffer() == self.active {
+            let shown = if entry.buffer() == self.active() {
                 Redraw::Skipped
             } else {
                 self.switch_to(entry.buffer())

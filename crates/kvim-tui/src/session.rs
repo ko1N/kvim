@@ -160,7 +160,8 @@ pub struct Session {
     /// them with the session.
     highlighter: Arc<Mutex<SyntaxHighlighter>>,
     buffers: Buffers,
-    active: BufferId,
+    /// The buffer that the session last followed to the focused window.
+    follow: FocusFollow,
     /// The loaded buffers in use order, which picks the buffer that follows an
     /// unload (D-001). Its size follows the buffer list itself, a structural
     /// bound and not a tunable limit.
@@ -379,7 +380,7 @@ impl Session {
             root: Arc::clone(&root),
             highlighter: Arc::new(Mutex::new(SyntaxHighlighter::new())),
             buffers,
-            active,
+            follow: FocusFollow::new(active),
             recent: {
                 let mut recent = RecentBuffers::default();
                 recent.touch(active);
@@ -942,7 +943,7 @@ impl Session {
     #[must_use]
     pub fn active_buffer(&self) -> &FileBuffer {
         self.buffers
-            .get(self.active)
+            .get(self.active())
             .expect("the session always keeps the active buffer loaded")
     }
 
@@ -961,8 +962,10 @@ impl Session {
 
     /// Returns the identity of the active buffer.
     #[must_use]
-    pub const fn active(&self) -> BufferId {
-        self.active
+    pub fn active(&self) -> BufferId {
+        self.windows
+            .buffer(self.windows.focused_window())
+            .unwrap_or(self.follow.followed)
     }
 
     /// Returns semantic editor facts without formatting or I/O.
@@ -970,7 +973,7 @@ impl Session {
     #[must_use]
     pub fn status(&self) -> EditorStatus<'_> {
         editor_status(EditorStatusContext {
-            active: self.active,
+            active: self.active(),
             buffers: &self.buffers,
             windows: &self.windows,
             mode: self.editing.mode(),
@@ -1202,7 +1205,7 @@ impl Session {
             tree: &self.tree,
             picker: self.picker.as_ref(),
             buffers: &self.buffers,
-            active: self.active,
+            active: self.active(),
             analysis: &self.analysis,
             languages: self.languages,
             language: &self.language,
@@ -1606,6 +1609,7 @@ mod command_line;
 mod confirm;
 mod editing;
 mod file_ops;
+mod focus_follow;
 mod held_input;
 mod host_command;
 mod jumps;
@@ -1640,6 +1644,7 @@ use confirm::{OpenQuestion, YesNo, dialog_key};
 pub use file_ops::open::FileReach;
 use file_ops::save::RunEnd;
 use file_ops::{PendingFile, Waiting, WaitingWrite};
+use focus_follow::FocusFollow;
 pub(crate) use held_input::HELD_INPUTS_MAX;
 use held_input::{HeldInput, InputHold};
 use host_command::HostProbe;

@@ -103,7 +103,7 @@ impl Session {
     /// the session removes an unused automatic indent there. The last change
     /// stays available to `.`.
     pub(super) fn leave_edited_buffer(&mut self) {
-        let buffer = self.active;
+        let buffer = self.follow.followed;
         let mut state = self.view_of(buffer);
         let mut editing = mem::take(&mut self.editing);
         if self.buffers.get(buffer).is_some() {
@@ -181,7 +181,7 @@ impl Session {
         let mode = self.editing.mode();
         let sidebar = self.windows.focused_region() != self.windows.focused_window();
         let window = self.windows.focused_window();
-        let buffer = self.active;
+        let buffer = self.active();
         let discard = !sidebar && unsaved == UnsavedChanges::Discard;
         let quits = !sidebar && self.windows.window_count() == 1;
         // A quit waits for every save, and a window close for the save of its
@@ -344,7 +344,7 @@ impl Session {
     /// A close keeps Insert mode, and it ends a selection.
     fn settle_after_close(&mut self, before: Mode) {
         let window = self.windows.focused_window();
-        let Some(file) = self.buffers.get(self.active) else {
+        let Some(file) = self.buffers.get(self.active()) else {
             debug_assert!(false, "the session always keeps the active buffer loaded");
             return;
         };
@@ -477,7 +477,7 @@ impl Session {
         if self.buffers.get(buffer).is_none() {
             return Redraw::Skipped;
         }
-        let shown = self.active;
+        let shown = self.active();
         let _ = self.switch_to(buffer);
         let redraw = match last {
             LastBuffer::OpenScratch => self.unload_active(),
@@ -503,7 +503,7 @@ impl Session {
     /// `others` names what happens to the unfocused windows that show the
     /// removed buffer. The focused window always shows the replacement.
     fn remove_active_buffer(&mut self, last: LastBuffer, others: OtherWindows) -> Redraw {
-        let id = self.active;
+        let id = self.active();
         // Stage the replacement before the removal, so no window ever points at
         // a buffer that the list no longer holds.
         // The previously used buffer follows, as Neovim's `:bd` shows the
@@ -540,7 +540,7 @@ impl Session {
             }
         };
         let closed = self
-            .document_path(self.active)
+            .document_path(self.active())
             .map(|path| LanguageRequest::Close { path });
         self.forget_buffer(id);
         if let Some(request) = closed {
@@ -590,7 +590,7 @@ impl Session {
         if shows_new_text {
             self.restart_window_view(window);
         }
-        if self.active == id {
+        if self.follow.followed == id {
             return if shows_new_text {
                 Redraw::Needed
             } else {

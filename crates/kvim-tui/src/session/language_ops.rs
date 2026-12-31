@@ -617,7 +617,7 @@ impl Session {
                       window: &mut WindowState| {
             editing.apply_transaction(context, window, transaction)
         };
-        let outcome = if buffer == self.active {
+        let outcome = if buffer == self.active() {
             let outcome = self.edit(change);
             self.sync_context();
             outcome
@@ -647,7 +647,7 @@ impl Session {
         let Some(cursor) = self.cursor_position() else {
             return Redraw::Skipped;
         };
-        let target = self.language.findings(self.active).jump(cursor, jump);
+        let target = self.language.findings(self.active()).jump(cursor, jump);
         let Some(target) = target else {
             self.set_message(NO_DIAGNOSTIC_NOTE, MessageLevel::Info);
             return Redraw::Needed;
@@ -660,7 +660,7 @@ impl Session {
         let Some(cursor) = self.cursor_position() else {
             return Redraw::Skipped;
         };
-        let found = self.language.findings(self.active).at(cursor);
+        let found = self.language.findings(self.active()).at(cursor);
         if found.is_empty() {
             self.set_message(NO_DIAGNOSTIC_AT_CURSOR_NOTE, MessageLevel::Info);
             return Redraw::Needed;
@@ -669,14 +669,14 @@ impl Session {
         // buffer carries more than one producer name. The state reads the
         // complete buffer, so a name never appears or disappears as the cursor
         // moves between two positions.
-        let naming = self.language.findings(self.active).naming();
+        let naming = self.language.findings(self.active()).naming();
         self.float = Some(Float::diagnostics(DIAGNOSTIC_TITLE, &found, naming));
         Redraw::Needed
     }
 
     /// Returns the protocol position of the cursor in the active buffer.
     fn cursor_position(&self) -> Option<DocumentPosition> {
-        let text = self.buffers.get(self.active)?.text();
+        let text = self.buffers.get(self.active())?.text();
         Some(document_position(text, self.cursor().position(text)))
     }
 
@@ -693,7 +693,7 @@ impl Session {
     /// missing formatter, because a toggle there would change nothing that a
     /// save can perform.
     pub(super) fn toggle_format_on_save(&mut self) -> Redraw {
-        let buffer = self.active;
+        let buffer = self.active();
         if self.buffer_formatter(buffer).is_none() {
             self.set_message(NO_FORMATTER_NOTE, MessageLevel::Info);
             return Redraw::Needed;

@@ -34,7 +34,7 @@ impl Session {
         // match records the line that the cursor already holds, which the list
         // folds into the entry that names it.
         self.record_jump();
-        let Some(active) = self.buffers.get(self.active) else {
+        let Some(active) = self.buffers.get(self.active()) else {
             debug_assert!(false, "the session always keeps the active buffer loaded");
             return Redraw::Skipped;
         };
