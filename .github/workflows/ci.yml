@@ -9,8 +9,9 @@ permissions:
 
 # Every action is pinned by its full commit hash, because a tag can move. The
 # comment after the hash names the tag or the branch that the hash came from.
-# `dtolnay/rust-toolchain` publishes no release tag, so its pin is one commit
-# of `master`, and `toolchain` selects the Rust version.
+# Every Rust job runs through `nix develop .#ci`, so the flake owns the
+# toolchain, mbx, and cargo-nextest (D-035). Only `validate` saves caches, and
+# only on a push to the default branch (D-036).
 
 jobs:
   validate:
@@ -19,42 +20,86 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
+        include:
+          - os: ubuntu-latest
+            mbx-cache: ~/.cache/mbx
+          - os: macos-latest
+            mbx-cache: ~/Library/Caches/mbx
+    env:
+      MBX_TARGET_VIEWS: "0"
 
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Install Rust 1.97.1
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-30
-        with:
-          toolchain: 1.97.1
-          # The tests launch a real `rust-analyzer` child. `RUSTUP_TOOLCHAIN`
-          # overrides rust-toolchain.toml, so this list must name it.
-          components: clippy, rustfmt, rust-analyzer
+      - name: Install Nix
+        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
 
-      # Rustup reads rust-toolchain.toml and can override the toolchain selected
-      # by the action. Keep this job on the development and release version.
-      - name: Keep the job on the development Rust version
-        run: echo "RUSTUP_TOOLCHAIN=1.97.1" >> "$GITHUB_ENV"
+      - name: Cache the Nix store
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+          save: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      - name: Restore the mbx outputs
+        id: mbx-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ matrix.mbx-cache }}
+          key: ${{ runner.os }}-${{ runner.arch }}-mbx-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-mbx-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-
+
+      - name: Restore the Cargo downloads
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/.global-cache
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.lock') }}
 
       - name: Check formatting
-        run: cargo fmt --all -- --check
+        run: nix develop .#ci -c cargo fmt --all -- --check
 
       - name: Run strict Clippy
-        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+        run: nix develop .#ci -c cargo clippy --all-targets --all-features --locked -- -D warnings
 
       - name: Run tests
-        run: cargo test --all-targets --all-features --locked
+        run: nix develop .#ci -c cargo nextest run --all-targets --all-features --locked
 
       # `--all-targets` runs no doctest.
       - name: Run documentation tests
-        run: cargo test --doc --workspace --all-features --locked
+        run: nix develop .#ci -c cargo test --doc --workspace --all-features --locked
 
       - name: Build release executable
-        run: cargo build --release --all-features --locked
+        run: nix develop .#ci -c cargo build --release --all-features --locked
+
+      # Cap anchor: the GitHub cache quota is 10 GB. One generation of all
+      # saved entries must fit in half of it, so the previous generation
+      # survives while a new key fills. 5 GB over 6 saved entries (Nix store,
+      # mbx, and Cargo on two systems) gives 833MB each (D-036). Recompute
+      # after the first CI run from `gh cache list`.
+      - name: Bound the mbx outputs
+        if: steps.mbx-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        run: nix develop .#ci -c mbx gc --max-size 833MB
+
+      - name: Save the mbx outputs
+        if: steps.mbx-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ matrix.mbx-cache }}
+          key: ${{ steps.mbx-cache.outputs.cache-primary-key }}
+
+      - name: Save the Cargo downloads
+        if: steps.cargo-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/.global-cache
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   examples:
     name: Examples (${{ matrix.os }})
@@ -62,29 +107,52 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
+        include:
+          - os: ubuntu-latest
+            mbx-cache: ~/.cache/mbx
+          - os: macos-latest
+            mbx-cache: ~/Library/Caches/mbx
+    env:
+      MBX_TARGET_VIEWS: "0"
 
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Install Rust 1.97.1
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-30
-        with:
-          toolchain: 1.97.1
+      - name: Install Nix
+        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
 
-      - name: Keep the job on the development Rust version
-        run: echo "RUSTUP_TOOLCHAIN=1.97.1" >> "$GITHUB_ENV"
+      - name: Cache the Nix store
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+          save: false
+
+      - name: Restore the mbx outputs
+        id: mbx-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ matrix.mbx-cache }}
+          key: ${{ runner.os }}-${{ runner.arch }}-mbx-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-mbx-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-
+
+      - name: Restore the Cargo downloads
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/.global-cache
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.lock') }}
 
       # `docs/embedding.md` owns this list. The script reads that document, so
       # continuous integration cannot retain a contradictory partial list.
       - name: Run every required example
-        run: ./scripts/run-required-examples.sh
+        run: nix develop .#ci -c ./scripts/run-required-examples.sh
 
       - name: Check that every feature module names its own example
-        run: cargo test --locked -p kvim --test repository_policy
+        run: nix develop .#ci -c cargo nextest run --locked -p kvim --test repository_policy
 
       # Every module link to an example is a plain path, so `cargo doc` cannot
       # resolve it. The policy test above owns that resolution. This step owns
@@ -92,7 +160,7 @@ jobs:
       - name: Check that every rustdoc link resolves
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --locked --workspace --no-deps --all-features
+        run: nix develop .#ci -c cargo doc --locked --workspace --no-deps --all-features
 
   boundaries:
     name: Boundaries (${{ matrix.os }})
@@ -100,31 +168,54 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
+        include:
+          - os: ubuntu-latest
+            mbx-cache: ~/.cache/mbx
+          - os: macos-latest
+            mbx-cache: ~/Library/Caches/mbx
+    env:
+      MBX_TARGET_VIEWS: "0"
 
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Install Rust 1.97.1
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-30
-        with:
-          toolchain: 1.97.1
+      - name: Install Nix
+        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
 
-      - name: Keep the job on the development Rust version
-        run: echo "RUSTUP_TOOLCHAIN=1.97.1" >> "$GITHUB_ENV"
+      - name: Cache the Nix store
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+          save: false
+
+      - name: Restore the mbx outputs
+        id: mbx-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ matrix.mbx-cache }}
+          key: ${{ runner.os }}-${{ runner.arch }}-mbx-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-mbx-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-
+
+      - name: Restore the Cargo downloads
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/.global-cache
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.lock') }}
 
       # The guard must fail when `cargo tree` fails, so prove that first. The
       # self-test uses a stub `cargo`.
       - name: Test the dependency edge guard
-        run: ./scripts/test-check-dependency-edges.sh
+        run: nix develop .#ci -c ./scripts/test-check-dependency-edges.sh
 
       # The script reads the layer table of `docs/architecture.md`, so the
       # architecture stays the only source of the permitted edges.
       - name: Reject every forbidden dependency edge
-        run: ./scripts/check-dependency-edges.sh
+        run: nix develop .#ci -c ./scripts/check-dependency-edges.sh
 
       # `docs/architecture.md` requires a syntax-only consumer to compile no
       # LSP, no ratatui, and no editor. These builds prove that the crate stays
@@ -132,20 +223,20 @@ jobs:
       - name: Check the syntax package without a grammar and with one grammar
         run: |
           set -euo pipefail
-          cargo check --locked -p kvim-syntax --no-default-features
-          cargo check --locked -p kvim-syntax --no-default-features --features grammar-rust
-          cargo check --locked -p kvim-syntax --no-default-features --features all-grammars
+          nix develop .#ci -c cargo check --locked -p kvim-syntax --no-default-features
+          nix develop .#ci -c cargo check --locked -p kvim-syntax --no-default-features --features grammar-rust
+          nix develop .#ci -c cargo check --locked -p kvim-syntax --no-default-features --features all-grammars
 
       # The public facade is memory-only by default. Worktree and grammar
       # closures remain explicit and independently selectable.
       - name: Check the embedded facade feature matrix
         run: |
           set -euo pipefail
-          cargo check --locked -p kvim-embed
-          cargo check --locked -p kvim-embed --no-default-features
-          cargo check --locked -p kvim-embed --no-default-features --features worktree
-          cargo check --locked -p kvim-embed --no-default-features --features grammar-rust
-          cargo check --locked -p kvim-embed --no-default-features --features all-grammars
+          nix develop .#ci -c cargo check --locked -p kvim-embed
+          nix develop .#ci -c cargo check --locked -p kvim-embed --no-default-features
+          nix develop .#ci -c cargo check --locked -p kvim-embed --no-default-features --features worktree
+          nix develop .#ci -c cargo check --locked -p kvim-embed --no-default-features --features grammar-rust
+          nix develop .#ci -c cargo check --locked -p kvim-embed --no-default-features --features all-grammars
 
       # `kvim-language` supports a no-feature headless partition. `kvim-tui`
       # has a distinct empty partition; its default enables the no-grammar
@@ -153,32 +244,33 @@ jobs:
       - name: Check the language and presentation grammar matrices
         run: |
           set -euo pipefail
-          cargo check --locked -p kvim-language --no-default-features
-          cargo check --locked -p kvim-language --no-default-features --features grammar-rust
-          cargo check --locked -p kvim-language --no-default-features --features all-grammars
+          nix develop .#ci -c cargo check --locked -p kvim-language --no-default-features
+          nix develop .#ci -c cargo check --locked -p kvim-language --no-default-features --features grammar-rust
+          nix develop .#ci -c cargo check --locked -p kvim-language --no-default-features --features all-grammars
 
-          cargo check --locked -p kvim-tui --no-default-features
-          cargo check --locked -p kvim-tui
-          cargo check --locked -p kvim-tui --no-default-features --features grammar-rust
-          cargo check --locked -p kvim-tui --no-default-features --features all-grammars
+          nix develop .#ci -c cargo check --locked -p kvim-tui --no-default-features
+          nix develop .#ci -c cargo check --locked -p kvim-tui
+          nix develop .#ci -c cargo check --locked -p kvim-tui --no-default-features --features grammar-rust
+          nix develop .#ci -c cargo check --locked -p kvim-tui --no-default-features --features all-grammars
 
       # `docs/architecture.md` keeps `kvim-lsp` at layer 2. A consumer that wants
       # diagnostics alone must therefore compile no terminal interface and no
       # editor state.
       - name: Prove the LSP package compiles no interface and no full editor
         run: >-
-          ./scripts/check-dependency-edges.sh --reject kvim-lsp
+          nix develop .#ci -c ./scripts/check-dependency-edges.sh --reject kvim-lsp
           crossterm kvim-core kvim-editor kvim-tui kvim-ui ratatui
 
       # `kvim-ui` owns geometry, sidebars, which-key presentation, and host
       # composition. It stores one opaque surface identity, never buffer text.
       - name: Prove the interface package compiles no editor buffer
         run: >-
-          ./scripts/check-dependency-edges.sh --reject kvim-ui
+          nix develop .#ci -c ./scripts/check-dependency-edges.sh --reject kvim-ui
           kvim-core kvim-editor kvim-language kvim-lsp kvim-workspace
 
   # `deny.toml` holds the policy. The dependency graph in that file names every
   # supported target, so one runner covers Linux and macOS.
+
   supply-chain:
     name: Supply chain
     runs-on: ubuntu-latest
@@ -199,9 +291,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
+        include:
+          - os: ubuntu-latest
+            mbx-cache: ~/.cache/mbx
+          - os: macos-latest
+            mbx-cache: ~/Library/Caches/mbx
+    env:
+      MBX_TARGET_VIEWS: "0"
 
     steps:
       # Cargo clones the checkout as one Git dependency, so the checkout must
@@ -211,19 +307,38 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install Rust 1.97.1
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-30
-        with:
-          toolchain: 1.97.1
+      - name: Install Nix
+        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
 
-      - name: Keep the job on the development Rust version
-        run: echo "RUSTUP_TOOLCHAIN=1.97.1" >> "$GITHUB_ENV"
+      - name: Cache the Nix store
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+          save: false
+
+      - name: Restore the mbx outputs
+        id: mbx-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ matrix.mbx-cache }}
+          key: ${{ runner.os }}-${{ runner.arch }}-mbx-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-mbx-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-
+
+      - name: Restore the Cargo downloads
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/.global-cache
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.lock') }}
 
       # Each fixture is an independent workspace. A file URL still makes Cargo
       # clone this checkout as an outside-workspace, revision-pinned dependency.
       # This also makes pull-request merge commits available without remote auth.
       - name: Compile every independent external consumer
-        run: ./scripts/check-external-consumer.sh --checked-out-repository
+        run: nix develop .#ci -c ./scripts/check-external-consumer.sh --checked-out-repository
 
   nix-build:
     name: Nix build (${{ matrix.os }})
@@ -242,11 +357,17 @@ jobs:
       - name: Install Nix
         uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
 
+      - name: Cache the Nix store
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+          save: false
+
       - name: Check the formatting of the flake
-        run: nix develop -c nixfmt --check flake.nix
+        run: nix develop .#ci -c nixfmt --check flake.nix
 
       - name: Check the shell scripts
-        run: nix develop -c bash -c 'shellcheck scripts/*.sh'
+        run: nix develop .#ci -c bash -c 'shellcheck scripts/*.sh'
 
       - name: Build Nix package
         run: nix build .#kvim
