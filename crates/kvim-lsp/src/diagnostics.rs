@@ -108,7 +108,7 @@ const PULL_METHOD: &str = "textDocument/diagnostic";
 const PUBLISH_METHOD: &str = "textDocument/publishDiagnostics";
 
 /// The `kind` value of a report that repeats the previous set.
-const UNCHANGED_REPORT: &str = "unchanged";
+pub const UNCHANGED_REPORT: &str = "unchanged";
 
 /// The revision of one document that the caller supplies.
 ///
@@ -2061,28 +2061,28 @@ fn payload_bytes(envelope: &RpcEnvelope) -> usize {
 /// The shape names no `relatedDocuments` member, so this crate never parses one
 /// and allocates nothing for it. See `docs/language-services.md`.
 #[derive(Debug, Deserialize)]
-struct PulledReport {
+pub struct PulledReport {
     /// `full` for a complete report, and `unchanged` for the previous set.
     #[serde(default)]
-    kind: String,
+    pub kind: String,
     /// The identifier that a later pull of this document would repeat.
     #[serde(default, rename = "resultId")]
-    result_id: Option<String>,
+    pub result_id: Option<String>,
     /// The unparsed items of a full report.
     #[serde(default)]
-    items: Option<Box<RawValue>>,
+    pub items: Option<Box<RawValue>>,
 }
 
 /// The wire shape of one published diagnostic set.
 #[derive(Debug, Deserialize)]
-struct PublishedDiagnostics {
+pub struct PublishedDiagnostics {
     /// The document that the set describes.
-    uri: String,
+    pub uri: String,
     /// The revision that the set describes, when the server names one.
     #[serde(default)]
-    version: Option<i32>,
+    pub version: Option<i32>,
     /// The unparsed items of the set.
-    diagnostics: Box<RawValue>,
+    pub diagnostics: Box<RawValue>,
 }
 
 /// The wire shape of one related information entry.

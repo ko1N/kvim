@@ -48,11 +48,12 @@ use kvim_lsp::{
     ArrayBudget, Attempt, AttemptEnd, ContentChange, Diagnostic, DiagnosticsModel, DocumentMapping,
     DocumentPosition, Envelopes, Handshake, LSP_CONTENT_MODIFIED, LSP_RESULT_ID_BYTES_MAX,
     LSP_SERVER_CANCELLED, LspBound, LspError, PositionEncoding, ProjectEvent, ProjectEvents,
-    ProjectId, ProtocolSpan, ProtocolWriter, RawDiagnostic, RawTextEdit, RpcEnvelope, RpcId,
-    SERVER_STATUS_METHOD, SaveNotification, ServerConversation, ServerEvent, ServerId, ServerInput,
-    ServerReport, ServerRequest, ServerSupervisor, SessionGeneration, SourceLocation,
-    SynchronizationMode, TextEdit, TransportFactory, WorkspaceRoot, answer_server,
-    deserialize_bounded_array, enforce, file_path_uri, file_uri_path, server_is_ready,
+    ProjectId, ProtocolSpan, ProtocolWriter, PublishedDiagnostics, PulledReport, RawDiagnostic,
+    RawTextEdit, RpcEnvelope, RpcId, SERVER_STATUS_METHOD, SaveNotification, ServerConversation,
+    ServerEvent, ServerId, ServerInput, ServerReport, ServerRequest, ServerSupervisor,
+    SessionGeneration, SourceLocation, SynchronizationMode, TextEdit, TransportFactory,
+    UNCHANGED_REPORT, WorkspaceRoot, answer_server, deserialize_bounded_array, enforce,
+    file_path_uri, file_uri_path, server_is_ready,
 };
 use kvim_settings::IndentSettings;
 use kvim_syntax::SyntaxHighlighter;
@@ -1040,7 +1041,7 @@ impl Session<'_> {
         // reaches visible state and never enters a cache.
         if published
             .version
-            .is_some_and(|version| version != document.revision)
+            .is_some_and(|version| i64::from(version) != document.revision)
         {
             return Ok(None);
         }
@@ -1793,35 +1794,6 @@ async fn sleep_until(deadline: Option<Instant>) {
         Some(deadline) => time::sleep_until(deadline).await,
         None => std::future::pending().await,
     }
-}
-
-/// The `kind` value of a report that repeats the previous set.
-const UNCHANGED_REPORT: &str = "unchanged";
-
-/// The wire shape of one pulled diagnostic report.
-///
-/// The shape names no `relatedDocuments` member, so the session never parses
-/// one and allocates nothing for it. See `docs/language-services.md`.
-#[derive(Debug, Deserialize)]
-struct PulledReport {
-    /// `full` for a complete report, and `unchanged` for the previous set.
-    #[serde(default)]
-    kind: String,
-    /// The identifier that the next pull of this document repeats.
-    #[serde(default, rename = "resultId")]
-    result_id: Option<String>,
-    /// The unparsed items of a full report.
-    #[serde(default)]
-    items: Option<Box<RawValue>>,
-}
-
-/// The wire shape of one diagnostics notification.
-#[derive(Debug, Deserialize)]
-struct PublishedDiagnostics {
-    uri: String,
-    #[serde(default)]
-    version: Option<i64>,
-    diagnostics: Box<RawValue>,
 }
 
 /// The wire shape of one definition target.
