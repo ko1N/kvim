@@ -5,9 +5,12 @@ use kvim_core::TextBuffer;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    MARKUP_BLOCKS_MAX, MARKUP_FENCE_SOURCE_BYTES_MAX, MARKUP_FENCE_SPANS_MAX, MARKUP_FENCES_MAX,
-    MARKUP_NESTING_DEPTH_MAX, MARKUP_PIECES_MAX, MARKUP_SOURCE_BYTES_MAX, MarkupBlock, MarkupBody,
-    MarkupContainer, MarkupDocument, MarkupMarker, MarkupRole, fence_language,
+    MARKUP_BLOCKS_MAX, MARKUP_NESTING_DEPTH_MAX, MARKUP_PIECES_MAX, MARKUP_SOURCE_BYTES_MAX,
+    MarkupBlock, MarkupBody, MarkupContainer, MarkupDocument, MarkupMarker, MarkupRole,
+};
+#[cfg(feature = "grammar-rust")]
+use super::{
+    MARKUP_FENCE_SOURCE_BYTES_MAX, MARKUP_FENCE_SPANS_MAX, MARKUP_FENCES_MAX, fence_language,
 };
 use crate::{AnalysisInput, HighlightSpan, LanguageRegistry, SyntaxHighlighter};
 
@@ -82,6 +85,7 @@ fn buffer_spans(source: &str) -> Vec<HighlightSpan> {
 }
 
 #[test]
+#[cfg(feature = "grammar-rust")]
 fn a_rust_fence_carries_the_roles_of_the_same_buffer() {
     let path = "kvim_language::session";
     let signature = "fn hover_markup(result: &RawValue) -> Result<Option<MarkupText>, LspError>";
@@ -104,6 +108,7 @@ fn a_rust_fence_carries_the_roles_of_the_same_buffer() {
 }
 
 #[test]
+#[cfg(feature = "grammar-rust")]
 fn a_fence_of_many_lines_addresses_the_lines_of_its_own_source() {
     let source = "fn main() {\n    let value = 1;\n}";
     let document = highlighted(&format!("```rust\n{source}\n```"));
@@ -125,6 +130,7 @@ fn a_fence_of_many_lines_addresses_the_lines_of_its_own_source() {
 }
 
 #[test]
+#[cfg(feature = "grammar-rust")]
 fn a_compound_info_string_selects_the_language_of_its_first_word() {
     // A writer may add an attribute after the name, and rust-analyzer
     // sends `rust` alone. The match folds ASCII case.
@@ -186,6 +192,7 @@ fn a_fence_that_names_no_language_carries_no_role() {
 }
 
 #[test]
+#[cfg(feature = "grammar-rust")]
 fn a_fence_above_the_source_bound_carries_no_role() {
     let line = "fn main() {}\n";
     let lines = MARKUP_FENCE_SOURCE_BYTES_MAX / line.len();
@@ -217,6 +224,7 @@ fn a_fence_above_the_source_bound_carries_no_role() {
 }
 
 #[test]
+#[cfg(feature = "grammar-rust")]
 fn a_fence_above_the_span_bound_carries_no_role() {
     // Each keyword, each name, and each bracket is one span, so this
     // source produces about one span for each 1.5 bytes and reaches the
@@ -238,6 +246,7 @@ fn a_fence_above_the_span_bound_carries_no_role() {
 }
 
 #[test]
+#[cfg(feature = "grammar-rust")]
 fn the_fence_bound_holds_over_a_document_of_many_fences() {
     let document = highlighted(&"```rust\nfn main() {}\n```\n\n".repeat(MARKUP_FENCES_MAX * 2));
 
