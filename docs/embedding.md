@@ -1270,7 +1270,7 @@ language example uses an injected in-memory launcher. It runs two exact
 revisions through one warm grammar-free project. A UI example renders into a
 test buffer, or prints the state that it drives when the feature
 paints no cell. The in-memory editor example uses no temporary worktree.
-Worktree editor, composition, chrome, sidebar, source-change emphasis, and
+Worktree editor, composition, chrome, sidebar, source-change report, and
 source-presentation examples use temporary worktrees.
 
 No example requires a user-installed server, network access, terminal ownership,

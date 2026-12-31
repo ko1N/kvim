@@ -48,21 +48,15 @@ Host-owned statusline presentation requires no callback.
 validated ratios, focus, limits, and minimum dimensions. Host surface values,
 buffer text, and terminal colors stay outside the tree.
 
-### Source Change Emphasis
+### Incoming Changes
 
-A worktree editor can hold settled source-change emphasis independently from source presentation,
-diagnostics, search, and Visual selection. Kvim paints every inclusive range with the semantic
-`Incoming` theme role only while the emphasis path is active. The role changes only
-the background, so syntax and diagnostic foreground information remains visible in focused and
-unfocused split windows. Emphasis reserves no panel row. A one-row source area therefore keeps
-its only source row.
+[`changes.md`](changes.md) owns the incoming highlights and the follow window (D-045).
+They took the place of the source-change emphasis of the facade.
+Kvim paints each unseen incoming range with the `Incoming` theme role, and each open conflict with the `Conflict` role.
+Both roles change only the background, so syntax and diagnostic colors stay visible.
+They paint in focused and unfocused split windows, and they reserve no panel row.
 
-[`changes.md`](changes.md) owns the incoming highlights, which take the place of this
-emphasis (D-045).
-
-The focused window owns cursor and viewport placement. Successful emphasis places the cursor on
-the first line of the first range and reconciles that line into view. It changes no source text,
-character position, offset, or line mapping.
+Only the follow window moves to an incoming change. Every other window keeps its cursor and its first visible row.
 
 ### Source Presentation
 

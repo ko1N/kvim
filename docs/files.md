@@ -582,7 +582,7 @@ A save writes a missing file again, because that file holds no content to lose.
 
 ## Reload
 
-[`changes.md`](changes.md) owns the target rule for an outside change (D-020, D-045).
+[`changes.md`](changes.md) owns the rule for an outside change (D-020, D-045).
 An outside change applies to a clean buffer as one undo step. A buffer with unsaved
 lines and a base text merges the change on a worker, and the outside part applies
 as one undo step. A conflict keeps the lines of the user, and `:w` asks only while

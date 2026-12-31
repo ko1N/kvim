@@ -1,8 +1,8 @@
 # Changes And Follow Mode
 
 This document owns the marks for changed lines, the merge of an outside change, and follow
-mode. The user approved this design (D-045). It states the target behavior.
-[`files.md`](files.md#reload) describes the reload that the code holds until then.
+mode. The user approved this design (D-045), and the code follows it.
+[`files.md`](files.md#reload) describes the check that applies an outside change.
 
 ## Terms
 
@@ -21,7 +21,7 @@ kvim keeps two kinds of marks for a buffer. Both live in the normal windows.
 - **Commit marks.** The number column of a changed line takes a change color: added, changed, or deleted.
   A deletion colors the number of the line after it. The marks compare the buffer with the committed text.
   So they include the user's own edits, as the signs of `gitsigns.nvim` do.
-- **Incoming highlights.** The lines of an incoming change take a background color, as source-change emphasis does today.
+- **Incoming highlights.** The lines of an incoming change take a background color.
   The background keeps the syntax colors and the diagnostic colors.
 
 The sign column stays with the diagnostics, so no mark moves the text sideways.
@@ -29,7 +29,7 @@ The marks exist without the follow window. Follow mode only adds the moving view
 
 ### What Is Followed
 
-- **A loaded buffer.** Each outside change applies as today, and its changed lines become incoming highlights.
+- **A loaded buffer.** Each outside change applies as one undo step, and its changed lines become incoming highlights.
 - **A file of the workspace that no buffer holds.** kvim records the path in the change list and reads nothing.
   The file loads when the follow window or the user visits it.
 - **Not followed:** a path that the ignore rules of the watcher or of Git name, and a deleted file.
@@ -45,6 +45,8 @@ The winbar of that window shows `follow`, or `follow paused`, and the count of i
 While follow is on, each burst of the watcher moves the follow window to the newest incoming change.
 The window opens the file when needed, places its cursor on the first changed line, and scrolls that line into view.
 A burst that names several files shows the file that the watcher named last. The other files enter the change list.
+A file that a burst created and that no buffer holds moves no window, because an atomic write creates a temporary file.
+A later burst that names it again opens it, and a burst that shows it gone drops it from the change list.
 
 A file that follow opened is a **preview buffer**. The next file that follow opens replaces it.
 It becomes a normal buffer when the user edits it or moves the cursor in it.
@@ -73,7 +75,7 @@ An incoming highlight stays until the user saw the change. The rule needs no tim
   A new outside change of its lines ends it.
 
 A second outside change of the same lines joins the first range. An edit of the user moves
-the ranges with the text, as findings move today. A range whose lines the user deletes ends.
+the ranges with the text, as findings move. A range whose lines the user deletes ends.
 The joined range keeps the previous text of each part in line order. A second change that lies wholly inside older ranges adds no previous text,
 because the older ranges already hold the text before both changes.
 
@@ -118,8 +120,8 @@ Follow mode needs the merge that D-020 decided. Both read the same difference, s
 - **A file written in part.** The worker compares the file identity before and after its read. A difference drops the result.
   The write that changed it sends another burst. A writer that pauses between two writes can still show a short text.
   The next burst repairs the buffer, and each repair is one undo step.
-- **A change with equal size and time.** The identity check of [`files.md`](files.md#external-change-detection) decides. A write in place that keeps both stays unseen, as today.
-- **A deleted or unreadable file.** The buffer keeps its text and its `[!]` mark, as today. It gets no highlight.
+- **A change with equal size and time.** The identity check of [`files.md`](files.md#external-change-detection) decides. A write in place that keeps both stays unseen.
+- **A deleted or unreadable file.** The buffer keeps its text and its `[!]` mark. It gets no highlight.
 - **Recovery.** A merge step is a normal edit, so the recovery record holds it. A restored buffer has no base text.
   The present rule holds for it until its first save or reload: the mark `[!]` and the question at `:w`.
 
@@ -143,7 +145,7 @@ the label. Without a host, the label is empty, and nothing else differs.
 | Change marks of a buffer | `kvim-tui`, the unit `changes.rs` | A pure model: ranges, kinds, source labels, and the move with edits. |
 | Follow state and the jumps | `kvim-tui`, the session unit `session/follow.rs` | The follow window, the pause rule, and the preview buffer. |
 | Change list picker | `kvim-tui`, `session/pickers.rs` | One more source for the present picker. |
-| Theme roles | `kvim-tui`, `theme.rs` | Added, changed, deleted, incoming, and conflict. `SourceChangeEmphasis` becomes the incoming role. |
+| Theme roles | `kvim-tui`, `theme.rs` | Added, changed, deleted, incoming, and conflict. The incoming role took the place of `SourceChangeEmphasis`. |
 | Actions and keys | `kvim-input`, `kvim-keymap` | Six actions in the registry and the key table. |
 | Settings | `kvim-settings` | One `ChangeSettings` group in `EditorSettings`. |
 | Facade | `kvim-embed` | `report_source_change`, the follow state, and the six actions. |
@@ -196,7 +198,7 @@ A second worker job computes the difference for a buffer revision. The Git refre
 - `follow_state()` and the six actions as commands, so a host can turn follow on and draw its own indicator.
 - A typed outcome and a result to take: `SourceChangeOutcome` and `take_source_change_result`.
 
-The call replaces the source-change emphasis of the facade, and it accepts a dirty buffer.
+The call took the place of the source-change emphasis of the facade, and it accepts a dirty buffer.
 The migration notes of [`architecture.md`](architecture.md#migration-notes) name the removed items.
 A report waits for its file, one for each path. The next outside change of the file takes it.
 A check that started after the report and found no change ends it.
