@@ -18,6 +18,13 @@ pub(crate) struct ActiveSearch {
     pub(crate) query: SearchQuery,
 }
 
+/// The search that the session remembers.
+#[derive(Default)]
+pub(super) struct SearchState {
+    /// The accepted query, which `n` and `N` repeat.
+    pub(super) active: Option<ActiveSearch>,
+}
+
 impl Session {
     /// Runs one accepted search query.
     pub(super) fn run_search(&mut self, text: &str) -> Redraw {
@@ -52,7 +59,7 @@ impl Session {
         if let Some(slot) = self.windows.state_mut(window) {
             *slot = state;
         }
-        self.search = Some(ActiveSearch { query });
+        self.search.active = Some(ActiveSearch { query });
         if outcome == CommandOutcome::SearchMissed {
             self.set_message("no match", MessageLevel::Warning);
         }
@@ -64,7 +71,7 @@ impl Session {
     /// The highlighted matches disappear, and the cursor stays where the last
     /// move left it. `Esc` and `Ctrl-C` both reach this entry point.
     pub(super) fn end_search(&mut self) -> Redraw {
-        if self.search.take().is_none() {
+        if self.search.active.take().is_none() {
             return Redraw::Skipped;
         }
         Redraw::Needed

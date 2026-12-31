@@ -91,7 +91,7 @@ impl Session {
         self.reduction.events.note_active_file(path);
 
         // The search belongs to the previous buffer.
-        self.search = None;
+        self.search.active = None;
         // The key context follows the reset mode in the same step, so the shown
         // mode and the key resolution always agree.
         self.sync_context();
@@ -297,7 +297,7 @@ impl Session {
         let mut context = EditContext {
             buffer: file.text_mut(),
             settings: &self.settings,
-            search: self.search.as_ref().map(|search| &search.query),
+            search: self.search.active.as_ref().map(|search| &search.query),
             language_indent_width,
             registers: &mut self.registers,
         };

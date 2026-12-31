@@ -248,7 +248,8 @@ pub struct Session {
     language: LanguageState,
     /// The host source presentation and change emphasis.
     source: SourceView,
-    search: Option<ActiveSearch>,
+    /// The accepted search query.
+    search: SearchState,
     prompt: Option<PromptLine>,
     /// The confirmation that waits for a named choice, while one is open.
     ///
@@ -390,7 +391,7 @@ impl Session {
             recovery: RecoveryState::default(),
             language: LanguageState::default(),
             source: SourceView::new(),
-            search: None,
+            search: SearchState::default(),
             prompt: None,
             confirmation: None,
             completion_walk: CompletionWalk::Unasked,
@@ -1173,7 +1174,7 @@ impl Session {
             source_change_emphasis: self.source.change_emphasis.as_ref(),
             source_presentation: self.source.presentation.as_ref(),
             editing: &self.editing,
-            search: self.search.as_ref(),
+            search: self.search.active.as_ref(),
             prompt: self.prompt.as_ref(),
             confirmation: self.confirmation.as_ref(),
             message: self.messages.message.as_ref(),
@@ -1620,7 +1621,7 @@ pub use recovery::{
     RecoveryOutcome, RecoveryRefused, RecoveryStatus,
 };
 pub(crate) use recovery::{RecoveryLane, RecoverySubmissionFailure};
-use search::ActiveSearch;
+use search::SearchState;
 #[cfg(test)]
 pub(crate) use sidebar::watch_coverage_note;
 pub use types::{

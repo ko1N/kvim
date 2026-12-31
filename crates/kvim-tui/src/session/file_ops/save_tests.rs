@@ -582,7 +582,7 @@ fn a_format_that_shortens_a_searched_text_renders_the_next_frame() {
     // No input follows the answer before the next frame.
     let _ = draw(&session);
     assert_eq!(session.buffer().to_string(), "{ }\n");
-    assert!(session.search.is_some());
+    assert!(session.search.active.is_some());
     assert!(session.cursor().line().get() < session.buffer().line_count());
 }
 
