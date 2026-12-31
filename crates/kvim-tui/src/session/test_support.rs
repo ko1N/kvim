@@ -293,7 +293,11 @@ pub(super) fn prompt_cursor(session: &Session) -> usize {
 /// does, so a test of one edit needs no run of motion keys before it. A test of
 /// a motion presses the motion key instead.
 pub(super) fn place_prompt_cursor(session: &mut Session, cursor: usize) {
-    let prompt = session.prompt.line.as_mut().expect("the test opened a prompt");
+    let prompt = session
+        .prompt
+        .line
+        .as_mut()
+        .expect("the test opened a prompt");
     assert!(
         cursor <= prompt.line.text().chars().count(),
         "the test places the cursor inside the line"
@@ -1178,7 +1182,10 @@ pub(super) fn each_prompt(run: impl Fn(&str, &mut Session)) {
     for (name, open) in prompts {
         let (_directory, mut session) = hold_session("prompt-paste");
         open(&mut session);
-        assert!(session.prompt.line.is_some(), "{name}: the keys open the prompt");
+        assert!(
+            session.prompt.line.is_some(),
+            "{name}: the keys open the prompt"
+        );
         run(name, &mut session);
     }
 }

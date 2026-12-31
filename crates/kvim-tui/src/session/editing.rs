@@ -189,7 +189,8 @@ impl Session {
     /// Returns the syntax indent for a new line at one byte offset.
     fn indent_level(&self, byte: usize) -> AutoIndent {
         let revision = self.buffer().revision();
-        self.analysis.buffers
+        self.analysis
+            .buffers
             .get(&self.active())
             .and_then(|entry| entry.syntax.indent_level(revision, byte))
             .map_or(AutoIndent::PreviousLine, |level| {

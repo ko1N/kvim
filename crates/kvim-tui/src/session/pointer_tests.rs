@@ -680,7 +680,8 @@ fn sidebar_double_click_toggles_a_directory_and_ignores_its_stale_read() {
     let _ = session.handle_event(release_for(&event), Duration::from_millis(150));
     assert!(matches!(
         session
-            .sidebar.tree
+            .sidebar
+            .tree
             .tree()
             .selected_row()
             .and_then(|row| row.kind()),
@@ -939,7 +940,8 @@ fn completion_click_on_the_overflow_note_is_ignored() {
         .expect("the completion is visible");
     assert!(layout.hidden, "the final row is the overflow note");
     let selected = session
-        .prompt.line
+        .prompt
+        .line
         .as_ref()
         .unwrap()
         .completion
@@ -954,7 +956,8 @@ fn completion_click_on_the_overflow_note_is_ignored() {
     );
     assert_eq!(
         session
-            .prompt.line
+            .prompt
+            .line
             .as_ref()
             .unwrap()
             .completion
@@ -1123,7 +1126,8 @@ fn wheel_over_file_sidebar_scrolls_without_focus_or_selection_change() {
     let before = session.sidebar.tree.view().first_line();
     let frame_before = draw(&session);
     let area = session
-        .sidebar.region
+        .sidebar
+        .region
         .and_then(|id| session.windows.layout().area(id))
         .expect("the file sidebar is visible");
 
@@ -1155,11 +1159,17 @@ fn sidebar_wheel_stays_at_bottom_through_time_only_frames_then_selection_reconci
     let mut session = sidebar_session(&entry_refs);
     session.float = Some(Float::text("note", "decorative overlay"));
     let area = session
-        .sidebar.region
+        .sidebar
+        .region
         .and_then(|id| session.windows.layout().area(id))
         .expect("the file sidebar is visible");
     let height = u32::from(area.height.saturating_sub(TREE_TITLE_ROWS));
-    let expected_bottom = session.sidebar.tree.view().total_lines().saturating_sub(height);
+    let expected_bottom = session
+        .sidebar
+        .tree
+        .view()
+        .total_lines()
+        .saturating_sub(height);
 
     for _ in 0..32 {
         let _ = session.handle_event(
@@ -1184,12 +1194,14 @@ fn sidebar_wheel_stays_at_bottom_through_time_only_frames_then_selection_reconci
     }
 
     session
-        .sidebar.tree
+        .sidebar
+        .tree
         .move_selection(crate::tree::TreeMotion::Down(1));
     let _ = session.tick(Duration::from_millis(5));
     let first_line = session.sidebar.tree.view().first_line();
     let selected = session
-        .sidebar.tree
+        .sidebar
+        .tree
         .view()
         .selected_index()
         .expect("the tree selects a row");
@@ -1245,12 +1257,17 @@ fn wheel_inside_completion_scrolls_without_changing_candidate_or_prompt() {
     let completion =
         LineCompletion::open("", candidates, 64, crate::completion::CompletionCycle::Next)
             .expect("the fixture opens a completion");
-    let prompt = session.prompt.line.as_mut().expect("the command line is open");
+    let prompt = session
+        .prompt
+        .line
+        .as_mut()
+        .expect("the command line is open");
     let _ = prompt.line.write(completion.selected().to_owned());
     prompt.completion = Some(completion);
     session.reconcile_completion();
     let selected = session
-        .prompt.line
+        .prompt
+        .line
         .as_ref()
         .unwrap()
         .completion
@@ -1337,7 +1354,8 @@ fn the_sidebar_scrollbar_column_scrolls_on_a_wheel_and_selects_on_no_press() {
     let entry_refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let mut session = sidebar_session(&entry_refs);
     let area = session
-        .sidebar.region
+        .sidebar
+        .region
         .and_then(|id| session.windows.layout().area(id))
         .expect("the file sidebar is visible");
     // The body reserves its last column for the scrollbar.

@@ -32,8 +32,8 @@ use crate::file_sidebar::{
 };
 use crate::language::{AfterSave, LanguageRequest};
 use crate::tree::{
-    GitPublication, TREE_TITLE_ROWS, TreeMatchOutcome, TreeMotion, TreeRefusal, delete_question,
-    TreeSidebar, overwrite_question,
+    GitPublication, TREE_TITLE_ROWS, TreeMatchOutcome, TreeMotion, TreeRefusal, TreeSidebar,
+    delete_question, overwrite_question,
 };
 use crate::window::WindowOutcome;
 
@@ -129,17 +129,20 @@ impl Session {
     ) -> FileSidebarClipboardOutcome {
         let outcome = match operation {
             FileSidebarClipboardOperation::Copy => self
-                .sidebar.tree
+                .sidebar
+                .tree
                 .hold(TransferMode::Copy)
                 .map(|_| ())
                 .map_err(file_sidebar_hold_refusal),
             FileSidebarClipboardOperation::Cut => self
-                .sidebar.tree
+                .sidebar
+                .tree
                 .hold(TransferMode::Move)
                 .map(|_| ())
                 .map_err(file_sidebar_hold_refusal),
             FileSidebarClipboardOperation::Paste => self
-                .sidebar.tree
+                .sidebar
+                .tree
                 .stage_paste()
                 .map_err(file_sidebar_paste_refusal)
                 .and_then(|change| {
@@ -216,7 +219,8 @@ impl Session {
 
     /// Reports whether the file-tree sidebar owns the keys.
     pub(super) fn sidebar_has_focus(&self) -> bool {
-        self.sidebar.region
+        self.sidebar
+            .region
             .is_some_and(|id| self.windows.focused_region() == id)
     }
 
@@ -290,22 +294,26 @@ impl Session {
             Command::MoveUp => self.sidebar.tree.move_selection(TreeMotion::Up(repeat)),
             Command::MoveHalfPageDown => {
                 let rows = self.tree_viewport().map_or(1, Viewport::half_page_rows);
-                self.sidebar.tree
+                self.sidebar
+                    .tree
                     .move_selection(TreeMotion::Down(rows.saturating_mul(repeat)));
             }
             Command::MoveHalfPageUp => {
                 let rows = self.tree_viewport().map_or(1, Viewport::half_page_rows);
-                self.sidebar.tree
+                self.sidebar
+                    .tree
                     .move_selection(TreeMotion::Up(rows.saturating_mul(repeat)));
             }
             Command::MoveFullPageDown => {
                 let rows = self.tree_viewport().map_or(1, Viewport::full_page_rows);
-                self.sidebar.tree
+                self.sidebar
+                    .tree
                     .move_selection(TreeMotion::Down(rows.saturating_mul(repeat)));
             }
             Command::MoveFullPageUp => {
                 let rows = self.tree_viewport().map_or(1, Viewport::full_page_rows);
-                self.sidebar.tree
+                self.sidebar
+                    .tree
                     .move_selection(TreeMotion::Up(rows.saturating_mul(repeat)));
             }
             // A count before `gg` or `G` names one row, not a number of steps,
@@ -557,10 +565,12 @@ impl Session {
                 self.sidebar.tree.resume_git_status(request);
                 return Redraw::Skipped;
             }
-            Ok(GitStatusRead::Published(snapshot)) => match self.sidebar.tree.apply_git_status(snapshot) {
-                GitPublication::Applied => return Redraw::Needed,
-                GitPublication::Obsolete => return Redraw::Skipped,
-            },
+            Ok(GitStatusRead::Published(snapshot)) => {
+                match self.sidebar.tree.apply_git_status(snapshot) {
+                    GitPublication::Applied => return Redraw::Needed,
+                    GitPublication::Obsolete => return Redraw::Skipped,
+                }
+            }
             Err(failure) => failure,
         };
         if failure == GitStatusFailure::CommandMissing && !self.sidebar.git_reported {
@@ -832,7 +842,8 @@ impl Session {
             return self.sidebar.host_viewport;
         }
         let area = self
-            .sidebar.region
+            .sidebar
+            .region
             .and_then(|id| self.windows.layout().area(id))?;
         let rows = NonZeroU16::new(area.height.saturating_sub(TREE_TITLE_ROWS))?;
         let cells = NonZeroU16::new(area.width)?;
@@ -845,7 +856,8 @@ impl Session {
     /// keep the same number of rows around the reader.
     pub(super) fn reconcile_tree(&mut self) {
         let viewport = self.tree_viewport();
-        self.sidebar.tree
+        self.sidebar
+            .tree
             .reconcile(viewport, usize::from(self.settings.display.scrolloff_rows));
     }
 }

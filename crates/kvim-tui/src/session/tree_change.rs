@@ -135,7 +135,10 @@ impl Session {
         }
         let busy = Err(TreeMutationQueueRefusal::Tree(TreeRefusal::Busy));
         if self.sidebar.tree.pending_mutation().is_some()
-            || matches!(self.files.waiting.blocking, Some(BlockingFile::TreeChange { .. }))
+            || matches!(
+                self.files.waiting.blocking,
+                Some(BlockingFile::TreeChange { .. })
+            )
         {
             return busy;
         }
@@ -170,9 +173,10 @@ impl Session {
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         let path = self.root.as_path().join(entry);
         let notice = WriteNotice::default();
-        if let Err(refusal) = self
-            .sidebar.tree
-            .start_mutation(change, overwrite, buffers, notice.clone())
+        if let Err(refusal) =
+            self.sidebar
+                .tree
+                .start_mutation(change, overwrite, buffers, notice.clone())
         {
             self.reduction.events.release(slot);
             return Err(TreeMutationQueueRefusal::Tree(refusal));

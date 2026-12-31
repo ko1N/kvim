@@ -207,7 +207,8 @@ impl Session {
     /// Moves the query of the open picker to the text of its prompt.
     pub(super) fn sync_picker_query(&mut self) {
         let query = self
-            .prompt.line
+            .prompt
+            .line
             .as_ref()
             .filter(|prompt| prompt.kind == PromptKind::Picker)
             .map(|prompt| prompt.line.text().to_owned());

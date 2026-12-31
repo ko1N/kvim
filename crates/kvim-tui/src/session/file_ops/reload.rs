@@ -345,7 +345,8 @@ impl Session {
             *entry = BufferAnalysis::default();
         }
         if self
-            .analysis.pending
+            .analysis
+            .pending
             .as_ref()
             .is_some_and(|target| target.analyzes(buffer))
         {

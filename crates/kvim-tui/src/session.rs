@@ -26,7 +26,6 @@
 //! The session reads no clock. The event loop measures the elapsed time and
 //! passes it in, which keeps every transition deterministic and testable.
 
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::num::NonZeroU16;
 use std::num::NonZeroU32;
@@ -389,7 +388,10 @@ impl Session {
     /// command, so no test reaches the host clipboard.
     #[cfg(test)]
     #[must_use]
-    pub(super) fn with_session_clipboard(mut self, clipboard: crate::clipboard::SessionClipboard) -> Self {
+    pub(super) fn with_session_clipboard(
+        mut self,
+        clipboard: crate::clipboard::SessionClipboard,
+    ) -> Self {
         self.clipboard.system = clipboard;
         self
     }
@@ -1492,8 +1494,8 @@ mod tree_change;
 mod types;
 mod waiting;
 
-pub use analysis::{AnalysisRequest, AnalysisResult};
 use analysis::AnalysisState;
+pub use analysis::{AnalysisRequest, AnalysisResult};
 use clipboard_ops::{ClipboardState, ClipboardWork, PendingPaste};
 use close::UnsavedChanges;
 use command_line::no_variable;
@@ -1522,9 +1524,9 @@ pub use recovery::{
 };
 pub(crate) use recovery::{RecoveryLane, RecoverySubmissionFailure};
 use search::SearchState;
+use sidebar::SidebarState;
 #[cfg(test)]
 pub(crate) use sidebar::watch_coverage_note;
-use sidebar::SidebarState;
 pub use types::{
     EditorDiagnosticSummary, EditorFormatterStatus, EditorStatus, FileRequestFailure,
     HostProbeFailure, Redraw, RunState,

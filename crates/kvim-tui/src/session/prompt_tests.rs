@@ -362,7 +362,8 @@ fn a_pasted_line_break_never_enters_a_prompt_or_accepts_it() {
         let kind = session.prompt.line.as_ref().map(|prompt| prompt.kind);
         let seed = prompt_text(session);
         let cursor = session
-            .prompt.line
+            .prompt
+            .line
             .as_ref()
             .map_or(0, |prompt| prompt.line.cursor_offset());
 

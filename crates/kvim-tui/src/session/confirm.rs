@@ -290,7 +290,8 @@ impl Session {
     ///
     /// Input that the shell reads before that frame cannot answer it.
     pub(crate) fn question_awaits_frame(&self) -> bool {
-        self.confirmation.open
+        self.confirmation
+            .open
             .as_ref()
             .is_some_and(OpenQuestion::awaits_frame)
     }

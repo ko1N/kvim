@@ -233,7 +233,10 @@ impl Session {
         if matches!(self.host.probe, HostProbe::Unasked) {
             let root = self.sidebar.tree.tree().root().to_path_buf();
             self.host.probe = HostProbe::Queued {
-                request: HostReportRequest::new(self.analysis.languages, HostWorkspace::Resolved { root }),
+                request: HostReportRequest::new(
+                    self.analysis.languages,
+                    HostWorkspace::Resolved { root },
+                ),
                 window: self.windows.focused_window(),
             };
         }

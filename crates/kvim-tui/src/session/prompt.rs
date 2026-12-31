@@ -354,7 +354,10 @@ impl Session {
     /// the key never waits for the filesystem.
     fn complete_prompt(&mut self, cycle: CompletionCycle) -> Redraw {
         let paths = self.path_context();
-        let PromptState { line, walk: completion_walk } = &mut self.prompt;
+        let PromptState {
+            line,
+            walk: completion_walk,
+        } = &mut self.prompt;
         let Some(prompt) = line.as_mut() else {
             debug_assert!(
                 false,
