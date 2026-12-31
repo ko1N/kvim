@@ -9,9 +9,8 @@ const DEPTH: u32 = 10_000;
 /// The nesting depth of the layout, which measures every subtree once.
 const LAYOUT_DEPTH: u32 = 10_000;
 
-/// The nesting depth of the resize, which still reads the minimum extent of
-/// each subtree at each level.
-const RESIZE_DEPTH: u32 = 1_500;
+/// The nesting depth of the resize, which also measures every subtree once.
+const RESIZE_DEPTH: u32 = 10_000;
 
 /// The stack that each test thread gets. A recursion of this depth needs far
 /// more than this.

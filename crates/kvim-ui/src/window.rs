@@ -25,7 +25,8 @@ mod deep_tests;
 pub(crate) use link::Link;
 
 use crate::layout::{
-    BorderId, BorderOwner, RegionKind, WindowLayout, compute_layout, editor_area, first_extent,
+    BorderId, BorderOwner, Minima, RegionKind, WindowLayout, compute_layout, editor_area,
+    first_extent,
 };
 
 /// The denominator of one split weight.
@@ -862,6 +863,9 @@ fn move_edge<S>(
         extent: u16,
         delta: i32,
     }
+    // The minimum extent of every subtree depends on the structure alone, and
+    // the move changes weights only, so one pass measures each subtree once.
+    let minima = Minima::of(root, [minimum; 2]);
     // The new extent of every subtree follows from its parent before the
     // parent descends, so a work list replaces the recursion. A subtree that
     // fails ends the whole move, and the caller discards the staged tree.
@@ -877,7 +881,7 @@ fn move_edge<S>(
         delta,
     }) = tasks.pop()
     {
-        let floor = min_extent(node, orientation, minimum);
+        let floor = minima.of_node(node, orientation);
         // A constrained layout can hide part of the tree, so the current extent
         // can already sit below the minimum. No move starts from that state.
         if extent < floor {
@@ -914,7 +918,8 @@ fn move_edge<S>(
                     });
                     continue;
                 }
-                let (first_min, second_min) = child_minima(first, second, orientation, minimum);
+                let first_min = minima.of_node(first, orientation);
+                let second_min = minima.of_node(second, orientation);
                 let head = first_extent(extent, *first_weight, first_min, second_min);
                 let (near, near_extent, far, far_extent) = match end {
                     ChildSide::First => (first, head, second, extent - head),
@@ -923,7 +928,7 @@ fn move_edge<S>(
                 // The pane at the moved end gives or takes the cells first. It
                 // stops at its own minimum, and the rest moves the divider
                 // between the two children, so the next pane along absorbs it.
-                let near_floor = i32::from(min_extent(near, orientation, minimum));
+                let near_floor = i32::from(minima.of_node(near, orientation));
                 let near_delta =
                     (i32::from(near_extent) + delta).max(near_floor) - i32::from(near_extent);
                 let far_delta = delta - near_delta;

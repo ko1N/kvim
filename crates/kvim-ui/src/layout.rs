@@ -407,22 +407,20 @@ fn carve_sidebar(
 /// One post-order pass fills the table, so the layout reads each minimum once
 /// instead of walking a subtree at each level. The key is the address of the
 /// node, which stays fixed while the layout borrows the tree.
-struct Minima<S> {
+pub(crate) struct Minima<S> {
     table: HashMap<*const Node<S>, [u16; 2]>,
 }
 
 impl<S> Minima<S> {
-    /// Measures every subtree of `root` for both axes.
-    fn of(root: &Node<S>, limits: WindowLimits) -> Self {
+    /// Measures every subtree of `root` for both axes, from the minimum extent
+    /// of one leaf along each axis.
+    pub(crate) fn of(root: &Node<S>, leaf_minima: [u16; 2]) -> Self {
         let mut table = HashMap::new();
         let mut work = vec![(root, false)];
         while let Some((node, joined)) = work.pop() {
             match node {
                 Node::Leaf(_) => {
-                    table.insert(
-                        std::ptr::from_ref(node),
-                        AXES.map(|axis| limits.axis_minimum(axis)),
-                    );
+                    table.insert(std::ptr::from_ref(node), leaf_minima);
                 }
                 Node::Split {
                     orientation,
@@ -454,7 +452,7 @@ impl<S> Minima<S> {
     }
 
     /// Returns the smallest extent of one subtree along one axis.
-    fn of_node(&self, node: &Node<S>, orientation: Orientation) -> u16 {
+    pub(crate) fn of_node(&self, node: &Node<S>, orientation: Orientation) -> u16 {
         self.table[&std::ptr::from_ref(node)][axis_slot(orientation)]
     }
 }
@@ -482,7 +480,7 @@ fn layout_node<S>(
     limits: WindowLimits,
     layout: &mut WindowLayout,
 ) {
-    let minima = Minima::of(root, limits);
+    let minima = Minima::of(root, AXES.map(|axis| limits.axis_minimum(axis)));
     let mut pending = vec![(root, root_area)];
     while let Some((node, area)) = pending.pop() {
         if area.is_empty() {
