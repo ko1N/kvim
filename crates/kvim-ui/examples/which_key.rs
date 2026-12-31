@@ -317,7 +317,6 @@ fn print_row_with_both_facts(hints: &[ScopedWhichKeyHint<Command, Global>]) {
     let rows = [extension_row, interruption_row];
     let mut target = Buffer::empty(BODY);
     WhichKeyOverlay::new(footer("\u{2423}"), &rows, host_marker(), host_styles())
-        .expect("two rows stay inside every bound")
         .render(&mut target, BODY)
         .expect("the band covers the cell buffer of this example");
     println!("an extension beside an interruption, each keeping its own icon:");
@@ -354,8 +353,7 @@ fn step_through_a_long_list() {
         &rows,
         host_marker(),
         host_styles(),
-    )
-    .expect("the idle list stays inside every bound");
+    );
 
     let mut reached: Vec<usize> = Vec::new();
     let mut page = 0;
@@ -365,7 +363,6 @@ fn step_through_a_long_list() {
         let breadcrumb = format!("g (page {} of {})", placement.page() + 1, placement.pages());
         let overlay =
             WhichKeyOverlay::new(footer(&breadcrumb), &rows, host_marker(), host_styles())
-                .expect("the idle list stays inside every bound")
                 .at_page(page);
 
         let mut target = Buffer::empty(BODY);
@@ -427,7 +424,6 @@ fn painted(hints: &[ScopedWhichKeyHint<Command, Global>]) -> Buffer {
 
     let mut target = Buffer::empty(BODY);
     WhichKeyOverlay::new(footer("\u{2423}"), &rows, host_marker(), host_styles())
-        .expect("one level of hints stays inside every bound")
         .render(&mut target, BODY)
         .expect("the band covers the cell buffer of this example");
     target

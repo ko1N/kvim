@@ -1294,9 +1294,7 @@ impl EmbeddedEditor {
     /// until [`EmbeddedEditor::dispatch`] hands its read to the spawner and
     /// [`EmbeddedEditor::apply`] hands the listing back.
     ///
-    /// The list holds at most
-    /// [`FILE_SIDEBAR_ROWS_MAX`](super::file_sidebar::FILE_SIDEBAR_ROWS_MAX)
-    /// rows. The host keeps one copy between frames and reads it again after
+    /// The list has no bound of its own. The host keeps one copy between frames and reads it again after
     /// one [`EditorEvent::RedrawRequested`].
     ///
     /// `crates/kvim-embed/examples/worktree_editor.rs` draws these rows.

@@ -6,8 +6,8 @@ use ratatui::layout::Rect;
 
 use crate::{
     AdaptiveSplit, ChildSide, CloseOutcome, Direction, LayoutChange, LayoutFit, Orientation,
-    RegionError, RegionKind, SPLIT_DEPTH_MAX, SidebarSide, SplitError, WindowId, WindowLayout,
-    WindowLimits, WindowTree,
+    RegionError, RegionKind, SidebarSide, SplitError, WindowId, WindowLayout, WindowLimits,
+    WindowTree,
 };
 
 /// The surface identity that the host owns. The tree never reads the value.
@@ -967,21 +967,22 @@ fn the_default_minimum_dimensions_hold_one_split_in_a_small_host_area() {
 }
 
 #[test]
-fn a_split_stops_at_the_depth_limit() {
-    // Seventeen windows of 20 cells need 340 cells, so the area holds them all
-    // and the depth limit is the only rule that stops the last split.
-    let mut tree = windows(400, 60);
-    for _ in 0..SPLIT_DEPTH_MAX {
+fn a_tree_splits_as_deep_as_its_area_holds() {
+    // Forty windows of 20 cells need 800 cells, and no count of windows or of
+    // levels stops the splits before the area does.
+    let mut tree = windows(800, 60);
+    for _ in 0..39 {
         split(&mut tree, Orientation::Vertical);
     }
-    assert_eq!(
-        tree.split(Orientation::Vertical, ChildSide::Second),
-        Err(SplitError::DepthLimit)
-    );
-    assert_eq!(tree.window_count(), SPLIT_DEPTH_MAX + 1);
+    assert_eq!(tree.window_count(), 40);
+    assert_eq!(tree.window_ids().len(), 40);
     assert_eq!(tree.layout().fit(), LayoutFit::Complete);
     assert_minimums(&tree);
     assert_tiles(&tree);
+    assert!(matches!(
+        tree.split(Orientation::Vertical, ChildSide::Second),
+        Err(SplitError::AreaTooSmall { .. })
+    ));
 }
 
 #[test]

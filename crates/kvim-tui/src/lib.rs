@@ -108,10 +108,9 @@ pub mod __private {
         GeometryError, InputRequest, PublishedEvent, Reduction, ReductionOutcome, Refusal,
     };
     pub use crate::file_sidebar::{
-        FILE_SIDEBAR_LABEL_CHARS_MAX, FILE_SIDEBAR_ROWS_MAX, FileRow, FileRowDimming, FileRowGit,
-        FileRowIdentity, FileRowKind, FileRowNoticeKind, FileSidebarClipboardOperation,
-        FileSidebarClipboardOutcome, FileSidebarClipboardRefusal, FileSidebarInput,
-        FileSidebarOperation, FileSidebarOperationOutcome, FileSidebarOutcome,
+        FileRow, FileRowDimming, FileRowGit, FileRowIdentity, FileRowKind, FileRowNoticeKind,
+        FileSidebarClipboardOperation, FileSidebarClipboardOutcome, FileSidebarClipboardRefusal,
+        FileSidebarInput, FileSidebarOperation, FileSidebarOperationOutcome, FileSidebarOutcome,
     };
     pub use crate::session::{
         EditorDiagnosticSummary, EditorFormatterStatus, EditorStatus, FileReach, RecoveryDecision,
@@ -145,15 +144,15 @@ pub use completion::{
 pub use diagnostics::{HOST_PROGRAMS_MAX, HostReportRequest, HostWorkspace};
 #[cfg(feature = "editor")]
 pub use file_sidebar::{
-    FILE_SIDEBAR_ICON_CELLS, FILE_SIDEBAR_LABEL_CHARS_MAX, FILE_SIDEBAR_LINK_SUFFIX,
-    FILE_SIDEBAR_MARK_CELLS, FILE_SIDEBAR_ROWS_MAX, FILE_SIDEBAR_SELECTION_MARK, FileRow,
-    FileRowGit, FileRowKind, FileSidebarInput, FileSidebarOutcome, draw_file_row,
+    FILE_SIDEBAR_ICON_CELLS, FILE_SIDEBAR_LINK_SUFFIX, FILE_SIDEBAR_MARK_CELLS,
+    FILE_SIDEBAR_SELECTION_MARK, FileRow, FileRowGit, FileRowKind, FileSidebarInput,
+    FileSidebarOutcome, draw_file_row,
 };
 #[cfg(feature = "editor")]
 pub use kvim_ui::{
     AdaptiveSplit, CloseOutcome, Direction, LayoutChange, LayoutFit, ListMotion, Orientation,
-    Region, RegionKind, SIDEBAR_WIDTH_MAX_CELLS, SIDEBAR_WIDTH_MIN_CELLS, SPLIT_DEPTH_MAX,
-    SPLIT_WEIGHT_TOTAL, Sidebar, SidebarSide, SplitError, WINDOWS_MAX, WindowId, WindowLayout,
+    Region, RegionKind, SIDEBAR_WIDTH_MIN_CELLS, SPLIT_WEIGHT_TOTAL, Sidebar, SidebarSide,
+    SplitError, WindowId, WindowLayout,
 };
 #[cfg(feature = "editor")]
 pub use language::{

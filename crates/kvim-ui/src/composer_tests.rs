@@ -1092,8 +1092,7 @@ fn the_host_clips_its_two_line_sidebar_rows_inside_the_published_rectangle() {
     rows.set_rows(vec![
         SidebarRow::new(1_u32, two_lines, RowKind::Selectable),
         SidebarRow::new(2_u32, two_lines, RowKind::Selectable),
-    ])
-    .expect("two rows stay inside every bound");
+    ]);
     for placement in rows.placements() {
         let area = placement.area(sidebar.area);
         assert_eq!(area.width, SIDEBAR_CELLS);
@@ -1332,7 +1331,7 @@ fn a_replaced_overlay_leaves_the_composer_with_its_context() {
     let before = composer.contexts.len();
     // Far more overlays than the composer may hold contexts for.
     let names = ["first", "second", "third", "fourth"];
-    for round in 0..crate::COMPOSED_SURFACES_MAX {
+    for round in 0..67 {
         for name in names {
             let effect = composer.open_overlay(name, Table::Palette, AREA, idle(Table::Palette));
             assert_eq!(effect, CompositionEffect::Applied, "round {round}");

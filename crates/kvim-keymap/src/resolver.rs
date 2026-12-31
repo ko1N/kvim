@@ -445,10 +445,8 @@ where
     /// The list stays short. It holds the complete one-key bindings of at
     /// most two preceding scopes, and the largest scope of kvim's own preset
     /// holds 76 of them. A host that draws this list together with
-    /// [`WhichKeyView::hints`] must still respect
-    /// `kvim_ui::WHICH_KEY_HINTS_MAX`, which is 256 and refuses a longer list
-    /// instead of cutting it, because a host declares its own preceding
-    /// scopes. Bound or page the combined list before the overlay takes it.
+    /// [`WhichKeyView::hints`] hands the combined list to the overlay, which
+    /// pages it and has no bound of its own.
     ///
     /// # Examples
     ///
@@ -986,9 +984,8 @@ where
     /// holds every first key of up to three scopes. The preset of the
     /// standalone editor holds 81 distinct first keys in Normal mode, 56 in
     /// Visual mode, and 48 in the sidebar. A host that draws the result
-    /// through `kvim_ui::WhichKeyOverlay` must therefore respect
-    /// `WHICH_KEY_HINTS_MAX`, which refuses a longer list instead of cutting
-    /// it. Bound or page the list before the overlay takes it.
+    /// through `kvim_ui::WhichKeyOverlay` hands the list to an overlay that
+    /// pages it and has no bound of its own.
     ///
     /// # Examples
     ///

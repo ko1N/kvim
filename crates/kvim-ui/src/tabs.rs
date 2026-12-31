@@ -1,4 +1,4 @@
-//! One bounded strip of named surfaces that a host cycles through.
+//! One strip of named surfaces that a host cycles through.
 //!
 //! A host names surfaces that a reader switches between: a chat, an editor, a
 //! review, a diff of one range. A mapping for each one is a mapping to
@@ -23,13 +23,11 @@ use thiserror::Error;
 
 use crate::cells::text_cells;
 
-/// The largest number of tabs that one strip holds.
-///
-/// A strip that a reader walks with one key stays readable, and a host that
-/// needs more surfaces than this needs a picker instead of a strip.
-pub const TABS_MAX: usize = 32;
-
 /// The largest number of characters that one tab label holds.
+///
+/// This is a layout value, not a limit on content: a tab is one cell of a
+/// strip of fixed height, and the identity of the surface stays reachable
+/// through the strip whatever the label says.
 pub const TAB_LABEL_CHARS_MAX: usize = 32;
 
 /// The number of cells that one tab pads on each side of its label.
@@ -58,12 +56,6 @@ pub struct TabPlacement<'a, T> {
 /// Why one strip refused one tab.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum TabError {
-    /// The strip already holds the largest number of tabs.
-    #[error("the strip holds {max} tabs, which is its bound")]
-    Limit {
-        /// The bound that the strip holds.
-        max: usize,
-    },
     /// The label holds no character, or more than the bound.
     #[error("a tab label holds one to {max} characters, and this one holds {actual}")]
     Label {
@@ -74,7 +66,7 @@ pub enum TabError {
     },
 }
 
-/// One bounded strip of named surfaces.
+/// One strip of named surfaces.
 ///
 /// The strip holds the order that the host opened, one active tab, and nothing
 /// else. It owns no surface: a host reads [`TabStrip::active`] and draws that
@@ -146,8 +138,8 @@ impl<T: PartialEq> TabStrip<T> {
     ///
     /// # Errors
     ///
-    /// Returns [`TabError::Limit`] when the strip already holds [`TABS_MAX`]
-    /// tabs, and [`TabError::Label`] for a label outside its bound.
+    /// Returns [`TabError::Label`] for a label outside its bound. The number of
+    /// tabs has no bound of its own: the strip clips what it draws at its width.
     pub fn open(&mut self, id: T, label: &str) -> Result<(), TabError> {
         let characters = label.chars().count();
         if characters == 0 || characters > TAB_LABEL_CHARS_MAX {
@@ -159,9 +151,6 @@ impl<T: PartialEq> TabStrip<T> {
         if let Some(entry) = self.tabs.iter_mut().find(|entry| entry.id == id) {
             entry.label = label.into();
             return Ok(());
-        }
-        if self.tabs.len() >= TABS_MAX {
-            return Err(TabError::Limit { max: TABS_MAX });
         }
         self.tabs.push(Entry {
             id,

@@ -564,14 +564,11 @@ fn path_region(band: Rect, marker: &str, position: &str) -> usize {
     let width = usize::from(band.width);
     let reserve_cells = PATH_CELLS_MIN.min(width);
     let reserved = " ".repeat(reserve_cells);
-    let Ok(plan) = ChromeBand::new(vec![
+    let plan = ChromeBand::new(vec![
         BandSegment::left(&reserved, PATH_RANK),
         BandSegment::left(marker, MARKER_RANK),
         BandSegment::right(position, POSITION_RANK),
-    ]) else {
-        debug_assert!(false, "the winbar lists three parts");
-        return width.saturating_sub(PATH_INDENT_CELLS);
-    };
+    ]);
     let kept: usize = plan
         .placements(band)
         .iter()

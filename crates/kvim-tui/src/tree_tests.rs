@@ -29,8 +29,7 @@ use kvim_ui::{
 };
 use kvim_workspace::{
     EntryKind, GIT_PROGRAM, GitStatus, GitStatusFailure, GitStatusRead, GitStatusRequest, LinkKind,
-    Notice, RowContent, TakenDestination, TransferMode, TreeRow,
-    temp::TempDir,
+    Notice, RowContent, TakenDestination, TransferMode, TreeRow, temp::TempDir,
 };
 
 use crate::file_sidebar::{FILE_SIDEBAR_MARK_CELLS, FILE_SIDEBAR_SELECTION_MARK, FileRowGit};

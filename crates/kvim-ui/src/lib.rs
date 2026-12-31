@@ -137,22 +137,18 @@ mod tabs;
 mod which_key;
 mod window;
 
-pub use band::{
-    BAND_SEGMENTS_MAX, BandError, BandPlacement, BandRank, BandSegment, BandSide, ChromeBand,
-};
+pub use band::{BandPlacement, BandRank, BandSegment, BandSide, ChromeBand};
 pub use color::fade_foreground;
 pub use composer::{
-    COMPOSED_SURFACES_MAX, Composition, CompositionEffect, CompositionLayout, OverlayPlacement,
-    ResumeError, SurfacePlacement, TransitionId, UnknownSurface, WorkspaceComposer,
+    Composition, CompositionEffect, CompositionLayout, OverlayPlacement, ResumeError,
+    SurfacePlacement, TransitionId, UnknownSurface, WorkspaceComposer,
 };
 pub use dialog::{
-    DIALOG_BODY_LINE_CHARS_MAX, DIALOG_BODY_LINES_MAX, DIALOG_CHOICE_DESCRIPTION_CHARS_MAX,
-    DIALOG_CHOICE_LABEL_CHARS_MAX, DIALOG_CHOICES_MAX, DIALOG_DIRECT_KEYS_MAX,
-    DIALOG_POPUP_COLUMNS_MAX, DIALOG_POPUP_ROWS_MAX, DIALOG_QUESTION_CHARS_MAX,
-    DIALOG_VERTICAL_CHOICE_ROWS_MAX, DIALOG_VERTICAL_PANEL_COLUMNS_MAX, Dialog,
-    DialogBackgroundTreatment, DialogChoice, DialogChoicePlacement, DialogError, DialogKey,
-    DialogKeyOutcome, DialogOutcome, DialogPlacement, DialogPointerAction, DialogPointerButton,
-    DialogPointerEvent, DialogPointerOutcome, DialogPresentation, DialogStyles,
+    DIALOG_POPUP_COLUMNS_MAX, DIALOG_POPUP_ROWS_MAX, DIALOG_VERTICAL_CHOICE_ROWS_MAX,
+    DIALOG_VERTICAL_PANEL_COLUMNS_MAX, Dialog, DialogBackgroundTreatment, DialogChoice,
+    DialogChoicePlacement, DialogError, DialogKey, DialogKeyOutcome, DialogOutcome,
+    DialogPlacement, DialogPointerAction, DialogPointerButton, DialogPointerEvent,
+    DialogPointerOutcome, DialogPresentation, DialogStyles,
 };
 pub use guides::{
     SIDEBAR_GUIDE_BLANK, SIDEBAR_GUIDE_ELBOW, SIDEBAR_GUIDE_INDENT_CELLS, SIDEBAR_GUIDE_TRUNK,
@@ -160,27 +156,21 @@ pub use guides::{
 };
 pub use layout::{BorderId, BorderPlacement, Region, RegionKind, WindowLayout};
 pub use line_input::{LineInput, LineInputError, LineInputStyles};
-pub use list::{
-    LIST_VIEWPORT_LINES_MAX, ListItem, ListMotion, ListPlacement, ListViewport, ListWindow,
-};
+pub use list::{ListItem, ListMotion, ListPlacement, ListViewport, ListWindow};
 pub use pointer::{Cell, HitTarget, OverlayInput, PointerOverlay, contains_cell, hit_test};
 pub use selector::{SELECTOR_CANDIDATES_MAX, Selector, SelectorCandidate, SelectorPlacement};
 pub use sidebar::{
-    ParentScanRow, RowKind, SIDEBAR_ACTION_CHARS_MAX, SIDEBAR_LABEL_CHARS_MAX,
-    SIDEBAR_ROW_DEPTH_MAX, SIDEBAR_ROW_DRAWS_MAX, SIDEBAR_ROW_LINES_MAX, SIDEBAR_ROWS_MAX,
-    SIDEBAR_SECTIONS_MAX, SidebarAction, SidebarCanvas, SidebarError, SidebarEvent, SidebarInput,
+    ParentScanRow, RowKind, SidebarAction, SidebarCanvas, SidebarError, SidebarEvent, SidebarInput,
     SidebarPlacement, SidebarRow, SidebarState, parent_row,
 };
-pub use tabs::{TAB_LABEL_CHARS_MAX, TABS_MAX, Tab, TabError, TabPlacement, TabStrip};
+pub use tabs::{TAB_LABEL_CHARS_MAX, Tab, TabError, TabPlacement, TabStrip};
 pub use which_key::{
-    WHICH_KEY_BODY_SHARE, WHICH_KEY_COLUMN_ROWS_MAX, WHICH_KEY_HINTS_MAX,
-    WHICH_KEY_LEGEND_ENTRIES_MAX, WHICH_KEY_TEXT_CHARS_MAX, WhichKeyError, WhichKeyFooter,
-    WhichKeyIcon, WhichKeyLegendEntry, WhichKeyMarker, WhichKeyOverlay, WhichKeyOverlayRow,
-    WhichKeyPlacement, WhichKeyRowPlacement, WhichKeyStyles,
+    WHICH_KEY_BODY_SHARE, WHICH_KEY_COLUMN_ROWS_MAX, WhichKeyError, WhichKeyFooter, WhichKeyIcon,
+    WhichKeyLegendEntry, WhichKeyMarker, WhichKeyOverlay, WhichKeyOverlayRow, WhichKeyPlacement,
+    WhichKeyRowPlacement, WhichKeyStyles,
 };
 pub use window::{
     AdaptiveSplit, ChildSide, CloseOutcome, Direction, IdentityError, LayoutChange, LayoutFit,
-    Orientation, RegionError, SIDEBAR_WIDTH_MAX_CELLS, SIDEBAR_WIDTH_MIN_CELLS, SPLIT_DEPTH_MAX,
-    SPLIT_WEIGHT_TOTAL, Sidebar, SidebarSide, SplitError, WINDOWS_MAX, WindowId, WindowLimits,
-    WindowTree,
+    Orientation, RegionError, SIDEBAR_WIDTH_MIN_CELLS, SPLIT_WEIGHT_TOTAL, Sidebar, SidebarSide,
+    SplitError, WindowId, WindowLimits, WindowTree,
 };

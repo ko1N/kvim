@@ -21,17 +21,6 @@ use crate::layout::{
     BorderId, BorderOwner, RegionKind, WindowLayout, compute_layout, editor_area, first_extent,
 };
 
-/// The largest number of leaf windows that the tree holds.
-///
-/// The bound stops a repeated split command from exhausting memory.
-pub const WINDOWS_MAX: usize = 64;
-
-/// The largest number of split levels between the root and one leaf window.
-///
-/// The bound stops a repeated split command from building an unbounded
-/// recursion depth for the layout calculation.
-pub const SPLIT_DEPTH_MAX: usize = 16;
-
 /// The denominator of one split weight.
 ///
 /// A split node stores the share of its first child as an integer numerator
@@ -45,9 +34,6 @@ pub const SPLIT_WEIGHT_TOTAL: u32 = 65_536;
 
 /// The smallest width that a sidebar accepts, in cells.
 pub const SIDEBAR_WIDTH_MIN_CELLS: u16 = 10;
-
-/// The largest width that a sidebar accepts, in cells.
-pub const SIDEBAR_WIDTH_MAX_CELLS: u16 = 200;
 
 /// The stable identity of one window or one sidebar.
 ///
@@ -376,12 +362,6 @@ pub enum IdentityError {
 /// The reason that a split command produced no new window.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum SplitError {
-    /// The tree already holds [`WINDOWS_MAX`] windows.
-    #[error("the window tree already holds the largest number of windows")]
-    WindowLimit,
-    /// The focused window already sits at [`SPLIT_DEPTH_MAX`] split levels.
-    #[error("the focused window already sits at the largest split depth")]
-    DepthLimit,
     /// The focused rectangle cannot show both subtrees of the new split node.
     #[error("the focused area holds {available} cells and both subtrees need {required}")]
     AreaTooSmall {
@@ -469,12 +449,18 @@ impl<S> Node<S> {
     }
 
     /// Collects every leaf window of the subtree in layout order.
+    /// Collects the window identities in the order of the layout, first child
+    /// before second child. A loop with its own stack walks the tree, so the
+    /// depth of the tree costs no call stack.
     fn collect_ids(&self, out: &mut Vec<WindowId>) {
-        match self {
-            Self::Leaf(leaf) => out.push(leaf.id),
-            Self::Split { first, second, .. } => {
-                first.collect_ids(out);
-                second.collect_ids(out);
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            match node {
+                Self::Leaf(leaf) => out.push(leaf.id),
+                Self::Split { first, second, .. } => {
+                    pending.push(second);
+                    pending.push(first);
+                }
             }
         }
     }
@@ -501,27 +487,49 @@ impl<S> Node<S> {
     /// The steps run from the root to the leaf. The function returns `false`
     /// and leaves `path` unchanged when the subtree does not hold the window.
     fn leaf_path(&self, id: WindowId, path: &mut Vec<PathStep>) -> bool {
-        let Self::Split {
-            id: split,
-            orientation,
-            first,
-            second,
-            ..
-        } = self
-        else {
-            return matches!(self, Self::Leaf(leaf) if leaf.id == id);
-        };
-        for (side, child) in [(ChildSide::First, first), (ChildSide::Second, second)] {
+        // A depth-first walk with an explicit stack. Each frame holds one split
+        // node and the child that the walk entered last, so the depth of the tree
+        // costs no call stack.
+        let mut frames: Vec<(&Self, Option<ChildSide>)> = vec![(self, None)];
+        let start = path.len();
+        while let Some((node, entered)) = frames.pop() {
+            let Self::Split {
+                id: split,
+                orientation,
+                first,
+                second,
+                ..
+            } = node
+            else {
+                if matches!(node, Self::Leaf(leaf) if leaf.id == id) {
+                    return true;
+                }
+                // The parent frame removes the step that entered this leaf.
+                continue;
+            };
+            let next = match entered {
+                None => Some((ChildSide::First, first)),
+                Some(ChildSide::First) => {
+                    path.pop();
+                    Some((ChildSide::Second, second))
+                }
+                Some(ChildSide::Second) => {
+                    path.pop();
+                    None
+                }
+            };
+            let Some((side, child)) = next else {
+                continue;
+            };
             path.push(PathStep {
                 split: *split,
                 orientation: *orientation,
                 side,
             });
-            if child.leaf_path(id, path) {
-                return true;
-            }
-            path.pop();
+            frames.push((node, Some(side)));
+            frames.push((child, None));
         }
+        path.truncate(start);
         false
     }
 }
@@ -675,8 +683,9 @@ fn remove_leaf<S: Clone>(node: &mut Node<S>, target: WindowId) -> bool {
 ///
 /// One leaf window needs the minimum window dimension. A split along the axis
 /// needs both children, and a split across the axis needs the larger child.
-/// [`SPLIT_DEPTH_MAX`] bounds the recursion, and the sum saturates, so a tree
-/// in a small host area produces no overflow.
+/// The depth of the tree follows from the host area, because each split needs
+/// room for both subtrees, and the sum saturates, so a tree in a small host
+/// area produces no overflow.
 pub(crate) fn min_extent<S>(node: &Node<S>, orientation: Orientation, minimum: u16) -> u16 {
     match node {
         Node::Leaf(_) => minimum,
@@ -1123,8 +1132,8 @@ impl<S: Clone> WindowTree<S> {
 
     /// Creates or replaces the sidebar at the named edge.
     ///
-    /// The width is clamped to [`SIDEBAR_WIDTH_MIN_CELLS`] and
-    /// [`SIDEBAR_WIDTH_MAX_CELLS`]. The new sidebar is visible.
+    /// The width is raised to [`SIDEBAR_WIDTH_MIN_CELLS`]. The layout shows at
+    /// most the width of the host area. The new sidebar is visible.
     ///
     /// # Errors
     ///
@@ -1139,7 +1148,7 @@ impl<S: Clone> WindowTree<S> {
         *self.sidebar_slot(side) = Some(Sidebar {
             id,
             side,
-            width_cells: width_cells.clamp(SIDEBAR_WIDTH_MIN_CELLS, SIDEBAR_WIDTH_MAX_CELLS),
+            width_cells: width_cells.max(SIDEBAR_WIDTH_MIN_CELLS),
             visible: true,
         });
         self.next_id = next_id;
@@ -1221,9 +1230,7 @@ impl<S: Clone> WindowTree<S> {
     ///
     /// # Errors
     ///
-    /// Returns [`SplitError::WindowLimit`] at [`WINDOWS_MAX`] windows,
-    /// [`SplitError::DepthLimit`] at [`SPLIT_DEPTH_MAX`] split levels,
-    /// [`SplitError::AreaTooSmall`] when the focused rectangle cannot show both
+    /// Returns [`SplitError::AreaTooSmall`] when the focused rectangle cannot show both
     /// subtrees, and [`SplitError::Identity`] when the tree cannot issue
     /// another identity.
     ///
@@ -1247,14 +1254,6 @@ impl<S: Clone> WindowTree<S> {
         orientation: Orientation,
         new_side: ChildSide,
     ) -> Result<WindowId, SplitError> {
-        if self.window_count() >= WINDOWS_MAX {
-            return Err(SplitError::WindowLimit);
-        }
-        let mut path = Vec::new();
-        self.root.leaf_path(self.focused, &mut path);
-        if path.len() >= SPLIT_DEPTH_MAX {
-            return Err(SplitError::DepthLimit);
-        }
         let (id, next_id) = self.peek_window_id()?;
         let (split, next_split_id) = self.peek_split_id()?;
         let Some(source) = self.root.leaf(self.focused) else {
@@ -1624,8 +1623,8 @@ impl<S: Clone> WindowTree<S> {
     ) -> Option<(Node<S>, WindowLayout, Sidebar)> {
         let sidebar = self.sidebar(side)?;
         let width = u16::try_from(target.max(0))
-            .unwrap_or(SIDEBAR_WIDTH_MAX_CELLS)
-            .clamp(SIDEBAR_WIDTH_MIN_CELLS, SIDEBAR_WIDTH_MAX_CELLS);
+            .unwrap_or(u16::MAX)
+            .max(SIDEBAR_WIDTH_MIN_CELLS);
         if width == sidebar.width_cells {
             return None;
         }

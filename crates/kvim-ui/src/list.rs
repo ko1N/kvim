@@ -33,17 +33,6 @@ use std::num::NonZeroU16;
 
 use ratatui::layout::Rect;
 
-/// The largest number of terminal lines that one list viewport holds.
-///
-/// The bound keeps the total line count, the first visible line, and every sum
-/// of the offset rule inside [`u32`]. Every caller bounds its own list first,
-/// and both present bounds stay well below this one:
-/// [`SIDEBAR_ROWS_MAX`](crate::SIDEBAR_ROWS_MAX) rows of
-/// [`SIDEBAR_ROW_LINES_MAX`](crate::SIDEBAR_ROW_LINES_MAX) lines each reach
-/// 262144 lines, and [`SELECTOR_CANDIDATES_MAX`](crate::SELECTOR_CANDIDATES_MAX)
-/// rows of one line reach 4096.
-pub const LIST_VIEWPORT_LINES_MAX: u32 = 1_048_576;
-
 /// The measure of one list item: the lines it occupies and whether it shows.
 ///
 /// The viewport reads the measure only. The item value, its identity, its
@@ -359,10 +348,10 @@ impl ListWindow<ListPlacement> {
             Some((start, end)) => {
                 let margin = u32::from(margin_rows).min((height - 1) / 2);
                 let low = start.saturating_sub(margin);
-                let high = (end + margin).min(lines.total - 1);
+                let high = end.saturating_add(margin).min(lines.total - 1);
                 previous_first_line
                     .min(low)
-                    .max((high + 1).saturating_sub(height))
+                    .max(high.saturating_add(1).saturating_sub(height))
                     .min(last_start)
                     .min(start)
             }
@@ -394,12 +383,12 @@ impl ListWindow<ListPlacement> {
             if !item.visible {
                 continue;
             }
-            let end = line + u32::from(item.lines());
+            let end = line.saturating_add(u32::from(item.lines()));
             if end <= self.first_line {
                 line = end;
                 continue;
             }
-            if line >= self.first_line + height {
+            if line >= self.first_line.saturating_add(height) {
                 break;
             }
             let first_line = self.first_line.saturating_sub(line);
@@ -479,8 +468,7 @@ pub enum ListMotion {
     ///     .set_rows(vec![
     ///         SidebarRow::single("src", RowKind::Selectable),
     ///         SidebarRow::single("src/main.rs", RowKind::Selectable).with_depth(1),
-    ///     ])
-    ///     .expect("two rows stay inside every bound");
+    ///     ]);
     ///
     /// sidebar.select(&"src/main.rs");
     /// sidebar.reduce(&SidebarInput::Move(ListMotion::Parent));
@@ -685,10 +673,6 @@ where
             selected_lines = Some((start, total - 1));
         }
     }
-    debug_assert!(
-        total <= LIST_VIEWPORT_LINES_MAX,
-        "every caller bounds its own list below LIST_VIEWPORT_LINES_MAX"
-    );
     debug_assert!(
         selected.is_none() || selected_lines.is_some(),
         "the caller selects one visible item, so the walk always finds its lines"

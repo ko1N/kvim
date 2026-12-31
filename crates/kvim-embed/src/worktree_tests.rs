@@ -356,7 +356,6 @@ fn host_owned_sidebar_publishes_stable_bounded_rows_and_semantic_commands() {
 
     let first = editor.file_sidebar_snapshot().unwrap();
     assert_eq!(first.instance(), editor.instance());
-    assert!(first.rows().len() <= FILE_SIDEBAR_ROWS_MAX);
     let readme = first
         .rows()
         .iter()

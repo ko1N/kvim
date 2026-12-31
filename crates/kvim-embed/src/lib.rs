@@ -21,11 +21,7 @@ mod executor;
 #[cfg(feature = "worktree")]
 mod worktree;
 
-pub use kvim_ui::{
-    DIALOG_BODY_LINE_CHARS_MAX, DIALOG_BODY_LINES_MAX, DIALOG_CHOICE_LABEL_CHARS_MAX,
-    DIALOG_CHOICES_MAX, DIALOG_DIRECT_KEYS_MAX, DIALOG_POPUP_COLUMNS_MAX, DIALOG_POPUP_ROWS_MAX,
-    DIALOG_QUESTION_CHARS_MAX,
-};
+pub use kvim_ui::{DIALOG_POPUP_COLUMNS_MAX, DIALOG_POPUP_ROWS_MAX};
 
 pub use dialog::{
     DialogAnswer, DialogChoice, DialogChoiceId, DialogChoicePlacement, DialogInput,
@@ -51,11 +47,10 @@ pub use worktree::{
     EditorCommandNameCompletion, EditorCommandPathCompletion, EditorCommandRequestId,
     EditorCommandSessionError, EditorCommandSessionId, EditorCursorPosition,
     EditorDiagnosticSummary, EditorFormatterState, EditorStatusSnapshot, FILE_SIDEBAR_DEPTH_MAX,
-    FILE_SIDEBAR_LABEL_CHARS_MAX, FILE_SIDEBAR_ROOT_LABEL_BYTES_MAX, FILE_SIDEBAR_ROWS_MAX,
-    FileSidebarClipboardOperation, FileSidebarClipboardOutcome, FileSidebarClipboardRefusal,
-    FileSidebarCommand, FileSidebarDimming, FileSidebarGitState, FileSidebarIconRole,
-    FileSidebarLabelMatch, FileSidebarNoticeKind, FileSidebarOperationError, FileSidebarOutcome,
-    FileSidebarRow, FileSidebarRowId, FileSidebarRowKind, FileSidebarSearchId,
+    FILE_SIDEBAR_ROOT_LABEL_BYTES_MAX, FileSidebarClipboardOperation, FileSidebarClipboardOutcome,
+    FileSidebarClipboardRefusal, FileSidebarCommand, FileSidebarDimming, FileSidebarGitState,
+    FileSidebarIconRole, FileSidebarLabelMatch, FileSidebarNoticeKind, FileSidebarOperationError,
+    FileSidebarOutcome, FileSidebarRow, FileSidebarRowId, FileSidebarRowKind, FileSidebarSearchId,
     FileSidebarSearchOutcome, FileSidebarSnapshot, FileSidebarSymlinkState,
     SOURCE_ANNOTATION_MESSAGE_CHARS_MAX, SOURCE_ANNOTATIONS_MAX, SOURCE_CHANGE_RANGES_MAX,
     SOURCE_LINE_MAX, ServicePolicy, SourceAnnotation, SourceChangeEmphasis,

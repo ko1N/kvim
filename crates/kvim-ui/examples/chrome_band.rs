@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         BandSegment::left(" ONLINE ", BandRank::new(2)),
         BandSegment::right("#general ", BandRank::new(1)),
         BandSegment::right("3 unread ", BandRank::new(0)),
-    ])?;
+    ]);
 
     for width in WIDTHS {
         let area = Rect::new(0, 0, width, 1);

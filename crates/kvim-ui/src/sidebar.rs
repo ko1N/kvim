@@ -24,95 +24,14 @@ use thiserror::Error;
 use crate::layout::fits;
 use crate::list::{ListItem, ListMotion, ListPlacement, ListViewport, ListWindow};
 
-/// The largest number of rows that one sidebar holds.
+/// The reason that the sidebar refused one action or one draw.
 ///
-/// The bound stops a host that reads a very large directory, a very large
-/// result list, or a very long log from building an unbounded row list. It
-/// stays above the row count of a host that shows one entry and one notice for
-/// every entry of its own bounded model.
-pub const SIDEBAR_ROWS_MAX: usize = 65_536;
-
-/// The largest number of terminal rows that one sidebar row occupies.
-///
-/// The bound keeps one row readable beside its neighbors, and it keeps the
-/// product of the row count and the row height inside [`u32`].
-pub const SIDEBAR_ROW_LINES_MAX: u16 = 8;
-
-/// The largest depth that one sidebar row holds.
-///
-/// The bound matches
-/// [`SPLIT_DEPTH_MAX`](crate::SPLIT_DEPTH_MAX) of this crate, so a host tree
-/// that already respects those bounds never exceeds this one. It also keeps
-/// the guide string of one row a bounded number of cells.
-pub const SIDEBAR_ROW_DEPTH_MAX: usize = 16;
-
-/// The largest number of sections that one sidebar holds.
-///
-/// A section is a second axis over the same flat row list: a collapsible
-/// task list above a worktree tree is one section beside another. The bound
-/// stops a host from building an unbounded section list, the way
-/// [`SIDEBAR_ROWS_MAX`] stops an unbounded row list, and it stays well above
-/// the number of collapsible groups that one sidebar plausibly shows.
-pub const SIDEBAR_SECTIONS_MAX: usize = 64;
-
-/// The largest number of characters that one drawn text accepts.
-///
-/// The bound stops a host callback from handing a whole file to the cell
-/// buffer. The sidebar clips the text at its own width, so a longer text also
-/// carries no visible information.
-pub const SIDEBAR_LABEL_CHARS_MAX: usize = 512;
-
-/// The largest number of characters that one action name accepts.
-pub const SIDEBAR_ACTION_CHARS_MAX: usize = 32;
-
-/// The largest number of draw calls that one row callback issues.
-///
-/// The bound holds the visible output of one row to a fixed cost, so no host
-/// callback turns one frame into unbounded work.
-pub const SIDEBAR_ROW_DRAWS_MAX: usize = 64;
-
-/// The reason that the sidebar refused one row list, one action, or one draw.
-///
-/// Every variant names the bound that the value passed, so the host repairs the
-/// input instead of reading a clipped or a partial result.
+/// Every variant names the value that the host repaired, instead of the sidebar
+/// reading a clipped or a partial result. The sidebar sets no bound of its own
+/// on rows, sections, depth, text, or draws: it clips what it draws at its own
+/// width and height.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum SidebarError {
-    /// The row list holds more rows than [`SIDEBAR_ROWS_MAX`].
-    #[error("the sidebar holds at most {max} rows, and the host supplied {rows}")]
-    Rows {
-        /// The number of rows that the host supplied.
-        rows: usize,
-        /// The bound that the row list passed.
-        max: usize,
-    },
-    /// One row occupies more terminal rows than [`SIDEBAR_ROW_LINES_MAX`].
-    #[error("row {index} occupies {height} terminal rows, and the bound is {max}")]
-    RowHeight {
-        /// The position of the row in the supplied list.
-        index: usize,
-        /// The height that the host supplied, in terminal rows.
-        height: u16,
-        /// The bound that the height passed.
-        max: u16,
-    },
-    /// One row named a depth deeper than [`SIDEBAR_ROW_DEPTH_MAX`].
-    #[error("row {index} holds depth {depth}, and the bound is {max}")]
-    Depth {
-        /// The position of the row in the supplied list.
-        index: usize,
-        /// The depth that the host supplied.
-        depth: usize,
-        /// The bound that the depth passed.
-        max: usize,
-    },
-    /// The section list holds more sections than [`SIDEBAR_SECTIONS_MAX`].
-    #[error("the sidebar holds at most {max} sections, and the host supplied {sections}")]
-    Sections {
-        /// The number of sections that the host supplied.
-        sections: usize,
-        /// The bound that the section list passed.
-        max: usize,
-    },
     /// The draw named a line outside the visible part of the row.
     #[error("the visible row holds {lines} lines, so line {line} is outside it")]
     Line {
@@ -129,29 +48,13 @@ pub enum SidebarError {
         /// The width of the sidebar, in cells.
         width: u16,
     },
-    /// The drawn text holds more characters than [`SIDEBAR_LABEL_CHARS_MAX`].
-    #[error("a sidebar text holds at most {max} characters, and the host supplied {chars}")]
-    Label {
-        /// The number of characters that the host supplied.
-        chars: usize,
-        /// The bound that the text passed.
-        max: usize,
-    },
-    /// The action name is empty, too long, or holds a control character.
+    /// The action name is empty or holds a control character.
     #[error(
-        "an action name holds 1 to {max} characters without a control character, and the host supplied {chars}"
+        "an action name holds at least 1 character without a control character, and the host supplied {chars}"
     )]
     Action {
         /// The number of characters that the host supplied.
         chars: usize,
-        /// The bound that the name passed.
-        max: usize,
-    },
-    /// One row callback issued more draws than [`SIDEBAR_ROW_DRAWS_MAX`].
-    #[error("one sidebar row accepts at most {max} draw calls")]
-    VisibleOutput {
-        /// The bound that the callback passed.
-        max: usize,
     },
     /// The sidebar rectangle names cells that the supplied buffer does not hold.
     #[error("the sidebar rectangle {area:?} names cells outside the buffer {buffer:?}")]
@@ -248,8 +151,7 @@ impl<R> SidebarRow<R> {
 
     /// Returns the row with the named depth below the root of its tree.
     ///
-    /// The root row of a tree holds depth 0. [`SIDEBAR_ROW_DEPTH_MAX`] bounds
-    /// the depth that [`SidebarState::set_rows`] accepts.
+    /// The root row of a tree holds depth 0.
     ///
     /// # Examples
     ///
@@ -283,8 +185,7 @@ impl<R> SidebarRow<R> {
     ///         SidebarRow::single("src", RowKind::Selectable).with_collapsed(true),
     ///         SidebarRow::single("src/main.rs", RowKind::Selectable).with_depth(1),
     ///         SidebarRow::single("tests", RowKind::Selectable),
-    ///     ])
-    ///     .expect("three rows stay inside every bound");
+    ///     ]);
     ///
     /// // A downward move skips the hidden file and lands on the next visible row.
     /// sidebar.select(&"src");
@@ -556,8 +457,7 @@ where
 ///
 /// let mut sidebar = SidebarState::new(3);
 /// sidebar
-///     .set_rows(vec![SidebarRow::single(1_u32, RowKind::Selectable)])
-///     .expect("one row stays inside every bound");
+///     .set_rows(vec![SidebarRow::single(1_u32, RowKind::Selectable)]);
 ///
 /// let placement = &sidebar.placements()[0];
 /// assert_eq!(placement.area(Rect::new(4, 2, 20, 3)), Rect::new(4, 2, 20, 1));
@@ -634,16 +534,13 @@ impl<R> SidebarPlacement<R> {
 /// # Examples
 ///
 /// ```
-/// use kvim_ui::{SIDEBAR_ACTION_CHARS_MAX, SidebarAction, SidebarError};
+/// use kvim_ui::{SidebarAction, SidebarError};
 ///
 /// let action = SidebarAction::new("rename").expect("the name stays inside the bound");
 /// assert_eq!(action.name(), "rename");
 /// assert_eq!(
 ///     SidebarAction::new(""),
-///     Err(SidebarError::Action {
-///         chars: 0,
-///         max: SIDEBAR_ACTION_CHARS_MAX,
-///     })
+///     Err(SidebarError::Action { chars: 0 })
 /// );
 /// ```
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -652,21 +549,18 @@ pub struct SidebarAction(String);
 impl SidebarAction {
     /// Creates one action name.
     ///
-    /// The name holds 1 to [`SIDEBAR_ACTION_CHARS_MAX`] characters and no
-    /// control character, so it stays printable in a hint row and in a log.
+    /// The name holds at least 1 character and no control character, so it
+    /// stays printable in a hint row and in a log.
     ///
     /// # Errors
     ///
-    /// Returns [`SidebarError::Action`] when the name passes the bound, when it
-    /// is empty, or when it holds a control character.
+    /// Returns [`SidebarError::Action`] when the name is empty or holds a control
+    /// character.
     pub fn new(name: &str) -> Result<Self, SidebarError> {
         let chars = name.chars().count();
         let printable = !name.chars().any(char::is_control);
-        if chars == 0 || chars > SIDEBAR_ACTION_CHARS_MAX || !printable {
-            return Err(SidebarError::Action {
-                chars,
-                max: SIDEBAR_ACTION_CHARS_MAX,
-            });
+        if chars == 0 || !printable {
+            return Err(SidebarError::Action { chars });
         }
         Ok(Self(name.to_owned()))
     }
@@ -741,8 +635,7 @@ pub enum SidebarEvent<R> {
 ///         SidebarRow::single("src", RowKind::Selectable),
 ///         SidebarRow::single("read only", RowKind::Inert),
 ///         SidebarRow::single("tests", RowKind::Selectable),
-///     ])
-///     .expect("three rows stay inside every bound");
+///     ]);
 ///
 /// // The first move selects a row and reports the change.
 /// assert_eq!(
@@ -902,8 +795,7 @@ impl<R: Clone + Eq> SidebarState<R> {
     ///
     /// let mut sidebar = SidebarState::default();
     /// sidebar
-    ///     .set_rows((0..8).map(|id| SidebarRow::single(id, RowKind::Selectable)).collect())
-    ///     .expect("eight rows stay inside every bound");
+    ///     .set_rows((0..8).map(|id| SidebarRow::single(id, RowKind::Selectable)).collect());
     /// sidebar.select(&7).expect("the last row takes the selection");
     ///
     /// // The frame builder holds the sidebar by shared reference alone.
@@ -945,16 +837,8 @@ impl<R: Clone + Eq> SidebarState<R> {
     /// before it while the rows behind hold none. A sidebar without a selection
     /// stays without one.
     ///
-    /// The call validates the complete list before it replaces anything, so a
-    /// refused list leaves the previous rows and the previous selection in
-    /// place.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SidebarError::Rows`] when the list passes
-    /// [`SIDEBAR_ROWS_MAX`], [`SidebarError::RowHeight`] when one row passes
-    /// [`SIDEBAR_ROW_LINES_MAX`], and [`SidebarError::Depth`] when one row
-    /// passes [`SIDEBAR_ROW_DEPTH_MAX`].
+    /// The list has no bound of its own: the host holds every row already. A
+    /// row taller than the sidebar shows its first lines.
     ///
     /// # Examples
     ///
@@ -966,8 +850,7 @@ impl<R: Clone + Eq> SidebarState<R> {
     ///     .set_rows(vec![
     ///         SidebarRow::single("a", RowKind::Selectable),
     ///         SidebarRow::single("b", RowKind::Selectable),
-    ///     ])
-    ///     .expect("two rows stay inside every bound");
+    ///     ]);
     /// sidebar.select(&"b");
     ///
     /// // The reader keeps the entry that they selected, at its new position.
@@ -975,41 +858,16 @@ impl<R: Clone + Eq> SidebarState<R> {
     ///     .set_rows(vec![
     ///         SidebarRow::single("b", RowKind::Selectable),
     ///         SidebarRow::single("c", RowKind::Selectable),
-    ///     ])
-    ///     .expect("two rows stay inside every bound");
+    ///     ]);
     /// assert_eq!(sidebar.selected(), Some(&"b"));
     /// ```
-    pub fn set_rows(&mut self, rows: Vec<SidebarRow<R>>) -> Result<(), SidebarError> {
-        if rows.len() > SIDEBAR_ROWS_MAX {
-            return Err(SidebarError::Rows {
-                rows: rows.len(),
-                max: SIDEBAR_ROWS_MAX,
-            });
-        }
-        for (index, row) in rows.iter().enumerate() {
-            if row.height_rows() > SIDEBAR_ROW_LINES_MAX {
-                return Err(SidebarError::RowHeight {
-                    index,
-                    height: row.height_rows(),
-                    max: SIDEBAR_ROW_LINES_MAX,
-                });
-            }
-            if row.depth > SIDEBAR_ROW_DEPTH_MAX {
-                return Err(SidebarError::Depth {
-                    index,
-                    depth: row.depth,
-                    max: SIDEBAR_ROW_DEPTH_MAX,
-                });
-            }
-        }
+    pub fn set_rows(&mut self, rows: Vec<SidebarRow<R>>) {
         let previous = self
             .selected
             .map(|index| (index, self.rows[index].id.clone()));
         let content_changed = rows != self.rows;
-        // The list passed every bound, so the replacement commits in one step.
         self.rows = rows;
         self.recompute_visibility(previous, content_changed);
-        Ok(())
     }
 
     /// Replaces the collapsed flag of every section.
@@ -1027,14 +885,8 @@ impl<R: Clone + Eq> SidebarState<R> {
     /// section index that no row carries still counts toward the bound,
     /// because the host may add a row of that section later.
     ///
-    /// The call validates the list before it replaces anything, so a refused
-    /// list leaves the previous sections and the previous selection in
-    /// place.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SidebarError::Sections`] when the list passes
-    /// [`SIDEBAR_SECTIONS_MAX`].
+    /// The section list has no bound of its own: the host holds every section
+    /// already.
     ///
     /// # Examples
     ///
@@ -1048,14 +900,11 @@ impl<R: Clone + Eq> SidebarState<R> {
     ///         SidebarRow::single("task one", RowKind::Selectable).with_section(0),
     ///         SidebarRow::single("task two", RowKind::Selectable).with_section(0),
     ///         SidebarRow::single("src", RowKind::Selectable).with_section(1),
-    ///     ])
-    ///     .expect("three rows stay inside every bound");
+    ///     ]);
     ///
     /// // Collapsing the task section hides its second row, and contributes
     /// // only the height of its own first row to the scroll.
-    /// sidebar
-    ///     .set_sections(vec![true, false])
-    ///     .expect("two sections stay inside the bound");
+    /// sidebar.set_sections(vec![true, false]);
     /// assert_eq!(sidebar.total_lines(), 2);
     ///
     /// // A downward move from no selection skips the one hidden task and
@@ -1072,21 +921,13 @@ impl<R: Clone + Eq> SidebarState<R> {
     ///     Some(SidebarEvent::SelectionChanged { row: "task one" }),
     /// );
     /// ```
-    pub fn set_sections(&mut self, sections: Vec<bool>) -> Result<(), SidebarError> {
-        if sections.len() > SIDEBAR_SECTIONS_MAX {
-            return Err(SidebarError::Sections {
-                sections: sections.len(),
-                max: SIDEBAR_SECTIONS_MAX,
-            });
-        }
+    pub fn set_sections(&mut self, sections: Vec<bool>) {
         let previous = self
             .selected
             .map(|index| (index, self.rows[index].id.clone()));
         let content_changed = sections != self.sections;
-        // The list passed the bound, so the replacement commits in one step.
         self.sections = sections;
         self.recompute_visibility(previous, content_changed);
-        Ok(())
     }
 
     /// Recomputes visibility from the current rows and sections, then
@@ -1229,8 +1070,7 @@ impl<R: Clone + Eq> SidebarState<R> {
     ///     .set_rows(vec![
     ///         SidebarRow::single("one", RowKind::Selectable),
     ///         SidebarRow::single("two", RowKind::Selectable),
-    ///     ])
-    ///     .expect("two rows stay inside every bound");
+    ///     ]);
     ///
     /// sidebar
     ///     .render(&mut target, area, |canvas, placement| {
@@ -1264,7 +1104,6 @@ impl<R: Clone + Eq> SidebarState<R> {
             let mut canvas = SidebarCanvas {
                 target,
                 area: row_area,
-                draws: 0,
                 failure: None,
             };
             draw(&mut canvas, placement);
@@ -1444,7 +1283,6 @@ enum Travel {
 pub struct SidebarCanvas<'a> {
     target: &'a mut Buffer,
     area: Rect,
-    draws: usize,
     failure: Option<SidebarError>,
 }
 
@@ -1469,9 +1307,6 @@ impl SidebarCanvas<'_> {
 
     /// Paints the complete visible part of the row in one style.
     pub fn fill(&mut self, style: Style) {
-        if !self.charge() {
-            return;
-        }
         self.target.set_style(self.area, style);
     }
 
@@ -1482,9 +1317,6 @@ impl SidebarCanvas<'_> {
         let Some((x, y)) = self.origin(line, column) else {
             return;
         };
-        if !self.charge() {
-            return;
-        }
         let width = cells.min(self.area.width - column);
         self.target.set_style(Rect::new(x, y, width, 1), style);
     }
@@ -1496,17 +1328,6 @@ impl SidebarCanvas<'_> {
         let Some((x, y)) = self.origin(line, column) else {
             return;
         };
-        let chars = text.chars().count();
-        if chars > SIDEBAR_LABEL_CHARS_MAX {
-            self.fail(SidebarError::Label {
-                chars,
-                max: SIDEBAR_LABEL_CHARS_MAX,
-            });
-            return;
-        }
-        if !self.charge() {
-            return;
-        }
         let width = usize::from(cells.min(self.area.width - column));
         self.target.set_stringn(x, y, text, width, style);
     }
@@ -1533,18 +1354,6 @@ impl SidebarCanvas<'_> {
             return None;
         }
         Some((self.area.x + column, self.area.y + line))
-    }
-
-    /// Counts one draw against the visible-output bound.
-    fn charge(&mut self) -> bool {
-        if self.draws >= SIDEBAR_ROW_DRAWS_MAX {
-            self.fail(SidebarError::VisibleOutput {
-                max: SIDEBAR_ROW_DRAWS_MAX,
-            });
-            return false;
-        }
-        self.draws += 1;
-        true
     }
 
     /// Records the first bound that one draw passed.

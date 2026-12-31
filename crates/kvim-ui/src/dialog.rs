@@ -1,4 +1,4 @@
-//! A bounded, action-agnostic dialog model.
+//! An action-agnostic dialog model.
 //!
 //! The module owns validation and deterministic choice focus. Layout, painting,
 //! and input decoding remain separate concerns. The caller owns every choice
@@ -10,24 +10,10 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::cells::text_cells;
 
-/// The largest number of characters in one dialog question.
-pub const DIALOG_QUESTION_CHARS_MAX: usize = 512;
-/// The largest number of optional body lines in one dialog.
-pub const DIALOG_BODY_LINES_MAX: usize = 8;
-/// The largest number of characters in one dialog body line.
-pub const DIALOG_BODY_LINE_CHARS_MAX: usize = 160;
-/// The largest number of choices in one dialog.
-pub const DIALOG_CHOICES_MAX: usize = 8;
-/// The largest number of characters in one choice label.
-pub const DIALOG_CHOICE_LABEL_CHARS_MAX: usize = 256;
-/// The largest number of characters in one optional choice description.
-pub const DIALOG_CHOICE_DESCRIPTION_CHARS_MAX: usize = 512;
 /// The largest number of columns that one vertical panel may occupy.
 pub const DIALOG_VERTICAL_PANEL_COLUMNS_MAX: u16 = 240;
 /// The largest number of wrapped rows that one vertical choice may occupy.
 pub const DIALOG_VERTICAL_CHOICE_ROWS_MAX: u16 = 8;
-/// The largest number of direct choice keys in one dialog.
-pub const DIALOG_DIRECT_KEYS_MAX: usize = DIALOG_CHOICES_MAX;
 /// The largest number of rows that one popup may occupy.
 pub const DIALOG_POPUP_ROWS_MAX: u16 = 24;
 /// The largest number of columns that one popup may occupy.
@@ -216,69 +202,9 @@ pub enum DialogPointerOutcome<Id> {
 /// The reason that a dialog request was refused.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum DialogError {
-    /// The question passed its character bound.
-    #[error("the dialog question holds at most {max} characters, and the caller supplied {chars}")]
-    QuestionChars {
-        /// The number of characters that the caller supplied.
-        chars: usize,
-        /// The bound that the question passed.
-        max: usize,
-    },
-    /// The body passed its line-count bound.
-    #[error("the dialog body holds at most {max} lines, and the caller supplied {lines}")]
-    BodyLines {
-        /// The number of lines that the caller supplied.
-        lines: usize,
-        /// The bound that the body passed.
-        max: usize,
-    },
-    /// A body line passed its character bound.
-    #[error(
-        "dialog body line {line} holds at most {max} characters, and the caller supplied {chars}"
-    )]
-    BodyLineChars {
-        /// The zero-based body-line position.
-        line: usize,
-        /// The number of characters that the caller supplied.
-        chars: usize,
-        /// The bound that the line passed.
-        max: usize,
-    },
     /// The choice list was empty.
     #[error("the dialog needs at least one choice")]
     EmptyChoices,
-    /// The choice list passed its bound.
-    #[error("the dialog holds at most {max} choices, and the caller supplied {choices}")]
-    Choices {
-        /// The number of choices that the caller supplied.
-        choices: usize,
-        /// The bound that the choice list passed.
-        max: usize,
-    },
-    /// A choice label passed its character bound.
-    #[error(
-        "dialog choice {choice} holds at most {max} characters, and the caller supplied {chars}"
-    )]
-    ChoiceLabelChars {
-        /// The zero-based choice position.
-        choice: usize,
-        /// The number of characters that the caller supplied.
-        chars: usize,
-        /// The bound that the label passed.
-        max: usize,
-    },
-    /// A choice description passed its character bound.
-    #[error(
-        "dialog choice description {choice} holds at most {max} characters, and the caller supplied {chars}"
-    )]
-    ChoiceDescriptionChars {
-        /// The zero-based choice position.
-        choice: usize,
-        /// The number of characters that the caller supplied.
-        chars: usize,
-        /// The bound that the description passed.
-        max: usize,
-    },
     /// A vertical choice passed its wrapped-row bound.
     #[error(
         "vertical dialog choice {choice} holds at most {max} wrapped rows, and the content needs {rows}"
@@ -441,7 +367,7 @@ pub struct DialogPlacement<Id> {
     pub choices: Vec<DialogChoicePlacement<Id>>,
 }
 
-/// A bounded dialog and its focused choice.
+/// A dialog and its focused choice.
 ///
 /// The constructor validates all caller data. Movement and answer methods are
 /// deterministic. They read no terminal, clock, filesystem, process, or
@@ -486,8 +412,9 @@ impl<Id: Eq> Dialog<Id> {
     ///
     /// # Errors
     ///
-    /// Returns a typed refusal when content, direct keys, or choice roles pass
-    /// a published bound or do not name exactly one choice.
+    /// Returns a typed refusal when a direct key is invalid or repeated, or when
+    /// the choice roles do not name exactly one choice. The question, the body,
+    /// and the choices have no bound of their own: the layout wraps and clips them.
     pub fn new<B, C>(
         question: impl Into<String>,
         body: B,
@@ -501,56 +428,13 @@ impl<Id: Eq> Dialog<Id> {
         C: IntoIterator<Item = DialogChoice<Id>>,
     {
         let question = question.into();
-        check_chars(&question, DIALOG_QUESTION_CHARS_MAX).map_err(|chars| {
-            DialogError::QuestionChars {
-                chars,
-                max: DIALOG_QUESTION_CHARS_MAX,
-            }
-        })?;
         let body: Vec<String> = body.into_iter().map(Into::into).collect();
-        if body.len() > DIALOG_BODY_LINES_MAX {
-            return Err(DialogError::BodyLines {
-                lines: body.len(),
-                max: DIALOG_BODY_LINES_MAX,
-            });
-        }
-        for (line, text) in body.iter().enumerate() {
-            if let Err(chars) = check_chars(text, DIALOG_BODY_LINE_CHARS_MAX) {
-                return Err(DialogError::BodyLineChars {
-                    line,
-                    chars,
-                    max: DIALOG_BODY_LINE_CHARS_MAX,
-                });
-            }
-        }
         let choices: Vec<DialogChoice<Id>> = choices.into_iter().collect();
         if choices.is_empty() {
             return Err(DialogError::EmptyChoices);
         }
-        if choices.len() > DIALOG_CHOICES_MAX {
-            return Err(DialogError::Choices {
-                choices: choices.len(),
-                max: DIALOG_CHOICES_MAX,
-            });
-        }
         let mut direct_keys = Vec::with_capacity(choices.len());
-        for (choice, item) in choices.iter().enumerate() {
-            if let Err(chars) = check_chars(&item.label, DIALOG_CHOICE_LABEL_CHARS_MAX) {
-                return Err(DialogError::ChoiceLabelChars {
-                    choice,
-                    chars,
-                    max: DIALOG_CHOICE_LABEL_CHARS_MAX,
-                });
-            }
-            if let Some(description) = &item.description
-                && let Err(chars) = check_chars(description, DIALOG_CHOICE_DESCRIPTION_CHARS_MAX)
-            {
-                return Err(DialogError::ChoiceDescriptionChars {
-                    choice,
-                    chars,
-                    max: DIALOG_CHOICE_DESCRIPTION_CHARS_MAX,
-                });
-            }
+        for item in &choices {
             if let Some(key) = item.direct_key {
                 if !key.is_ascii_graphic() {
                     return Err(DialogError::InvalidDirectKey { key });
@@ -561,10 +445,6 @@ impl<Id: Eq> Dialog<Id> {
                 direct_keys.push(key.to_ascii_lowercase());
             }
         }
-        debug_assert!(
-            direct_keys.len() <= DIALOG_DIRECT_KEYS_MAX,
-            "each validated choice carries at most one direct key"
-        );
         let default = choice_index(&choices, &default).map_err(role_error_default)?;
         let cancel = choice_index(&choices, &cancel).map_err(role_error_cancel)?;
         // One identity names one choice. A pointer and a focus request both
@@ -1522,11 +1402,6 @@ fn fill(target: &mut Buffer, area: Rect, symbol: &str) {
         }
     }
 }
-fn check_chars(text: &str, max: usize) -> Result<(), usize> {
-    let chars = text.chars().count();
-    if chars > max { Err(chars) } else { Ok(()) }
-}
-
 fn choice_index<Id: Eq>(choices: &[DialogChoice<Id>], identity: &Id) -> Result<usize, bool> {
     let mut matches = choices
         .iter()

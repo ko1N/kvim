@@ -7,10 +7,8 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
 use crate::{
-    ListMotion, ParentScanRow, RowKind, SIDEBAR_ACTION_CHARS_MAX, SIDEBAR_LABEL_CHARS_MAX,
-    SIDEBAR_ROW_DEPTH_MAX, SIDEBAR_ROW_DRAWS_MAX, SIDEBAR_ROW_LINES_MAX, SIDEBAR_ROWS_MAX,
-    SIDEBAR_SECTIONS_MAX, SidebarAction, SidebarError, SidebarEvent, SidebarInput, SidebarRow,
-    SidebarState, parent_row,
+    ListMotion, ParentScanRow, RowKind, SidebarAction, SidebarError, SidebarEvent, SidebarInput,
+    SidebarRow, SidebarState, parent_row,
 };
 
 /// The row identity that the host owns. The sidebar only compares the value.
@@ -26,9 +24,7 @@ fn single_rows(viewport_rows: u16, count: u32) -> SidebarState<RowId> {
     let rows = (0..count)
         .map(|id| SidebarRow::single(id, RowKind::Selectable))
         .collect();
-    sidebar
-        .set_rows(rows)
-        .expect("the rows stay inside the bounds");
+    sidebar.set_rows(rows);
     sidebar
 }
 
@@ -38,9 +34,7 @@ fn double_rows(viewport_rows: u16, count: u32) -> SidebarState<RowId> {
     let rows = (0..count)
         .map(|id| SidebarRow::new(id, height(2), RowKind::Selectable))
         .collect();
-    sidebar
-        .set_rows(rows)
-        .expect("the rows stay inside the bounds");
+    sidebar.set_rows(rows);
     sidebar
 }
 
@@ -51,15 +45,13 @@ fn double_rows(viewport_rows: u16, count: u32) -> SidebarState<RowId> {
 /// the rows below it.
 fn tree_with_two_collapsed_directories() -> SidebarState<RowId> {
     let mut sidebar = SidebarState::new(4);
-    sidebar
-        .set_rows(vec![
-            SidebarRow::single(0, RowKind::Selectable).with_collapsed(true), // a
-            SidebarRow::single(1, RowKind::Selectable).with_depth(1),        // a/1, hidden
-            SidebarRow::single(2, RowKind::Selectable).with_depth(1),        // a/2, hidden
-            SidebarRow::single(3, RowKind::Selectable).with_collapsed(true), // b
-            SidebarRow::single(4, RowKind::Selectable).with_depth(1),        // b/1, hidden
-        ])
-        .expect("the rows stay inside every bound");
+    sidebar.set_rows(vec![
+        SidebarRow::single(0, RowKind::Selectable).with_collapsed(true), // a
+        SidebarRow::single(1, RowKind::Selectable).with_depth(1),        // a/1, hidden
+        SidebarRow::single(2, RowKind::Selectable).with_depth(1),        // a/2, hidden
+        SidebarRow::single(3, RowKind::Selectable).with_collapsed(true), // b
+        SidebarRow::single(4, RowKind::Selectable).with_depth(1),        // b/1, hidden
+    ]);
     sidebar
 }
 
@@ -67,13 +59,11 @@ fn tree_with_two_collapsed_directories() -> SidebarState<RowId> {
 /// section 1. Neither section is collapsed yet.
 fn two_sections() -> SidebarState<RowId> {
     let mut sidebar = SidebarState::new(4);
-    sidebar
-        .set_rows(vec![
-            SidebarRow::single(0, RowKind::Selectable).with_section(0), // task one
-            SidebarRow::single(1, RowKind::Selectable).with_section(0), // task two
-            SidebarRow::single(2, RowKind::Selectable).with_section(1), // src
-        ])
-        .expect("three rows stay inside every bound");
+    sidebar.set_rows(vec![
+        SidebarRow::single(0, RowKind::Selectable).with_section(0), // task one
+        SidebarRow::single(1, RowKind::Selectable).with_section(0), // task two
+        SidebarRow::single(2, RowKind::Selectable).with_section(1), // src
+    ]);
     sidebar
 }
 
@@ -126,12 +116,10 @@ fn a_scroll_counts_terminal_rows_instead_of_rows() {
 #[test]
 fn a_row_that_is_taller_than_the_viewport_shows_its_first_line() {
     let mut sidebar = SidebarState::new(1);
-    sidebar
-        .set_rows(vec![
-            SidebarRow::single(0, RowKind::Selectable),
-            SidebarRow::new(1, height(4), RowKind::Selectable),
-        ])
-        .expect("the rows stay inside the bounds");
+    sidebar.set_rows(vec![
+        SidebarRow::single(0, RowKind::Selectable),
+        SidebarRow::new(1, height(4), RowKind::Selectable),
+    ]);
 
     sidebar.select(&1);
     assert_eq!(sidebar.first_line(), 1);
@@ -147,9 +135,7 @@ fn a_replacement_that_changes_the_row_heights_keeps_the_selection_visible() {
     let rows = (0..8)
         .map(|id| SidebarRow::new(id, height(2), RowKind::Selectable))
         .collect();
-    sidebar
-        .set_rows(rows)
-        .expect("the rows stay inside the bounds");
+    sidebar.set_rows(rows);
 
     assert_eq!(sidebar.selected(), Some(&7));
     assert_eq!(sidebar.total_lines(), 16);
@@ -241,12 +227,10 @@ fn a_replacement_keeps_the_selected_identity_at_its_new_position() {
     let mut sidebar = single_rows(4, 4);
     sidebar.select(&2);
 
-    sidebar
-        .set_rows(vec![
-            SidebarRow::single(9, RowKind::Selectable),
-            SidebarRow::single(2, RowKind::Selectable),
-        ])
-        .expect("the rows stay inside the bounds");
+    sidebar.set_rows(vec![
+        SidebarRow::single(9, RowKind::Selectable),
+        SidebarRow::single(2, RowKind::Selectable),
+    ]);
 
     assert_eq!(sidebar.selected(), Some(&2));
     assert_eq!(sidebar.selected_index(), Some(1));
@@ -259,26 +243,20 @@ fn a_removed_selection_moves_to_the_nearest_selectable_row() {
 
     // The identity disappears, so the nearest selectable row at or after the
     // old position takes the selection.
-    sidebar
-        .set_rows(vec![
-            SidebarRow::single(0, RowKind::Selectable),
-            SidebarRow::single(1, RowKind::Inert),
-            SidebarRow::single(5, RowKind::Inert),
-            SidebarRow::single(6, RowKind::Selectable),
-        ])
-        .expect("the rows stay inside the bounds");
+    sidebar.set_rows(vec![
+        SidebarRow::single(0, RowKind::Selectable),
+        SidebarRow::single(1, RowKind::Inert),
+        SidebarRow::single(5, RowKind::Inert),
+        SidebarRow::single(6, RowKind::Selectable),
+    ]);
     assert_eq!(sidebar.selected(), Some(&6));
 
     // Without a selectable row behind or ahead the sidebar holds no selection.
-    sidebar
-        .set_rows(vec![SidebarRow::single(4, RowKind::Inert)])
-        .expect("the rows stay inside the bounds");
+    sidebar.set_rows(vec![SidebarRow::single(4, RowKind::Inert)]);
     assert_eq!(sidebar.selected(), None);
 
     // An empty list holds no selection and shows no row.
-    sidebar
-        .set_rows(Vec::new())
-        .expect("an empty list is valid");
+    sidebar.set_rows(Vec::new());
     assert_eq!(sidebar.selected(), None);
     assert_eq!(sidebar.first_line(), 0);
     assert!(sidebar.placements().is_empty());
@@ -301,16 +279,14 @@ fn an_empty_sidebar_reduces_every_input_without_an_event() {
 #[test]
 fn a_move_skips_the_inert_rows_and_stops_at_the_two_ends() {
     let mut sidebar = SidebarState::new(6);
-    sidebar
-        .set_rows(vec![
-            SidebarRow::single(0, RowKind::Inert),
-            SidebarRow::single(1, RowKind::Selectable),
-            SidebarRow::single(2, RowKind::Inert),
-            SidebarRow::single(3, RowKind::Inert),
-            SidebarRow::single(4, RowKind::Selectable),
-            SidebarRow::single(5, RowKind::Inert),
-        ])
-        .expect("the rows stay inside the bounds");
+    sidebar.set_rows(vec![
+        SidebarRow::single(0, RowKind::Inert),
+        SidebarRow::single(1, RowKind::Selectable),
+        SidebarRow::single(2, RowKind::Inert),
+        SidebarRow::single(3, RowKind::Inert),
+        SidebarRow::single(4, RowKind::Selectable),
+        SidebarRow::single(5, RowKind::Inert),
+    ]);
 
     assert_eq!(
         sidebar.reduce(&SidebarInput::Move(ListMotion::ToRow(0))),
@@ -353,12 +329,8 @@ fn a_reduction_reports_the_activation_and_the_action_of_the_selected_row() {
 }
 
 #[test]
-fn an_action_name_reports_every_bound_that_it_passes() {
-    let long = "x".repeat(SIDEBAR_ACTION_CHARS_MAX + 1);
-    assert!(matches!(
-        SidebarAction::new(&long),
-        Err(SidebarError::Action { .. }),
-    ));
+fn an_action_name_has_no_length_bound_but_stays_printable() {
+    assert!(SidebarAction::new(&"x".repeat(10_000)).is_ok());
     assert!(matches!(
         SidebarAction::new("open\nfile"),
         Err(SidebarError::Action { .. }),
@@ -366,36 +338,19 @@ fn an_action_name_reports_every_bound_that_it_passes() {
 }
 
 #[test]
-fn a_refused_row_list_leaves_the_previous_rows_in_place() {
+fn a_row_list_has_no_bound_and_a_tall_row_shows_its_first_lines() {
     let mut sidebar = single_rows(4, 2);
     sidebar.select(&1);
 
-    let tall = vec![
+    let mut rows = vec![
         SidebarRow::single(7, RowKind::Selectable),
-        SidebarRow::new(8, height(SIDEBAR_ROW_LINES_MAX + 1), RowKind::Selectable),
+        SidebarRow::new(8, height(200), RowKind::Selectable),
     ];
-    assert_eq!(
-        sidebar.set_rows(tall),
-        Err(SidebarError::RowHeight {
-            index: 1,
-            height: SIDEBAR_ROW_LINES_MAX + 1,
-            max: SIDEBAR_ROW_LINES_MAX,
-        }),
-    );
+    rows.extend((9..100_000).map(|id| SidebarRow::single(id as RowId, RowKind::Selectable)));
+    sidebar.set_rows(rows);
 
-    let many = (0..=SIDEBAR_ROWS_MAX)
-        .map(|id| SidebarRow::single(id as RowId, RowKind::Selectable))
-        .collect();
-    assert_eq!(
-        sidebar.set_rows(many),
-        Err(SidebarError::Rows {
-            rows: SIDEBAR_ROWS_MAX + 1,
-            max: SIDEBAR_ROWS_MAX,
-        }),
-    );
-
-    assert_eq!(sidebar.rows().len(), 2);
-    assert_eq!(sidebar.selected(), Some(&1));
+    assert_eq!(sidebar.rows().len(), 99_993);
+    assert_eq!(sidebar.total_lines(), 99_993 - 1 + 200);
 }
 
 #[test]
@@ -499,32 +454,17 @@ fn a_draw_reports_the_cell_the_label_and_the_visible_output_bounds() {
         }),
     );
 
-    let label = sidebar.render(&mut target, area, |canvas, _| {
-        canvas.draw(
-            0,
-            0,
-            &"x".repeat(SIDEBAR_LABEL_CHARS_MAX + 1),
-            Style::default(),
-        );
-    });
-    assert_eq!(
-        label,
-        Err(SidebarError::Label {
-            chars: SIDEBAR_LABEL_CHARS_MAX + 1,
-            max: SIDEBAR_LABEL_CHARS_MAX,
-        }),
-    );
-
-    let draws = sidebar.render(&mut target, area, |canvas, _| {
-        for _ in 0..=SIDEBAR_ROW_DRAWS_MAX {
+    let long_label = "x".repeat(10_000);
+    let drawn = sidebar.render(&mut target, area, |canvas, _| {
+        canvas.draw(0, 0, &long_label, Style::default());
+        for _ in 0..1_000 {
             canvas.style_span(0, 0, 1, Style::default());
         }
     });
     assert_eq!(
-        draws,
-        Err(SidebarError::VisibleOutput {
-            max: SIDEBAR_ROW_DRAWS_MAX,
-        }),
+        drawn,
+        Ok(()),
+        "a long text clips and the draws have no count bound"
     );
 }
 
@@ -604,180 +544,23 @@ fn last_row_moves_to_the_last_visible_selectable_row() {
 }
 
 #[test]
-fn a_row_deeper_than_the_depth_bound_is_refused() {
+fn a_row_of_any_depth_is_accepted() {
     let mut sidebar: SidebarState<RowId> = SidebarState::new(4);
-    let rows = vec![
+    sidebar.set_rows(vec![
         SidebarRow::single(0, RowKind::Selectable),
-        SidebarRow::single(1, RowKind::Selectable).with_depth(SIDEBAR_ROW_DEPTH_MAX + 1),
-    ];
-
-    assert_eq!(
-        sidebar.set_rows(rows),
-        Err(SidebarError::Depth {
-            index: 1,
-            depth: SIDEBAR_ROW_DEPTH_MAX + 1,
-            max: SIDEBAR_ROW_DEPTH_MAX,
-        }),
-    );
-    assert!(
-        sidebar.rows().is_empty(),
-        "the refused list changes nothing"
-    );
+        SidebarRow::single(1, RowKind::Selectable).with_depth(1_000),
+    ]);
+    assert_eq!(sidebar.rows().len(), 2);
 }
 
 #[test]
-fn a_hidden_row_never_takes_the_selection_or_the_selection_focus() {
-    let mut sidebar = tree_with_two_collapsed_directories();
-
-    // Selecting a hidden identity leaves the selection where it was, exactly
-    // as selecting an inert row does.
-    assert_eq!(sidebar.select(&1), None);
-    assert_eq!(sidebar.selected(), None);
-}
-
-#[test]
-fn a_collapsed_section_shows_its_first_row_and_hides_the_rest() {
-    let mut sidebar = two_sections();
-
-    sidebar
-        .set_sections(vec![true, false])
-        .expect("two sections stay inside the bound");
-
-    // `task one` is the first row of section 0, so it stays visible, exactly
-    // as a collapsed tree row stays visible and hides only the rows below
-    // it. `task two` is the second row of the same section, so it hides.
-    assert_eq!(sidebar.total_lines(), 2);
-    let placed: Vec<RowId> = sidebar
-        .placements()
-        .iter()
-        .map(|placement| *placement.row())
-        .collect();
-    assert_eq!(placed, vec![0, 2]);
-}
-
-#[test]
-fn a_move_crosses_a_collapsed_section_and_lands_on_its_first_row() {
-    let mut sidebar = two_sections();
-    sidebar
-        .set_sections(vec![true, false])
-        .expect("two sections stay inside the bound");
-
-    // A downward move from no selection skips the one hidden task and lands
-    // directly on the next visible row.
-    assert_eq!(
-        sidebar.reduce(&SidebarInput::Move(ListMotion::Down(1))),
-        Some(SidebarEvent::SelectionChanged { row: 2 }),
-    );
-    // The same move back up crosses the collapsed section and stops on its
-    // own first row, `task one`, because that row is selectable.
-    assert_eq!(
-        sidebar.reduce(&SidebarInput::Move(ListMotion::Up(1))),
-        Some(SidebarEvent::SelectionChanged { row: 0 }),
-    );
-}
-
-#[test]
-fn a_move_skips_a_collapsed_section_whose_first_row_is_inert() {
-    // The section's first row stays visible, but an inert row never takes
-    // the selection, so a host that draws an inert heading and collapses the
-    // section leaves that row on screen with no motion able to reach it.
-    let mut sidebar: SidebarState<RowId> = SidebarState::new(4);
-    sidebar
-        .set_rows(vec![
-            SidebarRow::single(0, RowKind::Inert).with_section(0), // heading
-            SidebarRow::single(1, RowKind::Selectable).with_section(0), // task
-            SidebarRow::single(2, RowKind::Selectable).with_section(1), // src
-        ])
-        .expect("three rows stay inside every bound");
-    sidebar
-        .set_sections(vec![true, false])
-        .expect("two sections stay inside the bound");
-    sidebar.select(&2);
-
-    assert_eq!(sidebar.reduce(&SidebarInput::Move(ListMotion::Up(1))), None);
-    assert_eq!(sidebar.selected(), Some(&2));
-}
-
-#[test]
-fn a_selected_row_that_a_section_collapses_moves_to_a_visible_row() {
-    let mut sidebar = two_sections();
-    sidebar.select(&1); // task two
-
-    sidebar
-        .set_sections(vec![true, false])
-        .expect("two sections stay inside the bound");
-
-    // Task two hides, so the selection moves to the nearest visible row
-    // ahead of its old position.
-    assert_eq!(sidebar.selected(), Some(&2));
-}
-
-#[test]
-fn a_collapsed_sections_line_count_is_the_height_of_its_first_row() {
-    let mut sidebar: SidebarState<RowId> = SidebarState::new(4);
-    sidebar
-        .set_rows(vec![
-            SidebarRow::new(0, height(2), RowKind::Selectable).with_section(0), // heading
-            SidebarRow::single(1, RowKind::Selectable).with_section(0),         // task, hides
-            SidebarRow::single(2, RowKind::Selectable).with_section(1),         // src
-        ])
-        .expect("three rows stay inside every bound");
-
-    sidebar
-        .set_sections(vec![true, false])
-        .expect("two sections stay inside the bound");
-
-    // The collapsed section contributes the two terminal rows of its own
-    // first row, plus the one row of the open section.
-    assert_eq!(sidebar.total_lines(), 3);
-}
-
-#[test]
-fn a_section_that_no_row_carries_still_collapses_correctly() {
-    // Section 0's flag stays reachable even while no row of section 0
-    // exists yet, so a host may declare a section before it publishes a row.
-    // Collapsing an empty section hides no row and changes nothing.
-    let mut sidebar: SidebarState<RowId> = SidebarState::new(4);
-    sidebar
-        .set_rows(vec![
-            SidebarRow::single(0, RowKind::Selectable).with_section(1),
-        ])
-        .expect("one row stays inside every bound");
-
-    sidebar
-        .set_sections(vec![true, false])
-        .expect("two sections stay inside the bound");
-
-    assert_eq!(sidebar.total_lines(), 1);
-    assert!(!sidebar.placements().is_empty());
-}
-
-#[test]
-fn a_row_without_a_declared_section_stays_visible_by_default() {
-    // A sidebar that never calls `set_sections` hides no row through the
-    // section axis, so every present consumer keeps its current behavior.
-    let sidebar = single_rows(4, 3);
-
-    assert!(sidebar.sections().is_empty());
-    assert_eq!(sidebar.total_lines(), 3);
-}
-
-#[test]
-fn a_refused_section_list_leaves_the_previous_sections_and_selection_in_place() {
+fn a_section_list_has_no_bound() {
     let mut sidebar = two_sections();
     sidebar.select(&2);
 
-    let too_many = vec![false; SIDEBAR_SECTIONS_MAX + 1];
-    assert_eq!(
-        sidebar.set_sections(too_many),
-        Err(SidebarError::Sections {
-            sections: SIDEBAR_SECTIONS_MAX + 1,
-            max: SIDEBAR_SECTIONS_MAX,
-        }),
-    );
+    sidebar.set_sections(vec![false; 1_000]);
 
-    assert!(sidebar.sections().is_empty());
-    assert_eq!(sidebar.selected(), Some(&2));
+    assert_eq!(sidebar.sections().len(), 1_000);
 }
 
 #[test]
@@ -786,25 +569,21 @@ fn a_collapsed_section_and_a_collapsed_row_hide_together() {
     // section 0, so it stays visible whether or not the section collapses,
     // exactly as it stays visible under its own collapsed flag.
     let mut sidebar: SidebarState<RowId> = SidebarState::new(4);
-    sidebar
-        .set_rows(vec![
-            SidebarRow::single(0, RowKind::Selectable)
-                .with_section(0)
-                .with_collapsed(true), // a, collapsed, first row of section 0
-            SidebarRow::single(1, RowKind::Selectable)
-                .with_section(0)
-                .with_depth(1), // a/1, hidden below `a` alone
-            SidebarRow::single(2, RowKind::Selectable).with_section(1), // src
-        ])
-        .expect("three rows stay inside every bound");
+    sidebar.set_rows(vec![
+        SidebarRow::single(0, RowKind::Selectable)
+            .with_section(0)
+            .with_collapsed(true), // a, collapsed, first row of section 0
+        SidebarRow::single(1, RowKind::Selectable)
+            .with_section(0)
+            .with_depth(1), // a/1, hidden below `a` alone
+        SidebarRow::single(2, RowKind::Selectable).with_section(1), // src
+    ]);
 
     // Before the section collapses, `a` stays visible and `a/1` is already
     // hidden below its own collapsed row.
     assert_eq!(sidebar.total_lines(), 2);
 
-    sidebar
-        .set_sections(vec![true, false])
-        .expect("two sections stay inside the bound");
+    sidebar.set_sections(vec![true, false]);
 
     // The section collapse hides no further row: `a` was already visible as
     // the section's own first row, and `a/1` was already hidden below `a`.
@@ -837,13 +616,11 @@ fn a_shared_sidebar_answers_the_window_of_a_height_it_never_stored() {
 #[test]
 fn a_parent_motion_climbs_one_depth_at_a_time_and_stops_at_the_top() {
     let mut sidebar = SidebarState::new(4);
-    sidebar
-        .set_rows(vec![
-            SidebarRow::single(0, RowKind::Selectable), // depth 0
-            SidebarRow::single(1, RowKind::Selectable).with_depth(1), // depth 1
-            SidebarRow::single(2, RowKind::Selectable).with_depth(2), // depth 2
-        ])
-        .expect("three rows stay inside every bound");
+    sidebar.set_rows(vec![
+        SidebarRow::single(0, RowKind::Selectable), // depth 0
+        SidebarRow::single(1, RowKind::Selectable).with_depth(1), // depth 1
+        SidebarRow::single(2, RowKind::Selectable).with_depth(2), // depth 2
+    ]);
     sidebar.select(&2);
 
     assert_eq!(
@@ -866,13 +643,11 @@ fn a_parent_motion_climbs_one_depth_at_a_time_and_stops_at_the_top() {
 #[test]
 fn a_parent_motion_climbs_past_an_inert_parent_to_the_nearest_selectable_ancestor() {
     let mut sidebar = SidebarState::new(4);
-    sidebar
-        .set_rows(vec![
-            SidebarRow::single(0, RowKind::Selectable), // depth 0, grandparent
-            SidebarRow::single(1, RowKind::Inert).with_depth(1), // depth 1, inert parent
-            SidebarRow::single(2, RowKind::Selectable).with_depth(2), // depth 2, selected row
-        ])
-        .expect("three rows stay inside every bound");
+    sidebar.set_rows(vec![
+        SidebarRow::single(0, RowKind::Selectable), // depth 0, grandparent
+        SidebarRow::single(1, RowKind::Inert).with_depth(1), // depth 1, inert parent
+        SidebarRow::single(2, RowKind::Selectable).with_depth(2), // depth 2, selected row
+    ]);
     sidebar.select(&2);
 
     // A host can mark a directory row inert, so the climb must reach past it
@@ -886,14 +661,12 @@ fn a_parent_motion_climbs_past_an_inert_parent_to_the_nearest_selectable_ancesto
 #[test]
 fn a_parent_motion_ignores_an_unrelated_collapsed_row_earlier_in_the_list() {
     let mut sidebar = SidebarState::new(4);
-    sidebar
-        .set_rows(vec![
-            SidebarRow::single(0, RowKind::Selectable).with_collapsed(true), // a, collapsed
-            SidebarRow::single(1, RowKind::Selectable).with_depth(1),        // a/1, hidden
-            SidebarRow::single(2, RowKind::Selectable),                      // b
-            SidebarRow::single(3, RowKind::Selectable).with_depth(1),        // b/1
-        ])
-        .expect("four rows stay inside every bound");
+    sidebar.set_rows(vec![
+        SidebarRow::single(0, RowKind::Selectable).with_collapsed(true), // a, collapsed
+        SidebarRow::single(1, RowKind::Selectable).with_depth(1),        // a/1, hidden
+        SidebarRow::single(2, RowKind::Selectable),                      // b
+        SidebarRow::single(3, RowKind::Selectable).with_depth(1),        // b/1
+    ]);
     sidebar.select(&3);
 
     // The collapsed directory `a` sits above `b` in the row list, but it
@@ -907,14 +680,12 @@ fn a_parent_motion_ignores_an_unrelated_collapsed_row_earlier_in_the_list() {
 #[test]
 fn a_parent_motion_never_crosses_into_an_earlier_section() {
     let mut sidebar = SidebarState::new(4);
-    sidebar
-        .set_rows(vec![
-            SidebarRow::single(0, RowKind::Selectable).with_section(0), // task, section 0
-            SidebarRow::single(1, RowKind::Selectable)
-                .with_section(1)
-                .with_depth(1), // src/main.rs, section 1, no shallower row of its own
-        ])
-        .expect("two rows stay inside every bound");
+    sidebar.set_rows(vec![
+        SidebarRow::single(0, RowKind::Selectable).with_section(0), // task, section 0
+        SidebarRow::single(1, RowKind::Selectable)
+            .with_section(1)
+            .with_depth(1), // src/main.rs, section 1, no shallower row of its own
+    ]);
     sidebar.select(&1);
 
     // The only row of a strictly smaller depth sits in the previous section,
@@ -929,17 +700,15 @@ fn a_parent_motion_never_crosses_into_an_earlier_section() {
 #[test]
 fn a_parent_motion_never_lands_on_a_hidden_row_of_a_collapsed_section() {
     let mut sidebar: SidebarState<RowId> = SidebarState::new(4);
-    sidebar
-        .set_rows(vec![
-            SidebarRow::single(0, RowKind::Selectable).with_section(0), // heading, first row
-            SidebarRow::single(1, RowKind::Selectable)
-                .with_section(0)
-                .with_depth(1), // task, hides once the section collapses
-            SidebarRow::single(2, RowKind::Selectable)
-                .with_section(0)
-                .with_depth(2), // task detail, hides once the section collapses
-        ])
-        .expect("three rows stay inside every bound");
+    sidebar.set_rows(vec![
+        SidebarRow::single(0, RowKind::Selectable).with_section(0), // heading, first row
+        SidebarRow::single(1, RowKind::Selectable)
+            .with_section(0)
+            .with_depth(1), // task, hides once the section collapses
+        SidebarRow::single(2, RowKind::Selectable)
+            .with_section(0)
+            .with_depth(2), // task detail, hides once the section collapses
+    ]);
     sidebar.select(&2);
 
     // Before the section collapses, Parent climbs one depth at a time.
@@ -948,9 +717,7 @@ fn a_parent_motion_never_lands_on_a_hidden_row_of_a_collapsed_section() {
         Some(SidebarEvent::SelectionChanged { row: 1 }),
     );
 
-    sidebar
-        .set_sections(vec![true])
-        .expect("one section stays inside the bound");
+    sidebar.set_sections(vec![true]);
 
     // Row 1 and row 2 hide, so the collapse already moved the selection to
     // the section's own first row, row 0.

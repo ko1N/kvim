@@ -808,10 +808,9 @@ idle list shows it.
 `WorkspaceComposer::idle_which_key` publishes the same list to a host that
 composes its workspace through the composer. It builds the context from the
 composer's own overlay ownership, host-global scope, and input-owning surface,
-so the listed keys and the keys that a press reaches never disagree. The idle
-list can approach `WHICH_KEY_HINTS_MAX`, which refuses a longer list rather
-than cutting it, so a host bounds its own list first. The overlay pages an
-accepted list, so a host reaches every row of it. Paging changes no bound. See
+so the listed keys and the keys that a press reaches never disagree. The overlay
+pages the idle list and has no bound of its own, so a host reaches every row of
+it. See
 [`embedding.md`](embedding.md).
 
 `WhichKeyView::interruptions` publishes the third list. A host calls it while a
@@ -844,7 +843,7 @@ list. A context with one scope publishes an empty list as well.
 The interruption list stays short. It holds the complete one-key bindings of at
 most two preceding scopes, and the largest scope of kvim's own preset holds 76
 of them. A host that draws both lists in one overlay must still respect
-`WHICH_KEY_HINTS_MAX`, because a host declares its own preceding scopes.
+the overlay, which pages it, because a host declares its own preceding scopes.
 
 A row of the combined overlay carries two independent facts: the scope that
 holds the key, and whether the key continues the pending sequence or
@@ -981,8 +980,7 @@ and does not arbitrate physical input or own pending state. See
 legend, `WhichKeyLegendEntry` carries one key glyph and its action word, and
 `WhichKeyMarker` carries the row marker and its style. The widget names no glyph
 and no color of its own, so the interface layer supplies every text.
-`WHICH_KEY_LEGEND_ENTRIES_MAX` bounds the legend, and a longer legend answers
-`WhichKeyError::Legend` instead of losing an entry.
+The legend has no bound of its own, and the footer clips it at its width.
 [`architecture.md`](architecture.md) owns the published surface.
 
 Every row carries one icon, which the group of its command selects. The group is

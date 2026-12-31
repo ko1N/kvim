@@ -6,8 +6,7 @@ use ratatui::style::{Color, Style};
 
 use crate::which_key::{ColumnLayout, column_layout};
 use crate::{
-    Cell, WHICH_KEY_HINTS_MAX, WHICH_KEY_LEGEND_ENTRIES_MAX, WHICH_KEY_TEXT_CHARS_MAX,
-    WhichKeyError, WhichKeyFooter, WhichKeyIcon, WhichKeyLegendEntry, WhichKeyMarker,
+    Cell, WhichKeyError, WhichKeyFooter, WhichKeyIcon, WhichKeyLegendEntry, WhichKeyMarker,
     WhichKeyOverlay, WhichKeyOverlayRow, WhichKeyPlacement, WhichKeyStyles,
 };
 
@@ -87,7 +86,6 @@ fn painted_page(
     let body = Rect::new(0, 0, width, height);
     let mut target = Buffer::empty(body);
     let drawn = WhichKeyOverlay::new(footer(), hints, marker(), styles())
-        .expect("the hints stay inside every bound")
         .at_page(page)
         .render(&mut target, body)
         .expect("the band covers the whole cell buffer");
@@ -104,7 +102,6 @@ fn painted_with_legend(hints: &[WhichKeyOverlayRow<'_>], width: u16, height: u16
         legend: &LEGEND,
     };
     WhichKeyOverlay::new(footer, hints, marker(), styles())
-        .expect("the hints stay inside every bound")
         .render(&mut target, body)
         .expect("the band covers the whole cell buffer");
     target
@@ -275,8 +272,7 @@ fn the_overlay_pads_the_row_above_the_hints_and_the_row_below_them() {
         WhichKeyOverlayRow::new("C-w", "+3 commands"),
     ];
     let body = Rect::new(0, 0, 40, 12);
-    let overlay =
-        WhichKeyOverlay::new(footer(), &hints, marker(), styles()).expect("bounded hints");
+    let overlay = WhichKeyOverlay::new(footer(), &hints, marker(), styles());
     let placement = overlay.placement_for(body);
     let target = painted(&hints, 40, 12);
 
@@ -463,66 +459,23 @@ fn a_body_band_that_cannot_hold_the_chrome_and_one_row_paints_nothing() {
 }
 
 #[test]
-fn the_overlay_states_its_bounds() {
-    let many = vec![WhichKeyOverlayRow::new("a", "First"); WHICH_KEY_HINTS_MAX + 1];
-    assert_eq!(
-        WhichKeyOverlay::new(footer(), &many, marker(), styles()).unwrap_err(),
-        WhichKeyError::Hints {
-            hints: WHICH_KEY_HINTS_MAX + 1,
-            max: WHICH_KEY_HINTS_MAX,
-        }
-    );
-    let most = vec![WhichKeyOverlayRow::new("a", "First"); WHICH_KEY_HINTS_MAX];
-    assert!(
-        WhichKeyOverlay::new(footer(), &most, marker(), styles()).is_ok(),
-        "the pages reach the hints of an accepted list, and the bound stands"
-    );
-
-    let long = "a".repeat(WHICH_KEY_TEXT_CHARS_MAX + 1);
-    let hints = [WhichKeyOverlayRow::new("a", &long)];
-    let too_long = WhichKeyError::Text {
-        chars: WHICH_KEY_TEXT_CHARS_MAX + 1,
-        max: WHICH_KEY_TEXT_CHARS_MAX,
-    };
-    assert_eq!(
-        WhichKeyOverlay::new(footer(), &hints, marker(), styles()).unwrap_err(),
-        too_long
-    );
-    let long_breadcrumb = WhichKeyFooter {
+fn the_overlay_takes_any_list_and_any_text_and_clips_each_at_its_column() {
+    let many = vec![WhichKeyOverlayRow::new("a", "First"); 1_000];
+    let long = "a".repeat(10_000);
+    let long_row = [WhichKeyOverlayRow::new("a", &long)];
+    let entries = vec![LEGEND[0]; 100];
+    let footer = WhichKeyFooter {
         breadcrumb: &long,
-        legend: &[],
-    };
-    assert_eq!(
-        WhichKeyOverlay::new(long_breadcrumb, &[], marker(), styles()).unwrap_err(),
-        too_long,
-        "the bound covers the breadcrumb as well"
-    );
-    let long_legend = [WhichKeyLegendEntry {
-        key: "ESC",
-        action: &long,
-    }];
-    let long_action = WhichKeyFooter {
-        breadcrumb: BREADCRUMB,
-        legend: &long_legend,
-    };
-    assert_eq!(
-        WhichKeyOverlay::new(long_action, &[], marker(), styles()).unwrap_err(),
-        too_long,
-        "the bound covers every legend text as well"
-    );
-
-    let entries = vec![LEGEND[0]; WHICH_KEY_LEGEND_ENTRIES_MAX + 1];
-    let crowded = WhichKeyFooter {
-        breadcrumb: BREADCRUMB,
         legend: &entries,
     };
-    assert_eq!(
-        WhichKeyOverlay::new(crowded, &[], marker(), styles()).unwrap_err(),
-        WhichKeyError::Legend {
-            entries: WHICH_KEY_LEGEND_ENTRIES_MAX + 1,
-            max: WHICH_KEY_LEGEND_ENTRIES_MAX,
-        }
-    );
+    let body = Rect::new(0, 0, 30, 10);
+    for hints in [&many[..], &long_row[..]] {
+        let overlay = WhichKeyOverlay::new(footer, hints, marker(), styles());
+        let mut target = Buffer::empty(body);
+        overlay
+            .render(&mut target, body)
+            .expect("the band covers the buffer");
+    }
 }
 
 #[test]
@@ -556,8 +509,7 @@ fn a_band_outside_the_buffer_returns_the_error_and_changes_no_cell() {
     let buffer = Rect::new(0, 0, 30, 8);
     let mut target = Buffer::empty(buffer);
     let untouched = target.clone();
-    let overlay = WhichKeyOverlay::new(footer(), &hints, marker(), styles())
-        .expect("the hints stay in bounds");
+    let overlay = WhichKeyOverlay::new(footer(), &hints, marker(), styles());
 
     // The band starts inside the buffer and reaches past its last row, which
     // is the shape that a host produces from a stale frame size.
@@ -735,9 +687,7 @@ fn the_pure_placement_agrees_with_the_rendered_placement() {
     let body = Rect::new(0, 0, 60, 24);
 
     for page in [0, 1, usize::MAX] {
-        let overlay = WhichKeyOverlay::new(footer(), &hints, marker(), styles())
-            .expect("the hints stay inside every bound")
-            .at_page(page);
+        let overlay = WhichKeyOverlay::new(footer(), &hints, marker(), styles()).at_page(page);
         let pure = overlay.placement_for(body);
         let mut target = Buffer::empty(body);
         let drawn = overlay
@@ -756,8 +706,7 @@ fn a_host_reads_the_placement_without_a_buffer() {
         WhichKeyOverlayRow::new("/", "Toggle the comment"),
         WhichKeyOverlayRow::new("C-w", "+3 commands"),
     ];
-    let overlay = WhichKeyOverlay::new(footer(), &hints, marker(), styles())
-        .expect("the hints stay inside every bound");
+    let overlay = WhichKeyOverlay::new(footer(), &hints, marker(), styles());
     let body = Rect::new(0, 0, 40, 12);
 
     // No `Buffer` exists at this point, and `placement_for` takes `&self`,
@@ -776,8 +725,7 @@ fn row_placements_use_the_rendered_non_zero_origin_layout() {
         WhichKeyOverlayRow::new("b", "Beta"),
     ];
     let body = Rect::new(11, 7, 30, 12);
-    let overlay =
-        WhichKeyOverlay::new(footer(), &hints, marker(), styles()).expect("bounded hints");
+    let overlay = WhichKeyOverlay::new(footer(), &hints, marker(), styles());
     let placement = overlay.placement_for(body);
 
     assert_eq!(placement.rows().len(), 2);
@@ -821,8 +769,7 @@ fn the_columns_spread_evenly_and_the_last_one_ends_at_the_right_margin() {
         WhichKeyOverlayRow::new("c", "Gamma"),
     ];
     let body = Rect::new(0, 0, 60, 12);
-    let overlay =
-        WhichKeyOverlay::new(footer(), &hints, marker(), styles()).expect("bounded hints");
+    let overlay = WhichKeyOverlay::new(footer(), &hints, marker(), styles());
     let placement = overlay.placement_for(body);
     let target = painted(&hints, 60, 12);
 
@@ -869,9 +816,7 @@ fn a_band_that_the_columns_exactly_fill_keeps_the_content_width() {
     // thirty-seven cells leaves behind its left margin, so the even division
     // adds no cell and every column keeps its content width.
     let body = Rect::new(0, 0, 37, 12);
-    let placement = WhichKeyOverlay::new(footer(), &hints, marker(), styles())
-        .expect("bounded hints")
-        .placement_for(body);
+    let placement = WhichKeyOverlay::new(footer(), &hints, marker(), styles()).placement_for(body);
 
     let starts: Vec<u16> = placement.rows().iter().map(|row| row.area.x).collect();
     assert_eq!(starts, vec![4, 15, 26]);
@@ -885,9 +830,7 @@ fn row_placements_clip_to_the_overlay_and_hit_test_half_open_cells() {
         WhichKeyOverlayRow::new("b", "Beta"),
     ];
     let body = Rect::new(9, 5, 5, 12);
-    let placement = WhichKeyOverlay::new(footer(), &hints, marker(), styles())
-        .expect("bounded hints")
-        .placement_for(body);
+    let placement = WhichKeyOverlay::new(footer(), &hints, marker(), styles()).placement_for(body);
     let first = placement.rows()[0];
 
     assert_eq!(first.area, Rect::new(13, 13, 1, 1));
@@ -913,8 +856,7 @@ fn row_placements_clip_to_the_overlay_and_hit_test_half_open_cells() {
 #[test]
 fn empty_or_too_small_bodies_publish_no_row_placements() {
     let hints = [WhichKeyOverlayRow::new("a", "Alpha")];
-    let overlay =
-        WhichKeyOverlay::new(footer(), &hints, marker(), styles()).expect("bounded hints");
+    let overlay = WhichKeyOverlay::new(footer(), &hints, marker(), styles());
 
     for body in [Rect::new(4, 3, 0, 8), Rect::new(4, 3, 30, 3)] {
         let placement = overlay.placement_for(body);
@@ -927,7 +869,6 @@ fn empty_or_too_small_bodies_publish_no_row_placements() {
 fn a_body_that_holds_no_hint_answers_zero_pages_from_the_pure_call() {
     let hints = [WhichKeyOverlayRow::new("a", "First")];
     let narrow_band = WhichKeyOverlay::new(footer(), &hints, marker(), styles())
-        .expect("the hints stay inside every bound")
         .placement_for(Rect::new(0, 0, 30, 3));
     assert_eq!(
         narrow_band.pages(),
@@ -942,7 +883,6 @@ fn a_body_that_holds_no_hint_answers_zero_pages_from_the_pure_call() {
     );
 
     let empty_list = WhichKeyOverlay::new(footer(), &[], marker(), styles())
-        .expect("an empty list stays inside every bound")
         .placement_for(Rect::new(0, 0, 30, 12));
     assert_eq!(empty_list.total(), 0);
     assert_eq!(empty_list.pages(), 0);
@@ -1027,8 +967,7 @@ fn no_row_placement_names_a_padding_row_or_the_footer_row() {
         WhichKeyOverlayRow::new("C-w", "+3 commands"),
     ];
     let body = Rect::new(0, 0, 40, 12);
-    let overlay =
-        WhichKeyOverlay::new(footer(), &hints, marker(), styles()).expect("bounded hints");
+    let overlay = WhichKeyOverlay::new(footer(), &hints, marker(), styles());
     let placement = overlay.placement_for(body);
     let mut target = Buffer::empty(body);
     overlay

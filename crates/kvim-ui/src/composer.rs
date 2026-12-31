@@ -39,15 +39,8 @@ use kvim_keymap::{
 use crate::layout::{BorderId, BorderPlacement, RegionKind};
 use crate::window::{
     ChildSide, CloseOutcome, Direction, IdentityError, LayoutChange, LayoutFit, Orientation,
-    RegionError, SidebarSide, SplitError, WINDOWS_MAX, WindowId, WindowLimits, WindowTree,
+    RegionError, SidebarSide, SplitError, WindowId, WindowLimits, WindowTree,
 };
-
-/// The largest number of surface identities that one composer addresses.
-///
-/// The window tree holds [`WINDOWS_MAX`] leaves, one sidebar sits at each edge,
-/// and the open overlay takes one slot of its own, so this bound covers every
-/// surface that can publish a context.
-pub const COMPOSED_SURFACES_MAX: usize = WINDOWS_MAX + 3;
 
 /// The identity of one proposed focus or overlay transition.
 ///
@@ -927,13 +920,10 @@ where
     /// Such a key extends no prefix, so the pending-prefix view never holds
     /// it.
     ///
-    /// The list can approach
-    /// [`WHICH_KEY_HINTS_MAX`](crate::WHICH_KEY_HINTS_MAX), which is 256 and
-    /// refuses a longer hint list instead of cutting it. Kvim's own preset
-    /// holds 81 distinct first keys in Normal mode, 56 in Visual mode, and 48
-    /// in the sidebar, and this list spans up to three scopes. Bound or page
-    /// the result before you draw it. Do not hand the raw list to
-    /// [`WhichKeyOverlay`](crate::WhichKeyOverlay).
+    /// Kvim's own preset holds 81 distinct first keys in Normal mode, 56 in
+    /// Visual mode, and 48 in the sidebar, and this list spans up to three
+    /// scopes. [`WhichKeyOverlay`](crate::WhichKeyOverlay) pages the list and
+    /// has no bound of its own.
     ///
     /// # Examples
     ///
@@ -1221,10 +1211,6 @@ where
             slot.1 = context;
             return;
         }
-        debug_assert!(
-            self.contexts.len() < COMPOSED_SURFACES_MAX,
-            "the window tree, the two sidebars, and the overlay bound the addressed surfaces"
-        );
         self.contexts.push((surface, context));
     }
 

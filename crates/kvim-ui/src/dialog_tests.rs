@@ -83,61 +83,12 @@ fn focus_and_answers_return_caller_identity() {
 }
 
 #[test]
-fn rejects_every_content_value_above_its_bound() {
-    let question = "q".repeat(DIALOG_QUESTION_CHARS_MAX + 1);
-    assert_eq!(
-        Dialog::new(
-            question,
-            std::iter::empty::<&str>(),
-            choices(),
-            Id::Keep,
-            Id::Keep,
-        ),
-        Err(DialogError::QuestionChars {
-            chars: DIALOG_QUESTION_CHARS_MAX + 1,
-            max: DIALOG_QUESTION_CHARS_MAX
-        })
-    );
-    let body = vec!["body"; DIALOG_BODY_LINES_MAX + 1];
-    assert!(matches!(
-        Dialog::new("q", body, choices(), Id::Keep, Id::Keep),
-        Err(DialogError::BodyLines { .. })
-    ));
-    let body = ["b".repeat(DIALOG_BODY_LINE_CHARS_MAX + 1)];
-    assert!(matches!(
-        Dialog::new("q", body, choices(), Id::Keep, Id::Keep),
-        Err(DialogError::BodyLineChars { .. })
-    ));
-    let many: Vec<_> = (0..DIALOG_CHOICES_MAX + 1)
-        .map(|index| DialogChoice::new(index, "choice"))
-        .collect();
-    assert!(matches!(
-        Dialog::new("q", std::iter::empty::<&str>(), many, 0, 0),
-        Err(DialogError::Choices { .. })
-    ));
-    let label = "c".repeat(DIALOG_CHOICE_LABEL_CHARS_MAX + 1);
-    assert!(matches!(
-        Dialog::new(
-            "q",
-            std::iter::empty::<&str>(),
-            [DialogChoice::new(Id::Keep, label)],
-            Id::Keep,
-            Id::Keep
-        ),
-        Err(DialogError::ChoiceLabelChars { .. })
-    ));
-}
-
-#[test]
-fn accepts_every_content_value_at_its_bound() {
-    let question = "q".repeat(DIALOG_QUESTION_CHARS_MAX);
-    let body: Vec<_> = (0..DIALOG_BODY_LINES_MAX)
-        .map(|_| "b".repeat(DIALOG_BODY_LINE_CHARS_MAX))
-        .collect();
-    let choices: Vec<_> = (0..DIALOG_CHOICES_MAX)
+fn accepts_content_of_any_length() {
+    let question = "q".repeat(10_000);
+    let body: Vec<_> = (0..100).map(|_| "b".repeat(1_000)).collect();
+    let choices: Vec<_> = (0..40)
         .map(|index| {
-            DialogChoice::new(index, "c".repeat(DIALOG_CHOICE_LABEL_CHARS_MAX))
-                .with_direct_key(char::from(b'!' + index as u8))
+            DialogChoice::new(index, "c".repeat(1_000)).with_description("d".repeat(1_000))
         })
         .collect();
     assert!(Dialog::new(question, body, choices, 0, 0).is_ok());
@@ -445,15 +396,13 @@ fn choice_placements_are_horizontal_chips_that_cover_their_own_padding() {
 }
 
 #[test]
-fn maximum_content_returns_a_typed_fit_refusal_under_popup_bounds() {
-    let question = "q".repeat(DIALOG_QUESTION_CHARS_MAX);
-    let body: Vec<_> = (0..DIALOG_BODY_LINES_MAX)
-        .map(|_| "b".repeat(DIALOG_BODY_LINE_CHARS_MAX))
+fn large_content_returns_a_typed_fit_refusal_under_popup_bounds() {
+    let question = "q".repeat(512);
+    let body: Vec<_> = (0..8).map(|_| "b".repeat(160)).collect();
+    let choices: Vec<_> = (0..8)
+        .map(|index| DialogChoice::new(index, "c".repeat(256)))
         .collect();
-    let choices: Vec<_> = (0..DIALOG_CHOICES_MAX)
-        .map(|index| DialogChoice::new(index, "c".repeat(DIALOG_CHOICE_LABEL_CHARS_MAX)))
-        .collect();
-    let dialog = Dialog::new(question, body, choices, 0, 0).expect("maximum constructor content");
+    let dialog = Dialog::new(question, body, choices, 0, 0).expect("large constructor content");
     let body = Rect::new(10, 10, DIALOG_POPUP_COLUMNS_MAX, DIALOG_POPUP_ROWS_MAX);
     assert_eq!(
         dialog.placement_for(body),
@@ -1144,18 +1093,6 @@ fn vertical_panel_enforces_the_per_choice_wrapped_row_bound() {
 
 #[test]
 fn vertical_panel_rejects_over_bounds_and_modified_presentation() {
-    let description = "d".repeat(DIALOG_CHOICE_DESCRIPTION_CHARS_MAX + 1);
-    assert!(matches!(
-        Dialog::new(
-            "q",
-            std::iter::empty::<&str>(),
-            [DialogChoice::new(Id::Keep, "Keep").with_description(description)],
-            Id::Keep,
-            Id::Keep,
-        ),
-        Err(DialogError::ChoiceDescriptionChars { .. })
-    ));
-
     let mut dialog = Dialog::new(
         "q",
         std::iter::empty::<&str>(),

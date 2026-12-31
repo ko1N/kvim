@@ -23,16 +23,8 @@
 use std::cmp::Reverse;
 
 use ratatui::layout::Rect;
-use thiserror::Error;
 
 use crate::cells::text_cells;
-
-/// The largest number of segments that one band holds.
-///
-/// One row of a terminal shows far fewer parts than this bound. The bound keeps
-/// the shedding scan finite, and a caller that needs more parts than this needs
-/// a second band instead of a longer one.
-pub const BAND_SEGMENTS_MAX: usize = 16;
 
 /// The edge of the band that one segment sits against.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -124,23 +116,7 @@ pub struct BandPlacement<'a> {
     pub area: Rect,
 }
 
-/// Why one band refused its segments.
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
-pub enum BandError {
-    /// The caller listed more segments than one band holds.
-    ///
-    /// The band refuses the whole list instead of cutting it, because a cut
-    /// would drop a part that the caller ranked and never reported the loss.
-    #[error("a band holds {max} segments, and this one holds {actual}")]
-    Limit {
-        /// The number of segments that the caller listed.
-        actual: usize,
-        /// The bound that a band stays inside.
-        max: usize,
-    },
-}
-
-/// One bounded band of parts that sheds them in a stated order.
+/// One band of parts that sheds them in a stated order.
 ///
 /// The band holds the segments in the order that the caller listed them, which
 /// is the order that it draws them along each edge. The rank of each segment,
@@ -157,7 +133,7 @@ pub enum BandError {
 /// let state = BandSegment::left(" ONLINE ", BandRank::new(2));
 /// let room = BandSegment::right("#general ", BandRank::new(1));
 /// let unread = BandSegment::right("3 unread ", BandRank::new(0));
-/// let band = ChromeBand::new(vec![state, room, unread])?;
+/// let band = ChromeBand::new(vec![state, room, unread]);
 ///
 /// // A band that holds every part places each one against its own edge, and
 /// // the last right segment ends at the last cell of the band.
@@ -182,7 +158,6 @@ pub enum BandError {
 ///     .map(|placement| placement.segment.text)
 ///     .collect();
 /// assert_eq!(kept, [" ONLINE "]);
-/// # Ok::<(), kvim_ui::BandError>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChromeBand<'a> {
@@ -192,19 +167,10 @@ pub struct ChromeBand<'a> {
 impl<'a> ChromeBand<'a> {
     /// Returns one band of the listed segments.
     ///
-    /// # Errors
-    ///
-    /// Returns [`BandError::Limit`] when the list holds more than
-    /// [`BAND_SEGMENTS_MAX`] segments. The band refuses the list instead of
-    /// cutting it.
-    pub fn new(segments: Vec<BandSegment<'a>>) -> Result<Self, BandError> {
-        if segments.len() > BAND_SEGMENTS_MAX {
-            return Err(BandError::Limit {
-                actual: segments.len(),
-                max: BAND_SEGMENTS_MAX,
-            });
-        }
-        Ok(Self { segments })
+    /// The list has no bound of its own: the caller holds every segment.
+    #[must_use]
+    pub const fn new(segments: Vec<BandSegment<'a>>) -> Self {
+        Self { segments }
     }
 
     /// Returns every segment, in the order that the caller listed them.
@@ -242,8 +208,7 @@ impl<'a> ChromeBand<'a> {
         }
         let width = usize::from(area.width);
 
-        // Each pass removes one segment, and the band holds at most
-        // `BAND_SEGMENTS_MAX` of them, so the shed is finite.
+        // Each pass removes one segment, so the shed is finite.
         let mut kept: Vec<usize> = (0..self.segments.len()).collect();
         while !kept.is_empty() && self.kept_cells(&kept) > width {
             kept.remove(self.lowest_rank_position(&kept));

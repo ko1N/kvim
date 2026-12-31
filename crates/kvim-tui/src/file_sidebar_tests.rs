@@ -99,9 +99,7 @@ fn paint_row(row: &FileRow, width: u16) -> Buffer {
     let area = Rect::new(0, 0, width, 1);
     let mut buffer = Buffer::empty(area);
     let mut sidebar = SidebarState::new(1);
-    sidebar
-        .set_rows(vec![SidebarRow::single(0, RowKind::Selectable)])
-        .expect("one row stays inside the sidebar bound");
+    sidebar.set_rows(vec![SidebarRow::single(0, RowKind::Selectable)]);
     sidebar
         .render(&mut buffer, area, |canvas, _placement| {
             draw_file_row(
@@ -665,8 +663,8 @@ fn one_sidebar_input_latches_the_redraw_request_of_the_host() {
 }
 
 #[test]
-fn a_label_longer_than_the_bound_reaches_the_host_clipped() {
-    let name = "n".repeat(FILE_SIDEBAR_LABEL_CHARS_MAX + 8);
+fn a_long_label_reaches_the_host_whole() {
+    let name = "n".repeat(10_000);
     let row = FileRow::new(
         FileRowIdentity::Entry(WorktreeRelativePath::new("long").unwrap()),
         WorktreeRelativePath::new("long").ok(),
@@ -676,7 +674,7 @@ fn a_label_longer_than_the_bound_reaches_the_host_clipped() {
         FileRowKind::File,
         RowState::File,
     );
-    assert_eq!(row.label().chars().count(), FILE_SIDEBAR_LABEL_CHARS_MAX);
+    assert_eq!(row.label().chars().count(), 10_000);
 }
 
 #[test]

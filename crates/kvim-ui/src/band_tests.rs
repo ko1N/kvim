@@ -19,7 +19,6 @@ fn statusline() -> ChromeBand<'static> {
         BandSegment::right("auto ", BandRank::new(0)),
         BandSegment::right("12:34 ", BandRank::new(1)),
     ])
-    .expect("three parts stay inside the bound")
 }
 
 #[test]
@@ -72,8 +71,7 @@ fn the_edges_place_the_parts_and_the_last_right_part_ends_at_the_last_cell() {
 
 #[test]
 fn a_wide_character_occupies_the_cells_it_occupies() {
-    let band = ChromeBand::new(vec![BandSegment::right("日本 ", BandRank::new(0))])
-        .expect("one part stays inside the bound");
+    let band = ChromeBand::new(vec![BandSegment::right("日本 ", BandRank::new(0))]);
     assert_eq!(band.segments()[0].cells(), 5);
 
     let area = Rect::new(0, 0, 8, 1);
@@ -88,23 +86,13 @@ fn one_rank_sheds_the_later_part_first() {
     let band = ChromeBand::new(vec![
         BandSegment::left("aa", BandRank::new(1)),
         BandSegment::left("bb", BandRank::new(1)),
-    ])
-    .expect("two parts stay inside the bound");
+    ]);
     assert_eq!(kept(&band, 2), ["aa"]);
 }
 
 #[test]
-fn the_segment_bound_refuses_instead_of_cutting() {
-    let segments = vec![BandSegment::left("x", BandRank::new(0)); BAND_SEGMENTS_MAX + 1];
-    assert_eq!(
-        ChromeBand::new(segments),
-        Err(BandError::Limit {
-            actual: BAND_SEGMENTS_MAX + 1,
-            max: BAND_SEGMENTS_MAX,
-        })
-    );
-
-    let segments = vec![BandSegment::left("x", BandRank::new(0)); BAND_SEGMENTS_MAX];
-    let band = ChromeBand::new(segments).expect("the bound itself is inside the bound");
-    assert_eq!(band.len(), BAND_SEGMENTS_MAX);
+fn a_band_holds_any_number_of_segments() {
+    let segments = vec![BandSegment::left("x", BandRank::new(0)); 1_000];
+    let band = ChromeBand::new(segments);
+    assert_eq!(band.len(), 1_000);
 }

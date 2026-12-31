@@ -487,9 +487,8 @@ the items to satisfy a margin that no item can fill. An item that is taller than
 the window shows its first line. The reconciled offset always shows the selected
 item, and a debug assertion holds that invariant.
 
-`LIST_VIEWPORT_LINES_MAX` bounds the total line count at 1048576. The bound
-keeps every sum of the offset rule inside `u32`. Each caller bounds its own list
-first, and every present bound stays well below it.
+The total line count and every sum of the offset rule use `u32`, the width of
+a line number in Neovim, and the sums saturate. A list has no other bound.
 
 Call `reconcile` after every change of the items, the selection, the height, or
 the margin. The placements describe the state of the last reconciliation.
@@ -652,9 +651,7 @@ region.
 
 `SidebarRow<R>` carries a depth and a collapsed flag. The depth is the
 distance of the row below the root of its tree. The root row of a tree holds
-depth 0. `SIDEBAR_ROW_DEPTH_MAX` bounds the depth at 16, so a row that names a
-deeper tree makes `set_rows` return an error instead of an unbounded guide
-string.
+depth 0. A row of any depth is accepted, and the guides clip at the width of the sidebar.
 
 The row list stays flat. A row's parent is the nearest earlier row of a
 strictly smaller depth. `SidebarState` computes which rows are visible once,
@@ -744,11 +741,8 @@ section above it. A host that starts a section below depth 0 therefore still
 hides no row of it behind a collapsed row of the previous section.
 
 `SidebarState<R>` holds the collapsed flag of every section as one bounded,
-ordered list, set through `set_sections`. `SIDEBAR_SECTIONS_MAX` bounds the
-list at 64, and a longer list makes `set_sections` return
-`SidebarError::Sections` instead of an unbounded state, exactly as
-`SIDEBAR_ROWS_MAX` bounds `set_rows`. A refused list leaves the previous
-sections and the previous selection in place. A section index that no
+ordered list, set through `set_sections`. The list has no bound of its own,
+and neither has the row list of `set_rows`. A section index that no
 declared section covers counts as not collapsed, so a sidebar that never
 calls `set_sections` hides no row through this axis, and every present
 consumer keeps its current behavior without a change.
@@ -869,9 +863,9 @@ label and description rows. Thus, pointer hit-testing uses the same complete
 rows that rendering measured. The panel keeps the existing keyboard rules: Up
 and Down move focus, Enter answers, and direct keys answer. The vertical panel
 accepts at most `DIALOG_VERTICAL_PANEL_COLUMNS_MAX` columns. Each choice uses at
-most `DIALOG_VERTICAL_CHOICE_ROWS_MAX` wrapped rows. Choice labels and
-descriptions use `DIALOG_CHOICE_LABEL_CHARS_MAX` and
-`DIALOG_CHOICE_DESCRIPTION_CHARS_MAX`.
+most `DIALOG_VERTICAL_CHOICE_ROWS_MAX` wrapped rows. The question, the body,
+the choices, and their labels and descriptions have no bound of their own: the
+layout wraps and clips them.
 
 The default `DialogBackgroundTreatment::Dim` remains compatible with the
 existing popup. `Preserve` supports a no-dim host region. Both presentations

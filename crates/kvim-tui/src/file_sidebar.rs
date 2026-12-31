@@ -32,10 +32,7 @@ use std::num::NonZeroU16;
 
 use kvim_path::WorktreeRelativePath;
 use kvim_settings::FileTreeIcons;
-use kvim_ui::{
-    ListMotion, SIDEBAR_GUIDE_INDENT_CELLS, SIDEBAR_LABEL_CHARS_MAX, SIDEBAR_ROWS_MAX,
-    SidebarCanvas,
-};
+use kvim_ui::{ListMotion, SIDEBAR_GUIDE_INDENT_CELLS, SidebarCanvas};
 use kvim_workspace::TransferMode;
 use ratatui::style::Style;
 use unicode_width::UnicodeWidthChar;
@@ -50,21 +47,6 @@ use super::tree::{
     COLLAPSED_MARKER, EXPANDED_MARKER, GIT_MARK_CELLS, MARK_CELLS, RowState, SELECTION_MARK,
     mark_cells, paint_span,
 };
-
-/// The largest number of rows that one file sidebar hands to a host.
-///
-/// The bound is the row bound of the generic sidebar of `kvim-ui`, because the
-/// same rows reach that sidebar inside the editor. One owner keeps the two
-/// lists from disagreeing about the same tree.
-pub const FILE_SIDEBAR_ROWS_MAX: usize = SIDEBAR_ROWS_MAX;
-
-/// The largest number of characters that one row label holds.
-///
-/// A filesystem accepts a name that is longer than any sidebar can show. The
-/// facade clips the label at this bound, which is the bound that the drawing
-/// canvas of `kvim-ui` accepts, so a host can hand any published label to that
-/// canvas without a refusal.
-pub const FILE_SIDEBAR_LABEL_CHARS_MAX: usize = SIDEBAR_LABEL_CHARS_MAX;
 
 /// The suffix that kvim's own file tree draws behind a symbolic link.
 ///
@@ -321,14 +303,6 @@ impl FileRow {
         kind: FileRowKind,
         state: RowState,
     ) -> Self {
-        let label = if label.chars().count() > FILE_SIDEBAR_LABEL_CHARS_MAX {
-            label
-                .chars()
-                .take(FILE_SIDEBAR_LABEL_CHARS_MAX)
-                .collect::<String>()
-        } else {
-            label
-        };
         Self {
             identity,
             path,
@@ -411,8 +385,8 @@ impl FileRow {
     /// Returns the text of the row.
     ///
     /// An entry row carries the entry name. A [`FileRowKind::Note`] row carries
-    /// the report that the tree wrote about its directory. The text holds at
-    /// most [`FILE_SIDEBAR_LABEL_CHARS_MAX`] characters.
+    /// the report that the tree wrote about its directory. The text has no
+    /// length bound: the sidebar clips it at its width.
     #[inline]
     #[must_use]
     pub fn label(&self) -> &str {
@@ -530,7 +504,7 @@ impl FileRow {
     /// Returns the matched label span as `(start, length)` in characters.
     ///
     /// These values are not byte offsets or terminal-cell columns. Both values
-    /// are bounded by [`FILE_SIDEBAR_LABEL_CHARS_MAX`].
+    /// lie inside the label.
     #[inline]
     #[must_use]
     pub const fn matched_characters(&self) -> Option<(usize, usize)> {

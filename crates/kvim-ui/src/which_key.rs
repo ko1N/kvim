@@ -74,27 +74,6 @@ use thiserror::Error;
 use crate::cells::text_cells;
 use crate::layout::fits;
 
-/// The largest number of hints that one overlay accepts.
-///
-/// One level of a binding table names far fewer next keys than this bound. The
-/// bound keeps the measurement, the layout, and the painting of one frame
-/// finite for a registry that binds a very large prefix.
-pub const WHICH_KEY_HINTS_MAX: usize = 256;
-
-/// The largest number of characters that one overlay text accepts.
-///
-/// The bound covers every footer text, the key text, and the label of every
-/// hint. A longer text carries no visible information, because one column of
-/// one terminal shows far fewer cells.
-pub const WHICH_KEY_TEXT_CHARS_MAX: usize = 128;
-
-/// The largest number of legend entries that one footer accepts.
-///
-/// The legend names the keys that navigate the overlay itself, and a reader
-/// keeps only a handful of them in view. The bound keeps the footer
-/// measurement finite for a caller that supplies a longer list.
-pub const WHICH_KEY_LEGEND_ENTRIES_MAX: usize = 8;
-
 /// The largest number of hint rows that one overlay column holds.
 ///
 /// The bound keeps the overlay short for a prefix that reaches many commands,
@@ -147,37 +126,12 @@ const COLUMN_GAP_CELLS: usize = 2;
 /// The number of cells between one icon and the label beside it.
 const ICON_GAP_CELLS: usize = 1;
 
-/// The reason that the overlay refused one hint list.
+/// The reason that the overlay refused one render.
 ///
-/// Every variant names the bound that the value passed, so the caller repairs
-/// the input instead of reading a clipped or a partial overlay.
+/// The overlay sets no bound on hints, texts, or legend entries: it clips each
+/// text at its column and pages the list.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum WhichKeyError {
-    /// The hint list holds more hints than [`WHICH_KEY_HINTS_MAX`].
-    #[error("the overlay holds at most {max} hints, and the caller supplied {hints}")]
-    Hints {
-        /// The number of hints that the caller supplied.
-        hints: usize,
-        /// The bound that the hint list passed.
-        max: usize,
-    },
-    /// One text holds more characters than [`WHICH_KEY_TEXT_CHARS_MAX`].
-    #[error("an overlay text holds at most {max} characters, and the caller supplied {chars}")]
-    Text {
-        /// The number of characters that the caller supplied.
-        chars: usize,
-        /// The bound that the text passed.
-        max: usize,
-    },
-    /// The footer legend holds more entries than
-    /// [`WHICH_KEY_LEGEND_ENTRIES_MAX`].
-    #[error("the footer legend holds at most {max} entries, and the caller supplied {entries}")]
-    Legend {
-        /// The number of legend entries that the caller supplied.
-        entries: usize,
-        /// The bound that the legend passed.
-        max: usize,
-    },
     /// The body band names cells that the supplied buffer does not hold.
     #[error("the overlay band {body:?} names cells outside the buffer {buffer:?}")]
     Area {
@@ -562,7 +516,7 @@ impl WhichKeyPlacement {
 /// let footer = WhichKeyFooter { breadcrumb: "SPC", legend: &[] };
 /// let marker = WhichKeyMarker { glyph: "\u{2192}", ..WhichKeyMarker::default() };
 ///
-/// let overlay = WhichKeyOverlay::new(footer, &hints, marker, WhichKeyStyles::default())?;
+/// let overlay = WhichKeyOverlay::new(footer, &hints, marker, WhichKeyStyles::default());
 /// overlay.render(&mut target, body)?;
 /// // One blank row opens the overlay, one blank row closes its hints, and the
 /// // footer holds its last row.
@@ -593,7 +547,7 @@ impl WhichKeyPlacement {
 /// let body = Rect::new(0, 0, 30, 10);
 /// let footer = WhichKeyFooter::default();
 /// let marker = WhichKeyMarker { glyph: "\u{2192}", ..WhichKeyMarker::default() };
-/// let overlay = WhichKeyOverlay::new(footer, &hints, marker, WhichKeyStyles::default())?;
+/// let overlay = WhichKeyOverlay::new(footer, &hints, marker, WhichKeyStyles::default());
 ///
 /// let mut page = 0;
 /// let mut reached = 0;
@@ -622,57 +576,24 @@ pub struct WhichKeyOverlay<'a> {
 }
 
 impl<'a> WhichKeyOverlay<'a> {
-    /// Validates one hint list and its footer, and opens it at its first page.
+    /// Opens one hint list and its footer at its first page.
     ///
-    /// The bound refuses a list above [`WHICH_KEY_HINTS_MAX`] rather than
-    /// cutting it. Paging changes nothing about that bound: it reaches the
-    /// hints of an accepted list, and a caller still bounds its own list first.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WhichKeyError::Hints`] for a list above
-    /// [`WHICH_KEY_HINTS_MAX`], [`WhichKeyError::Legend`] for a legend above
-    /// [`WHICH_KEY_LEGEND_ENTRIES_MAX`], and [`WhichKeyError::Text`] for a
-    /// footer text, a marker glyph, a key text, or a label above
-    /// [`WHICH_KEY_TEXT_CHARS_MAX`].
-    pub fn new(
+    /// The list, the legend, and every text have no bound of their own: the
+    /// layout pages the hints and clips each text at its column.
+    #[must_use]
+    pub const fn new(
         footer: WhichKeyFooter<'a>,
         hints: &'a [WhichKeyOverlayRow<'a>],
         marker: WhichKeyMarker<'a>,
         styles: WhichKeyStyles,
-    ) -> Result<Self, WhichKeyError> {
-        if hints.len() > WHICH_KEY_HINTS_MAX {
-            return Err(WhichKeyError::Hints {
-                hints: hints.len(),
-                max: WHICH_KEY_HINTS_MAX,
-            });
-        }
-        if footer.legend.len() > WHICH_KEY_LEGEND_ENTRIES_MAX {
-            return Err(WhichKeyError::Legend {
-                entries: footer.legend.len(),
-                max: WHICH_KEY_LEGEND_ENTRIES_MAX,
-            });
-        }
-        check_text(footer.breadcrumb)?;
-        check_text(marker.glyph)?;
-        for entry in footer.legend {
-            check_text(entry.key)?;
-            check_text(entry.action)?;
-        }
-        for hint in hints {
-            check_text(hint.key)?;
-            check_text(hint.label)?;
-            if let Some(icon) = hint.icon {
-                check_text(icon.glyph)?;
-            }
-        }
-        Ok(Self {
+    ) -> Self {
+        Self {
             footer,
             hints,
             marker,
             styles,
             page: 0,
-        })
+        }
     }
 
     /// Returns the overlay opened at the named page of its own hint list.
@@ -726,7 +647,7 @@ impl<'a> WhichKeyOverlay<'a> {
     /// ];
     /// let footer = WhichKeyFooter { breadcrumb: "SPC", legend: &[] };
     /// let marker = WhichKeyMarker { glyph: "\u{2192}", ..WhichKeyMarker::default() };
-    /// let overlay = WhichKeyOverlay::new(footer, &hints, marker, WhichKeyStyles::default())?;
+    /// let overlay = WhichKeyOverlay::new(footer, &hints, marker, WhichKeyStyles::default());
     ///
     /// let placement = overlay.placement_for(body);
     /// let breadcrumb = format!("SPC (page {} of {})", placement.page() + 1, placement.pages());
@@ -1109,18 +1030,6 @@ fn legend_row_cells(legend: &[WhichKeyLegendEntry<'_>]) -> usize {
         .map(|entry| text_cells(entry.key) + LEGEND_KEY_GAP_CELLS + text_cells(entry.action))
         .sum();
     entries + LEGEND_ENTRY_GAP_CELLS * legend.len().saturating_sub(1)
-}
-
-/// Rejects one text above the character bound.
-fn check_text(text: &str) -> Result<(), WhichKeyError> {
-    let chars = text.chars().count();
-    if chars > WHICH_KEY_TEXT_CHARS_MAX {
-        return Err(WhichKeyError::Text {
-            chars,
-            max: WHICH_KEY_TEXT_CHARS_MAX,
-        });
-    }
-    Ok(())
 }
 
 /// How the overlay spreads its hints over columns.

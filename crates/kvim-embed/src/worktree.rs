@@ -512,16 +512,11 @@ pub enum EditorFormatterState {
     AvailableEnabled,
 }
 
-/// Maximum rows in one published host-owned file sidebar snapshot.
-pub const FILE_SIDEBAR_ROWS_MAX: usize = kvim_tui::__private::FILE_SIDEBAR_ROWS_MAX;
-
 /// The wait after which the message line names what the editor waits for.
 ///
 /// The user agreed this value (D-023).
 pub const WAIT_NOTICE_DELAY: Duration = kvim_tui::__private::WAIT_NOTICE_DELAY;
 
-/// Maximum characters in one published file-sidebar row label.
-pub const FILE_SIDEBAR_LABEL_CHARS_MAX: usize = kvim_tui::__private::FILE_SIDEBAR_LABEL_CHARS_MAX;
 /// Maximum bytes in the published worktree-root label.
 pub const FILE_SIDEBAR_ROOT_LABEL_BYTES_MAX: usize =
     kvim_tui::__private::FILE_SIDEBAR_ROOT_LABEL_BYTES_MAX;
@@ -3111,10 +3106,6 @@ impl WorktreeEditor {
             return None;
         }
         let rows = self.inner().file_rows();
-        debug_assert!(
-            rows.len() <= FILE_SIDEBAR_ROWS_MAX,
-            "the private tree enforces the published sidebar row bound"
-        );
         Some(FileSidebarSnapshot {
             instance: self.instance,
             root_label: self.inner().file_root_label(),

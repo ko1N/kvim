@@ -317,8 +317,8 @@ subtree and a collapsed section from every motion, from the placements, and
 from the line count, and `set_sections` holds the collapsed flag of each
 section. `sidebar_guides` draws the indent guides of one row, over the
 `SIDEBAR_GUIDE_TRUNK`, `SIDEBAR_GUIDE_ELBOW`, and `SIDEBAR_GUIDE_BLANK`
-constants. `SIDEBAR_ROW_DEPTH_MAX` and `SIDEBAR_SECTIONS_MAX` bound the depth
-and the section count. A host supplies the row identities and the meaning. It
+constants. The depth, the section count, and the row
+count have no bound of their own. A host supplies the row identities and the meaning. It
 writes no indent rule, no collapse rule, and no motion rule of its own.
 [`windows.md`](windows.md) owns these rules.
 
@@ -329,8 +329,7 @@ and the last answer, and it keeps a selected item inside the window without
 scrolling past the end of the list. `ListItem` is the measure of one item, and
 `ListItem::single` builds a list of one line for each item, so a uniform list is
 the simple case of the same rule. `ListPlacement` names the visible part of one
-item and carries no host identity. `LIST_VIEWPORT_LINES_MAX` bounds the total
-line count. `SidebarState<R>` and `Selector<R>` each hold one viewport, so a
+item and carries no host identity. The total line count is a saturating `u32`. `SidebarState<R>` and `Selector<R>` each hold one viewport, so a
 host paints a bounded sidebar or a bounded picker without writing an offset rule
 of its own. Both also publish `window_for_height`, which answers one window
 through a shared reference for a height that the caller supplies at draw time,
@@ -378,8 +377,7 @@ this repository names the new one.
 one. `WhichKeyOverlay::new` therefore takes one `WhichKeyFooter` where it took a
 title text, and one `WhichKeyMarker` beside the hints. `WhichKeyFooter` carries
 the breadcrumb of the pressed keys and a legend of `WhichKeyLegendEntry` values,
-`WHICH_KEY_LEGEND_ENTRIES_MAX` bounds that legend, and `WhichKeyError::Legend`
-refuses a longer one. `WhichKeyStyles` drops `title` and gains `note`,
+the legend has no bound of its own. `WhichKeyStyles` drops `title` and gains `note`,
 `breadcrumb`, `legend_key`, and `legend_action`, because the footer paints three
 parts in three styles. The widget keeps one constructor: the top-title layout is
 gone rather than kept beside the footer layout, so one layout rule serves every
@@ -407,8 +405,8 @@ already rendered, one `BandSide` for the edge that it sits against, and one
 `BandRank`. `ChromeBand::placements` answers one `BandPlacement` for each kept
 segment. A band that cannot hold every segment sheds the lowest rank first, the
 highest rank survives every shed, and two segments of one rank shed the later
-one first. `BAND_SEGMENTS_MAX` bounds the list, and `ChromeBand::new` answers
-`BandError` for a longer one instead of cutting it. The band names no subject,
+one first. The list has no bound of its own, and `ChromeBand::new` takes
+any list. The band names no subject,
 no color, and no glyph, so a host fills it with its own parts and keeps kvim's
 precedence. The statusline and the winbar of kvim draw through the same band,
 so no second shedding rule exists. [`windows.md`](windows.md) owns the rule.
@@ -630,6 +628,27 @@ patch release must not intentionally break a documented public facade.
 - Slice 29 removes more limits that no anchor supported:
   - `kvim_core`: `UNDO_HISTORY_BYTES_MAX`. The undo history keeps up to
     `UNDO_HISTORY_ENTRIES_MAX` steps, whatever the bytes of their text.
+  - `kvim_ui`: `WINDOWS_MAX`, `SPLIT_DEPTH_MAX`, `COMPOSED_SURFACES_MAX`,
+    `SIDEBAR_WIDTH_MAX_CELLS`, `LIST_VIEWPORT_LINES_MAX`, `SIDEBAR_ROWS_MAX`,
+    `SIDEBAR_ROW_LINES_MAX`, `SIDEBAR_ROW_DEPTH_MAX`, `SIDEBAR_SECTIONS_MAX`,
+    `SIDEBAR_LABEL_CHARS_MAX`, `SIDEBAR_ACTION_CHARS_MAX`, `SIDEBAR_ROW_DRAWS_MAX`,
+    `TABS_MAX`, `BAND_SEGMENTS_MAX`, `WHICH_KEY_HINTS_MAX`, `WHICH_KEY_TEXT_CHARS_MAX`,
+    `WHICH_KEY_LEGEND_ENTRIES_MAX`, and the `DIALOG_QUESTION_CHARS_MAX`,
+    `DIALOG_BODY_LINES_MAX`, `DIALOG_BODY_LINE_CHARS_MAX`, `DIALOG_CHOICES_MAX`,
+    `DIALOG_CHOICE_LABEL_CHARS_MAX`, `DIALOG_CHOICE_DESCRIPTION_CHARS_MAX`, and
+    `DIALOG_DIRECT_KEYS_MAX` constants. `kvim_embed` also drops its re-exports of the
+    `DIALOG_*` ones, and `kvim_embed` and `kvim_tui` drop `FILE_SIDEBAR_ROWS_MAX` and
+    `FILE_SIDEBAR_LABEL_CHARS_MAX`.
+  - `kvim_ui` errors: `SplitError::WindowLimit` and `DepthLimit`; `TabError::Limit`;
+    `BandError` (the type); `WhichKeyError::Hints`, `Text`, and `Legend`;
+    `SidebarError::Rows`, `RowHeight`, `Depth`, `Sections`, `Label`, and `VisibleOutput`;
+    `DialogError::QuestionChars`, `BodyLines`, `BodyLineChars`, `Choices`,
+    `ChoiceLabelChars`, and `ChoiceDescriptionChars`. `SidebarError::Action` loses `max`.
+  - `kvim_ui` signatures: `ChromeBand::new` returns `Self`, `WhichKeyOverlay::new` returns
+    `Self`, and `SidebarState::set_rows` and `set_sections` return `()`. A caller drops its
+    `?` or `expect`. The window tree, the sidebar, the dialog, the tab strip, and the
+    overlay clip or page what they draw, and a window split stops only at
+    `SplitError::AreaTooSmall`.
   - `kvim_workspace`: `GIT_STATUS_ENTRIES_MAX`, `GIT_STATUS_OUTPUT_BYTES_MAX`,
     `GIT_STATUS_DEADLINE`, and `GIT_PATH_DEPTH_MAX`. A status read keeps every record, has
     no byte bound and no deadline, and `GIT_PREFIX_OUTPUT_BYTES_MAX` is

@@ -341,11 +341,10 @@ surfaces. Embedded ownership keeps the existing chrome, sidebar, cursor,
 viewport, and which-key behavior.
 
 `WorktreeEditor::file_sidebar_snapshot` returns `None` for embedded ownership.
-When the host owns the sidebar, it publishes at most
-`FILE_SIDEBAR_ROWS_MAX` facade-owned rows. Each row carries a stable semantic
+When the host owns the sidebar, it publishes the facade-owned rows. Each row carries a stable semantic
 identity derived from its validated contained path or its parent and notice
-kind. Labels, root labels, depth, paths, and the snapshot row list have
-published bounds. Rows also carry kind and expansion/loading state, selection,
+kind. The root label, the depth, and the paths have published bounds; labels
+and the snapshot row list have none. Rows also carry kind and expansion/loading state, selection,
 Git state, symbolic-link state, held or generated dimming, typed notice kind,
 a bounded search span in Unicode scalar-value character positions, semantic
 icon role, and the exact one-cell icon glyph used by Kvim. Notice rows carry no
@@ -650,12 +649,9 @@ idle hint among the extensions of a pending prefix. Read the interruption list
 there instead, because every key of that list runs at that moment.
 See [`input-actions.md`](input-actions.md).
 
-Bound the idle list before you draw it. It can approach
-`kvim_ui::WHICH_KEY_HINTS_MAX`, which is 256 and refuses a longer hint list
-instead of cutting it. Kvim's own preset holds 81 distinct first keys in Normal
-mode, 56 in Visual mode, and 48 in the sidebar, and the list spans up to three
-scopes. A host bounds or filters the list before it hands it to
-`WhichKeyOverlay`.
+The idle list can be long. Kvim's own preset holds 81 distinct first keys in
+Normal mode, 56 in Visual mode, and 48 in the sidebar, and the list spans up to
+three scopes. `WhichKeyOverlay` pages the list and has no bound of its own.
 
 One frame of columns holds far fewer rows than that bound. The overlay pages an
 accepted list: `WhichKeyOverlay::at_page` names the page, and the render
@@ -672,8 +668,7 @@ See [`input-actions.md`](input-actions.md).
 the reader already pressed, the legend of the keys that navigate the overlay,
 and the marker glyph that points from a key to its label. The widget names no
 text and no color of its own, so a host that supplies none draws an empty footer
-and no marker column. `WHICH_KEY_LEGEND_ENTRIES_MAX` bounds the legend, and
-`WhichKeyError::Legend` refuses a longer one instead of cutting it.
+and no marker column. The legend has no bound of its own, and the footer clips it at its width.
 See [`architecture.md`](architecture.md).
 
 `BindingScope::RegisterSelection` binds no key. It waits for one register name,
@@ -886,8 +881,7 @@ it.
 part, with the text it already rendered, the edge that the part sits against,
 and one `BandRank`. `ChromeBand::placements` answers where every kept part sits.
 The lowest rank sheds first, the highest rank survives every shed, and two parts
-of one rank shed the later one first. `BAND_SEGMENTS_MAX` bounds the list, and
-`ChromeBand::new` refuses a longer one rather than cutting it.
+of one rank shed the later one first. The list has no bound of its own.
 [`windows.md`](windows.md) owns the rule and the bounds.
 
 The band names no subject, no color, and no glyph. A host fills it with its own

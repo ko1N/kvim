@@ -189,25 +189,21 @@ fn main() {
     // the host names the tree shape beside the height and the kind.
     let lines = NonZeroU16::new(ROW_LINES).expect("the row height is not zero");
     let mut sidebar = SidebarState::new(SIDEBAR_AREA.height);
-    sidebar
-        .set_rows(
-            entries
-                .iter()
-                .map(|entry| {
-                    SidebarRow::new(entry.id, lines, RowKind::Selectable)
-                        .with_depth(entry.depth)
-                        .with_collapsed(entry.collapsed)
-                        .with_section(entry.section)
-                })
-                .collect(),
-        )
-        .expect("eight rows stay inside every bound");
+    sidebar.set_rows(
+        entries
+            .iter()
+            .map(|entry| {
+                SidebarRow::new(entry.id, lines, RowKind::Selectable)
+                    .with_depth(entry.depth)
+                    .with_collapsed(entry.collapsed)
+                    .with_section(entry.section)
+            })
+            .collect(),
+    );
 
     // The default section list is empty, which collapses no section. This host
     // states both flags, so it can collapse one of them later.
-    sidebar
-        .set_sections(vec![false, false])
-        .expect("two sections stay inside the bound");
+    sidebar.set_sections(vec![false, false]);
 
     // The two children of the collapsed directory stay in the row list, so the
     // host keeps its own indexes, and they contribute no line to the scroll.
@@ -284,9 +280,7 @@ fn main() {
 
     // Collapsing one section hides every row it holds except its own first
     // row, exactly as a collapsed directory hides only the rows below it.
-    sidebar
-        .set_sections(vec![false, true])
-        .expect("two sections stay inside the bound");
+    sidebar.set_sections(vec![false, true]);
     println!("the host collapsed the {} section", SECTION_NAMES[WORKTREE]);
     assert_eq!(
         sidebar.total_lines(),

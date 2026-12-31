@@ -42,8 +42,8 @@ use kvim_workspace::{
 
 use super::buffer_view::{RegionFocus, ScrollbarView, paint_scrollbar};
 use super::file_sidebar::{
-    FILE_SIDEBAR_ROWS_MAX, FileRow, FileRowGit, FileRowIdentity, FileRowKind, FileRowNoticeKind,
-    FileSidebarInput, FileSidebarOutcome, LabelMatch, draw_file_row, label_offset_cells,
+    FileRow, FileRowGit, FileRowIdentity, FileRowKind, FileRowNoticeKind, FileSidebarInput,
+    FileSidebarOutcome, LabelMatch, draw_file_row, label_offset_cells,
 };
 use super::icons::{directory_icon, row_icon};
 use super::theme::{Theme, ThemeRole};
@@ -1042,10 +1042,7 @@ impl TreeSidebar {
     /// row carries its own position as its identity.
     fn sync_rows(&mut self) {
         let rows = self.generic_rows();
-        if let Err(error) = self.view.set_rows(rows) {
-            debug_assert!(false, "the tree bounds hold every row: {error}");
-            return;
-        }
+        self.view.set_rows(rows);
         // The tree owns the selection, so the row state follows it instead of
         // keeping a second answer.
         match self.selected_index() {
@@ -1093,10 +1090,6 @@ impl TreeSidebar {
     /// hands its read back. See `docs/embedding.md`.
     pub(super) fn host_rows(&self) -> Vec<FileRow> {
         let generic = self.generic_rows();
-        debug_assert!(
-            generic.len() <= FILE_SIDEBAR_ROWS_MAX,
-            "the bounds of the file tree hold every row inside the sidebar bound"
-        );
         (0..self.tree.rows().len())
             .filter_map(|index| self.host_row(&generic, index))
             .collect()

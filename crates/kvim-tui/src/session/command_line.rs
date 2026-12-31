@@ -14,10 +14,10 @@ use super::close::UnsavedChanges;
 use super::file_ops::save::RunEnd;
 use super::held_input::HeldInput;
 use super::messages::MessageLevel;
-use crate::session::messages::failure_text;
 use super::types::Redraw;
 use crate::completion::PathContext;
 use crate::language::AfterSave;
+use crate::session::messages::failure_text;
 
 /// Where the path of one command line came from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

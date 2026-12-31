@@ -125,17 +125,12 @@ fn a_close_keeps_one_active_tab_while_the_strip_holds_any() {
 }
 
 #[test]
-fn a_strip_holds_its_bound_and_refuses_one_more() {
+fn a_strip_holds_any_number_of_tabs() {
     let mut tabs: TabStrip<usize> = TabStrip::default();
-    for index in 0..TABS_MAX {
-        tabs.open(index, "tab").expect("the bound holds this tab");
+    for index in 0..1_000 {
+        tabs.open(index, "tab").expect("the label holds");
     }
-    assert_eq!(tabs.len(), TABS_MAX);
-
-    assert_eq!(
-        tabs.open(TABS_MAX, "one more"),
-        Err(TabError::Limit { max: TABS_MAX })
-    );
+    assert_eq!(tabs.len(), 1_000);
 }
 
 #[test]

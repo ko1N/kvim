@@ -1239,8 +1239,7 @@ fn a_host_draws_one_statusline_band_with_a_mode_segment() {
     let band = ChromeBand::new(vec![
         BandSegment::left(&label, BandRank::new(2)),
         BandSegment::right(unread, BandRank::new(0)),
-    ])
-    .expect("two parts stay inside the bound");
+    ]);
 
     let row = Rect::new(0, 0, 30, 1);
     let mut cells = CellBuffer::empty(row);

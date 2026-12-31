@@ -127,13 +127,7 @@ pub(super) fn draw_band(
                 .any(|(_, earlier)| earlier == segment)),
         "each part carries its own rank, so no two parts of one band are equal"
     );
-    let Ok(band) = ChromeBand::new(parts.iter().map(|(_, segment)| *segment).collect()) else {
-        debug_assert!(
-            false,
-            "every band of the editor lists fewer parts than the bound"
-        );
-        return;
-    };
+    let band = ChromeBand::new(parts.iter().map(|(_, segment)| *segment).collect());
     for placement in band.placements(area) {
         // The rank orders the shed and never names a part, so the role comes
         // from the list that the caller wrote beside the segments.
