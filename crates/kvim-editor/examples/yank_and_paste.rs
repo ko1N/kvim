@@ -36,7 +36,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut state = EditingState::new();
 
     // `yy` yanks the current line into the unnamed register.
-    state.apply(&mut context, &mut window, Command::YankLine, None);
+    state
+        .apply(&mut context, &mut window, Command::YankLine, None)
+        .unwrap();
     assert_eq!(
         context.registers.unnamed().map(|value| value.shape()),
         Some(RegisterShape::Linewise)
@@ -45,6 +47,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // `p` pastes that line below the cursor as one edit transaction.
     let outcome = state
         .apply(&mut context, &mut window, Command::PasteAfter, None)
+        .unwrap()
         .outcome();
     assert_eq!(outcome, CommandOutcome::Changed);
     println!("{}", context.buffer);

@@ -14,7 +14,7 @@ use std::ops::ControlFlow;
 
 use thiserror::Error;
 
-use kvim_core::{CharPosition, LineIndex, SourceColumn, TextBuffer};
+use kvim_core::{CharPosition, LineIndex, SourceColumn, TextBuffer, TextRead};
 use kvim_settings::{CaseSensitivity, SearchSettings};
 
 /// A rejected search query.
@@ -81,19 +81,19 @@ enum MatchCase {
 /// // The default rule compares the case, as `/` does in Neovim.
 /// let query = SearchQuery::new("foo", SearchDirection::Forward)
 ///     .expect("the query holds one short line");
-/// assert_eq!(query.matches(&buffer, &SearchSettings::default()).len(), 1);
+/// assert_eq!(query.matches(&buffer, &SearchSettings::default()).unwrap().len(), 1);
 ///
 /// // The smart-case rule ignores the case of a lowercase query.
 /// let smart = SearchSettings {
 ///     case_sensitivity: CaseSensitivity::SmartCase,
 ///     ..SearchSettings::default()
 /// };
-/// assert_eq!(query.matches(&buffer, &smart).len(), 2);
+/// assert_eq!(query.matches(&buffer, &smart).unwrap().len(), 2);
 ///
 /// // One uppercase character makes a smart-case query compare the case.
 /// let exact = SearchQuery::new("Foo", SearchDirection::Forward)
 ///     .expect("the query holds one short line");
-/// assert_eq!(exact.matches(&buffer, &smart).len(), 1);
+/// assert_eq!(exact.matches(&buffer, &smart).unwrap().len(), 1);
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SearchQuery {
@@ -142,24 +142,36 @@ impl SearchQuery {
     /// The call reads the complete text, so the terminal event loop never
     /// makes it. [`SearchQuery::find`] and [`SearchQuery::line_matches`] serve
     /// the editor. Matches may overlap, like Vim.
-    #[must_use]
-    pub fn matches(&self, buffer: &TextBuffer, settings: &SearchSettings) -> Vec<CharPosition> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NotResident`](kvim_core::NotResident) when a line is not
+    /// resident.
+    pub fn matches(
+        &self,
+        buffer: &TextBuffer,
+        settings: &SearchSettings,
+    ) -> TextRead<Vec<CharPosition>> {
         let mut scan = Scan::new(self, buffer, settings);
         let mut found = Vec::new();
         for index in 0..buffer.line_count() {
             let line = buffer
                 .line_index(index)
                 .expect("the loop counts the buffer lines");
+            let mut columns = Vec::new();
             scan.each_column(line, |column| {
-                found.push(scan_position(buffer, line, column));
+                columns.push(column);
                 ControlFlow::Continue(())
-            });
+            })?;
+            for column in columns {
+                found.push(scan_position(buffer, line, column)?);
+            }
         }
         debug_assert!(
             found.windows(2).all(|pair| pair[0] < pair[1]),
             "the scan reads ascending lines and ascending columns"
         );
-        found
+        Ok(found)
     }
 
     /// Returns the column of each match that starts in one line, in ascending
@@ -182,28 +194,36 @@ impl SearchQuery {
     /// let line = buffer.line_index(1).expect("the second line exists");
     /// let columns: Vec<usize> = query
     ///     .line_matches(&buffer, line, &SearchSettings::default())
+    ///     .expect("every line is resident")
     ///     .into_iter()
     ///     .map(|column| column.get())
     ///     .collect();
     /// assert_eq!(columns, [0, 4]);
     /// ```
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NotResident`](kvim_core::NotResident) when the line is not
+    /// resident.
     pub fn line_matches(
         &self,
         buffer: &TextBuffer,
         line: LineIndex,
         settings: &SearchSettings,
-    ) -> Vec<SourceColumn> {
-        let mut found = Vec::new();
+    ) -> TextRead<Vec<SourceColumn>> {
+        let mut columns = Vec::new();
         Scan::new(self, buffer, settings).each_column(line, |column| {
-            found.push(
-                buffer
-                    .source_column(line, column)
-                    .expect("a match starts inside its line"),
-            );
+            columns.push(column);
             ControlFlow::Continue(())
-        });
-        found
+        })?;
+        columns
+            .into_iter()
+            .map(|column| {
+                Ok(buffer
+                    .source_column(line, column)?
+                    .expect("a match starts inside its line"))
+            })
+            .collect()
     }
 
     /// Returns the next match after a position, and wraps at the buffer limit.
@@ -211,21 +231,25 @@ impl SearchQuery {
     /// The scan starts at the line of the position and stops at the first
     /// match, so it reads the complete text only when no nearer match exists.
     /// Returns `None` when the buffer holds no match.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NotResident`](kvim_core::NotResident) when the scan reaches a
+    /// line that is not resident before it finds a match.
     pub fn find(
         &self,
         buffer: &TextBuffer,
         from: CharPosition,
         direction: SearchDirection,
         settings: &SearchSettings,
-    ) -> Option<CharPosition> {
+    ) -> TextRead<Option<CharPosition>> {
         let mut scan = Scan::new(self, buffer, settings);
-        let found = scan.step(from, direction);
+        let found = scan.step(from, direction)?;
         debug_assert!(
             scan.lines_read <= buffer.line_count() + 1,
             "one move reads each line one time, and the first line two times"
         );
-        found
+        Ok(found)
     }
 
     /// Returns the match that `repeat` moves from a position reach.
@@ -234,7 +258,11 @@ impl SearchQuery {
     /// its first match again, it knows the number of matches, and it drops each
     /// complete round of the rest. Thus the call reads each line at most three
     /// times, for every count. Returns `None` when the buffer holds no match.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NotResident`](kvim_core::NotResident) when the scan reaches a
+    /// line that is not resident.
     pub fn find_nth(
         &self,
         buffer: &TextBuffer,
@@ -242,14 +270,14 @@ impl SearchQuery {
         direction: SearchDirection,
         repeat: usize,
         settings: &SearchSettings,
-    ) -> Option<CharPosition> {
+    ) -> TextRead<Option<CharPosition>> {
         let mut scan = Scan::new(self, buffer, settings);
-        let found = scan.step_nth(from, direction, repeat);
+        let found = scan.step_nth(from, direction, repeat)?;
         debug_assert!(
             scan.lines_read <= 3 * (buffer.line_count() + 1),
             "the moves read the text at most three times"
         );
-        found
+        Ok(found)
     }
 
     /// Resolves the configured case rule against this query.
@@ -301,9 +329,13 @@ impl<'a> Scan<'a> {
 
     /// Calls `visit` with the character column of each match that starts in
     /// one line, in ascending order, until `visit` breaks.
-    fn each_column(&mut self, line: LineIndex, visit: impl FnMut(usize) -> ControlFlow<()>) {
+    fn each_column(
+        &mut self,
+        line: LineIndex,
+        visit: impl FnMut(usize) -> ControlFlow<()>,
+    ) -> TextRead<()> {
         self.lines_read += 1;
-        let text = self.buffer.line_text(line);
+        let text = self.buffer.line_text(line)?;
         let _ = match self.case {
             MatchCase::Sensitive => each_exact(&text, self.needle, visit),
             MatchCase::Insensitive if text.is_ascii() && self.needle.is_ascii() => {
@@ -311,10 +343,11 @@ impl<'a> Scan<'a> {
             }
             MatchCase::Insensitive => each_folded(&text, &self.needle_chars, visit),
         };
+        Ok(())
     }
 
     /// Returns the first match of one line at or after a column.
-    fn first_from(&mut self, line: LineIndex, column_min: usize) -> Option<usize> {
+    fn first_from(&mut self, line: LineIndex, column_min: usize) -> TextRead<Option<usize>> {
         let mut found = None;
         self.each_column(line, |column| {
             if column < column_min {
@@ -322,12 +355,12 @@ impl<'a> Scan<'a> {
             }
             found = Some(column);
             ControlFlow::Break(())
-        });
-        found
+        })?;
+        Ok(found)
     }
 
     /// Returns the last match of one line before a column.
-    fn last_before(&mut self, line: LineIndex, column_end: usize) -> Option<usize> {
+    fn last_before(&mut self, line: LineIndex, column_end: usize) -> TextRead<Option<usize>> {
         let mut found = None;
         self.each_column(line, |column| {
             if column >= column_end {
@@ -335,8 +368,8 @@ impl<'a> Scan<'a> {
             }
             found = Some(column);
             ControlFlow::Continue(())
-        });
-        found
+        })?;
+        Ok(found)
     }
 
     /// Moves one match away from a position, and wraps at the buffer limit.
@@ -344,43 +377,59 @@ impl<'a> Scan<'a> {
     /// The order of the lines is: the rest of the line of the position, each
     /// other line in the direction of the move, and then the part of the first
     /// line that the move started behind.
-    fn step(&mut self, from: CharPosition, direction: SearchDirection) -> Option<CharPosition> {
+    fn step(
+        &mut self,
+        from: CharPosition,
+        direction: SearchDirection,
+    ) -> TextRead<Option<CharPosition>> {
         let buffer = self.buffer;
         let count = buffer.line_count();
-        let start = buffer.char_to_line(from);
-        let column = buffer.char_to_column(from).get();
+        let start = buffer.char_to_line(from)?;
+        let column = buffer.char_to_column(from)?.get();
         let line_at = |index: usize| {
             buffer
                 .line_index(index % count)
                 .expect("the remainder indexes a buffer line")
         };
         let found = match direction {
-            SearchDirection::Forward => self
-                .first_from(start, column + 1)
-                .map(|found| (start, found))
-                .or_else(|| {
-                    (1..count)
-                        .map(|offset| line_at(start.get() + offset))
-                        .find_map(|line| self.first_from(line, 0).map(|found| (line, found)))
-                })
-                .or_else(|| self.first_from(start, 0).map(|found| (start, found))),
-            SearchDirection::Backward => self
-                .last_before(start, column)
-                .map(|found| (start, found))
-                .or_else(|| {
-                    (1..count)
-                        .map(|offset| line_at(start.get() + count - offset))
-                        .find_map(|line| {
-                            self.last_before(line, usize::MAX)
-                                .map(|found| (line, found))
-                        })
-                })
-                .or_else(|| {
-                    self.last_before(start, usize::MAX)
-                        .map(|found| (start, found))
-                }),
+            SearchDirection::Forward => {
+                let mut found = self
+                    .first_from(start, column + 1)?
+                    .map(|found| (start, found));
+                for offset in 1..count {
+                    if found.is_some() {
+                        break;
+                    }
+                    let line = line_at(start.get() + offset);
+                    found = self.first_from(line, 0)?.map(|found| (line, found));
+                }
+                match found {
+                    Some(found) => Some(found),
+                    None => self.first_from(start, 0)?.map(|found| (start, found)),
+                }
+            }
+            SearchDirection::Backward => {
+                let mut found = self.last_before(start, column)?.map(|found| (start, found));
+                for offset in 1..count {
+                    if found.is_some() {
+                        break;
+                    }
+                    let line = line_at(start.get() + count - offset);
+                    found = self
+                        .last_before(line, usize::MAX)?
+                        .map(|found| (line, found));
+                }
+                match found {
+                    Some(found) => Some(found),
+                    None => self
+                        .last_before(start, usize::MAX)?
+                        .map(|found| (start, found)),
+                }
+            }
         };
-        found.map(|(line, column)| scan_position(buffer, line, column))
+        found
+            .map(|(line, column)| scan_position(buffer, line, column))
+            .transpose()
     }
 
     /// Makes `repeat` moves and drops each complete round over the matches.
@@ -389,13 +438,16 @@ impl<'a> Scan<'a> {
         from: CharPosition,
         direction: SearchDirection,
         repeat: usize,
-    ) -> Option<CharPosition> {
+    ) -> TextRead<Option<CharPosition>> {
         let mut position = from;
         let mut first = None;
         let mut step = 0;
         let mut left = repeat;
         while left > 0 {
-            position = self.step(position, direction)?;
+            let Some(next) = self.step(position, direction)? else {
+                return Ok(None);
+            };
+            position = next;
             step += 1;
             left -= 1;
             match first {
@@ -408,14 +460,14 @@ impl<'a> Scan<'a> {
                 Some(_) => {}
             }
         }
-        Some(position)
+        Ok(Some(position))
     }
 }
 
 /// Returns the buffer position of one match column.
-fn scan_position(buffer: &TextBuffer, line: LineIndex, column: usize) -> CharPosition {
+fn scan_position(buffer: &TextBuffer, line: LineIndex, column: usize) -> TextRead<CharPosition> {
     let column = buffer
-        .source_column(line, column)
+        .source_column(line, column)?
         .expect("a match starts inside its line");
     buffer.column_to_char(line, column)
 }

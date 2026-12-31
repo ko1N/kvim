@@ -69,6 +69,18 @@ impl TextBuffer {
         self.resident.holds(lines)
     }
 
+    /// Returns a copy of the text without the undo history that keeps the pins.
+    ///
+    /// A compound change runs on the copy and applies as one transaction. The
+    /// copy fails the reads that this buffer fails, unlike
+    /// [`TextBuffer::snapshot`].
+    #[must_use]
+    pub fn draft(&self) -> Self {
+        let mut draft = self.snapshot();
+        draft.resident.clone_from(&self.resident);
+        draft
+    }
+
     /// Returns the text that a save writes.
     ///
     /// Each line carries its own ending, and the last line always carries one.

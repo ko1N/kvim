@@ -9,7 +9,7 @@
 //! Every function reads one line. The file settings bound one buffer, so they
 //! bound one line, and an ASCII line needs no segmentation at all.
 
-use kvim_core::{LineIndex, TextBuffer};
+use kvim_core::{LineIndex, TextBuffer, TextRead};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Returns the largest cluster boundary at or before `column`.
@@ -17,25 +17,33 @@ use unicode_segmentation::UnicodeSegmentation;
 /// A column that already stands on a boundary stays unchanged. A column inside a
 /// cluster moves back to the start of that cluster, because the cluster is one
 /// unit for the reader.
-pub(super) fn snapped_column(buffer: &TextBuffer, line: LineIndex, column: usize) -> usize {
-    if column == 0 || buffer.line_is_ascii(line) {
-        return column;
+pub(super) fn snapped_column(
+    buffer: &TextBuffer,
+    line: LineIndex,
+    column: usize,
+) -> TextRead<usize> {
+    if column == 0 || buffer.line_is_ascii(line)? {
+        return Ok(column);
     }
-    let text = buffer.line_text(line);
-    boundary_at(&text, cluster_index(&text, column))
+    let text = buffer.line_text(line)?;
+    Ok(boundary_at(&text, cluster_index(&text, column)))
 }
 
 /// Returns the smallest cluster boundary at or after `column`.
 ///
 /// The result stops at the end of the line.
-pub(super) fn boundary_at_or_after(buffer: &TextBuffer, line: LineIndex, column: usize) -> usize {
-    let column = column.min(buffer.line_len_chars(line));
-    let start = snapped_column(buffer, line, column);
-    if start == column {
+pub(super) fn boundary_at_or_after(
+    buffer: &TextBuffer,
+    line: LineIndex,
+    column: usize,
+) -> TextRead<usize> {
+    let column = column.min(buffer.line_len_chars(line)?);
+    let start = snapped_column(buffer, line, column)?;
+    Ok(if start == column {
         column
     } else {
-        column_right(buffer, line, start, 1)
-    }
+        column_right(buffer, line, start, 1)?
+    })
 }
 
 /// Returns the clusters of one line in order.
@@ -64,13 +72,13 @@ pub(super) fn column_left(
     line: LineIndex,
     column: usize,
     count: usize,
-) -> usize {
-    if buffer.line_is_ascii(line) {
-        return column.saturating_sub(count);
+) -> TextRead<usize> {
+    if buffer.line_is_ascii(line)? {
+        return Ok(column.saturating_sub(count));
     }
-    let text = buffer.line_text(line);
+    let text = buffer.line_text(line)?;
     let index = cluster_index(&text, column);
-    boundary_at(&text, index.saturating_sub(count))
+    Ok(boundary_at(&text, index.saturating_sub(count)))
 }
 
 /// Returns the column `count` clusters after `column`.
@@ -83,13 +91,13 @@ pub(super) fn column_right(
     line: LineIndex,
     column: usize,
     count: usize,
-) -> usize {
-    if buffer.line_is_ascii(line) {
-        return column.saturating_add(count);
+) -> TextRead<usize> {
+    if buffer.line_is_ascii(line)? {
+        return Ok(column.saturating_add(count));
     }
-    let text = buffer.line_text(line);
+    let text = buffer.line_text(line)?;
     let index = cluster_index(&text, column);
-    boundary_at(&text, index.saturating_add(count))
+    Ok(boundary_at(&text, index.saturating_add(count)))
 }
 
 /// Returns the number of complete clusters before `column`.

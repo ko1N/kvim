@@ -84,21 +84,27 @@ impl Session {
             registers: &mut self.registers,
         };
         match operation.operator {
-            Some(operator) => self.state.apply_operator(
-                &mut context,
-                &mut self.view,
-                operator,
-                operation.command,
-                operation.count,
-                operation.register,
-            ),
-            None => self.state.apply_with_register(
-                &mut context,
-                &mut self.view,
-                operation.command,
-                operation.count,
-                operation.register,
-            ),
+            Some(operator) => self
+                .state
+                .apply_operator(
+                    &mut context,
+                    &mut self.view,
+                    operator,
+                    operation.command,
+                    operation.count,
+                    operation.register,
+                )
+                .unwrap(),
+            None => self
+                .state
+                .apply_with_register(
+                    &mut context,
+                    &mut self.view,
+                    operation.command,
+                    operation.count,
+                    operation.register,
+                )
+                .unwrap(),
         }
     }
 
@@ -122,7 +128,9 @@ impl Session {
             language_indent_width: self.language_indent_width,
             registers: &mut self.registers,
         };
-        self.state.insert_text(&mut context, &mut self.view, text)
+        self.state
+            .insert_text(&mut context, &mut self.view, text)
+            .unwrap()
     }
 
     fn insert_line_break(&mut self) -> CommandOutcome {
@@ -137,7 +145,9 @@ impl Session {
             language_indent_width: self.language_indent_width,
             registers: &mut self.registers,
         };
-        self.state.insert_line_break(&mut context, &mut self.view)
+        self.state
+            .insert_line_break(&mut context, &mut self.view)
+            .unwrap()
     }
 
     fn delete_backward(&mut self) -> CommandOutcome {
@@ -152,7 +162,9 @@ impl Session {
             language_indent_width: self.language_indent_width,
             registers: &mut self.registers,
         };
-        self.state.delete_backward(&mut context, &mut self.view)
+        self.state
+            .delete_backward(&mut context, &mut self.view)
+            .unwrap()
     }
 
     fn delete_word_backward(&mut self) -> CommandOutcome {
@@ -165,13 +177,15 @@ impl Session {
         };
         self.state
             .delete_word_backward(&mut context, &mut self.view)
+            .unwrap()
             .outcome()
     }
 
     /// Enters Insert mode, which `Enter` and `Backspace` both need.
     fn enter_insert(&mut self) {
         self.state
-            .enter_mode(&self.buffer, &mut self.view, Mode::Insert);
+            .enter_mode(&self.buffer, &mut self.view, Mode::Insert)
+            .unwrap();
     }
 
     /// Applies one command with the automatic indent of a language adapter.
@@ -185,6 +199,7 @@ impl Session {
         };
         self.state
             .apply_indented(&mut context, &mut self.view, command, None, auto)
+            .unwrap()
             .outcome()
     }
 
@@ -199,6 +214,7 @@ impl Session {
         };
         self.state
             .insert_line_break_indented(&mut context, &mut self.view, auto)
+            .unwrap()
             .outcome()
     }
 
@@ -217,6 +233,7 @@ impl Session {
         };
         self.state
             .toggle_comment(&mut context, &mut self.view, comment)
+            .unwrap()
     }
 
     /// Toggles the line comment of a buffer that an adapter serves.
@@ -242,7 +259,7 @@ impl Session {
     }
 
     fn selection(&self) -> Option<Selection> {
-        self.state.selection(&self.buffer, &self.view)
+        self.state.selection(&self.buffer, &self.view).unwrap()
     }
 }
 
@@ -410,7 +427,8 @@ fn specialized_edits_return_their_effect_atomically() {
     };
     let result = external
         .state
-        .apply_transaction(&mut context, &mut external.view, transaction);
+        .apply_transaction(&mut context, &mut external.view, transaction)
+        .unwrap();
     assert_eq!(result.outcome(), CommandOutcome::Changed);
     assert!(result.transaction().is_some());
 }
@@ -452,14 +470,18 @@ fn an_operator_key_alone_leaves_no_operator_in_the_editor() {
         };
         let alone = session
             .state
-            .apply(&mut context, &mut session.view, command, None);
+            .apply(&mut context, &mut session.view, command, None)
+            .unwrap();
         assert_eq!(alone.outcome(), CommandOutcome::OperatorAborted);
-        let motion = session.state.apply(
-            &mut context,
-            &mut session.view,
-            Command::MoveNextWordStart,
-            None,
-        );
+        let motion = session
+            .state
+            .apply(
+                &mut context,
+                &mut session.view,
+                Command::MoveNextWordStart,
+                None,
+            )
+            .unwrap();
         assert_eq!(motion.outcome(), CommandOutcome::Applied, "{command}");
         assert_eq!(session.text(), "alpha beta\n", "{command}");
         assert_eq!(session.register(), None, "{command}");
@@ -480,14 +502,17 @@ fn an_operator_over_a_command_that_is_no_motion_changes_nothing() {
         operator: Operator::Delete,
         count: None,
     };
-    let result = session.state.apply_operator(
-        &mut context,
-        &mut session.view,
-        delete,
-        Command::SaveBuffer,
-        None,
-        None,
-    );
+    let result = session
+        .state
+        .apply_operator(
+            &mut context,
+            &mut session.view,
+            delete,
+            Command::SaveBuffer,
+            None,
+            None,
+        )
+        .unwrap();
     assert_eq!(result.outcome(), CommandOutcome::OperatorAborted);
     assert_eq!(session.text(), "alpha beta\n");
 }
@@ -2416,12 +2441,12 @@ fn a_delete_of_the_only_empty_line_leaves_a_buffer_without_a_line() {
         let mut session = Session::new(text);
         let delete = [Command::DeleteOverMotion, Command::DeleteOverMotion];
         session.run(&delete);
-        assert_eq!(session.buffer.file_content(), "", "{text:?}");
+        assert_eq!(session.buffer.file_content().unwrap(), "", "{text:?}");
         let version = session.buffer.version();
         session.run(&delete);
         assert_eq!(session.buffer.version(), version, "{text:?}");
         session.apply(Command::Undo, None);
-        assert_eq!(session.buffer.file_content(), text);
+        assert_eq!(session.buffer.file_content().unwrap(), text);
         assert!(!session.buffer.is_modified(), "{text:?}");
     }
 }
@@ -2583,7 +2608,7 @@ fn an_edit_keeps_the_ending_and_the_control_characters_of_each_line() {
             session.apply(command, None);
         }
         assert_eq!(
-            session.buffer.file_content(),
+            session.buffer.file_content().unwrap(),
             expected,
             "{keys:?} on {text:?}"
         );

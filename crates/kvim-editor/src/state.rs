@@ -20,10 +20,11 @@ use std::num::{NonZeroU8, NonZeroU32};
 
 use kvim_core::{
     CharRange, EditError, EditTransaction, IndentPolicy, ShiftDirection, TextBuffer, TextChange,
-    UndoStepId,
+    TextRead, UndoStepId,
 };
 
 mod insert;
+mod motion_target;
 
 pub(crate) use insert::BlockRows;
 use insert::{
@@ -258,12 +259,12 @@ enum Commits {
 ///     Command::MoveNextWordStart,
 ///     None,
 ///     None,
-/// );
+/// ).unwrap();
 /// assert_eq!(changed.outcome(), CommandOutcome::Changed);
 /// assert_eq!(context.buffer.to_string(), "beta\ngamma\n");
 ///
 /// // One undo reverses the complete change.
-/// state.apply(&mut context, &mut window, Command::Undo, None);
+/// state.apply(&mut context, &mut window, Command::Undo, None).unwrap();
 /// assert_eq!(context.buffer.to_string(), "alpha beta\ngamma\n");
 /// assert_eq!(state.mode(), Mode::Normal);
 /// ```
@@ -291,9 +292,8 @@ impl EditingState {
     }
 
     /// Returns the active mode together with the anchor of one window.
-    #[must_use]
-    pub fn mode_state(&self, buffer: &TextBuffer, window: &WindowState) -> ModeState {
-        ModeState::of(self.mode(), buffer, window.anchor_point(buffer))
+    pub fn mode_state(&self, buffer: &TextBuffer, window: &WindowState) -> TextRead<ModeState> {
+        ModeState::of(self.mode(), buffer, window.anchor_point(buffer)?)
     }
 
     /// Returns the last column that the cursor may hold in the active mode.
@@ -303,9 +303,12 @@ impl EditingState {
     }
 
     /// Returns the selection that one window shows in the active Visual mode.
-    #[must_use]
-    pub fn selection(&self, buffer: &TextBuffer, window: &WindowState) -> Option<Selection> {
-        self.mode_state(buffer, window)
+    pub fn selection(
+        &self,
+        buffer: &TextBuffer,
+        window: &WindowState,
+    ) -> TextRead<Option<Selection>> {
+        self.mode_state(buffer, window)?
             .selection(buffer, window.cursor)
     }
 
@@ -319,8 +322,9 @@ impl EditingState {
         window: &mut WindowState,
         line: usize,
         column: usize,
-    ) {
-        window.cursor = Cursor::clamped(buffer, line, column, self.column_limit());
+    ) -> TextRead<()> {
+        window.cursor = Cursor::clamped(buffer, line, column, self.column_limit())?;
+        Ok(())
     }
 
     /// Changes the mode and derives the selection anchor of one window.
@@ -334,13 +338,18 @@ impl EditingState {
     /// change out of Insert mode ends the session and keeps the cursor column.
     /// It runs no count and no block insert. [`Command::ReturnToNormal`] ends a
     /// session as `Esc` does.
-    pub fn enter_mode(&mut self, buffer: &TextBuffer, window: &mut WindowState, mode: Mode) {
+    pub fn enter_mode(
+        &mut self,
+        buffer: &TextBuffer,
+        window: &mut WindowState,
+        mode: Mode,
+    ) -> TextRead<()> {
         // The mode and the anchor change together, so a Visual mode always
         // holds an anchor and no other mode ever does.
         window.anchor = match mode {
             Mode::Normal | Mode::Insert => None,
             Mode::Visual | Mode::VisualLine | Mode::VisualBlock => {
-                Some(window.anchor_point(buffer))
+                Some(window.anchor_point(buffer)?)
             }
         };
         let starts = mode == Mode::Insert && self.mode() != Mode::Insert;
@@ -352,11 +361,12 @@ impl EditingState {
             Mode::Insert if starts => {
                 Modal::Insert(Box::new(InsertSession::new(Change::PLAIN_INSERT, None)))
             }
-            Mode::Insert => return,
+            Mode::Insert => return Ok(()),
         };
         self.set_modal(modal);
-        window.cursor = window.cursor.re_clamped(buffer, self.column_limit());
+        window.cursor = window.cursor.re_clamped(buffer, self.column_limit())?;
         self.settle(buffer, window);
+        Ok(())
     }
 
     /// Returns to Normal mode for a view of another buffer.
@@ -368,12 +378,15 @@ impl EditingState {
         &mut self,
         context: &mut EditContext<'_>,
         window: &mut WindowState,
-    ) -> CommandResult {
+    ) -> TextRead<CommandResult> {
         self.applied = None;
-        let removed = self.finish_indent(context, window);
+        let removed = self.finish_indent(context, window)?;
         self.set_modal(Modal::Normal);
         self.register = None;
-        CommandResult::new(Self::after_indent(removed), self.applied.take())
+        Ok(CommandResult::new(
+            Self::after_indent(removed),
+            self.applied.take(),
+        ))
     }
 
     /// Settles the automatic indent after a host moved the cursor, for example
@@ -385,10 +398,13 @@ impl EditingState {
         &mut self,
         context: &mut EditContext<'_>,
         window: &mut WindowState,
-    ) -> CommandResult {
+    ) -> TextRead<CommandResult> {
         self.applied = None;
-        let removed = self.settle_indent(context, window);
-        CommandResult::new(Self::after_indent(removed), self.applied.take())
+        let removed = self.settle_indent(context, window)?;
+        Ok(CommandResult::new(
+            Self::after_indent(removed),
+            self.applied.take(),
+        ))
     }
 
     const fn after_indent(removed: bool) -> CommandOutcome {
@@ -419,28 +435,29 @@ impl EditingState {
         window: &mut WindowState,
         command: Command,
         count: Option<NonZeroU32>,
-    ) {
+    ) -> TextRead<()> {
         let change = Change::Command { command, count };
         self.set_modal(Modal::Insert(Box::new(InsertSession::new(change, None))));
         window.anchor = None;
         let limit = self.column_limit();
         window.cursor = match command {
             Command::InsertAtFirstNonBlank => {
-                motion::move_first_non_blank(context.buffer, window.cursor, limit)
+                motion::move_first_non_blank(context.buffer, window.cursor, limit)?
             }
             Command::InsertAfterCursor => {
-                motion::move_right(context.buffer, window.cursor, limit, 1)
+                motion::move_right(context.buffer, window.cursor, limit, 1)?
             }
             Command::InsertAtLineEnd => Cursor::clamped(
                 context.buffer,
                 window.cursor.line().get(),
                 usize::MAX,
                 limit,
-            ),
-            _ => window.cursor.re_clamped(context.buffer, limit),
+            )?,
+            _ => window.cursor.re_clamped(context.buffer, limit)?,
         };
-        self.reconcile(context, window);
+        self.reconcile(context, window)?;
         self.settle(context.buffer, window);
+        Ok(())
     }
 
     /// Executes one semantic command with the previous-line automatic indent.
@@ -458,7 +475,7 @@ impl EditingState {
         window: &mut WindowState,
         command: Command,
         count: Option<NonZeroU32>,
-    ) -> CommandResult {
+    ) -> TextRead<CommandResult> {
         self.apply_indented(context, window, command, count, AutoIndent::PreviousLine)
     }
 
@@ -503,7 +520,7 @@ impl EditingState {
     /// let mut state = EditingState::new();
     ///
     /// // `"ayy` yanks the first line into the register `a`.
-    /// state.apply_with_register(&mut context, &mut window, Command::YankLine, None, Some('a'));
+    /// state.apply_with_register(&mut context, &mut window, Command::YankLine, None, Some('a')).unwrap();
     /// assert_eq!(
     ///     context.registers.value(Some('a')).map(RegisterValue::text),
     ///     Some("alpha\n"),
@@ -516,7 +533,7 @@ impl EditingState {
         command: Command,
         count: Option<NonZeroU32>,
         register: Option<char>,
-    ) -> CommandResult {
+    ) -> TextRead<CommandResult> {
         self.apply_indented_with_register(
             context,
             window,
@@ -540,7 +557,7 @@ impl EditingState {
         count: Option<NonZeroU32>,
         auto: AutoIndent,
         register: Option<char>,
-    ) -> CommandResult {
+    ) -> TextRead<CommandResult> {
         self.register = register;
         self.apply_indented(context, window, command, count, auto)
     }
@@ -560,12 +577,12 @@ impl EditingState {
         target: Command,
         target_count: Option<NonZeroU32>,
         register: Option<char>,
-    ) -> CommandResult {
+    ) -> TextRead<CommandResult> {
         self.applied = None;
         self.register = register;
-        let outcome = self.complete_operator(context, window, operator, target, target_count);
+        let outcome = self.complete_operator(context, window, operator, target, target_count)?;
         self.register = None;
-        CommandResult::new(outcome, self.applied.take())
+        Ok(CommandResult::new(outcome, self.applied.take()))
     }
 
     /// Executes one semantic command with an explicit automatic indent.
@@ -581,12 +598,12 @@ impl EditingState {
         command: Command,
         count: Option<NonZeroU32>,
         auto: AutoIndent,
-    ) -> CommandResult {
+    ) -> TextRead<CommandResult> {
         self.applied = None;
-        let outcome = self.dispatch(context, window, command, count, auto);
+        let outcome = self.dispatch(context, window, command, count, auto)?;
         // A register qualifies exactly one operation.
         self.register = None;
-        CommandResult::new(outcome, self.applied.take())
+        Ok(CommandResult::new(outcome, self.applied.take()))
     }
 
     /// Executes one semantic command without the register lifetime.
@@ -597,16 +614,16 @@ impl EditingState {
         command: Command,
         count: Option<NonZeroU32>,
         auto: AutoIndent,
-    ) -> CommandOutcome {
-        let motion = self.motion_target(&context.read(), window, command, count);
+    ) -> TextRead<CommandOutcome> {
+        let motion = self.motion_target(&context.read(), window, command, count)?;
         match motion {
             MotionResult::Moved(cursor) => {
                 self.note_motion(command, window.cursor, cursor);
                 window.cursor = cursor;
-                self.reconcile(context, window);
-                return Self::after_indent(self.settle_indent(context, window));
+                self.reconcile(context, window)?;
+                return Ok(Self::after_indent(self.settle_indent(context, window)?));
             }
-            MotionResult::Missed => return CommandOutcome::SearchMissed,
+            MotionResult::Missed => return Ok(CommandOutcome::SearchMissed),
             MotionResult::NotAMotion => {}
         }
 
@@ -622,11 +639,15 @@ impl EditingState {
                 if self.mode() == Mode::Insert {
                     return self.end_insert(context, window);
                 }
-                self.enter_mode(context.buffer, window, Mode::Normal);
+                self.enter_mode(context.buffer, window, Mode::Normal)?;
             }
-            Command::EnterVisual => self.enter_mode(context.buffer, window, Mode::Visual),
-            Command::EnterVisualLine => self.enter_mode(context.buffer, window, Mode::VisualLine),
-            Command::EnterVisualBlock => self.enter_mode(context.buffer, window, Mode::VisualBlock),
+            Command::EnterVisual => self.enter_mode(context.buffer, window, Mode::Visual)?,
+            Command::EnterVisualLine => {
+                self.enter_mode(context.buffer, window, Mode::VisualLine)?
+            }
+            Command::EnterVisualBlock => {
+                self.enter_mode(context.buffer, window, Mode::VisualBlock)?
+            }
 
             // Insert entry. Each command also places the cursor for the change
             // that follows it.
@@ -634,8 +655,8 @@ impl EditingState {
             | Command::InsertAtFirstNonBlank
             | Command::InsertAfterCursor
             | Command::InsertAtLineEnd => {
-                self.start_insert(context, window, command, count);
-                return CommandOutcome::Applied;
+                self.start_insert(context, window, command, count)?;
+                return Ok(CommandOutcome::Applied);
             }
             Command::OpenLineBelow => {
                 return self.open_line(context, window, command, count, OpenDirection::Below, auto);
@@ -653,7 +674,7 @@ impl EditingState {
                     context.buffer.line_count() - 1,
                     usize::from(context.settings.display.scrolloff_rows),
                 );
-                return CommandOutcome::Applied;
+                return Ok(CommandOutcome::Applied);
             }
             Command::AlignCursorLineTop => {
                 window.viewport = window.viewport.aligned(
@@ -662,7 +683,7 @@ impl EditingState {
                     context.buffer.line_count() - 1,
                     usize::from(context.settings.display.scrolloff_rows),
                 );
-                return CommandOutcome::Applied;
+                return Ok(CommandOutcome::Applied);
             }
             Command::AlignCursorLineBottom => {
                 window.viewport = window.viewport.aligned(
@@ -671,7 +692,7 @@ impl EditingState {
                     context.buffer.line_count() - 1,
                     usize::from(context.settings.display.scrolloff_rows),
                 );
-                return CommandOutcome::Applied;
+                return Ok(CommandOutcome::Applied);
             }
 
             // Operators.
@@ -685,13 +706,13 @@ impl EditingState {
             | Command::BlockInsertAfter
             | Command::ShiftSelectionLeft
             | Command::ShiftSelectionRight => {
-                let Some(range) = self.selected_range(context.buffer, window) else {
+                let Some(range) = self.selected_range(context.buffer, window)? else {
                     return match command {
                         Command::BlockInsertBefore
                         | Command::BlockInsertAfter
                         | Command::ShiftSelectionLeft
-                        | Command::ShiftSelectionRight => CommandOutcome::Unhandled,
-                        _ => CommandOutcome::OperatorAborted,
+                        | Command::ShiftSelectionRight => Ok(CommandOutcome::Unhandled),
+                        _ => Ok(CommandOutcome::OperatorAborted),
                     };
                 };
                 return self.apply_to_range(context, window, range, command, count);
@@ -737,11 +758,11 @@ impl EditingState {
             Command::RepeatChange => return self.repeat_change(context, window, count, auto),
             Command::ToggleCase => return self.toggle_case(context, window, count),
 
-            _ => return CommandOutcome::Unhandled,
+            _ => return Ok(CommandOutcome::Unhandled),
         }
 
-        self.reconcile(context, window);
-        CommandOutcome::Applied
+        self.reconcile(context, window)?;
+        Ok(CommandOutcome::Applied)
     }
 
     /// Inserts typed or pasted text at the cursor.
@@ -760,7 +781,7 @@ impl EditingState {
         context: &mut EditContext<'_>,
         window: &mut WindowState,
         text: &str,
-    ) -> CommandResult {
+    ) -> TextRead<CommandResult> {
         self.applied = None;
         let outcome = if text.is_empty() {
             CommandOutcome::Applied
@@ -770,9 +791,9 @@ impl EditingState {
                 window,
                 InsertAction::Text(text.to_owned()),
                 AutoIndent::PreviousLine,
-            )
+            )?
         };
-        CommandResult::new(outcome, self.applied.take())
+        Ok(CommandResult::new(outcome, self.applied.take()))
     }
 
     /// Inserts one line break with the previous-line automatic indent.
@@ -784,7 +805,7 @@ impl EditingState {
         &mut self,
         context: &mut EditContext<'_>,
         window: &mut WindowState,
-    ) -> CommandResult {
+    ) -> TextRead<CommandResult> {
         self.insert_line_break_indented(context, window, AutoIndent::PreviousLine)
     }
 
@@ -798,10 +819,10 @@ impl EditingState {
         context: &mut EditContext<'_>,
         window: &mut WindowState,
         auto: AutoIndent,
-    ) -> CommandResult {
+    ) -> TextRead<CommandResult> {
         self.applied = None;
-        let outcome = self.type_action(context, window, InsertAction::LineBreak, auto);
-        CommandResult::new(outcome, self.applied.take())
+        let outcome = self.type_action(context, window, InsertAction::LineBreak, auto)?;
+        Ok(CommandResult::new(outcome, self.applied.take()))
     }
 
     /// Toggles the line comment of the cursor line or of the selection.
@@ -821,10 +842,10 @@ impl EditingState {
         context: &mut EditContext<'_>,
         window: &mut WindowState,
         comment: Option<&str>,
-    ) -> CommandResult {
+    ) -> TextRead<CommandResult> {
         self.applied = None;
-        let outcome = self.toggle_comment_inner(context, window, comment);
-        CommandResult::new(outcome, self.applied.take())
+        let outcome = self.toggle_comment_inner(context, window, comment)?;
+        Ok(CommandResult::new(outcome, self.applied.take()))
     }
 
     fn toggle_comment_inner(
@@ -832,12 +853,12 @@ impl EditingState {
         context: &mut EditContext<'_>,
         window: &mut WindowState,
         comment: Option<&str>,
-    ) -> CommandOutcome {
+    ) -> TextRead<CommandOutcome> {
         let Some(comment) = comment else {
-            return CommandOutcome::Unhandled;
+            return Ok(CommandOutcome::Unhandled);
         };
-        let (first, last) = match self.selection(context.buffer, window) {
-            Some(selection) => edit::selection_lines(context.buffer, selection),
+        let (first, last) = match self.selection(context.buffer, window)? {
+            Some(selection) => edit::selection_lines(context.buffer, selection)?,
             None => (window.cursor.line(), window.cursor.line()),
         };
         let plan = edit::plan_toggle_comment(
@@ -847,7 +868,7 @@ impl EditingState {
             first,
             last,
             comment,
-        );
+        )?;
         self.commit_untyped(context, window, plan)
     }
 
@@ -861,15 +882,15 @@ impl EditingState {
         &mut self,
         context: &mut EditContext<'_>,
         window: &mut WindowState,
-    ) -> CommandResult {
+    ) -> TextRead<CommandResult> {
         self.applied = None;
         let outcome = self.type_action(
             context,
             window,
             InsertAction::DeleteBackward,
             AutoIndent::PreviousLine,
-        );
-        CommandResult::new(outcome, self.applied.take())
+        )?;
+        Ok(CommandResult::new(outcome, self.applied.take()))
     }
 
     /// Deletes the word before the cursor.
@@ -884,15 +905,15 @@ impl EditingState {
         &mut self,
         context: &mut EditContext<'_>,
         window: &mut WindowState,
-    ) -> CommandResult {
+    ) -> TextRead<CommandResult> {
         self.applied = None;
         let outcome = self.type_action(
             context,
             window,
             InsertAction::DeleteWordBackward,
             AutoIndent::PreviousLine,
-        );
-        CommandResult::new(outcome, self.applied.take())
+        )?;
+        Ok(CommandResult::new(outcome, self.applied.take()))
     }
 
     /// Applies one transaction that another module built.
@@ -909,14 +930,14 @@ impl EditingState {
         context: &mut EditContext<'_>,
         window: &mut WindowState,
         transaction: EditTransaction,
-    ) -> CommandResult {
+    ) -> TextRead<CommandResult> {
         self.applied = None;
         let plan = EditPlan {
             transaction: Some(transaction),
             ..EditPlan::unchanged()
         };
-        let outcome = self.commit_untyped(context, window, plan);
-        CommandResult::new(outcome, self.applied.take())
+        let outcome = self.commit_untyped(context, window, plan)?;
+        Ok(CommandResult::new(outcome, self.applied.take()))
     }
 
     /// Moves the cursor to the first match of a query.
@@ -928,90 +949,13 @@ impl EditingState {
         context: &CommandContext<'_>,
         window: &mut WindowState,
         query: &SearchQuery,
-    ) -> CommandOutcome {
-        let Some(found) = self.repeat_search(context, window, query, query.direction(), 1) else {
-            return CommandOutcome::SearchMissed;
+    ) -> TextRead<CommandOutcome> {
+        let Some(found) = self.repeat_search(context, window, query, query.direction(), 1)? else {
+            return Ok(CommandOutcome::SearchMissed);
         };
         window.cursor = found;
-        *window = window.with_margin(context.buffer, &context.settings.display);
-        CommandOutcome::Applied
-    }
-
-    fn motion_target(
-        &self,
-        context: &CommandContext<'_>,
-        window: &WindowState,
-        command: Command,
-        count: Option<NonZeroU32>,
-    ) -> MotionResult {
-        let buffer = context.buffer;
-        let limit = self.column_limit();
-        let repeat = repeat_count(count);
-        let cursor = window.cursor;
-
-        let moved = match command {
-            Command::MoveLeft => motion::move_left(buffer, cursor, limit, repeat),
-            Command::MoveRight => motion::move_right(buffer, cursor, limit, repeat),
-            Command::MoveDown => motion::move_down(buffer, cursor, limit, repeat),
-            Command::MoveUp => motion::move_up(buffer, cursor, limit, repeat),
-            Command::MoveNextWordStart => {
-                motion::move_next_word_start(buffer, cursor, limit, repeat)
-            }
-            Command::MovePreviousWordStart => {
-                motion::move_previous_word_start(buffer, cursor, limit, repeat)
-            }
-            Command::MoveNextWordEnd => motion::move_next_word_end(buffer, cursor, limit, repeat),
-            Command::MoveFirstColumn => motion::move_first_column(buffer, cursor, limit),
-            Command::MoveFirstNonBlank => motion::move_first_non_blank(buffer, cursor, limit),
-            Command::MoveLastNonBlank => motion::move_last_non_blank(buffer, cursor, limit, repeat),
-            Command::MoveLineEnd => motion::move_line_end(buffer, cursor, limit, repeat),
-            Command::MoveMatchingBracket => {
-                let Some(found) = motion::move_matching_bracket(buffer, cursor, limit, repeat)
-                else {
-                    return MotionResult::Missed;
-                };
-                found
-            }
-            // A count before `gg` or `G` names a line, not a number of steps.
-            Command::MoveFirstLine => motion::move_to_line(buffer, limit, target_line(count, 0)),
-            Command::MoveLastLine => {
-                let last = buffer.line_count() - 1;
-                motion::move_to_line(buffer, limit, target_line(count, last))
-            }
-            Command::MoveHalfPageDown => {
-                let rows = window.viewport.half_page_rows().saturating_mul(repeat);
-                motion::move_down(buffer, cursor, limit, rows)
-            }
-            Command::MoveHalfPageUp => {
-                let rows = window.viewport.half_page_rows().saturating_mul(repeat);
-                motion::move_up(buffer, cursor, limit, rows)
-            }
-            Command::MoveFullPageDown => {
-                let rows = window.viewport.full_page_rows().saturating_mul(repeat);
-                motion::move_down(buffer, cursor, limit, rows)
-            }
-            Command::MoveFullPageUp => {
-                let rows = window.viewport.full_page_rows().saturating_mul(repeat);
-                motion::move_up(buffer, cursor, limit, rows)
-            }
-            Command::SearchNext | Command::SearchPrevious => {
-                let Some(query) = context.search else {
-                    return MotionResult::Missed;
-                };
-                let direction = if command == Command::SearchPrevious {
-                    query.direction().reversed()
-                } else {
-                    query.direction()
-                };
-                let Some(found) = self.repeat_search(context, window, query, direction, repeat)
-                else {
-                    return MotionResult::Missed;
-                };
-                found
-            }
-            _ => return MotionResult::NotAMotion,
-        };
-        MotionResult::Moved(moved)
+        *window = window.with_margin(context.buffer, &context.settings.display)?;
+        Ok(CommandOutcome::Applied)
     }
 
     fn complete_operator(
@@ -1021,7 +965,7 @@ impl EditingState {
         pending: PendingOperator,
         command: Command,
         count: Option<NonZeroU32>,
-    ) -> CommandOutcome {
+    ) -> TextRead<CommandOutcome> {
         // A repeated operator key means linewise: `dd`, `cc`, and `yy`. The
         // operator emits the linewise command that no key binding reaches.
         if command == pending.operator.motion_command() {
@@ -1036,7 +980,7 @@ impl EditingState {
         }
 
         let Some(kind) = motion_kind(command) else {
-            return CommandOutcome::OperatorAborted;
+            return Ok(CommandOutcome::OperatorAborted);
         };
         let effective = operator_motion_count(command, pending.count, count);
         let before = window.cursor;
@@ -1047,14 +991,14 @@ impl EditingState {
         let word_start = command == Command::MoveNextWordStart;
         let (kind, motion) = if word_start
             && pending.operator == Operator::Change
-            && !motion::is_blank_at(context.buffer, before)
+            && !motion::is_blank_at(context.buffer, before)?
         {
             let target =
-                motion::operator_change_word_end(context.buffer, before, repeat_count(effective));
+                motion::operator_change_word_end(context.buffer, before, repeat_count(effective))?;
             (MotionKind::Inclusive, MotionResult::Moved(target))
         } else if word_start {
             let target =
-                motion::operator_next_word_start(context.buffer, before, repeat_count(effective));
+                motion::operator_next_word_start(context.buffer, before, repeat_count(effective))?;
             (kind, MotionResult::Moved(target))
         } else if command == Command::MoveRight {
             // An operator can take the last character, so this target can
@@ -1064,16 +1008,16 @@ impl EditingState {
                 before,
                 ColumnLimit::AfterLastCharacter,
                 repeat_count(effective),
-            );
+            )?;
             (kind, MotionResult::Moved(target))
         } else {
             (
                 kind,
-                self.motion_target(&context.read(), window, command, effective),
+                self.motion_target(&context.read(), window, command, effective)?,
             )
         };
         let MotionResult::Moved(after) = motion else {
-            return CommandOutcome::OperatorAborted;
+            return Ok(CommandOutcome::OperatorAborted);
         };
         // A vertical motion at the buffer limit, and `b` at the buffer start,
         // cannot move. They abort the operator instead of naming a range.
@@ -1088,18 +1032,18 @@ impl EditingState {
             _ => false,
         };
         if stuck {
-            return CommandOutcome::OperatorAborted;
+            return Ok(CommandOutcome::OperatorAborted);
         }
 
         let range =
-            OperatorRange::from_motion(context.buffer, pending.operator, before, after, kind);
+            OperatorRange::from_motion(context.buffer, pending.operator, before, after, kind)?;
         let plan = plan_operator(
             context.buffer,
             context.indent(),
             before,
             pending.operator,
             range,
-        );
+        )?;
         self.commit_change(
             context,
             window,
@@ -1125,20 +1069,20 @@ impl EditingState {
         object: TextObject,
         command: Command,
         count: Option<NonZeroU32>,
-    ) -> CommandOutcome {
+    ) -> TextRead<CommandOutcome> {
         let repeat = repeat_count(pending.count)
             .saturating_mul(repeat_count(count))
             .min(MOTION_COUNT_MAX);
-        let Some(range) = object.range(context.buffer, window.cursor, repeat) else {
-            return CommandOutcome::OperatorAborted;
+        let Some(range) = object.range(context.buffer, window.cursor, repeat)? else {
+            return Ok(CommandOutcome::OperatorAborted);
         };
         let plan = plan_operator(
             context.buffer,
             context.indent(),
             window.cursor,
             pending.operator,
-            OperatorRange::characterwise(context.buffer, pending.operator, range),
-        );
+            OperatorRange::characterwise(context.buffer, pending.operator, range)?,
+        )?;
         self.commit_change(
             context,
             window,
@@ -1162,22 +1106,22 @@ impl EditingState {
         window: &mut WindowState,
         object: TextObject,
         count: Option<NonZeroU32>,
-    ) -> CommandOutcome {
+    ) -> TextRead<CommandOutcome> {
         if window.anchor.is_none() {
-            return CommandOutcome::Unhandled;
+            return Ok(CommandOutcome::Unhandled);
         }
-        let Some(mut range) = object.range(context.buffer, window.cursor, repeat_count(count))
+        let Some(mut range) = object.range(context.buffer, window.cursor, repeat_count(count))?
         else {
-            return CommandOutcome::OperatorAborted;
+            return Ok(CommandOutcome::OperatorAborted);
         };
         if range.len_chars() == 0 {
             // Vim selects the two quotes of an empty quoted text. Every other
             // empty object leaves the selection unchanged.
             let TextObjectKind::Delimiter(delimiter) = object.kind() else {
-                return CommandOutcome::Applied;
+                return Ok(CommandOutcome::Applied);
             };
             if !matches!(delimiter.shape(), DelimiterShape::Flat { .. }) {
-                return CommandOutcome::Applied;
+                return Ok(CommandOutcome::Applied);
             }
             let quote = |at: usize| {
                 context
@@ -1198,27 +1142,33 @@ impl EditingState {
         self.restore_anchor(
             context.buffer,
             window,
-            context.buffer.char_to_line(start).get(),
-            context.buffer.char_to_column(start).get(),
-        );
-        window.cursor = Cursor::at_position(context.buffer, last, self.column_limit());
-        self.reconcile(context, window);
-        CommandOutcome::Applied
+            context.buffer.char_to_line(start)?.get(),
+            context.buffer.char_to_column(start)?.get(),
+        )?;
+        window.cursor = Cursor::at_position(context.buffer, last, self.column_limit())?;
+        self.reconcile(context, window)?;
+        Ok(CommandOutcome::Applied)
     }
 
     /// Returns the range that the Visual selection of one window names.
     ///
     /// A block whose cursor follows the line ends, as after `$`, reaches the
     /// end of every row.
-    fn selected_range(&self, buffer: &TextBuffer, window: &WindowState) -> Option<OperatorRange> {
-        let selection = self.selection(buffer, window)?;
-        let mut range = OperatorRange::from_selection(buffer, selection);
+    fn selected_range(
+        &self,
+        buffer: &TextBuffer,
+        window: &WindowState,
+    ) -> TextRead<Option<OperatorRange>> {
+        let Some(selection) = self.selection(buffer, window)? else {
+            return Ok(None);
+        };
+        let mut range = OperatorRange::from_selection(buffer, selection)?;
         if let OperatorRange::Block { right, .. } = &mut range
             && window.cursor.preferred_column() == PreferredColumn::LineEnd
         {
             *right = usize::MAX;
         }
-        Some(range)
+        Ok(Some(range))
     }
 
     /// Applies one Visual command to a range.
@@ -1232,9 +1182,9 @@ impl EditingState {
         range: OperatorRange,
         command: Command,
         count: Option<NonZeroU32>,
-    ) -> CommandOutcome {
+    ) -> TextRead<CommandOutcome> {
         let change = Change::Selection {
-            shape: SelectionShape::of(context.buffer, range),
+            shape: SelectionShape::of(context.buffer, range)?,
             command,
             count,
         };
@@ -1254,7 +1204,7 @@ impl EditingState {
                 return self.shift_selection(context, window, range, ShiftDirection::Right, change);
             }
             Command::ToggleCase => {
-                let plan = edit::plan_toggle_case(context.buffer, window.cursor, Some(range), 1);
+                let plan = edit::plan_toggle_case(context.buffer, window.cursor, Some(range), 1)?;
                 return self.commit_change(context, window, plan, change);
             }
             _ => Operator::Yank,
@@ -1265,8 +1215,8 @@ impl EditingState {
             window.cursor,
             operator,
             range,
-        );
-        let outcome = self.commit_change(context, window, plan, change);
+        )?;
+        let outcome = self.commit_change(context, window, plan, change)?;
         // A block change types into the first row and writes the other rows at
         // the end of the session.
         if operator == Operator::Change
@@ -1288,9 +1238,9 @@ impl EditingState {
                     edge: BlockEdge::Left,
                 },
                 BlockEntry::Change,
-            );
+            )?;
         }
-        outcome
+        Ok(outcome)
     }
 
     /// Yanks the complete lines of the selection, as `Y` does in Visual mode.
@@ -1298,13 +1248,13 @@ impl EditingState {
         &mut self,
         context: &mut EditContext<'_>,
         window: &mut WindowState,
-    ) -> CommandOutcome {
+    ) -> TextRead<CommandOutcome> {
         let (Some(selection), Some(anchor)) =
-            (self.selection(context.buffer, window), window.anchor)
+            (self.selection(context.buffer, window)?, window.anchor)
         else {
-            return CommandOutcome::Unhandled;
+            return Ok(CommandOutcome::Unhandled);
         };
-        let (first, last) = edit::selection_lines(context.buffer, selection);
+        let (first, last) = edit::selection_lines(context.buffer, selection)?;
         // The cursor goes to the first line. It keeps its column only when it
         // already stood above the anchor.
         let column = if window.cursor.line() < anchor.line {
@@ -1318,7 +1268,7 @@ impl EditingState {
             window.cursor,
             Operator::Yank,
             OperatorRange::Linewise { first, last },
-        );
+        )?;
         plan.cursor = CursorTarget::At {
             line: first.get(),
             column,
@@ -1332,10 +1282,10 @@ impl EditingState {
         window: &mut WindowState,
         operator: Operator,
         lines: usize,
-    ) -> CommandOutcome {
+    ) -> TextRead<CommandOutcome> {
         debug_assert!(lines > 0, "the resolver rejects a zero count");
         if passes_last_line(context.buffer, window.cursor, lines) {
-            return CommandOutcome::OperatorAborted;
+            return Ok(CommandOutcome::OperatorAborted);
         }
         let first = window.cursor.line();
         let last = context
@@ -1348,7 +1298,7 @@ impl EditingState {
             window.cursor,
             operator,
             OperatorRange::Linewise { first, last },
-        );
+        )?;
         let change = Change::Command {
             command: operator.line_command(),
             count: NonZeroU32::new(lines as u32),
@@ -1363,26 +1313,27 @@ impl EditingState {
         operator: Operator,
         command: Command,
         count: Option<NonZeroU32>,
-    ) -> CommandOutcome {
+    ) -> TextRead<CommandOutcome> {
         let lines = repeat_count(count);
         if passes_last_line(context.buffer, window.cursor, lines) {
-            return CommandOutcome::OperatorAborted;
+            return Ok(CommandOutcome::OperatorAborted);
         }
-        let last = motion::move_line_end(context.buffer, window.cursor, self.column_limit(), lines);
+        let last =
+            motion::move_line_end(context.buffer, window.cursor, self.column_limit(), lines)?;
         let range = OperatorRange::from_motion(
             context.buffer,
             operator,
             window.cursor,
             last,
             MotionKind::Inclusive,
-        );
+        )?;
         let plan = plan_operator(
             context.buffer,
             context.indent(),
             window.cursor,
             operator,
             range,
-        );
+        )?;
         self.commit_change(context, window, plan, Change::Command { command, count })
     }
 
@@ -1394,14 +1345,14 @@ impl EditingState {
         count: Option<NonZeroU32>,
         direction: OpenDirection,
         auto: AutoIndent,
-    ) -> CommandOutcome {
+    ) -> TextRead<CommandOutcome> {
         let plan = edit::plan_open_line(
             context.buffer,
             context.indent(),
             window.cursor,
             direction,
             auto,
-        );
+        )?;
         self.commit_change(context, window, plan, Change::Command { command, count })
     }
 
@@ -1415,7 +1366,7 @@ impl EditingState {
         range: OperatorRange,
         edge: BlockEdge,
         change: Change,
-    ) -> CommandOutcome {
+    ) -> TextRead<CommandOutcome> {
         let OperatorRange::Block {
             first_line,
             last_line,
@@ -1423,7 +1374,7 @@ impl EditingState {
             right,
         } = range
         else {
-            return CommandOutcome::Unhandled;
+            return Ok(CommandOutcome::Unhandled);
         };
         let rows = BlockRows {
             first_line: first_line.get(),
@@ -1432,8 +1383,8 @@ impl EditingState {
             right,
             edge,
         };
-        let len = context.buffer.line_len_chars(first_line);
-        let columns = span::covered_columns(context.buffer, first_line, rows.left, right);
+        let len = context.buffer.line_len_chars(first_line)?;
+        let columns = span::covered_columns(context.buffer, first_line, rows.left, right)?;
         let (column, padding) = match edge {
             BlockEdge::Left => (columns.start, 0),
             BlockEdge::Right if right == usize::MAX => (len, 0),
@@ -1446,7 +1397,7 @@ impl EditingState {
         ))));
         window.anchor = None;
         if padding > 0 {
-            let start = context.buffer.line_start(first_line).get();
+            let start = context.buffer.line_start(first_line)?.get();
             let at = context
                 .buffer
                 .char_position(start + len)
@@ -1458,9 +1409,9 @@ impl EditingState {
                 )),
                 ..EditPlan::unchanged()
             };
-            if self.commit(context, window, plan).refused() {
+            if self.commit(context, window, plan)?.refused() {
                 self.modal = Modal::Normal;
-                return CommandOutcome::Rejected;
+                return Ok(CommandOutcome::Rejected);
             }
         }
         self.place(
@@ -1470,16 +1421,16 @@ impl EditingState {
                 line: first_line.get(),
                 column,
             },
-        );
-        self.reconcile(context, window);
+        )?;
+        self.reconcile(context, window)?;
         let padded_at = (padding > 0).then_some(len);
-        self.watch_block(context.buffer, rows, BlockEntry::Insert { padded_at });
+        self.watch_block(context.buffer, rows, BlockEntry::Insert { padded_at })?;
         self.settle(context.buffer, window);
-        if padding > 0 {
+        Ok(if padding > 0 {
             CommandOutcome::Changed
         } else {
             CommandOutcome::Applied
-        }
+        })
     }
 
     fn paste(
@@ -1488,16 +1439,16 @@ impl EditingState {
         window: &mut WindowState,
         count: Option<NonZeroU32>,
         placement: PastePlacement,
-    ) -> CommandOutcome {
+    ) -> TextRead<CommandOutcome> {
         let Some(value) = context.registers.value(self.register).cloned() else {
-            return CommandOutcome::RegisterEmpty;
+            return Ok(CommandOutcome::RegisterEmpty);
         };
         let times = repeat_count(count);
 
-        if let Some(selection) = self.selection(context.buffer, window) {
+        if let Some(selection) = self.selection(context.buffer, window)? {
             // A Visual paste replaces the selection and preserves the source
             // register, so a following paste repeats the same text.
-            let plan = match self.selected_range(context.buffer, window) {
+            let plan = match self.selected_range(context.buffer, window)? {
                 Some(OperatorRange::Block {
                     first_line,
                     last_line,
@@ -1510,21 +1461,27 @@ impl EditingState {
                         left,
                         right,
                     };
-                    edit::plan_block_paste(context.buffer, window.cursor, block, &value, times)
+                    edit::plan_block_paste(context.buffer, window.cursor, block, &value, times)?
                 }
-                _ => edit::repeated_within_bound(&value, times).map(|value| {
-                    edit::plan_visual_paste(context.buffer, window.cursor, selection, &value)
-                }),
+                _ => match edit::repeated_within_bound(&value, times) {
+                    Some(value) => Some(edit::plan_visual_paste(
+                        context.buffer,
+                        window.cursor,
+                        selection,
+                        &value,
+                    )?),
+                    None => None,
+                },
             };
             return match plan {
-                Some(plan) => self.commit(context, window, plan),
-                None => CommandOutcome::RegisterRejected,
+                Some(plan) => Ok(self.commit(context, window, plan)?),
+                None => Ok(CommandOutcome::RegisterRejected),
             };
         }
 
-        let Some(plan) = edit::plan_paste(context.buffer, window.cursor, &value, placement, times)
+        let Some(plan) = edit::plan_paste(context.buffer, window.cursor, &value, placement, times)?
         else {
-            return CommandOutcome::RegisterRejected;
+            return Ok(CommandOutcome::RegisterRejected);
         };
         let command = match placement {
             PastePlacement::After => Command::PasteAfter,
@@ -1539,11 +1496,11 @@ impl EditingState {
         window: &mut WindowState,
         direction: MoveDirection,
         auto: AutoIndent,
-    ) -> CommandOutcome {
-        let Some(selection) = self.selection(context.buffer, window) else {
-            return CommandOutcome::Unhandled;
+    ) -> TextRead<CommandOutcome> {
+        let Some(selection) = self.selection(context.buffer, window)? else {
+            return Ok(CommandOutcome::Unhandled);
         };
-        let (first, last) = edit::selection_lines(context.buffer, selection);
+        let (first, last) = edit::selection_lines(context.buffer, selection)?;
         let anchor = window.anchor;
         let Some(plan) = edit::plan_move_lines(
             context.buffer,
@@ -1553,10 +1510,11 @@ impl EditingState {
             last,
             direction,
             auto,
-        ) else {
-            return CommandOutcome::Applied;
+        )?
+        else {
+            return Ok(CommandOutcome::Applied);
         };
-        let outcome = self.commit(context, window, plan);
+        let outcome = self.commit(context, window, plan)?;
         if let Some(anchor) = anchor {
             // The moved lines carry the anchor with them, so the selection keeps
             // the same text.
@@ -1564,9 +1522,9 @@ impl EditingState {
                 MoveDirection::Down => anchor.line.get() + 1,
                 MoveDirection::Up => anchor.line.get().saturating_sub(1),
             };
-            self.restore_anchor(context.buffer, window, line, anchor.column.get());
+            self.restore_anchor(context.buffer, window, line, anchor.column.get())?;
         }
-        outcome
+        Ok(outcome)
     }
 
     fn shift_selection(
@@ -1576,8 +1534,8 @@ impl EditingState {
         range: OperatorRange,
         direction: ShiftDirection,
         change: Change,
-    ) -> CommandOutcome {
-        let (first, last) = range.lines(context.buffer);
+    ) -> TextRead<CommandOutcome> {
+        let (first, last) = range.lines(context.buffer)?;
         let anchor = window.anchor;
         let plan = edit::plan_shift_lines(
             context.buffer,
@@ -1586,17 +1544,17 @@ impl EditingState {
             first,
             last,
             direction,
-        );
-        let outcome = self.commit_change(context, window, plan, change);
+        )?;
+        let outcome = self.commit_change(context, window, plan, change)?;
         if let Some(anchor) = anchor {
             self.restore_anchor(
                 context.buffer,
                 window,
                 anchor.line.get(),
                 anchor.column.get(),
-            );
+            )?;
         }
-        outcome
+        Ok(outcome)
     }
 
     fn toggle_case(
@@ -1604,16 +1562,17 @@ impl EditingState {
         context: &mut EditContext<'_>,
         window: &mut WindowState,
         count: Option<NonZeroU32>,
-    ) -> CommandOutcome {
-        if let Some(range) = self.selected_range(context.buffer, window) {
+    ) -> TextRead<CommandOutcome> {
+        if let Some(range) = self.selected_range(context.buffer, window)? {
             return self.apply_to_range(context, window, range, Command::ToggleCase, None);
         }
-        let plan = edit::plan_toggle_case(context.buffer, window.cursor, None, repeat_count(count));
+        let plan =
+            edit::plan_toggle_case(context.buffer, window.cursor, None, repeat_count(count))?;
         let change = Change::Command {
             command: Command::ToggleCase,
             count,
         };
-        let outcome = self.commit_change(context, window, plan, change);
+        let outcome = self.commit_change(context, window, plan, change)?;
         // `.` repeats a toggle that changed no letter as well.
         if outcome == CommandOutcome::Applied {
             self.repeat = Some(Repeat {
@@ -1622,7 +1581,7 @@ impl EditingState {
                 typed: None,
             });
         }
-        outcome
+        Ok(outcome)
     }
 
     fn step_history(
@@ -1630,13 +1589,13 @@ impl EditingState {
         context: &mut EditContext<'_>,
         window: &mut WindowState,
         step: HistoryStep,
-    ) -> CommandOutcome {
+    ) -> TextRead<CommandOutcome> {
         let position = match step {
             HistoryStep::Undo => context.buffer.undo(),
             HistoryStep::Redo => context.buffer.redo(),
         };
         let Some(position) = position else {
-            return CommandOutcome::HistoryExhausted;
+            return Ok(CommandOutcome::HistoryExhausted);
         };
         // An undo and a redo return to Normal mode, which holds no anchor.
         self.set_modal(Modal::Normal);
@@ -1645,9 +1604,9 @@ impl EditingState {
             context.buffer,
             window,
             CursorTarget::Position(position.get()),
-        );
-        self.reconcile(context, window);
-        CommandOutcome::Changed
+        )?;
+        self.reconcile(context, window)?;
+        Ok(CommandOutcome::Changed)
     }
 
     /// Runs the last change again, as `.` does.
@@ -1661,27 +1620,27 @@ impl EditingState {
         window: &mut WindowState,
         count: Option<NonZeroU32>,
         auto: AutoIndent,
-    ) -> CommandOutcome {
+    ) -> TextRead<CommandOutcome> {
         let Some(repeat) = self.repeat.clone() else {
-            return CommandOutcome::Unhandled;
+            return Ok(CommandOutcome::Unhandled);
         };
         if repeat.typed == Some(Typed::TooLarge) {
-            return CommandOutcome::Rejected;
+            return Ok(CommandOutcome::Rejected);
         }
         let change = count.map_or(repeat.change, |count| repeat.change.with_count(count));
         self.staged(context, window, None, |state, draft, view| {
             state.register = repeat.register;
-            let outcome = state.run_change(draft, view, change, auto);
+            let outcome = state.run_change(draft, view, change, auto)?;
             let Some(Typed::Actions { actions, .. }) = repeat.typed else {
-                return outcome;
+                return Ok(outcome);
             };
             if state.mode() != Mode::Insert {
-                return outcome;
+                return Ok(outcome);
             }
             for action in actions {
-                let typed = state.type_action(draft, view, action, AutoIndent::PreviousLine);
+                let typed = state.type_action(draft, view, action, AutoIndent::PreviousLine)?;
                 if typed.refused() {
-                    return typed;
+                    return Ok(typed);
                 }
             }
             state.end_insert(draft, view)
@@ -1694,25 +1653,25 @@ impl EditingState {
         window: &mut WindowState,
         change: Change,
         auto: AutoIndent,
-    ) -> CommandOutcome {
-        match change {
+    ) -> TextRead<CommandOutcome> {
+        Ok(match change {
             Change::Command { command, count } => {
-                self.dispatch(context, window, command, count, auto)
+                self.dispatch(context, window, command, count, auto)?
             }
             Change::Operator {
                 operator,
                 motion,
                 motion_count,
-            } => self.complete_operator(context, window, operator, motion, motion_count),
+            } => self.complete_operator(context, window, operator, motion, motion_count)?,
             Change::Selection {
                 shape,
                 command,
                 count,
             } => {
-                let range = shape.at(context.buffer, window.cursor);
-                self.apply_to_range(context, window, range, command, count)
+                let range = shape.at(context.buffer, window.cursor)?;
+                self.apply_to_range(context, window, range, command, count)?
             }
-        }
+        })
     }
 
     /// Commits the plan of a change that `.` can run again.
@@ -1725,9 +1684,9 @@ impl EditingState {
         window: &mut WindowState,
         plan: EditPlan,
         change: Change,
-    ) -> CommandOutcome {
+    ) -> TextRead<CommandOutcome> {
         if plan.next_mode != NextMode::Insert {
-            let outcome = self.commit(context, window, plan);
+            let outcome = self.commit(context, window, plan)?;
             if outcome == CommandOutcome::Changed {
                 self.repeat = Some(Repeat {
                     change,
@@ -1735,20 +1694,20 @@ impl EditingState {
                     typed: None,
                 });
             }
-            return outcome;
+            return Ok(outcome);
         }
         let previous = self.modal.clone();
         self.set_modal(Modal::Insert(Box::new(InsertSession::new(
             change,
             self.register,
         ))));
-        let outcome = self.commit(context, window, plan);
+        let outcome = self.commit(context, window, plan)?;
         if outcome.refused() {
             self.modal = previous;
         } else {
             self.settle(context.buffer, window);
         }
-        outcome
+        Ok(outcome)
     }
 
     /// Commits a change that the Insert session did not type, such as the
@@ -1761,17 +1720,17 @@ impl EditingState {
         context: &mut EditContext<'_>,
         window: &mut WindowState,
         plan: EditPlan,
-    ) -> CommandOutcome {
+    ) -> TextRead<CommandOutcome> {
         let in_session = self.mode() == Mode::Insert && plan.transaction.is_some();
         if in_session {
             self.take_indent();
         }
-        let outcome = self.commit(context, window, plan);
+        let outcome = self.commit(context, window, plan)?;
         if in_session {
             self.drop_block();
             self.settle(context.buffer, window);
         }
-        outcome
+        Ok(outcome)
     }
 
     /// Applies one transaction and records it in the undo step that it belongs
@@ -1807,12 +1766,12 @@ impl EditingState {
         context: &mut EditContext<'_>,
         window: &mut WindowState,
         plan: EditPlan,
-    ) -> CommandOutcome {
+    ) -> TextRead<CommandOutcome> {
         if let Some(value) = plan.value {
             // An append that the register cannot keep stops the whole command,
             // so a delete removes no text that no register holds.
             if !context.registers.accepts(self.register, &value) {
-                return CommandOutcome::RegisterRejected;
+                return Ok(CommandOutcome::RegisterRejected);
             }
             context.registers.write(self.register, value);
         }
@@ -1824,7 +1783,7 @@ impl EditingState {
                     changed = true;
                     self.applied = Some(recorded);
                 }
-                Err(EditError::TooLarge { .. }) => return CommandOutcome::Rejected,
+                Err(EditError::TooLarge { .. }) => return Ok(CommandOutcome::Rejected),
                 Err(error) => debug_assert!(
                     false,
                     "the editor builds every range from the current buffer: {error}"
@@ -1847,37 +1806,44 @@ impl EditingState {
                 window.anchor = None;
             }
         }
-        self.place(context.buffer, window, plan.cursor);
-        self.reconcile(context, window);
+        self.place(context.buffer, window, plan.cursor)?;
+        self.reconcile(context, window)?;
         if let CursorTarget::AfterIndent { line, column } = plan.cursor {
             self.hold_indent(line, column);
         }
-        if changed {
+        Ok(if changed {
             CommandOutcome::Changed
         } else {
             CommandOutcome::Applied
-        }
+        })
     }
 
-    fn place(&self, buffer: &TextBuffer, window: &mut WindowState, target: CursorTarget) {
+    fn place(
+        &self,
+        buffer: &TextBuffer,
+        window: &mut WindowState,
+        target: CursorTarget,
+    ) -> TextRead<()> {
         let limit = self.column_limit();
         window.cursor = match target {
             CursorTarget::At { line, column } | CursorTarget::AfterIndent { line, column } => {
-                Cursor::clamped(buffer, line, column, limit)
+                Cursor::clamped(buffer, line, column, limit)?
             }
-            CursorTarget::FirstNonBlank { line } => motion::move_to_line(buffer, limit, line),
+            CursorTarget::FirstNonBlank { line } => motion::move_to_line(buffer, limit, line)?,
             CursorTarget::Position(position) => {
                 let position = buffer
                     .char_position(position.min(buffer.len_chars()))
                     .expect("the clamp keeps the position inside the buffer");
-                Cursor::at_position(buffer, position, limit)
+                Cursor::at_position(buffer, position, limit)?
             }
-            CursorTarget::Unchanged => window.cursor.re_clamped(buffer, limit),
+            CursorTarget::Unchanged => window.cursor.re_clamped(buffer, limit)?,
         };
+        Ok(())
     }
 
-    fn reconcile(&self, context: &EditContext<'_>, window: &mut WindowState) {
-        *window = window.with_margin(context.buffer, &context.settings.display);
+    fn reconcile(&self, context: &EditContext<'_>, window: &mut WindowState) -> TextRead<()> {
+        *window = window.with_margin(context.buffer, &context.settings.display)?;
+        Ok(())
     }
 
     /// Moves the selection anchor of one window to a line and a column.
@@ -1891,17 +1857,18 @@ impl EditingState {
         window: &mut WindowState,
         line: usize,
         column: usize,
-    ) {
+    ) -> TextRead<()> {
         if window.anchor.is_none() {
-            return;
+            return Ok(());
         }
         let line = buffer
             .line_index(line.min(buffer.line_count() - 1))
             .expect("the clamp keeps the line index inside the buffer");
         let column = buffer
-            .source_column(line, column.min(buffer.line_len_chars(line)))
+            .source_column(line, column.min(buffer.line_len_chars(line)?))?
             .expect("the clamp keeps the column inside the line");
         window.anchor = Some(AnchorPoint { line, column });
+        Ok(())
     }
 
     fn repeat_search(
@@ -1911,11 +1878,19 @@ impl EditingState {
         query: &SearchQuery,
         direction: SearchDirection,
         repeat: usize,
-    ) -> Option<Cursor> {
+    ) -> TextRead<Option<Cursor>> {
         let buffer = context.buffer;
-        let from = window.cursor.position(buffer);
-        let position = query.find_nth(buffer, from, direction, repeat, &context.settings.search)?;
-        Some(Cursor::at_position(buffer, position, self.column_limit()))
+        let from = window.cursor.position(buffer)?;
+        let Some(position) =
+            query.find_nth(buffer, from, direction, repeat, &context.settings.search)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Cursor::at_position(
+            buffer,
+            position,
+            self.column_limit(),
+        )?))
     }
 }
 

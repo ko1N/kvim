@@ -4,7 +4,7 @@
 //! last line stops at that line instead of failing. A horizontal motion sets the
 //! preferred column. A vertical motion keeps it. See `docs/input-actions.md`.
 
-use kvim_core::{CharPosition, LineIndex, TextBuffer};
+use kvim_core::{CharPosition, LineIndex, TextBuffer, TextRead};
 
 use super::cursor::{ColumnLimit, Cursor, PreferredColumn};
 use super::grapheme;
@@ -64,8 +64,8 @@ pub(super) fn move_left(
     cursor: Cursor,
     limit: ColumnLimit,
     count: usize,
-) -> Cursor {
-    let column = grapheme::column_left(buffer, cursor.line(), cursor.column().get(), count);
+) -> TextRead<Cursor> {
+    let column = grapheme::column_left(buffer, cursor.line(), cursor.column().get(), count)?;
     Cursor::clamped(buffer, cursor.line().get(), column, limit)
 }
 
@@ -77,8 +77,8 @@ pub(super) fn move_right(
     cursor: Cursor,
     limit: ColumnLimit,
     count: usize,
-) -> Cursor {
-    let column = grapheme::column_right(buffer, cursor.line(), cursor.column().get(), count);
+) -> TextRead<Cursor> {
+    let column = grapheme::column_right(buffer, cursor.line(), cursor.column().get(), count)?;
     Cursor::clamped(buffer, cursor.line().get(), column, limit)
 }
 
@@ -88,7 +88,7 @@ pub(super) fn move_down(
     cursor: Cursor,
     limit: ColumnLimit,
     rows: usize,
-) -> Cursor {
+) -> TextRead<Cursor> {
     let line = cursor.line().get().saturating_add(rows);
     move_to_line_keeping_column(buffer, cursor, limit, line)
 }
@@ -99,13 +99,17 @@ pub(super) fn move_up(
     cursor: Cursor,
     limit: ColumnLimit,
     rows: usize,
-) -> Cursor {
+) -> TextRead<Cursor> {
     let line = cursor.line().get().saturating_sub(rows);
     move_to_line_keeping_column(buffer, cursor, limit, line)
 }
 
 /// Moves the cursor to the first column of its line.
-pub(super) fn move_first_column(buffer: &TextBuffer, cursor: Cursor, limit: ColumnLimit) -> Cursor {
+pub(super) fn move_first_column(
+    buffer: &TextBuffer,
+    cursor: Cursor,
+    limit: ColumnLimit,
+) -> TextRead<Cursor> {
     Cursor::clamped(buffer, cursor.line().get(), 0, limit)
 }
 
@@ -114,8 +118,8 @@ pub(super) fn move_first_non_blank(
     buffer: &TextBuffer,
     cursor: Cursor,
     limit: ColumnLimit,
-) -> Cursor {
-    let column = first_non_blank_column(buffer, cursor.line());
+) -> TextRead<Cursor> {
+    let column = first_non_blank_column(buffer, cursor.line())?;
     Cursor::clamped(buffer, cursor.line().get(), column, limit)
 }
 
@@ -128,7 +132,7 @@ pub(super) fn move_line_end(
     cursor: Cursor,
     limit: ColumnLimit,
     count: usize,
-) -> Cursor {
+) -> TextRead<Cursor> {
     debug_assert!(count > 0, "the resolver rejects a zero count");
     let line = cursor.line().get().saturating_add(count - 1);
     Cursor::clamped_with_preferred(buffer, line, usize::MAX, PreferredColumn::LineEnd, limit)
@@ -146,14 +150,19 @@ pub(super) fn move_last_non_blank(
     cursor: Cursor,
     limit: ColumnLimit,
     count: usize,
-) -> Cursor {
+) -> TextRead<Cursor> {
     debug_assert!(count > 0, "the resolver rejects a zero count");
     let line = cursor.line().get().saturating_add(count - 1);
     let clamped = line.min(buffer.line_count() - 1);
     let index = buffer
         .line_index(clamped)
         .expect("the clamp keeps the line index inside the buffer");
-    Cursor::clamped(buffer, clamped, last_non_blank_column(buffer, index), limit)
+    Cursor::clamped(
+        buffer,
+        clamped,
+        last_non_blank_column(buffer, index)?,
+        limit,
+    )
 }
 
 /// Moves the cursor to the bracket that matches the pair at or after it.
@@ -170,14 +179,15 @@ pub(super) fn move_matching_bracket(
     cursor: Cursor,
     limit: ColumnLimit,
     count: usize,
-) -> Option<Cursor> {
+) -> TextRead<Option<Cursor>> {
     debug_assert!(count > 0, "the resolver rejects a zero count");
-    let mut position = cursor.position(buffer);
+    let start = cursor.position(buffer)?;
+    let mut position = start;
     let mut matched = None;
     let mut left = count;
     let mut step = 0;
     while left > 0 {
-        let Some(next) = matching_bracket(buffer, position) else {
+        let Some(next) = matching_bracket(buffer, position)? else {
             break;
         };
         position = next;
@@ -186,11 +196,13 @@ pub(super) fn move_matching_bracket(
         left -= 1;
         // A jump that comes back to the first position has run one complete
         // cycle of `step` jumps. The rest is shorter than one cycle.
-        if next == cursor.position(buffer) {
+        if next == start {
             left %= step;
         }
     }
-    matched.map(|position| Cursor::at_position(buffer, position, limit))
+    matched
+        .map(|position| Cursor::at_position(buffer, position, limit))
+        .transpose()
 }
 
 /// Returns the bracket that matches the pair at or after one position.
@@ -219,19 +231,22 @@ pub(super) fn move_matching_bracket(
 ///     .expect("the text is small");
 /// let start = buffer.char_position(0).expect("the buffer holds the position");
 /// // The cursor stands before the pair, so the search finds `(` first.
-/// assert_eq!(matching_bracket(&buffer, start).map(|found| found.get()), Some(10));
+/// let found = matching_bracket(&buffer, start).expect("every line is resident");
+/// assert_eq!(found.map(|found| found.get()), Some(10));
 /// ```
-#[must_use]
-pub fn matching_bracket(buffer: &TextBuffer, from: CharPosition) -> Option<CharPosition> {
-    let line = buffer.char_to_line(from);
-    let line_start = buffer.line_start(line).get();
+pub fn matching_bracket(buffer: &TextBuffer, from: CharPosition) -> TextRead<Option<CharPosition>> {
+    let line = buffer.char_to_line(from)?;
+    let line_start = buffer.line_start(line)?.get();
     let column = from.get() - line_start;
-    let (offset, pair) = buffer
-        .line_text(line)
+    let Some((offset, pair)) = buffer
+        .line_text(line)?
         .chars()
         .enumerate()
         .skip(column)
-        .find_map(|(index, character)| BracketPair::of(character).map(|pair| (index, pair)))?;
+        .find_map(|(index, character)| BracketPair::of(character).map(|pair| (index, pair)))
+    else {
+        return Ok(None);
+    };
 
     let mut reader = CharReader::new(buffer);
     let position = line_start + offset;
@@ -239,11 +254,12 @@ pub fn matching_bracket(buffer: &TextBuffer, from: CharPosition) -> Option<CharP
         BracketSide::Open => {
             reader.scan_forward(buffer.len_chars(), position + 1, pair.open, pair.close)?
         }
-        BracketSide::Close => {
-            reader.scan_backward(position.checked_sub(1)?, pair.open, pair.close)?
-        }
+        BracketSide::Close => match position.checked_sub(1) {
+            Some(before) => reader.scan_backward(before, pair.open, pair.close)?,
+            None => None,
+        },
     };
-    buffer.char_position(matched).ok()
+    Ok(matched.and_then(|matched| buffer.char_position(matched).ok()))
 }
 
 /// Which end of its pair one bracket character names.
@@ -286,7 +302,11 @@ impl BracketPair {
 /// Moves the cursor to the first non-blank character of one line.
 ///
 /// The `gg` and `G` motions use this rule.
-pub(super) fn move_to_line(buffer: &TextBuffer, limit: ColumnLimit, line: usize) -> Cursor {
+pub(super) fn move_to_line(
+    buffer: &TextBuffer,
+    limit: ColumnLimit,
+    line: usize,
+) -> TextRead<Cursor> {
     let clamped = line.min(buffer.line_count() - 1);
     let index = buffer
         .line_index(clamped)
@@ -294,7 +314,7 @@ pub(super) fn move_to_line(buffer: &TextBuffer, limit: ColumnLimit, line: usize)
     Cursor::clamped(
         buffer,
         clamped,
-        first_non_blank_column(buffer, index),
+        first_non_blank_column(buffer, index)?,
         limit,
     )
 }
@@ -305,7 +325,7 @@ pub(super) fn move_next_word_start(
     cursor: Cursor,
     limit: ColumnLimit,
     count: usize,
-) -> Cursor {
+) -> TextRead<Cursor> {
     repeat_walk(buffer, cursor, limit, count, WordWalker::next_word_start)
 }
 
@@ -315,7 +335,7 @@ pub(super) fn move_previous_word_start(
     cursor: Cursor,
     limit: ColumnLimit,
     count: usize,
-) -> Cursor {
+) -> TextRead<Cursor> {
     repeat_walk(
         buffer,
         cursor,
@@ -338,22 +358,22 @@ pub(super) fn operator_next_word_start(
     buffer: &TextBuffer,
     cursor: Cursor,
     count: usize,
-) -> Cursor {
+) -> TextRead<Cursor> {
     let mut walker = WordWalker::new(buffer);
-    let mut position = walker.position_of(cursor);
+    let mut position = walker.position_of(cursor)?;
     for step in 1..=count {
         let stop = if step == count {
             WalkStop::LineEnd
         } else {
             WalkStop::WordStart
         };
-        let next = walker.next_word_start_until(position, stop);
+        let next = walker.next_word_start_until(position, stop)?;
         if next == position {
             break;
         }
         position = next;
     }
-    let column = walker.column_of(position);
+    let column = walker.column_of(position)?;
     Cursor::clamped(
         buffer,
         position.line,
@@ -370,21 +390,22 @@ pub(super) fn operator_change_word_end(
     buffer: &TextBuffer,
     cursor: Cursor,
     count: usize,
-) -> Cursor {
+) -> TextRead<Cursor> {
     let mut walker = WordWalker::new(buffer);
-    let mut position = walker.position_of(cursor);
-    let class = walker.class_at(position);
-    let at_word_end = walker
-        .next(position)
-        .is_none_or(|next| next.line != position.line || walker.class_at(next) != class);
+    let mut position = walker.position_of(cursor)?;
+    let class = walker.class_at(position)?;
+    let at_word_end = match walker.next(position)? {
+        Some(next) => next.line != position.line || walker.class_at(next)? != class,
+        None => true,
+    };
     for _ in usize::from(at_word_end)..count {
-        let next = walker.next_word_end(position);
+        let next = walker.next_word_end(position)?;
         if next == position {
             break;
         }
         position = next;
     }
-    let column = walker.column_of(position);
+    let column = walker.column_of(position)?;
     Cursor::clamped(
         buffer,
         position.line,
@@ -397,12 +418,12 @@ pub(super) fn operator_change_word_end(
 ///
 /// A position after the last character of a line holds no character, and an
 /// empty line holds none either. Both count as blank.
-pub(super) fn is_blank_at(buffer: &TextBuffer, cursor: Cursor) -> bool {
-    buffer
-        .line_text(cursor.line())
+pub(super) fn is_blank_at(buffer: &TextBuffer, cursor: Cursor) -> TextRead<bool> {
+    Ok(buffer
+        .line_text(cursor.line())?
         .chars()
         .nth(cursor.column().get())
-        .is_none_or(|character| CharClass::of(character) == CharClass::Blank)
+        .is_none_or(|character| CharClass::of(character) == CharClass::Blank))
 }
 
 /// Moves the cursor to the end of the next word.
@@ -411,7 +432,7 @@ pub(super) fn move_next_word_end(
     cursor: Cursor,
     limit: ColumnLimit,
     count: usize,
-) -> Cursor {
+) -> TextRead<Cursor> {
     repeat_walk(buffer, cursor, limit, count, WordWalker::next_word_end)
 }
 
@@ -420,37 +441,38 @@ fn move_to_line_keeping_column(
     cursor: Cursor,
     limit: ColumnLimit,
     line: usize,
-) -> Cursor {
+) -> TextRead<Cursor> {
     let clamped = line.min(buffer.line_count() - 1);
     let index = buffer
         .line_index(clamped)
         .expect("the clamp keeps the line index inside the buffer");
     let column = cursor
         .preferred_column()
-        .resolve(limit.last_column(buffer.line_len_chars(index)));
+        .resolve(limit.last_column(buffer.line_len_chars(index)?));
     Cursor::clamped_with_preferred(buffer, clamped, column, cursor.preferred_column(), limit)
 }
 
-fn first_non_blank_column(buffer: &TextBuffer, line: LineIndex) -> usize {
-    let text = buffer.line_text(line);
+fn first_non_blank_column(buffer: &TextBuffer, line: LineIndex) -> TextRead<usize> {
+    let text = buffer.line_text(line)?;
     // A line of blanks holds no non-blank character. Vim moves to its last
     // character, so the cursor stays inside the line.
-    text.chars()
+    Ok(text
+        .chars()
         .position(|character| !character.is_whitespace())
-        .unwrap_or_else(|| text.chars().count().saturating_sub(1))
+        .unwrap_or_else(|| text.chars().count().saturating_sub(1)))
 }
 
-fn last_non_blank_column(buffer: &TextBuffer, line: LineIndex) -> usize {
+fn last_non_blank_column(buffer: &TextBuffer, line: LineIndex) -> TextRead<usize> {
     // A line of blanks holds no non-blank character. Vim keeps `g_` in the
     // first column there, so the cursor stays inside the line.
-    buffer
-        .line_text(line)
+    Ok(buffer
+        .line_text(line)?
         .chars()
         .enumerate()
         .filter(|(_, character)| !character.is_whitespace())
         .map(|(column, _)| column)
         .last()
-        .unwrap_or(0)
+        .unwrap_or(0))
 }
 
 /// Repeats one word walk and stops as soon as the walk makes no progress.
@@ -461,18 +483,18 @@ fn repeat_walk<'a>(
     cursor: Cursor,
     limit: ColumnLimit,
     count: usize,
-    step: fn(&mut WordWalker<'a>, WalkPosition) -> WalkPosition,
-) -> Cursor {
+    step: fn(&mut WordWalker<'a>, WalkPosition) -> TextRead<WalkPosition>,
+) -> TextRead<Cursor> {
     let mut walker = WordWalker::new(buffer);
-    let mut position = walker.position_of(cursor);
+    let mut position = walker.position_of(cursor)?;
     for _ in 0..count {
-        let next = step(&mut walker, position);
+        let next = step(&mut walker, position)?;
         if next == position {
             break;
         }
         position = next;
     }
-    let column = walker.column_of(position);
+    let column = walker.column_of(position)?;
     Cursor::clamped(buffer, position.line, column, limit)
 }
 
@@ -526,13 +548,13 @@ impl<'a> WordWalker<'a> {
         }
     }
 
-    fn clusters(&mut self, line: usize) -> &[Cluster] {
+    fn clusters(&mut self, line: usize) -> TextRead<&[Cluster]> {
         if self.cached_line != Some(line) {
             let index = self
                 .buffer
                 .line_index(line)
                 .expect("the walker never leaves the buffer lines");
-            let text = self.buffer.line_text(index);
+            let text = self.buffer.line_text(index)?;
             let mut column = 0;
             self.cached_clusters = grapheme::clusters(&text)
                 .map(|cluster| {
@@ -550,151 +572,156 @@ impl<'a> WordWalker<'a> {
             self.cached_len_chars = column;
             self.cached_line = Some(line);
         }
-        &self.cached_clusters
+        Ok(&self.cached_clusters)
     }
 
     /// Returns the walk position of one cursor, which stands on a boundary.
-    fn position_of(&mut self, cursor: Cursor) -> WalkPosition {
+    fn position_of(&mut self, cursor: Cursor) -> TextRead<WalkPosition> {
         let line = cursor.line().get();
         let column = cursor.column().get();
         let cluster = self
-            .clusters(line)
+            .clusters(line)?
             .partition_point(|cluster| cluster.column < column);
-        WalkPosition { line, cluster }
+        Ok(WalkPosition { line, cluster })
     }
 
     /// Returns the source column of one walk position.
-    fn column_of(&mut self, position: WalkPosition) -> usize {
+    fn column_of(&mut self, position: WalkPosition) -> TextRead<usize> {
         let column = self
-            .clusters(position.line)
+            .clusters(position.line)?
             .get(position.cluster)
             .map(|cluster| cluster.column);
-        column.unwrap_or(self.cached_len_chars)
+        Ok(column.unwrap_or(self.cached_len_chars))
     }
 
-    fn line_len(&mut self, line: usize) -> usize {
-        self.clusters(line).len()
+    fn line_len(&mut self, line: usize) -> TextRead<usize> {
+        Ok(self.clusters(line)?.len())
     }
 
-    fn class_at(&mut self, position: WalkPosition) -> CharClass {
-        self.clusters(position.line)
+    fn class_at(&mut self, position: WalkPosition) -> TextRead<CharClass> {
+        Ok(self
+            .clusters(position.line)?
             .get(position.cluster)
-            .map_or(CharClass::Blank, |cluster| cluster.class)
+            .map_or(CharClass::Blank, |cluster| cluster.class))
     }
 
     /// Reports whether the position is the only slot of an empty line.
     ///
     /// Vim treats an empty line as one word, so `w` and `b` stop on it.
-    fn is_empty_line(&mut self, position: WalkPosition) -> bool {
-        self.line_len(position.line) == 0
+    fn is_empty_line(&mut self, position: WalkPosition) -> TextRead<bool> {
+        Ok(self.line_len(position.line)? == 0)
     }
 
-    fn next(&mut self, position: WalkPosition) -> Option<WalkPosition> {
-        if position.cluster < self.line_len(position.line) {
-            return Some(WalkPosition {
+    fn next(&mut self, position: WalkPosition) -> TextRead<Option<WalkPosition>> {
+        if position.cluster < self.line_len(position.line)? {
+            return Ok(Some(WalkPosition {
                 line: position.line,
                 cluster: position.cluster + 1,
-            });
+            }));
         }
         if position.line + 1 < self.line_count {
-            return Some(WalkPosition {
+            return Ok(Some(WalkPosition {
                 line: position.line + 1,
                 cluster: 0,
-            });
+            }));
         }
-        None
+        Ok(None)
     }
 
-    fn previous(&mut self, position: WalkPosition) -> Option<WalkPosition> {
+    fn previous(&mut self, position: WalkPosition) -> TextRead<Option<WalkPosition>> {
         if position.cluster > 0 {
-            return Some(WalkPosition {
+            return Ok(Some(WalkPosition {
                 line: position.line,
                 cluster: position.cluster - 1,
-            });
+            }));
         }
         if position.line > 0 {
             let line = position.line - 1;
-            return Some(WalkPosition {
+            return Ok(Some(WalkPosition {
                 line,
-                cluster: self.line_len(line),
-            });
+                cluster: self.line_len(line)?,
+            }));
         }
-        None
+        Ok(None)
     }
 
-    fn next_word_start(&mut self, from: WalkPosition) -> WalkPosition {
+    fn next_word_start(&mut self, from: WalkPosition) -> TextRead<WalkPosition> {
         self.next_word_start_until(from, WalkStop::WordStart)
     }
 
-    fn next_word_start_until(&mut self, from: WalkPosition, stop: WalkStop) -> WalkPosition {
-        let start_class = self.class_at(from);
+    fn next_word_start_until(
+        &mut self,
+        from: WalkPosition,
+        stop: WalkStop,
+    ) -> TextRead<WalkPosition> {
+        let start_class = self.class_at(from)?;
         let mut in_start_word = start_class != CharClass::Blank;
         let mut position = from;
         loop {
-            let Some(next) = self.next(position) else {
-                return position;
+            let Some(next) = self.next(position)? else {
+                return Ok(position);
             };
             position = next;
             // The first column is a new line, and the line length is its end.
             if stop == WalkStop::LineEnd
-                && (position.cluster == 0 || position.cluster == self.line_len(position.line))
+                && (position.cluster == 0 || position.cluster == self.line_len(position.line)?)
             {
-                return position;
+                return Ok(position);
             }
-            if in_start_word && self.class_at(position) == start_class {
+            if in_start_word && self.class_at(position)? == start_class {
                 continue;
             }
             in_start_word = false;
-            if self.class_at(position) != CharClass::Blank || self.is_empty_line(position) {
-                return position;
+            if self.class_at(position)? != CharClass::Blank || self.is_empty_line(position)? {
+                return Ok(position);
             }
         }
     }
 
-    fn next_word_end(&mut self, from: WalkPosition) -> WalkPosition {
-        let Some(mut position) = self.next(from) else {
-            return from;
+    fn next_word_end(&mut self, from: WalkPosition) -> TextRead<WalkPosition> {
+        let Some(mut position) = self.next(from)? else {
+            return Ok(from);
         };
         // An empty line holds no character, so `e` passes over it.
-        while self.class_at(position) == CharClass::Blank {
-            match self.next(position) {
+        while self.class_at(position)? == CharClass::Blank {
+            match self.next(position)? {
                 Some(next) => position = next,
-                None => return position,
+                None => return Ok(position),
             }
         }
-        let class = self.class_at(position);
-        while let Some(next) = self.next(position) {
-            if self.class_at(next) != class {
+        let class = self.class_at(position)?;
+        while let Some(next) = self.next(position)? {
+            if self.class_at(next)? != class {
                 break;
             }
             position = next;
         }
-        position
+        Ok(position)
     }
 
-    fn previous_word_start(&mut self, from: WalkPosition) -> WalkPosition {
-        let Some(mut position) = self.previous(from) else {
-            return from;
+    fn previous_word_start(&mut self, from: WalkPosition) -> TextRead<WalkPosition> {
+        let Some(mut position) = self.previous(from)? else {
+            return Ok(from);
         };
         loop {
-            if self.class_at(position) != CharClass::Blank {
+            if self.class_at(position)? != CharClass::Blank {
                 break;
             }
-            if self.is_empty_line(position) {
-                return position;
+            if self.is_empty_line(position)? {
+                return Ok(position);
             }
-            match self.previous(position) {
+            match self.previous(position)? {
                 Some(previous) => position = previous,
-                None => return position,
+                None => return Ok(position),
             }
         }
-        let class = self.class_at(position);
-        while let Some(previous) = self.previous(position) {
-            if self.class_at(previous) != class {
+        let class = self.class_at(position)?;
+        while let Some(previous) = self.previous(position)? {
+            if self.class_at(previous)? != class {
                 break;
             }
             position = previous;
         }
-        position
+        Ok(position)
     }
 }

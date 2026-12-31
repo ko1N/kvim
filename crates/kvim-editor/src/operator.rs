@@ -6,6 +6,7 @@
 
 use kvim_core::{
     CharPosition, CharRange, EditTransaction, IndentPolicy, LineIndex, TextBuffer, TextChange,
+    TextRead,
 };
 use kvim_input::{Command, Operator};
 
@@ -98,23 +99,23 @@ pub(super) enum OperatorRange {
 
 impl OperatorRange {
     /// Returns the first and the last line that the range touches.
-    pub(super) fn lines(self, buffer: &TextBuffer) -> (LineIndex, LineIndex) {
-        match self {
-            Self::Characterwise(range) => selection_lines(buffer, Selection::Characterwise(range)),
+    pub(super) fn lines(self, buffer: &TextBuffer) -> TextRead<(LineIndex, LineIndex)> {
+        Ok(match self {
+            Self::Characterwise(range) => selection_lines(buffer, Selection::Characterwise(range))?,
             Self::Linewise { first, last } => (first, last),
             Self::Block {
                 first_line,
                 last_line,
                 ..
             } => (first_line, last_line),
-        }
+        })
     }
 
     /// Builds the range that one Visual selection names.
-    pub(super) fn from_selection(buffer: &TextBuffer, selection: Selection) -> Self {
-        match selection {
+    pub(super) fn from_selection(buffer: &TextBuffer, selection: Selection) -> TextRead<Self> {
+        Ok(match selection {
             Selection::Characterwise(range) => {
-                Self::Characterwise(span::keeping_final_line_break(buffer, range))
+                Self::Characterwise(span::keeping_final_line_break(buffer, range)?)
             }
             Selection::Linewise { first, last } => Self::Linewise { first, last },
             Selection::Block {
@@ -128,7 +129,7 @@ impl OperatorRange {
                 left: left.get(),
                 right: right.get(),
             },
-        }
+        })
     }
 
     /// Builds the range between the cursor before and after one motion.
@@ -141,36 +142,36 @@ impl OperatorRange {
         before: Cursor,
         after: Cursor,
         kind: MotionKind,
-    ) -> Self {
+    ) -> TextRead<Self> {
         if kind == MotionKind::Linewise {
-            return Self::Linewise {
+            return Ok(Self::Linewise {
                 first: before.line().min(after.line()),
                 last: before.line().max(after.line()),
-            };
+            });
         }
 
-        let first = before.position(buffer);
-        let second = after.position(buffer);
+        let first = before.position(buffer)?;
+        let second = after.position(buffer)?;
         let start = first.min(second);
         let mut end = first.max(second);
-        let start_line = buffer.char_to_line(start);
-        let end_line = buffer.char_to_line(end);
+        let start_line = buffer.char_to_line(start)?;
+        let end_line = buffer.char_to_line(end)?;
         if kind == MotionKind::Inclusive {
-            end = span::inclusive_end(buffer, end, LineBreak::Kept);
-        } else if end_line > start_line && buffer.char_to_column(end).get() == 0 {
+            end = span::inclusive_end(buffer, end, LineBreak::Kept)?;
+        } else if end_line > start_line && buffer.char_to_column(end)?.get() == 0 {
             // An exclusive end at the first column of a later line moves back
             // to the end of the previous line. A range that also starts inside
             // the indent takes whole lines.
             let previous = buffer
                 .line_index(end_line.get() - 1)
                 .expect("a later line always follows an earlier line");
-            if starts_in_indent(buffer, start) {
-                return Self::Linewise {
+            if starts_in_indent(buffer, start)? {
+                return Ok(Self::Linewise {
                     first: start_line,
                     last: previous,
-                };
+                });
             }
-            end = span::content_end(buffer, previous);
+            end = span::content_end(buffer, previous)?;
         }
         let range = CharRange::new(start, end).expect("the end does not precede the start");
         Self::characterwise(buffer, operator, range)
@@ -180,31 +181,35 @@ impl OperatorRange {
     ///
     /// A delete over several lines that leaves only blanks around it removes the
     /// whole lines, as the reference Vim does.
-    pub(super) fn characterwise(buffer: &TextBuffer, operator: Operator, range: CharRange) -> Self {
-        let first = buffer.char_to_line(range.start());
-        let last = buffer.char_to_line(range.end());
+    pub(super) fn characterwise(
+        buffer: &TextBuffer,
+        operator: Operator,
+        range: CharRange,
+    ) -> TextRead<Self> {
+        let first = buffer.char_to_line(range.start())?;
+        let last = buffer.char_to_line(range.end())?;
         if operator == Operator::Delete
             && last > first
-            && starts_in_indent(buffer, range.start())
+            && starts_in_indent(buffer, range.start())?
             && buffer
-                .line_text(last)
+                .line_text(last)?
                 .chars()
-                .skip(buffer.char_to_column(range.end()).get())
+                .skip(buffer.char_to_column(range.end())?.get())
                 .all(char::is_whitespace)
         {
-            return Self::Linewise { first, last };
+            return Ok(Self::Linewise { first, last });
         }
-        Self::Characterwise(range)
+        Ok(Self::Characterwise(range))
     }
 }
 
 /// Reports whether only blanks stand before `position` on its line.
-fn starts_in_indent(buffer: &TextBuffer, position: CharPosition) -> bool {
-    buffer
-        .line_text(buffer.char_to_line(position))
+fn starts_in_indent(buffer: &TextBuffer, position: CharPosition) -> TextRead<bool> {
+    Ok(buffer
+        .line_text(buffer.char_to_line(position)?)?
         .chars()
-        .take(buffer.char_to_column(position).get())
-        .all(char::is_whitespace)
+        .take(buffer.char_to_column(position)?.get())
+        .all(char::is_whitespace))
 }
 
 /// Builds the complete change candidate of one operator over one range.
@@ -217,19 +222,19 @@ pub(super) fn plan_operator(
     cursor: Cursor,
     operator: Operator,
     range: OperatorRange,
-) -> EditPlan {
-    match range {
-        OperatorRange::Characterwise(chars) => plan_characterwise(buffer, cursor, operator, chars),
+) -> TextRead<EditPlan> {
+    Ok(match range {
+        OperatorRange::Characterwise(chars) => plan_characterwise(buffer, cursor, operator, chars)?,
         OperatorRange::Linewise { first, last } => {
-            plan_linewise(buffer, indent, cursor, operator, first, last)
+            plan_linewise(buffer, indent, cursor, operator, first, last)?
         }
         OperatorRange::Block {
             first_line,
             last_line,
             left,
             right,
-        } => plan_block(buffer, cursor, operator, first_line, last_line, left, right),
-    }
+        } => plan_block(buffer, cursor, operator, first_line, last_line, left, right)?,
+    })
 }
 
 fn plan_characterwise(
@@ -237,15 +242,17 @@ fn plan_characterwise(
     cursor: Cursor,
     operator: Operator,
     range: CharRange,
-) -> EditPlan {
+) -> TextRead<EditPlan> {
     // An empty range writes no register, so it keeps the clipboard.
-    let value = (range.len_chars() > 0).then(|| {
-        RegisterValue::characterwise(buffer.range_text(range)).expect("the value is bounded")
-    });
+    let value = if range.len_chars() > 0 {
+        Some(RegisterValue::characterwise(buffer.range_text(range)?).expect("the value is bounded"))
+    } else {
+        None
+    };
     let start = range.start();
     let target = CursorTarget::At {
-        line: buffer.char_to_line(start).get(),
-        column: buffer.char_to_column(start).get(),
+        line: buffer.char_to_line(start)?.get(),
+        column: buffer.char_to_column(start)?.get(),
     };
     let transaction = match operator {
         Operator::Yank => None,
@@ -253,16 +260,16 @@ fn plan_characterwise(
         // Undo of a change returns to the place where the typing started.
         Operator::Change => Some(EditTransaction::single(start, TextChange::delete(range))),
         Operator::Delete => Some(EditTransaction::single(
-            cursor.position(buffer),
+            cursor.position(buffer)?,
             TextChange::delete(range),
         )),
     };
-    EditPlan {
+    Ok(EditPlan {
         transaction,
         value,
         cursor: target,
         next_mode: next_mode(operator),
-    }
+    })
 }
 
 fn plan_linewise(
@@ -272,14 +279,14 @@ fn plan_linewise(
     operator: Operator,
     first: LineIndex,
     last: LineIndex,
-) -> EditPlan {
+) -> TextRead<EditPlan> {
     let value =
-        RegisterValue::linewise(lines_text(buffer, first, last)).expect("the value is bounded");
+        RegisterValue::linewise(lines_text(buffer, first, last)?).expect("the value is bounded");
     // A delete or a change of a buffer without a line removes nothing, so it
     // keeps the register.
     let empty = buffer.logical_len_bytes() == 0;
     let removed = (!empty).then(|| value.clone());
-    match operator {
+    Ok(match operator {
         Operator::Yank => EditPlan {
             transaction: None,
             value: Some(value),
@@ -290,12 +297,12 @@ fn plan_linewise(
             next_mode: NextMode::Normal,
         },
         Operator::Delete => {
-            let range = linewise_delete_range(buffer, first, last);
+            let range = linewise_delete_range(buffer, first, last)?;
             let every_line = first.get() == 0 && last.get() + 1 == buffer.line_count();
             // One empty line has no character to remove, but a delete of it
             // still leaves a buffer without a line.
+            let at = cursor.position(buffer)?;
             let transaction = (range.len_chars() > 0 || (every_line && !empty)).then(|| {
-                let at = cursor.position(buffer);
                 if every_line {
                     EditTransaction::removing_every_line(at, range)
                 } else {
@@ -312,13 +319,13 @@ fn plan_linewise(
         Operator::Change => {
             // A linewise change keeps one line and its indent, like Vim with
             // automatic indent, so the following insert starts at that indent.
-            let rendered = indent.render(indent.measure(&buffer.line_text(first)).columns);
+            let rendered = indent.render(indent.measure(&buffer.line_text(first)?).columns);
             let column = rendered.chars().count();
-            let range = line_content_range(buffer, first, last);
+            let range = line_content_range(buffer, first, last)?;
             // Undo returns to the end of the indent that the change keeps.
             let typed_at = buffer
                 .char_position(
-                    buffer.line_start(first).get() + column.min(buffer.line_len_chars(first)),
+                    buffer.line_start(first)?.get() + column.min(buffer.line_len_chars(first)?),
                 )
                 .expect("the column stays inside the line");
             EditPlan {
@@ -334,7 +341,7 @@ fn plan_linewise(
                 next_mode: NextMode::Insert,
             }
         }
-    }
+    })
 }
 
 fn plan_block(
@@ -345,28 +352,28 @@ fn plan_block(
     last_line: LineIndex,
     left: usize,
     right: usize,
-) -> EditPlan {
+) -> TextRead<EditPlan> {
     let mut pieces = Vec::new();
     let mut changes = Vec::new();
     for index in first_line.get()..=last_line.get() {
         let line = buffer
             .line_index(index)
             .expect("the selection lines come from the buffer");
-        let len_chars = buffer.line_len_chars(line);
+        let len_chars = buffer.line_len_chars(line)?;
         // A line that is shorter than the block left edge receives no change.
         if len_chars < left {
             pieces.push(String::new());
             continue;
         }
-        let columns = span::covered_columns(buffer, line, left, right);
+        let columns = span::covered_columns(buffer, line, left, right)?;
         let start = buffer
-            .char_position(buffer.line_start(line).get() + columns.start)
+            .char_position(buffer.line_start(line)?.get() + columns.start)
             .expect("the left edge stays inside the line");
         let end = buffer
-            .char_position(buffer.line_start(line).get() + columns.end)
+            .char_position(buffer.line_start(line)?.get() + columns.end)
             .expect("the right edge clamps to the line length");
         let range = CharRange::new(start, end).expect("the left edge precedes the right edge");
-        pieces.push(buffer.range_text(range));
+        pieces.push(buffer.range_text(range)?);
         if range.len_chars() > 0 {
             changes.push(TextChange::delete(range));
         }
@@ -377,16 +384,16 @@ fn plan_block(
         Operator::Yank => None,
         // A block larger than the transaction bound applies no change, so the
         // buffer never holds half of a rectangle.
-        Operator::Delete => EditTransaction::new(cursor.position(buffer), changes).ok(),
+        Operator::Delete => EditTransaction::new(cursor.position(buffer)?, changes).ok(),
         Operator::Change => {
-            let columns = span::covered_columns(buffer, first_line, left, right);
+            let columns = span::covered_columns(buffer, first_line, left, right)?;
             let typed_at = buffer
-                .char_position(buffer.line_start(first_line).get() + columns.start)
+                .char_position(buffer.line_start(first_line)?.get() + columns.start)
                 .expect("the block edge stays inside the first line");
             EditTransaction::new(typed_at, changes).ok()
         }
     };
-    EditPlan {
+    Ok(EditPlan {
         transaction,
         value: Some(value),
         cursor: CursorTarget::At {
@@ -394,5 +401,5 @@ fn plan_block(
             column: left,
         },
         next_mode: next_mode(operator),
-    }
+    })
 }

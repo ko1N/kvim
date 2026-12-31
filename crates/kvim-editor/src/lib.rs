@@ -13,6 +13,14 @@
 //! value in and out. See `docs/text-model.md`, `docs/input-actions.md`,
 //! `docs/windows.md`, and `docs/clipboard.md`.
 //!
+//! Each function that reads buffer text returns a
+//! [`TextRead`](kvim_core::TextRead). A command that reaches text that is not
+//! resident returns [`NotResident`](kvim_core::NotResident). It can already
+//! have changed the state, the window, the registers, or the buffer by then, so
+//! the caller runs a command on copies and drops them on that result. The same
+//! command then runs on a worker over text that reads every line. See
+//! `docs/large-files.md`.
+//!
 //! # Examples
 //!
 //! ```
@@ -43,13 +51,13 @@
 //! let mut state = EditingState::new();
 //!
 //! // `yy` yanks the current line, and `p` pastes it below.
-//! state.apply(&mut context, &mut window, Command::YankLine, None);
+//! state.apply(&mut context, &mut window, Command::YankLine, None).unwrap();
 //! assert_eq!(
 //!     context.registers.unnamed().map(|value| value.shape()),
 //!     Some(RegisterShape::Linewise),
 //! );
 //!
-//! let outcome = state.apply(&mut context, &mut window, Command::PasteAfter, None);
+//! let outcome = state.apply(&mut context, &mut window, Command::PasteAfter, None).unwrap();
 //! let outcome = outcome.outcome();
 //! assert_eq!(outcome, CommandOutcome::Changed);
 //! assert_eq!(context.buffer.to_string(), "fn main() {\nfn main() {\n    let value = 1;\n}\n");

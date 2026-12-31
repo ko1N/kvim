@@ -105,6 +105,7 @@ impl Editor {
                 let (mut context, state, window) = self.context();
                 outcome = state
                     .apply_operator(&mut context, window, pending, command, count, register)
+                    .unwrap()
                     .outcome();
                 (count, register) = (None, None);
                 continue;
@@ -126,6 +127,7 @@ impl Editor {
             let (mut context, state, window) = self.context();
             outcome = state
                 .apply_with_register(&mut context, window, command, count, register)
+                .unwrap()
                 .outcome();
             (count, register) = (None, None);
         }
@@ -135,13 +137,15 @@ impl Editor {
     fn insert_key(&mut self, key: &str) -> CommandOutcome {
         let (mut context, state, window) = self.context();
         let result = match key {
-            "<CR>" => state.insert_line_break(&mut context, window),
-            "<BS>" => state.delete_backward(&mut context, window),
-            "<C-W>" => state.delete_word_backward(&mut context, window),
-            "<Tab>" => state.insert_text(&mut context, window, "    "),
+            "<CR>" => state.insert_line_break(&mut context, window).unwrap(),
+            "<BS>" => state.delete_backward(&mut context, window).unwrap(),
+            "<C-W>" => state.delete_word_backward(&mut context, window).unwrap(),
+            "<Tab>" => state.insert_text(&mut context, window, "    ").unwrap(),
             "<Esc>" | "<Left>" | "<Right>" | "<Up>" | "<Down>" | "<Home>" | "<End>"
-            | "<C-Left>" => state.apply(&mut context, window, command_of(key, false), None),
-            text => state.insert_text(&mut context, window, text),
+            | "<C-Left>" => state
+                .apply(&mut context, window, command_of(key, false), None)
+                .unwrap(),
+            text => state.insert_text(&mut context, window, text).unwrap(),
         };
         result.outcome()
     }
@@ -646,8 +650,8 @@ fn a_pointer_move_removes_the_unused_indent_of_the_line_that_it_leaves() {
         let mut editor = Editor::new(INDENTED);
         editor.keys("o");
         let (mut context, state, window) = editor.context();
-        state.move_to(context.buffer, window, line, column);
-        state.leave_indent(&mut context, window);
+        state.move_to(context.buffer, window, line, column).unwrap();
+        state.leave_indent(&mut context, window).unwrap();
         editor.keys("<Esc>");
         assert_eq!(editor.shown().0, expected, "line {line}");
     }
@@ -655,7 +659,7 @@ fn a_pointer_move_removes_the_unused_indent_of_the_line_that_it_leaves() {
     let mut editor = Editor::new(INDENTED);
     editor.keys("o");
     let (mut context, state, window) = editor.context();
-    state.leave_buffer(&mut context, window);
+    state.leave_buffer(&mut context, window).unwrap();
     assert_eq!(editor.shown().0, "    ab\n\ncd");
 }
 
@@ -709,7 +713,9 @@ fn a_change_from_outside_joins_the_step_and_drops_the_block_rows() {
     let formatted =
         kvim_core::EditTransaction::single(at, kvim_core::TextChange::insert(at, "// "));
     let (mut context, state, window) = editor.context();
-    state.apply_transaction(&mut context, window, formatted);
+    state
+        .apply_transaction(&mut context, window, formatted)
+        .unwrap();
 
     editor.keys("Y<Esc>");
     assert_eq!(editor.shown().0, "XYab\ncd// ");
@@ -722,7 +728,7 @@ fn leaving_insert_mode_without_esc_keeps_the_change_for_dot() {
     let mut editor = Editor::new("ab\n");
     editor.keys("iX");
     let (mut context, state, window) = editor.context();
-    state.leave_buffer(&mut context, window);
+    state.leave_buffer(&mut context, window).unwrap();
     assert_eq!(editor.state.mode(), Mode::Normal);
     editor.keys(".");
     assert_eq!(editor.shown().0, "XXab");

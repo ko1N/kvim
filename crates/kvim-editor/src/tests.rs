@@ -7,6 +7,7 @@ use super::{
     Registers, SearchDirection, SearchError, SearchQuery, Selection, Viewport, ViewportAlignment,
     WindowState,
 };
+use crate::{Operator, PendingOperator};
 use kvim_core::{CharRange, EditTransaction, TextBuffer, TextChange};
 use kvim_input::{Command, Mode};
 use kvim_settings::{CaseSensitivity, DisplaySettings, EditorSettings, SearchSettings};
@@ -67,25 +68,33 @@ fn viewport_wheel_scrolls_within_buffer_bounds_and_keeps_scrolloff() {
     };
 
     let down = window(6, 80).scrolled_down(&buffer, 3, ColumnLimit::LastCharacter, &display);
-    assert_eq!(down.viewport().first_line(), 3);
-    assert_eq!(down.cursor().line().get(), 5);
+    assert_eq!(down.unwrap().viewport().first_line(), 3);
+    assert_eq!(down.unwrap().cursor().line().get(), 5);
 
-    let bottom =
-        down.scrolled_down_to_last_page(&buffer, 100, ColumnLimit::LastCharacter, &display);
-    assert_eq!(bottom.viewport().first_line(), 4);
-    assert_eq!(bottom.cursor().line().get(), 6);
+    let bottom = down.unwrap().scrolled_down_to_last_page(
+        &buffer,
+        100,
+        ColumnLimit::LastCharacter,
+        &display,
+    );
+    assert_eq!(bottom.unwrap().viewport().first_line(), 4);
+    assert_eq!(bottom.unwrap().cursor().line().get(), 6);
 
-    let up = bottom.scrolled_up(&buffer, 2, ColumnLimit::LastCharacter, &display);
-    assert_eq!(up.viewport().first_line(), 2);
-    assert_eq!(up.cursor().line().get(), 5);
+    let up = bottom
+        .unwrap()
+        .scrolled_up(&buffer, 2, ColumnLimit::LastCharacter, &display);
+    assert_eq!(up.unwrap().viewport().first_line(), 2);
+    assert_eq!(up.unwrap().cursor().line().get(), 5);
 
-    let top = up.scrolled_up(&buffer, 100, ColumnLimit::LastCharacter, &display);
-    assert_eq!(top.viewport().first_line(), 0);
-    assert_eq!(top.cursor().line().get(), 3);
+    let top = up
+        .unwrap()
+        .scrolled_up(&buffer, 100, ColumnLimit::LastCharacter, &display);
+    assert_eq!(top.unwrap().viewport().first_line(), 0);
+    assert_eq!(top.unwrap().cursor().line().get(), 3);
 
     let short = window(2, 80).scrolled_down(&buffer, 3, ColumnLimit::LastCharacter, &display);
-    assert_eq!(short.viewport().first_line(), 3);
-    assert_eq!(short.cursor().line().get(), 3);
+    assert_eq!(short.unwrap().viewport().first_line(), 3);
+    assert_eq!(short.unwrap().cursor().line().get(), 3);
 }
 
 fn apply(
@@ -104,7 +113,10 @@ fn apply(
         language_indent_width: None,
         registers: &mut registers,
     };
-    state.apply(&mut context, view, command, repeat).outcome()
+    state
+        .apply(&mut context, view, command, repeat)
+        .unwrap()
+        .outcome()
 }
 
 fn search(
@@ -127,7 +139,10 @@ fn search(
         language_indent_width: None,
         registers: &mut registers,
     };
-    state.apply(&mut context, view, command, None).outcome()
+    state
+        .apply(&mut context, view, command, None)
+        .unwrap()
+        .outcome()
 }
 
 fn position(view: &WindowState) -> (usize, usize) {
@@ -823,7 +838,7 @@ fn each_visual_mode_produces_its_own_selection_shape() {
     let mut state = EditingState::new();
     let mut view = window(10, 80);
     assert!(
-        state.selection(&text, &view).is_none(),
+        state.selection(&text, &view).unwrap().is_none(),
         "Normal mode holds no selection"
     );
 
@@ -838,6 +853,7 @@ fn each_visual_mode_produces_its_own_selection_shape() {
     assert_eq!(state.mode(), Mode::Visual);
     match state
         .selection(&text, &view)
+        .unwrap()
         .expect("Visual mode holds a selection")
     {
         Selection::Characterwise(range) => {
@@ -860,6 +876,7 @@ fn each_visual_mode_produces_its_own_selection_shape() {
     apply(&mut text, &mut state, &mut view, Command::MoveDown, None);
     match state
         .selection(&text, &view)
+        .unwrap()
         .expect("Visual Line mode holds a selection")
     {
         Selection::Linewise { first, last } => {
@@ -882,6 +899,7 @@ fn each_visual_mode_produces_its_own_selection_shape() {
     apply(&mut text, &mut state, &mut view, Command::MoveRight, None);
     match state
         .selection(&text, &view)
+        .unwrap()
         .expect("Visual Block mode holds a selection")
     {
         Selection::Block {
@@ -920,6 +938,7 @@ fn a_selection_grows_in_both_directions_from_its_anchor() {
     );
     match state
         .selection(&text, &view)
+        .unwrap()
         .expect("Visual mode holds a selection")
     {
         Selection::Characterwise(range) => {
@@ -945,7 +964,7 @@ fn a_change_between_visual_modes_keeps_the_anchor() {
         Command::EnterVisualLine,
         None,
     );
-    match state.mode_state(&text, &view) {
+    match state.mode_state(&text, &view).unwrap() {
         ModeState::VisualLine { anchor } => assert_eq!(anchor.get(), 1),
         other => panic!("the mode state is {other:?}"),
     }
@@ -958,7 +977,7 @@ fn a_change_between_visual_modes_keeps_the_anchor() {
         None,
     );
     assert_eq!(state.mode(), Mode::Normal);
-    assert!(state.selection(&text, &view).is_none());
+    assert!(state.selection(&text, &view).unwrap().is_none());
 }
 
 #[test]
@@ -974,15 +993,15 @@ fn insert_mode_allows_one_more_column_than_the_other_modes() {
         "Normal mode stays on the last character"
     );
 
-    state.enter_mode(&text, &mut view, Mode::Insert);
-    state.move_to(&text, &mut view, 0, 2);
+    state.enter_mode(&text, &mut view, Mode::Insert).unwrap();
+    state.move_to(&text, &mut view, 0, 2).unwrap();
     assert_eq!(
         position(&view),
         (0, 2),
         "Insert mode stands after the last character"
     );
 
-    state.enter_mode(&text, &mut view, Mode::Normal);
+    state.enter_mode(&text, &mut view, Mode::Normal).unwrap();
     assert_eq!(
         position(&view),
         (0, 1),
@@ -1012,6 +1031,7 @@ fn a_query_holds_one_line_and_has_no_length_bound() {
             SearchDirection::Forward,
             &SearchSettings::default(),
         )
+        .unwrap()
         .expect("the long query matches");
     assert_eq!(found.get(), 3);
 }
@@ -1038,6 +1058,7 @@ fn the_case_rule_selects_the_matches() {
             .expect("the test query holds one short line");
         let found: Vec<usize> = query
             .matches(&text, &settings)
+            .unwrap()
             .iter()
             .map(|position| position.get())
             .collect();
@@ -1051,7 +1072,13 @@ fn the_default_search_compares_the_case() {
     let text = buffer("foo bar\nFoo baz\nfoo qux\n");
     let query = SearchQuery::new("foo", SearchDirection::Forward)
         .expect("the test query holds one short line");
-    assert_eq!(query.matches(&text, &SearchSettings::default()).len(), 2);
+    assert_eq!(
+        query
+            .matches(&text, &SearchSettings::default())
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[test]
@@ -1202,7 +1229,7 @@ fn an_accepted_query_moves_the_cursor_and_the_viewport() {
     let mut state = EditingState::new();
     let mut view = window(2, 80);
     assert_eq!(
-        state.search(&context, &mut view, &query),
+        state.search(&context, &mut view, &query).unwrap(),
         CommandOutcome::Applied
     );
     assert_eq!(position(&view), (2, 0));
@@ -1219,14 +1246,17 @@ fn search_matches_characters_and_not_bytes() {
     let query = SearchQuery::new("wörld", SearchDirection::Forward)
         .expect("the test query holds one short line");
 
-    let matches = query.matches(&text, &settings);
+    let matches = query.matches(&text, &settings).unwrap();
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].get(), 6);
 
     // The smart-case rule folds a multi-byte character too.
     let folded = SearchQuery::new("wörld", SearchDirection::Forward)
         .expect("the test query holds one short line");
-    assert_eq!(folded.matches(&buffer("WÖRLD"), &settings).len(), 1);
+    assert_eq!(
+        folded.matches(&buffer("WÖRLD"), &settings).unwrap().len(),
+        1
+    );
 }
 
 #[test]
@@ -1237,23 +1267,53 @@ fn the_viewport_keeps_the_scroll_margin_at_both_edges() {
 
     // The viewport moves as little as possible, so a jump down stops with the
     // cursor two rows above the last window row.
-    let base = viewport(10, 80).reconciled(&text, Cursor::clamped(&text, 20, 0, limit), &display);
+    let base = viewport(10, 80)
+        .reconciled(
+            &text,
+            Cursor::clamped(&text, 20, 0, limit).unwrap(),
+            &display,
+        )
+        .unwrap();
     assert_eq!(base.first_line(), 13);
 
     // A cursor inside both margins leaves the viewport unchanged.
-    let steady = base.reconciled(&text, Cursor::clamped(&text, 16, 0, limit), &display);
+    let steady = base
+        .reconciled(
+            &text,
+            Cursor::clamped(&text, 16, 0, limit).unwrap(),
+            &display,
+        )
+        .unwrap();
     assert_eq!(steady.first_line(), 13);
 
     // The top edge scrolls up two rows before the cursor reaches the first row.
-    let top = base.reconciled(&text, Cursor::clamped(&text, 14, 0, limit), &display);
+    let top = base
+        .reconciled(
+            &text,
+            Cursor::clamped(&text, 14, 0, limit).unwrap(),
+            &display,
+        )
+        .unwrap();
     assert_eq!(top.first_line(), 12);
 
     // The bottom edge scrolls down two rows before the cursor reaches the last row.
-    let bottom = viewport(10, 80).reconciled(&text, Cursor::clamped(&text, 8, 0, limit), &display);
+    let bottom = viewport(10, 80)
+        .reconciled(
+            &text,
+            Cursor::clamped(&text, 8, 0, limit).unwrap(),
+            &display,
+        )
+        .unwrap();
     assert_eq!(bottom.first_line(), 1);
 
     // The margin stops at the last line, so the viewport shows the buffer end.
-    let end = viewport(10, 80).reconciled(&text, Cursor::clamped(&text, 100, 0, limit), &display);
+    let end = viewport(10, 80)
+        .reconciled(
+            &text,
+            Cursor::clamped(&text, 100, 0, limit).unwrap(),
+            &display,
+        )
+        .unwrap();
     assert_eq!(end.first_line(), 90);
 }
 
@@ -1264,11 +1324,23 @@ fn a_viewport_smaller_than_twice_the_margin_reduces_the_margin() {
     let limit = ColumnLimit::LastCharacter;
 
     // Three rows leave one row of margin.
-    let small = viewport(3, 80).reconciled(&text, Cursor::clamped(&text, 5, 0, limit), &display);
+    let small = viewport(3, 80)
+        .reconciled(
+            &text,
+            Cursor::clamped(&text, 5, 0, limit).unwrap(),
+            &display,
+        )
+        .unwrap();
     assert_eq!(small.first_line(), 4);
 
     // One row leaves no margin, and the cursor line stays visible.
-    let single = viewport(1, 80).reconciled(&text, Cursor::clamped(&text, 5, 0, limit), &display);
+    let single = viewport(1, 80)
+        .reconciled(
+            &text,
+            Cursor::clamped(&text, 5, 0, limit).unwrap(),
+            &display,
+        )
+        .unwrap();
     assert_eq!(single.first_line(), 5);
 }
 
@@ -1278,13 +1350,31 @@ fn the_horizontal_offset_follows_the_cursor_column() {
     let display = DisplaySettings::default();
     let limit = ColumnLimit::LastCharacter;
 
-    let start = viewport(10, 20).reconciled(&text, Cursor::clamped(&text, 0, 0, limit), &display);
+    let start = viewport(10, 20)
+        .reconciled(
+            &text,
+            Cursor::clamped(&text, 0, 0, limit).unwrap(),
+            &display,
+        )
+        .unwrap();
     assert_eq!(start.left_column(), 0);
 
-    let scrolled = start.reconciled(&text, Cursor::clamped(&text, 0, 30, limit), &display);
+    let scrolled = start
+        .reconciled(
+            &text,
+            Cursor::clamped(&text, 0, 30, limit).unwrap(),
+            &display,
+        )
+        .unwrap();
     assert_eq!(scrolled.left_column(), 15);
 
-    let back = scrolled.reconciled(&text, Cursor::clamped(&text, 0, 16, limit), &display);
+    let back = scrolled
+        .reconciled(
+            &text,
+            Cursor::clamped(&text, 0, 16, limit).unwrap(),
+            &display,
+        )
+        .unwrap();
     assert_eq!(back.left_column(), 12);
 }
 
@@ -1328,7 +1418,7 @@ fn an_alignment_stops_at_both_buffer_ends() {
     let last = text.line_count() - 1;
     let view = viewport(10, 80);
     let first = |line: usize, alignment| {
-        let cursor = Cursor::clamped(&text, line, 0, ColumnLimit::LastCharacter);
+        let cursor = Cursor::clamped(&text, line, 0, ColumnLimit::LastCharacter).unwrap();
         view.aligned(cursor, alignment, last, 2).first_line()
     };
 
@@ -1375,22 +1465,22 @@ fn a_wheel_down_never_moves_the_view_up() {
             last
         );
 
-        let mut view = view.reconciled(&text, &display);
+        let mut view = view.reconciled(&text, &display).unwrap();
         let mut before = view.first_line();
         for _ in 0..4 {
-            view = view.scrolled_down(&text, 3, limit, &display);
+            view = view.scrolled_down(&text, 3, limit, &display).unwrap();
             assert!(view.first_line() >= before, "scrolloff {scrolloff_rows}");
             before = view.first_line();
             // The settle step of a host changes nothing after a wheel step.
-            assert_eq!(view.reconciled(&text, &display), view);
+            assert_eq!(view.reconciled(&text, &display).unwrap(), view);
         }
         assert_eq!(view.first_line(), last, "the last line reaches the top row");
         assert_eq!(view.cursor().line().get(), last);
 
         // A wheel up shows the lines above again.
         let up = view.scrolled_up(&text, 3, limit, &display);
-        assert_eq!(up.first_line(), last - 3);
-        assert_eq!(up.cursor().line().get(), last);
+        assert_eq!(up.unwrap().first_line(), last - 3);
+        assert_eq!(up.unwrap().cursor().line().get(), last);
     }
 }
 
@@ -1408,7 +1498,9 @@ fn a_cursor_move_restores_the_margin_after_a_wheel_to_the_end() {
         Command::MoveLastLine,
         None,
     );
-    view = view.scrolled_down(&text, 100, ColumnLimit::LastCharacter, &display);
+    view = view
+        .scrolled_down(&text, 100, ColumnLimit::LastCharacter, &display)
+        .unwrap();
     assert_eq!(view.first_line(), last);
 
     // Neovim: `k` shows line 97 of 100 first, with the cursor on line 99.
@@ -1424,7 +1516,7 @@ fn a_drag_scroll_stops_at_the_last_page() {
     let display = DisplaySettings::default();
     let limit = ColumnLimit::LastCharacter;
     let view = window(10, 80).scrolled_down_to_last_page(&text, 1000, limit, &display);
-    assert_eq!(view.first_line(), last - 9);
+    assert_eq!(view.unwrap().first_line(), last - 9);
 }
 
 #[test]
@@ -1490,13 +1582,17 @@ fn a_window_follows_the_lines_that_another_window_changes() {
     for (name, first, removed, inserted, cursor, top) in cases {
         let mut text = buffer(&original);
         let mut view = window(10, 80);
-        view.cursor = Cursor::clamped(&text, 24, 3, ColumnLimit::LastCharacter);
+        view.cursor = Cursor::clamped(&text, 24, 3, ColumnLimit::LastCharacter).unwrap();
         view.viewport = view.viewport.with_first_line(19);
-        let start = text.line_start(text.line_index(first).expect("the line exists"));
-        let end = text.line_start(
-            text.line_index(first + removed)
-                .expect("the line after the range exists"),
-        );
+        let start = text
+            .line_start(text.line_index(first).expect("the line exists"))
+            .unwrap();
+        let end = text
+            .line_start(
+                text.line_index(first + removed)
+                    .expect("the line after the range exists"),
+            )
+            .unwrap();
         let range = CharRange::new(start, end).expect("the range ascends");
         text.apply(EditTransaction::single(
             start,
@@ -1504,15 +1600,17 @@ fn a_window_follows_the_lines_that_another_window_changes() {
         ))
         .expect("the range lies inside the text");
 
-        let followed = view.following(
-            &text,
-            text.line_splices(),
-            ColumnLimit::LastCharacter,
-            &DisplaySettings {
-                scrolloff_rows: 0,
-                ..DisplaySettings::default()
-            },
-        );
+        let followed = view
+            .following(
+                &text,
+                text.line_splices(),
+                ColumnLimit::LastCharacter,
+                &DisplaySettings {
+                    scrolloff_rows: 0,
+                    ..DisplaySettings::default()
+                },
+            )
+            .unwrap();
         assert_eq!(
             (position(&followed), followed.first_line()),
             (cursor, top),
@@ -1521,12 +1619,14 @@ fn a_window_follows_the_lines_that_another_window_changes() {
 
         // The undo relates the lines in the other direction.
         text.undo().expect("one change applied");
-        let restored = followed.following(
-            &text,
-            text.line_splices(),
-            ColumnLimit::LastCharacter,
-            &DisplaySettings::default(),
-        );
+        let restored = followed
+            .following(
+                &text,
+                text.line_splices(),
+                ColumnLimit::LastCharacter,
+                &DisplaySettings::default(),
+            )
+            .unwrap();
         if removed == 0 || first + removed <= 24 {
             assert_eq!(restored.cursor().line().get(), 24, "{name} undone");
         }
@@ -1600,8 +1700,144 @@ fn a_huge_count_of_a_search_move_reduces_by_the_round() {
         language_indent_width: None,
         registers: &mut registers,
     };
-    state.apply(&mut context, &mut view, Command::SearchNext, count(HUGE));
+    state
+        .apply(&mut context, &mut view, Command::SearchNext, count(HUGE))
+        .unwrap();
     // The matches form a round of three, and 999,999,999 is a multiple of
     // three, so the cursor ends on the first match after the start.
     assert_eq!(position(&view), (0, 0));
+}
+
+/// A text of far more than one page: an open bracket, many lines, and its
+/// partner.
+fn far_text() -> TextBuffer {
+    let mut text = String::from("call(\n");
+    for line in 0..3 * kvim_core::PAGE_BYTES / 10 {
+        text.push_str(&format!("{line:09}\n"));
+    }
+    text.push_str("needle)\n");
+    buffer(&text)
+}
+
+/// Runs one Normal-mode command on a copy of the text with the first lines
+/// pinned, and then on a snapshot that reads every line.
+fn far_command(
+    command: Command,
+    count: Option<NonZeroU32>,
+    search: Option<&SearchQuery>,
+) -> (
+    Result<CommandOutcome, kvim_core::NotResident>,
+    CommandOutcome,
+    WindowState,
+) {
+    let text = far_text();
+    let settings = EditorSettings::default();
+    let run = |text: &mut TextBuffer| {
+        let mut registers = Registers::default();
+        let mut context = EditContext {
+            buffer: text,
+            settings: &settings,
+            search,
+            language_indent_width: None,
+            registers: &mut registers,
+        };
+        let mut window = window(24, 80);
+        let mut state = EditingState::new();
+        let outcome = state
+            .apply(&mut context, &mut window, command, count)
+            .map(|result| result.outcome());
+        (outcome, window)
+    };
+    let mut pinned = text.clone();
+    pinned.pin_lines(Some(0..24));
+    let (on_loop, _) = run(&mut pinned);
+    let (on_worker, window) = run(&mut text.snapshot());
+    (
+        on_loop,
+        on_worker.expect("a snapshot reads every line"),
+        window,
+    )
+}
+
+#[test]
+fn a_pair_jump_to_a_far_partner_is_not_resident() {
+    let (on_loop, on_worker, window) = far_command(Command::MoveMatchingBracket, None, None);
+    assert_eq!(on_loop, Err(kvim_core::NotResident));
+    assert_eq!(on_worker, CommandOutcome::Applied);
+    assert_eq!(window.cursor().line().get(), far_text().line_count() - 1);
+}
+
+#[test]
+fn a_counted_motion_to_a_far_line_is_not_resident() {
+    let (on_loop, on_worker, window) = far_command(Command::MoveDown, count(50_000), None);
+    assert_eq!(on_loop, Err(kvim_core::NotResident));
+    assert_eq!(on_worker, CommandOutcome::Applied);
+    assert_eq!(window.cursor().line().get(), far_text().line_count() - 1);
+}
+
+#[test]
+fn a_text_object_with_a_far_delimiter_is_not_resident() {
+    let text = far_text();
+    let settings = EditorSettings::default();
+    let yank_inside = |text: &mut TextBuffer| {
+        let mut registers = Registers::default();
+        let mut context = EditContext {
+            buffer: text,
+            settings: &settings,
+            search: None,
+            language_indent_width: None,
+            registers: &mut registers,
+        };
+        let mut window = window(24, 80);
+        let mut state = EditingState::new();
+        state.move_to(context.buffer, &mut window, 0, 4)?;
+        let pending = PendingOperator {
+            operator: Operator::Yank,
+            count: None,
+        };
+        let result = state.apply_operator(
+            &mut context,
+            &mut window,
+            pending,
+            Command::SelectInnerParen,
+            None,
+            None,
+        )?;
+        Ok((
+            result.outcome(),
+            registers.unnamed().map(|value| value.text().len()),
+        ))
+    };
+    let mut pinned = text.clone();
+    pinned.pin_lines(Some(0..24));
+    assert_eq!(yank_inside(&mut pinned), Err(kvim_core::NotResident));
+    let (outcome, yanked) = yank_inside(&mut text.snapshot()).expect("a snapshot reads every line");
+    assert_eq!(outcome, CommandOutcome::Applied);
+    assert_eq!(yanked, Some(text.len_bytes() - "call(".len() - ")\n".len()));
+}
+
+#[test]
+fn a_search_for_a_far_match_is_not_resident() {
+    let query = SearchQuery::new("needle", SearchDirection::Forward)
+        .expect("the test query holds one short line");
+    let (on_loop, on_worker, window) = far_command(Command::SearchNext, None, Some(&query));
+    assert_eq!(on_loop, Err(kvim_core::NotResident));
+    assert_eq!(on_worker, CommandOutcome::Applied);
+    assert_eq!(window.cursor().line().get(), far_text().line_count() - 1);
+}
+
+#[test]
+fn a_command_inside_the_pinned_lines_runs_on_the_loop() {
+    for command in [
+        Command::MoveDown,
+        Command::MoveNextWordStart,
+        Command::DeleteLine,
+    ] {
+        let (on_loop, on_worker, _) = far_command(command, count(3), None);
+        assert_eq!(on_loop, Ok(on_worker), "{command:?}");
+    }
+    let query = SearchQuery::new("0000000", SearchDirection::Forward)
+        .expect("the test query holds one short line");
+    let (on_loop, on_worker, _) = far_command(Command::SearchNext, None, Some(&query));
+    assert_eq!(on_loop, Ok(on_worker));
 }

@@ -6,7 +6,7 @@
 //! bounded, and an object that finds no pair returns `None`, so the buffer stays
 //! unchanged. See `docs/input-actions.md`.
 
-use kvim_core::{CharRange, TextBuffer};
+use kvim_core::{CharRange, TextBuffer, TextRead};
 use kvim_input::Command;
 
 use super::cursor::Cursor;
@@ -173,13 +173,16 @@ pub enum TextObjectKind {
 ///
 /// let buffer = TextBuffer::from_text("call(alpha)\n", kvim_core::BufferBytesMax::default())
 ///     .expect("the text is small");
-/// let cursor = Cursor::clamped(&buffer, 0, 6, ColumnLimit::LastCharacter);
+/// let cursor = Cursor::clamped(&buffer, 0, 6, ColumnLimit::LastCharacter).unwrap();
 ///
 /// let object = TextObject::of_command(Command::SelectInnerParen)
 ///     .expect("the command names a text object");
 /// assert_eq!(object.scope(), TextObjectScope::Inner);
 ///
-/// let range = object.range(&buffer, cursor, 1).expect("the pair closes");
+/// let range = object
+///     .range(&buffer, cursor, 1)
+///     .expect("every line is resident")
+///     .expect("the pair closes");
 /// assert_eq!(range.start().get(), 5);
 /// assert_eq!(range.end().get(), 10);
 /// ```
@@ -249,13 +252,17 @@ impl TextObject {
     /// Returns `None` when no pair encloses the cursor inside the scan bound,
     /// so the caller changes nothing. The count names an outer pair, which only
     /// a balanced pair has.
-    #[must_use]
-    pub fn range(self, buffer: &TextBuffer, cursor: Cursor, count: usize) -> Option<CharRange> {
+    pub fn range(
+        self,
+        buffer: &TextBuffer,
+        cursor: Cursor,
+        count: usize,
+    ) -> TextRead<Option<CharRange>> {
         debug_assert!(
             count > 0,
             "the caller turns the optional count into at least one repetition"
         );
-        let (start, end) = match self.kind {
+        let bounds = match self.kind {
             TextObjectKind::Word(word) => word_bounds(buffer, cursor, word, self.scope, count)?,
             TextObjectKind::Delimiter(delimiter) => match delimiter.shape() {
                 DelimiterShape::Balanced { open, close } => {
@@ -266,9 +273,11 @@ impl TextObject {
                 }
             },
         };
-        let start = buffer.char_position(start).ok()?;
-        let end = buffer.char_position(end).ok()?;
-        CharRange::new(start, end).ok()
+        Ok(bounds.and_then(|(start, end)| {
+            let start = buffer.char_position(start).ok()?;
+            let end = buffer.char_position(end).ok()?;
+            CharRange::new(start, end).ok()
+        }))
     }
 }
 
@@ -303,20 +312,20 @@ impl<'a> CharReader<'a> {
     ///
     /// A position on a line terminator answers with a line break, which equals
     /// no delimiter. A position at the end of the buffer answers with `None`.
-    pub(super) fn char_at(&mut self, position: usize) -> Option<char> {
+    pub(super) fn char_at(&mut self, position: usize) -> TextRead<Option<char>> {
         if position >= self.len_chars {
-            return None;
+            return Ok(None);
         }
-        let line = self.load(position);
-        Some(
+        let line = self.load(position)?;
+        Ok(Some(
             line.chars
                 .get(position - line.start)
                 .copied()
                 .unwrap_or('\n'),
-        )
+        ))
     }
 
-    fn load(&mut self, position: usize) -> &LoadedLine {
+    fn load(&mut self, position: usize) -> TextRead<&LoadedLine> {
         let loaded = self.line.as_ref().is_some_and(|line| {
             position >= line.start && position <= line.start + line.chars.len()
         });
@@ -325,15 +334,16 @@ impl<'a> CharReader<'a> {
                 .buffer
                 .char_position(position)
                 .expect("the caller stays inside the buffer");
-            let index = self.buffer.char_to_line(at);
+            let index = self.buffer.char_to_line(at)?;
             self.line = Some(LoadedLine {
-                start: self.buffer.line_start(index).get(),
-                chars: self.buffer.line_text(index).chars().collect(),
+                start: self.buffer.line_start(index)?.get(),
+                chars: self.buffer.line_text(index)?.chars().collect(),
             });
         }
-        self.line
+        Ok(self
+            .line
             .as_ref()
-            .expect("the branch above loads the line of the position")
+            .expect("the branch above loads the line of the position"))
     }
 }
 
@@ -348,23 +358,32 @@ fn balanced_bounds(
     close: char,
     scope: TextObjectScope,
     count: usize,
-) -> Option<(usize, usize)> {
+) -> TextRead<Option<(usize, usize)>> {
     let mut reader = CharReader::new(buffer);
     let len_chars = buffer.len_chars();
-    let from = cursor.position(buffer).get();
-    let mut pair = reader.enclosing_pair(len_chars, from, open, close)?;
+    let from = cursor.position(buffer)?.get();
+    let Some(mut pair) = reader.enclosing_pair(len_chars, from, open, close)? else {
+        return Ok(None);
+    };
     for _ in 1..count {
         // Both scans start outside the pair, so they pass every complete pair
         // beside it and stop on the delimiters of the outer one.
-        let open_index = reader.scan_backward(pair.0.checked_sub(1)?, open, close)?;
-        let close_index = reader.scan_forward(len_chars, pair.1 + 1, open, close)?;
+        let Some(before) = pair.0.checked_sub(1) else {
+            return Ok(None);
+        };
+        let (Some(open_index), Some(close_index)) = (
+            reader.scan_backward(before, open, close)?,
+            reader.scan_forward(len_chars, pair.1 + 1, open, close)?,
+        ) else {
+            return Ok(None);
+        };
         pair = (open_index, close_index);
     }
     let (open_index, close_index) = pair;
-    Some(match scope {
+    Ok(Some(match scope {
         TextObjectScope::Inner => (open_index + 1, close_index),
         TextObjectScope::Around => (open_index, close_index + 1),
-    })
+    }))
 }
 
 impl CharReader<'_> {
@@ -378,29 +397,38 @@ impl CharReader<'_> {
         from: usize,
         open: char,
         close: char,
-    ) -> Option<(usize, usize)> {
-        let at = self.char_at(from);
+    ) -> TextRead<Option<(usize, usize)>> {
+        let at = self.char_at(from)?;
         let open_index = if at == Some(open) {
-            from
+            Some(from)
         } else {
             let start = if at == Some(close) {
-                from.checked_sub(1)?
+                from.checked_sub(1)
             } else {
-                from
+                Some(from)
             };
-            self.scan_backward(start, open, close)?
+            match start {
+                Some(start) => self.scan_backward(start, open, close)?,
+                None => None,
+            }
+        };
+        let Some(open_index) = open_index else {
+            return Ok(None);
         };
         let close_index = if at == Some(close) {
             from
         } else {
             let start = if at == Some(open) { from + 1 } else { from };
-            self.scan_forward(len_chars, start, open, close)?
+            let Some(found) = self.scan_forward(len_chars, start, open, close)? else {
+                return Ok(None);
+            };
+            found
         };
         debug_assert!(
             open_index <= close_index,
             "the scan starts inside the pair, so the open delimiter never follows the close delimiter"
         );
-        Some((open_index, close_index))
+        Ok(Some((open_index, close_index)))
     }
 
     /// Scans backward for the open delimiter that no closer inside the run matched.
@@ -408,20 +436,30 @@ impl CharReader<'_> {
     /// The scan has no limit of its own (D-022): it stops at the first character
     /// of the buffer, so the buffer bound covers it. A pair that does not open
     /// names no object.
-    pub(super) fn scan_backward(&mut self, from: usize, open: char, close: char) -> Option<usize> {
+    pub(super) fn scan_backward(
+        &mut self,
+        from: usize,
+        open: char,
+        close: char,
+    ) -> TextRead<Option<usize>> {
         let mut depth = 0usize;
         let mut position = from;
         loop {
-            let character = self.char_at(position)?;
+            let Some(character) = self.char_at(position)? else {
+                return Ok(None);
+            };
             if character == close {
                 depth += 1;
             } else if character == open {
                 if depth == 0 {
-                    return Some(position);
+                    return Ok(Some(position));
                 }
                 depth -= 1;
             }
-            position = position.checked_sub(1)?;
+            let Some(before) = position.checked_sub(1) else {
+                return Ok(None);
+            };
+            position = before;
         }
     }
 
@@ -436,20 +474,22 @@ impl CharReader<'_> {
         from: usize,
         open: char,
         close: char,
-    ) -> Option<usize> {
+    ) -> TextRead<Option<usize>> {
         let mut depth = 0usize;
         for position in from..len_chars {
-            let character = self.char_at(position)?;
+            let Some(character) = self.char_at(position)? else {
+                return Ok(None);
+            };
             if character == open {
                 depth += 1;
             } else if character == close {
                 if depth == 0 {
-                    return Some(position);
+                    return Ok(Some(position));
                 }
                 depth -= 1;
             }
         }
-        None
+        Ok(None)
     }
 }
 
@@ -464,15 +504,15 @@ fn flat_bounds(
     quote: char,
     scope: TextObjectScope,
     count: usize,
-) -> Option<(usize, usize)> {
+) -> TextRead<Option<(usize, usize)>> {
     if count > 1 {
-        return None;
+        return Ok(None);
     }
     let line = cursor.line();
-    let line_start = buffer.line_start(line).get();
+    let line_start = buffer.line_start(line)?.get();
     let cursor_column = cursor.column().get();
     let mut open: Option<usize> = None;
-    for (column, character) in buffer.line_text(line).chars().enumerate() {
+    for (column, character) in buffer.line_text(line)?.chars().enumerate() {
         if character != quote {
             continue;
         }
@@ -485,14 +525,14 @@ fn flat_bounds(
                     open = None;
                     continue;
                 }
-                return Some(match scope {
+                return Ok(Some(match scope {
                     TextObjectScope::Inner => (line_start + start + 1, line_start + column),
                     TextObjectScope::Around => (line_start + start, line_start + column + 1),
-                });
+                }));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// Returns the first character position and the position after one word object.
@@ -506,12 +546,12 @@ fn word_bounds(
     kind: WordKind,
     scope: TextObjectScope,
     count: usize,
-) -> Option<(usize, usize)> {
+) -> TextRead<Option<(usize, usize)>> {
     let line = cursor.line();
-    let line_start = buffer.line_start(line).get();
-    let chars = grapheme::cluster_bases(&buffer.line_text(line));
+    let line_start = buffer.line_start(line)?.get();
+    let chars = grapheme::cluster_bases(&buffer.line_text(line)?);
     let Some(last_column) = chars.len().checked_sub(1) else {
-        return Some((line_start, line_start));
+        return Ok(Some((line_start, line_start)));
     };
     let column = cursor.column().get().min(last_column);
     let mut start = run_start(&chars, kind, column);
@@ -556,7 +596,7 @@ fn word_bounds(
             }
         }
     }
-    Some((line_start + start, line_start + end + 1))
+    Ok(Some((line_start + start, line_start + end + 1)))
 }
 
 /// Returns the first column of the run that holds one column.

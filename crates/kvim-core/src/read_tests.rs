@@ -85,6 +85,7 @@ fn a_snapshot_reads_every_line_and_a_clone_keeps_the_pins() {
     let far = line(&buffer, buffer.line_count() - 1);
 
     assert_eq!(buffer.clone().line_text(far), Err(NotResident));
+    assert_eq!(buffer.draft().line_text(far), Err(NotResident));
     let snapshot = buffer.snapshot();
     assert!(snapshot.line_text(far).is_ok());
     assert_eq!(snapshot.text().ok(), Some(buffer.to_string()));

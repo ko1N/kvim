@@ -8,7 +8,7 @@
 use std::num::NonZeroU16;
 use std::slice;
 
-use kvim_core::{LineSplice, TextBuffer};
+use kvim_core::{LineSplice, TextBuffer, TextRead};
 use kvim_settings::DisplaySettings;
 
 use super::cursor::{ColumnLimit, Cursor};
@@ -53,7 +53,7 @@ use super::viewport::Viewport;
 /// let mut editing = EditingState::new();
 ///
 /// // A move in the right window scrolls the right window alone.
-/// editing.apply(&mut context, &mut right, Command::MoveLastLine, None);
+/// editing.apply(&mut context, &mut right, Command::MoveLastLine, None).unwrap();
 /// assert!(right.first_line() > 0);
 /// assert_eq!(left.first_line(), 0);
 /// ```
@@ -152,12 +152,14 @@ impl WindowState {
     }
 
     /// Returns the state with its selection anchor inside the current text.
-    #[must_use]
-    pub fn with_anchor_inside(self, buffer: &TextBuffer) -> Self {
-        Self {
-            anchor: self.anchor.map(|_| self.anchor_point(buffer)),
+    pub fn with_anchor_inside(self, buffer: &TextBuffer) -> TextRead<Self> {
+        Ok(Self {
+            anchor: match self.anchor {
+                Some(_) => Some(self.anchor_point(buffer)?),
+                None => None,
+            },
             ..self
-        }
+        })
     }
 
     /// Returns the state after the text changed under this window.
@@ -166,21 +168,20 @@ impl WindowState {
     /// as Neovim moves them in a window that did not make the change. A removed
     /// line leaves the cursor on the line in front of it. `splices` is empty for
     /// a replacement text, so the positions then only clamp into the text.
-    #[must_use]
     pub fn following(
         self,
         buffer: &TextBuffer,
         splices: &[LineSplice],
         limit: ColumnLimit,
         display: &DisplaySettings,
-    ) -> Self {
+    ) -> TextRead<Self> {
         let cursor = self.cursor.line().get();
         let (line, column) = match followed_line(cursor, splices) {
             FollowedLine::Kept(line) => (line, self.cursor.column().get()),
             FollowedLine::Removed(line) => (line, 0),
         };
         let cursor =
-            Cursor::clamped_with_preferred(buffer, line, column, self.cursor.preferred(), limit);
+            Cursor::clamped_with_preferred(buffer, line, column, self.cursor.preferred(), limit)?;
         let anchor = self.anchor.map(|anchor| {
             let moved = match followed_line(anchor.line.get(), splices) {
                 FollowedLine::Kept(line) | FollowedLine::Removed(line) => line,
@@ -209,7 +210,7 @@ impl WindowState {
             anchor,
             viewport: self.viewport.with_first_line(first_line),
         }
-        .with_anchor_inside(buffer)
+        .with_anchor_inside(buffer)?
         .reconciled(buffer, display)
     }
 
@@ -217,38 +218,35 @@ impl WindowState {
     ///
     /// Every window reconciles against its own cursor and its own buffer, so a
     /// scroll in one window moves no other window.
-    #[must_use]
-    pub fn reconciled(self, buffer: &TextBuffer, display: &DisplaySettings) -> Self {
-        Self {
-            viewport: self.viewport.reconciled(buffer, self.cursor, display),
+    pub fn reconciled(self, buffer: &TextBuffer, display: &DisplaySettings) -> TextRead<Self> {
+        Ok(Self {
+            viewport: self.viewport.reconciled(buffer, self.cursor, display)?,
             ..self
-        }
+        })
     }
 
     /// Moves the viewport after a cursor move or a text change.
     ///
     /// See [`Viewport::with_margin`]. It restores the margin that a wheel step
     /// to the buffer end can leave open.
-    #[must_use]
-    pub fn with_margin(self, buffer: &TextBuffer, display: &DisplaySettings) -> Self {
-        Self {
-            viewport: self.viewport.with_margin(buffer, self.cursor, display),
+    pub fn with_margin(self, buffer: &TextBuffer, display: &DisplaySettings) -> TextRead<Self> {
+        Ok(Self {
+            viewport: self.viewport.with_margin(buffer, self.cursor, display)?,
             ..self
-        }
+        })
     }
 
     /// Scrolls this window down, as a wheel does, and keeps its cursor inside
     /// the scroll margin.
     ///
     /// The last line can reach the top row. The window never scrolls up.
-    #[must_use]
     pub fn scrolled_down(
         self,
         buffer: &TextBuffer,
         rows: usize,
         limit: ColumnLimit,
         display: &DisplaySettings,
-    ) -> Self {
+    ) -> TextRead<Self> {
         self.with_scrolled_viewport(
             buffer,
             self.viewport
@@ -260,14 +258,13 @@ impl WindowState {
 
     /// Scrolls this window down, as a drag below the window does, and stops
     /// when the last line reaches the bottom row.
-    #[must_use]
     pub fn scrolled_down_to_last_page(
         self,
         buffer: &TextBuffer,
         rows: usize,
         limit: ColumnLimit,
         display: &DisplaySettings,
-    ) -> Self {
+    ) -> TextRead<Self> {
         self.with_scrolled_viewport(
             buffer,
             self.viewport
@@ -278,14 +275,13 @@ impl WindowState {
     }
 
     /// Scrolls this window up and keeps its cursor inside the scroll margin.
-    #[must_use]
     pub fn scrolled_up(
         self,
         buffer: &TextBuffer,
         rows: usize,
         limit: ColumnLimit,
         display: &DisplaySettings,
-    ) -> Self {
+    ) -> TextRead<Self> {
         self.with_scrolled_viewport(buffer, self.viewport.scrolled_up(rows), limit, display)
     }
 
@@ -295,7 +291,7 @@ impl WindowState {
         viewport: Viewport,
         limit: ColumnLimit,
         display: &DisplaySettings,
-    ) -> Self {
+    ) -> TextRead<Self> {
         let first = viewport.first_line();
         let height = usize::from(viewport.height_rows().get());
         let buffer_last = buffer.line_count().saturating_sub(1);
@@ -320,11 +316,11 @@ impl WindowState {
             "the reduced margin leaves at least one legal cursor row"
         );
         let line = self.cursor.line().get().clamp(first_cursor, last_cursor);
-        Self {
-            cursor: Cursor::clamped(buffer, line, self.cursor.column().get(), limit),
+        Ok(Self {
+            cursor: Cursor::clamped(buffer, line, self.cursor.column().get(), limit)?,
             viewport,
             ..self
-        }
+        })
     }
 
     /// Returns the anchor of the window, clamped to the current buffer.
@@ -332,7 +328,7 @@ impl WindowState {
     /// A window without an anchor answers with the point of its cursor, which
     /// is where a new Visual selection starts. An edit can shorten the anchor
     /// line, so the column clamps to that line.
-    pub(super) fn anchor_point(self, buffer: &TextBuffer) -> AnchorPoint {
+    pub(super) fn anchor_point(self, buffer: &TextBuffer) -> TextRead<AnchorPoint> {
         let (line, column) = self
             .anchor
             .map_or((self.cursor.line(), self.cursor.column()), |anchor| {
@@ -342,9 +338,9 @@ impl WindowState {
             .line_index(line.get().min(buffer.line_count() - 1))
             .expect("the clamp keeps the line index inside the buffer");
         let column = buffer
-            .source_column(line, column.get().min(buffer.line_len_chars(line)))
+            .source_column(line, column.get().min(buffer.line_len_chars(line)?))?
             .expect("the clamp keeps the column inside the anchor line");
-        AnchorPoint { line, column }
+        Ok(AnchorPoint { line, column })
     }
 }
 

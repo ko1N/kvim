@@ -11,7 +11,7 @@
 use std::mem;
 use std::num::NonZeroU32;
 
-use kvim_core::{BufferRevision, LineIndex, TextBuffer, UndoStepId};
+use kvim_core::{BufferRevision, EditTransaction, LineIndex, TextBuffer, TextRead, UndoStepId};
 use kvim_input::{Command, Mode, PendingOperator};
 
 use super::super::cursor::{ColumnLimit, Cursor};
@@ -160,15 +160,15 @@ pub(super) enum SelectionShape {
 }
 
 impl SelectionShape {
-    pub(super) fn of(buffer: &TextBuffer, range: OperatorRange) -> Self {
-        match range {
+    pub(super) fn of(buffer: &TextBuffer, range: OperatorRange) -> TextRead<Self> {
+        Ok(match range {
             OperatorRange::Characterwise(range) => {
-                let start = buffer.char_to_line(range.start()).get();
+                let start = buffer.char_to_line(range.start())?.get();
                 let last = range.end().get().saturating_sub(1).max(range.start().get());
                 let last = buffer
                     .char_position(last)
                     .expect("a character of the range stays inside the buffer");
-                let lines = buffer.char_to_line(last).get() - start + 1;
+                let lines = buffer.char_to_line(last)?.get() - start + 1;
                 if lines == 1 {
                     Self::Characters {
                         count: range.len_chars(),
@@ -176,7 +176,7 @@ impl SelectionShape {
                 } else {
                     Self::Spanning {
                         lines,
-                        end_column: buffer.char_to_column(last).get(),
+                        end_column: buffer.char_to_column(last)?.get(),
                     }
                 }
             }
@@ -192,35 +192,37 @@ impl SelectionShape {
                 lines: last_line.get() - first_line.get() + 1,
                 columns: (right != usize::MAX).then(|| right - left + 1),
             },
-        }
+        })
     }
 
     /// Returns the range of this size that starts at the cursor.
-    pub(super) fn at(self, buffer: &TextBuffer, cursor: Cursor) -> OperatorRange {
+    pub(super) fn at(self, buffer: &TextBuffer, cursor: Cursor) -> TextRead<OperatorRange> {
         let first = cursor.line();
         let last_of = |lines: usize| -> LineIndex {
             buffer
                 .line_index((first.get() + lines - 1).min(buffer.line_count() - 1))
                 .expect("the clamp keeps the line inside the buffer")
         };
-        let start = cursor.position(buffer);
-        let characterwise = |end: usize| {
+        let start = cursor.position(buffer)?;
+        let characterwise = |end: usize| -> TextRead<OperatorRange> {
             let end = buffer
                 .char_position(end.clamp(start.get(), buffer.len_chars()))
                 .expect("the clamp keeps the position inside the buffer");
             let range = kvim_core::CharRange::new(start, end)
                 .expect("the clamp keeps the end behind the start");
-            OperatorRange::Characterwise(span::keeping_final_line_break(buffer, range))
+            Ok(OperatorRange::Characterwise(
+                span::keeping_final_line_break(buffer, range)?,
+            ))
         };
-        match self {
-            Self::Characters { count } => characterwise(start.get() + count),
+        Ok(match self {
+            Self::Characters { count } => characterwise(start.get() + count)?,
             Self::Spanning { lines, end_column } => {
                 let line = last_of(lines);
-                let column = end_column.min(buffer.line_len_chars(line));
+                let column = end_column.min(buffer.line_len_chars(line)?);
                 let at = buffer
-                    .char_position(buffer.line_start(line).get() + column)
+                    .char_position(buffer.line_start(line)?.get() + column)
                     .expect("the column stays inside the line");
-                characterwise(span::inclusive_end(buffer, at, LineBreak::Taken).get())
+                characterwise(span::inclusive_end(buffer, at, LineBreak::Taken)?.get())?
             }
             Self::Linewise { lines } => OperatorRange::Linewise {
                 first,
@@ -235,7 +237,7 @@ impl SelectionShape {
                     right: columns.map_or(usize::MAX, |columns| left + columns - 1),
                 }
             }
-        }
+        })
     }
 }
 
@@ -500,20 +502,20 @@ impl EditingState {
         &mut self,
         context: &mut EditContext<'_>,
         window: &mut WindowState,
-    ) -> bool {
+    ) -> TextRead<bool> {
         let Some(session) = self.session() else {
-            return false;
+            return Ok(false);
         };
         let Some(held) = session.indent else {
-            return false;
+            return Ok(false);
         };
         let cursor = (window.cursor.line().get(), window.cursor.column().get());
         let current = session.revision == Some(context.buffer.revision());
         if current && cursor == (held.line, held.width) {
-            return false;
+            return Ok(false);
         }
         session.indent = None;
-        current && cursor.0 != held.line && self.remove_blanks(context, window, held)
+        Ok(current && cursor.0 != held.line && self.remove_blanks(context, window, held)?)
     }
 
     /// Removes the held indent at the end of the session, or settles it first
@@ -522,17 +524,18 @@ impl EditingState {
         &mut self,
         context: &mut EditContext<'_>,
         window: &mut WindowState,
-    ) -> bool {
-        if self.settle_indent(context, window) {
-            return true;
+    ) -> TextRead<bool> {
+        if self.settle_indent(context, window)? {
+            return Ok(true);
         }
         let revision = context.buffer.revision();
         let Some(held) = self.take_indent() else {
-            return false;
+            return Ok(false);
         };
-        self.session()
+        Ok(self
+            .session()
             .is_some_and(|session| session.revision == Some(revision))
-            && self.remove_blanks(context, window, held)
+            && self.remove_blanks(context, window, held)?)
     }
 
     /// Removes the blanks of a held indent from a line that holds nothing else.
@@ -541,23 +544,23 @@ impl EditingState {
         context: &mut EditContext<'_>,
         window: &mut WindowState,
         held: HeldIndent,
-    ) -> bool {
+    ) -> TextRead<bool> {
         let Ok(line) = context.buffer.line_index(held.line) else {
-            return false;
+            return Ok(false);
         };
-        let text = context.buffer.line_text(line);
+        let text = context.buffer.line_text(line)?;
         if text.len() != held.width || !text.bytes().all(|byte| matches!(byte, b' ' | b'\t')) {
-            return false;
+            return Ok(false);
         }
-        let start = context.buffer.line_start(line).get();
+        let start = context.buffer.line_start(line)?.get();
         let plan =
-            edit::plan_delete_range(context.buffer, window.cursor, start, start + held.width);
-        let removed = self.commit(context, window, plan) == CommandOutcome::Changed;
+            edit::plan_delete_range(context.buffer, window.cursor, start, start + held.width)?;
+        let removed = self.commit(context, window, plan)? == CommandOutcome::Changed;
         let revision = context.buffer.revision();
         if let Some(session) = self.session() {
             session.revision = Some(revision);
         }
-        removed
+        Ok(removed)
     }
 
     /// Drops the pending rows after a change that the session did not type.
@@ -569,20 +572,26 @@ impl EditingState {
 
     /// Enters Insert mode for the rows of a block, with the cursor already at
     /// the first input position.
-    pub(super) fn watch_block(&mut self, buffer: &TextBuffer, rows: BlockRows, entry: BlockEntry) {
+    pub(super) fn watch_block(
+        &mut self,
+        buffer: &TextBuffer,
+        rows: BlockRows,
+        entry: BlockEntry,
+    ) -> TextRead<()> {
         let first = buffer
             .line_index(rows.first_line)
             .expect("the block rows come from the buffer");
         let pending = PendingBlock {
             rows,
             entry,
-            first_len: buffer.line_len_chars(first),
+            first_len: buffer.line_len_chars(first)?,
             line_count: buffer.line_count(),
             typed_from: None,
         };
         if let Some(session) = self.session() {
             session.block = Some(pending);
         }
+        Ok(())
     }
 
     /// Restarts the session when something else moved the cursor or changed the
@@ -590,19 +599,23 @@ impl EditingState {
     ///
     /// A pointer, a reload, and a formatter can all do so. After a cursor move,
     /// the next input is a plain insert with its own undo step, as in Neovim.
-    fn follow_cursor(&mut self, context: &mut EditContext<'_>, window: &mut WindowState) {
+    fn follow_cursor(
+        &mut self,
+        context: &mut EditContext<'_>,
+        window: &mut WindowState,
+    ) -> TextRead<()> {
         let revision = context.buffer.revision();
         let Some(session) = self.session() else {
-            return;
+            return Ok(());
         };
         if session.revision != Some(revision) {
             session.block = None;
             session.indent = None;
         }
         // A pointer move to another line removes the indent in the old step.
-        self.settle_indent(context, window);
+        self.settle_indent(context, window)?;
         let Some(session) = self.session() else {
-            return;
+            return Ok(());
         };
         if session.cursor_moved(window) {
             session.change = Change::PLAIN_INSERT;
@@ -612,6 +625,7 @@ impl EditingState {
             session.moved = false;
         }
         self.settle(context.buffer, window);
+        Ok(())
     }
 
     /// Applies one input of the Insert session and records it.
@@ -623,8 +637,8 @@ impl EditingState {
         window: &mut WindowState,
         action: InsertAction,
         auto: AutoIndent,
-    ) -> CommandOutcome {
-        self.follow_cursor(context, window);
+    ) -> TextRead<CommandOutcome> {
+        self.follow_cursor(context, window)?;
         let plan = match &action {
             InsertAction::Text(text) => edit::plan_insert_text(context.buffer, window.cursor, text),
             InsertAction::LineBreak => {
@@ -638,13 +652,11 @@ impl EditingState {
                 ColumnLimit::AfterLastCharacter,
                 window.cursor,
             ),
-        };
-        let removed: String = plan
-            .transaction
-            .iter()
-            .flat_map(|transaction| transaction.changes())
-            .map(|change| context.buffer.range_text(change.range()))
-            .collect();
+        }?;
+        let mut removed = String::new();
+        for change in plan.transaction.iter().flat_map(EditTransaction::changes) {
+            removed.push_str(&context.buffer.range_text(change.range())?);
+        }
         let column = window.cursor.column().get();
         if let Some(session) = self.session() {
             if let Some(block) = &mut session.block {
@@ -658,14 +670,14 @@ impl EditingState {
         // Every input uses the held indent. A line break moves it out of the
         // way, and `Backspace` shortens it.
         let held = self.take_indent();
-        let outcome = self.commit(context, window, plan);
+        let outcome = self.commit(context, window, plan)?;
         if let Some(held) = held {
             match &action {
                 _ if outcome.refused() => {
                     self.hold_indent(held.line, held.width);
                 }
                 InsertAction::LineBreak => {
-                    self.remove_blanks(context, window, held);
+                    self.remove_blanks(context, window, held)?;
                 }
                 InsertAction::DeleteBackward => self.hold_indent(held.line, held.width - 1),
                 InsertAction::Text(_) | InsertAction::DeleteWordBackward => {}
@@ -678,7 +690,7 @@ impl EditingState {
             }
         }
         self.settle(context.buffer, window);
-        outcome
+        Ok(outcome)
     }
 
     /// Ends the Insert session, as `Esc` does.
@@ -691,10 +703,10 @@ impl EditingState {
         &mut self,
         context: &mut EditContext<'_>,
         window: &mut WindowState,
-    ) -> CommandOutcome {
+    ) -> TextRead<CommandOutcome> {
         let Modal::Insert(session) = &self.modal else {
             self.set_modal(Modal::Normal);
-            return CommandOutcome::Applied;
+            return Ok(CommandOutcome::Applied);
         };
         let session = session.as_ref().clone();
         let repetitions = if session.cursor_moved(window) {
@@ -708,7 +720,7 @@ impl EditingState {
         let mut block_start = None;
         let mut outcome = CommandOutcome::Applied;
         if repetitions == 1 && block.is_none() {
-            if self.finish_indent(context, window) {
+            if self.finish_indent(context, window)? {
                 outcome = CommandOutcome::Changed;
             }
         } else if session.repetition_passes_bound(context.buffer, repetitions) {
@@ -719,9 +731,9 @@ impl EditingState {
             outcome = self.staged(context, window, session.step, |state, draft, view| {
                 for _ in 1..repetitions {
                     let (revision, cursor) = (draft.buffer.revision(), view.cursor);
-                    let repeated = state.run_typed_again(draft, view, &session);
+                    let repeated = state.run_typed_again(draft, view, &session)?;
                     if repeated.refused() {
-                        return repeated;
+                        return Ok(repeated);
                     }
                     // A repeat that changes nothing leaves the same state, so
                     // every further repeat changes nothing as well.
@@ -729,12 +741,12 @@ impl EditingState {
                         break;
                     }
                 }
-                state.finish_indent(draft, view);
+                state.finish_indent(draft, view)?;
                 let Some(block) = block else {
-                    return CommandOutcome::Applied;
+                    return Ok(CommandOutcome::Applied);
                 };
                 state.write_block(draft, view, block, &mut block_start)
-            });
+            })?;
         }
         self.set_modal(Modal::Normal);
         // `.` keeps one copy of the input, not the copies that the count ran.
@@ -746,17 +758,17 @@ impl EditingState {
         let cursor = window.cursor;
         window.cursor = match block_start {
             Some((line, column)) => {
-                Cursor::clamped(context.buffer, line, column, ColumnLimit::LastCharacter)
+                Cursor::clamped(context.buffer, line, column, ColumnLimit::LastCharacter)?
             }
             None => Cursor::clamped(
                 context.buffer,
                 cursor.line().get(),
-                grapheme::column_left(context.buffer, cursor.line(), cursor.column().get(), 1),
+                grapheme::column_left(context.buffer, cursor.line(), cursor.column().get(), 1)?,
                 ColumnLimit::LastCharacter,
-            ),
+            )?,
         };
-        self.reconcile(context, window);
-        outcome
+        self.reconcile(context, window)?;
+        Ok(outcome)
     }
 
     /// Runs the typed input of a session once more for its count.
@@ -765,9 +777,9 @@ impl EditingState {
         context: &mut EditContext<'_>,
         window: &mut WindowState,
         session: &InsertSession,
-    ) -> CommandOutcome {
+    ) -> TextRead<CommandOutcome> {
         let Typed::Actions { actions, .. } = &session.typed else {
-            return CommandOutcome::Rejected;
+            return Ok(CommandOutcome::Rejected);
         };
         // Each further `o` or `O` opens its line below the previous one.
         if session.change.opens_lines() {
@@ -778,23 +790,23 @@ impl EditingState {
                 window.cursor,
                 OpenDirection::Below,
                 AutoIndent::PreviousLine,
-            );
-            if self.commit(context, window, plan).refused() {
-                return CommandOutcome::Rejected;
+            )?;
+            if self.commit(context, window, plan)?.refused() {
+                return Ok(CommandOutcome::Rejected);
             }
             if let Some(held) = held {
-                self.remove_blanks(context, window, held);
+                self.remove_blanks(context, window, held)?;
             }
             self.settle(context.buffer, window);
         }
         for action in actions {
             let outcome =
-                self.type_action(context, window, action.clone(), AutoIndent::PreviousLine);
+                self.type_action(context, window, action.clone(), AutoIndent::PreviousLine)?;
             if outcome.refused() {
-                return outcome;
+                return Ok(outcome);
             }
         }
-        CommandOutcome::Applied
+        Ok(CommandOutcome::Applied)
     }
 
     /// Writes the text that the first row gained into the other rows.
@@ -809,25 +821,25 @@ impl EditingState {
         window: &mut WindowState,
         block: PendingBlock,
         block_start: &mut Option<(usize, usize)>,
-    ) -> CommandOutcome {
+    ) -> TextRead<CommandOutcome> {
         let rows = block.rows;
         if window.cursor.line().get() != rows.first_line
             || context.buffer.line_count() != block.line_count
         {
-            return CommandOutcome::Applied;
+            return Ok(CommandOutcome::Applied);
         }
         let first = context
             .buffer
             .line_index(rows.first_line)
             .expect("the line count did not change");
-        let len = context.buffer.line_len_chars(first);
+        let len = context.buffer.line_len_chars(first)?;
         let Some(grown) = len.checked_sub(block.first_len).filter(|grown| *grown > 0) else {
-            return CommandOutcome::Applied;
+            return Ok(CommandOutcome::Applied);
         };
         let Some(typed_from) = block.typed_from else {
-            return CommandOutcome::Applied;
+            return Ok(CommandOutcome::Applied);
         };
-        let columns = span::covered_columns(context.buffer, first, rows.left, rows.right);
+        let columns = span::covered_columns(context.buffer, first, rows.left, rows.right)?;
         // The column of the first row that the text comes from, the rows that
         // receive it, and its distance from their block edge.
         let at_typed = BlockRows {
@@ -852,7 +864,7 @@ impl EditingState {
                     } else if typed_from >= columns.start {
                         (typed_from, at_typed, 0, Some(columns.start))
                     } else {
-                        return CommandOutcome::Applied;
+                        return Ok(CommandOutcome::Applied);
                     }
                 }
                 BlockEdge::Right if typed_from <= columns.start => {
@@ -868,15 +880,15 @@ impl EditingState {
         };
         let text: String = context
             .buffer
-            .line_text(first)
+            .line_text(first)?
             .chars()
             .skip(from)
             .take(grown)
             .collect();
         let Some(plan) =
-            edit::plan_block_rows(context.buffer, window.cursor, target, offset, &text)
+            edit::plan_block_rows(context.buffer, window.cursor, target, offset, &text)?
         else {
-            return CommandOutcome::Rejected;
+            return Ok(CommandOutcome::Rejected);
         };
         *block_start = cursor.map(|column| (rows.first_line, column));
         self.commit(context, window, plan)
@@ -892,9 +904,9 @@ impl EditingState {
         context: &mut EditContext<'_>,
         window: &mut WindowState,
         step: Option<UndoStepId>,
-        run: impl FnOnce(&mut Self, &mut EditContext<'_>, &mut WindowState) -> CommandOutcome,
-    ) -> CommandOutcome {
-        let mut draft = context.buffer.snapshot();
+        run: impl FnOnce(&mut Self, &mut EditContext<'_>, &mut WindowState) -> TextRead<CommandOutcome>,
+    ) -> TextRead<CommandOutcome> {
+        let mut draft = context.buffer.draft();
         let mut registers = context.registers.clone();
         let mut state = self.clone();
         let mut view = *window;
@@ -910,11 +922,14 @@ impl EditingState {
             },
             &mut view,
         );
-        if !matches!(outcome, CommandOutcome::Changed | CommandOutcome::Applied) {
+        if !matches!(
+            outcome,
+            Ok(CommandOutcome::Changed) | Ok(CommandOutcome::Applied)
+        ) {
             return outcome;
         }
         let Ok(transaction) = draft.applied_transaction() else {
-            return CommandOutcome::Rejected;
+            return Ok(CommandOutcome::Rejected);
         };
         let changed = transaction.is_some();
         state.commits = self.commits;
@@ -927,7 +942,7 @@ impl EditingState {
                 Commits::Live => step,
             };
             let Ok(applied) = context.buffer.apply_step(transaction, open) else {
-                return CommandOutcome::Rejected;
+                return Ok(CommandOutcome::Rejected);
             };
             if matches!(state.commits, Commits::Staged(_)) {
                 state.commits = Commits::Staged(Some(applied));
@@ -937,9 +952,9 @@ impl EditingState {
         *window = view;
         *context.registers = registers;
         if changed {
-            CommandOutcome::Changed
+            Ok(CommandOutcome::Changed)
         } else {
-            CommandOutcome::Applied
+            Ok(CommandOutcome::Applied)
         }
     }
 }

@@ -4,7 +4,7 @@
 //! the mode variant, so a rectangular selection in Normal mode, or a
 //! characterwise anchor in Visual Block mode, cannot be built.
 
-use kvim_core::{CharPosition, CharRange, LineIndex, SourceColumn, TextBuffer};
+use kvim_core::{CharPosition, CharRange, LineIndex, SourceColumn, TextBuffer, TextRead};
 use kvim_input::Mode;
 
 use super::cursor::{ColumnLimit, Cursor};
@@ -78,19 +78,18 @@ impl ModeState {
     ///
     /// The caller passes an anchor that it already clamped to the buffer, so
     /// the point always names a column of its own line.
-    #[must_use]
-    pub fn of(mode: Mode, buffer: &TextBuffer, anchor: AnchorPoint) -> Self {
-        match mode {
+    pub fn of(mode: Mode, buffer: &TextBuffer, anchor: AnchorPoint) -> TextRead<Self> {
+        Ok(match mode {
             Mode::Normal => Self::Normal,
             Mode::Insert => Self::Insert,
             Mode::Visual => Self::Visual {
-                anchor: buffer.column_to_char(anchor.line, anchor.column),
+                anchor: buffer.column_to_char(anchor.line, anchor.column)?,
             },
             Mode::VisualLine => Self::VisualLine {
                 anchor: anchor.line,
             },
             Mode::VisualBlock => Self::VisualBlock { anchor },
-        }
+        })
     }
 
     /// Returns the mode that the state holds.
@@ -121,17 +120,16 @@ impl ModeState {
     ///
     /// Returns `None` in Normal mode and in Insert mode, because neither mode
     /// holds an anchor.
-    #[must_use]
-    pub fn selection(self, buffer: &TextBuffer, cursor: Cursor) -> Option<Selection> {
-        match self {
+    pub fn selection(self, buffer: &TextBuffer, cursor: Cursor) -> TextRead<Option<Selection>> {
+        Ok(match self {
             Self::Normal | Self::Insert => None,
             Self::Visual { anchor } => {
-                let head = cursor.position(buffer);
+                let head = cursor.position(buffer)?;
                 let first = anchor.min(head);
                 let last = anchor.max(head);
                 // The Visual selection is inclusive, so the range ends after the
                 // last selected cluster, or after the break of an empty line.
-                let end = span::inclusive_end(buffer, last, LineBreak::Taken);
+                let end = span::inclusive_end(buffer, last, LineBreak::Taken)?;
                 let range = CharRange::new(first, end)
                     .expect("the smaller position never follows the larger position");
                 Some(Selection::Characterwise(range))
@@ -153,7 +151,7 @@ impl ModeState {
                     right: anchor.column.max(head_column),
                 })
             }
-        }
+        })
     }
 }
 
@@ -172,10 +170,10 @@ impl ModeState {
 /// let buffer = TextBuffer::from_text("alpha\nbeta\n", kvim_core::BufferBytesMax::default())
 ///     .expect("the text is small");
 /// let anchor = buffer.line_index(0).expect("the first line exists");
-/// let cursor = Cursor::clamped(&buffer, 1, 0, ColumnLimit::LastCharacter);
+/// let cursor = Cursor::clamped(&buffer, 1, 0, ColumnLimit::LastCharacter).unwrap();
 ///
 /// let selection = ModeState::VisualLine { anchor }
-///     .selection(&buffer, cursor)
+///     .selection(&buffer, cursor).unwrap()
 ///     .expect("a Visual mode always holds a selection");
 /// assert!(matches!(selection, Selection::Linewise { .. }));
 /// ```

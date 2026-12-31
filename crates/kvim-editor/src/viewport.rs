@@ -6,7 +6,7 @@
 
 use std::num::NonZeroU16;
 
-use kvim_core::TextBuffer;
+use kvim_core::{TextBuffer, TextRead};
 use kvim_settings::DisplaySettings;
 
 use super::cursor::Cursor;
@@ -53,9 +53,9 @@ pub enum ViewportAlignment {
 ///
 /// // The cursor moves below the window, so the viewport follows it and keeps
 /// // the two-row scroll margin.
-/// let cursor = Cursor::clamped(&buffer, 40, 0, ColumnLimit::LastCharacter);
+/// let cursor = Cursor::clamped(&buffer, 40, 0, ColumnLimit::LastCharacter).unwrap();
 /// let viewport = Viewport::new(rows, cells)
-///     .reconciled(&buffer, cursor, &DisplaySettings::default());
+///     .reconciled(&buffer, cursor, &DisplaySettings::default()).unwrap();
 /// assert_eq!(viewport.first_line(), 33);
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -166,9 +166,9 @@ impl Viewport {
     /// let rows = NonZeroU16::new(10).expect("the literal 10 is not zero");
     /// let cells = NonZeroU16::new(80).expect("the literal 80 is not zero");
     ///
-    /// let cursor = Cursor::clamped(&buffer, 40, 0, ColumnLimit::LastCharacter);
+    /// let cursor = Cursor::clamped(&buffer, 40, 0, ColumnLimit::LastCharacter).unwrap();
     /// let viewport = Viewport::new(rows, cells)
-    ///     .reconciled(&buffer, cursor, &DisplaySettings::default());
+    ///     .reconciled(&buffer, cursor, &DisplaySettings::default()).unwrap();
     /// assert_eq!(viewport.first_line(), 33);
     ///
     /// // A narrower and shorter window keeps the reader on the same line.
@@ -198,13 +198,12 @@ impl Viewport {
     ///
     /// A cursor move and a text change call this rule. Neovim restores the
     /// margin at the same two moments.
-    #[must_use]
     pub fn with_margin(
         self,
         buffer: &TextBuffer,
         cursor: Cursor,
         display: &DisplaySettings,
-    ) -> Self {
+    ) -> TextRead<Self> {
         let last_line = buffer.line_count() - 1;
         let first_line = self.reconciled_first_row(
             self.first_line,
@@ -224,13 +223,12 @@ impl Viewport {
     /// the margin above the cursor. A visible cursor on the last line
     /// therefore leaves the first line unchanged, so a scroll down never
     /// moves the viewport back up. The next cursor move restores the margin.
-    #[must_use]
     pub fn reconciled(
         self,
         buffer: &TextBuffer,
         cursor: Cursor,
         display: &DisplaySettings,
-    ) -> Self {
+    ) -> TextRead<Self> {
         let last_line = buffer.line_count() - 1;
         let line = cursor.line().get();
         let visible = self.first_line <= line && line - self.first_line < self.rows();
@@ -245,8 +243,8 @@ impl Viewport {
         buffer: &TextBuffer,
         cursor: Cursor,
         display: &DisplaySettings,
-    ) -> Self {
-        let last_column = buffer.line_len_chars(cursor.line());
+    ) -> TextRead<Self> {
+        let last_column = buffer.line_len_chars(cursor.line())?;
         let left_column = reconcile_axis(
             self.left_column,
             cursor.column().get(),
@@ -254,10 +252,10 @@ impl Viewport {
             self.cells(),
             usize::from(display.sidescrolloff_cells),
         );
-        Self {
+        Ok(Self {
             left_column,
             ..self
-        }
+        })
     }
 
     /// Returns the first visible row that keeps one row inside the margin.

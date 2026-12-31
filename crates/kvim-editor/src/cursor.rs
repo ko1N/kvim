@@ -4,7 +4,7 @@
 //! the line and the column against that buffer, so a motion past a buffer limit
 //! stays a valid position instead of an error.
 
-use kvim_core::{CharPosition, LineIndex, SourceColumn, TextBuffer};
+use kvim_core::{CharPosition, LineIndex, SourceColumn, TextBuffer, TextRead};
 use kvim_input::Mode;
 
 use super::grapheme;
@@ -110,7 +110,7 @@ impl PreferredColumn {
 /// let buffer = TextBuffer::from_text("alpha\nx\n", kvim_core::BufferBytesMax::default())
 ///     .expect("the text is small");
 /// // The column clamps to the second line, which holds one character.
-/// let cursor = Cursor::clamped(&buffer, 1, 4, ColumnLimit::LastCharacter);
+/// let cursor = Cursor::clamped(&buffer, 1, 4, ColumnLimit::LastCharacter).unwrap();
 /// assert_eq!(cursor.line().get(), 1);
 /// assert_eq!(cursor.column().get(), 0);
 /// ```
@@ -134,8 +134,7 @@ impl Cursor {
     };
 
     /// Places the cursor on the first character of the buffer.
-    #[must_use]
-    pub fn at_buffer_start(buffer: &TextBuffer, limit: ColumnLimit) -> Self {
+    pub fn at_buffer_start(buffer: &TextBuffer, limit: ColumnLimit) -> TextRead<Self> {
         Self::clamped(buffer, 0, 0, limit)
     }
 
@@ -143,12 +142,16 @@ impl Cursor {
     ///
     /// The preferred column follows the clamped column, which is the rule for
     /// every horizontal motion.
-    #[must_use]
-    pub fn clamped(buffer: &TextBuffer, line: usize, column: usize, limit: ColumnLimit) -> Self {
+    pub fn clamped(
+        buffer: &TextBuffer,
+        line: usize,
+        column: usize,
+        limit: ColumnLimit,
+    ) -> TextRead<Self> {
         let mut cursor =
-            Self::clamped_with_preferred(buffer, line, column, PreferredColumn::LineEnd, limit);
+            Self::clamped_with_preferred(buffer, line, column, PreferredColumn::LineEnd, limit)?;
         cursor.preferred = PreferredColumn::Column(cursor.column.get());
-        cursor
+        Ok(cursor)
     }
 
     /// Places the cursor at a line and a column, and keeps an explicit preferred column.
@@ -160,42 +163,43 @@ impl Cursor {
     /// cursor stands between a letter and its combining mark. Every constructor
     /// of this type reaches this one, so the rule holds for every motion, every
     /// clamp, and every operator range. See `docs/text-model.md`.
-    #[must_use]
     pub fn clamped_with_preferred(
         buffer: &TextBuffer,
         line: usize,
         column: usize,
         preferred: PreferredColumn,
         limit: ColumnLimit,
-    ) -> Self {
+    ) -> TextRead<Self> {
         let line_count = buffer.line_count();
         debug_assert!(line_count > 0, "the rope reports one line for empty text");
         let line = buffer
             .line_index(line.min(line_count - 1))
             .expect("the clamp keeps the line index inside the buffer");
-        let last_column = limit.last_column(buffer.line_len_chars(line));
-        let clamped = grapheme::snapped_column(buffer, line, column.min(last_column));
+        let last_column = limit.last_column(buffer.line_len_chars(line)?);
+        let clamped = grapheme::snapped_column(buffer, line, column.min(last_column))?;
         let column = buffer
-            .source_column(line, clamped)
+            .source_column(line, clamped)?
             .expect("the clamp keeps the column inside the line");
-        Self {
+        Ok(Self {
             line,
             column,
             preferred,
-        }
+        })
     }
 
     /// Places the cursor at a character position of the buffer.
-    #[must_use]
-    pub fn at_position(buffer: &TextBuffer, position: CharPosition, limit: ColumnLimit) -> Self {
-        let line = buffer.char_to_line(position);
-        let column = buffer.char_to_column(position);
+    pub fn at_position(
+        buffer: &TextBuffer,
+        position: CharPosition,
+        limit: ColumnLimit,
+    ) -> TextRead<Self> {
+        let line = buffer.char_to_line(position)?;
+        let column = buffer.char_to_column(position)?;
         Self::clamped(buffer, line.get(), column.get(), limit)
     }
 
     /// Clamps the cursor again, after a mode change or after an edit.
-    #[must_use]
-    pub fn re_clamped(self, buffer: &TextBuffer, limit: ColumnLimit) -> Self {
+    pub fn re_clamped(self, buffer: &TextBuffer, limit: ColumnLimit) -> TextRead<Self> {
         Self::clamped_with_preferred(
             buffer,
             self.line.get(),
@@ -229,8 +233,7 @@ impl Cursor {
     }
 
     /// Returns the character position of the cursor in the buffer.
-    #[must_use]
-    pub fn position(self, buffer: &TextBuffer) -> CharPosition {
+    pub fn position(self, buffer: &TextBuffer) -> TextRead<CharPosition> {
         buffer.column_to_char(self.line, self.column)
     }
 }
