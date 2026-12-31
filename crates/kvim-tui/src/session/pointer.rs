@@ -3,6 +3,8 @@
 //!
 //! See `docs/input-actions.md` and `docs/windows.md`.
 
+use crate::completion;
+use std::mem;
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -498,7 +500,7 @@ impl Session {
         Redraw::Needed
     }
 
-    pub(super) fn completion_layout(&self) -> Option<crate::completion::CompletionMenuLayout> {
+    pub(super) fn completion_layout(&self) -> Option<completion::CompletionMenuLayout> {
         let prompt = self.prompt.line.as_ref()?;
         let completion = prompt.completion.as_ref()?;
         completion_menu_layout(
@@ -634,7 +636,7 @@ impl PointerState {
 
     /// Takes the sidebar click and leaves no click behind.
     pub(super) fn take_sidebar_click(&mut self) -> SidebarClickState {
-        match std::mem::take(&mut self.gesture) {
+        match mem::take(&mut self.gesture) {
             PointerGesture::Sidebar(click) => click,
             other => {
                 self.gesture = other;

@@ -182,6 +182,10 @@ pub(super) enum StatuslineParts {
 /// always paints its own background first, so a caller that passes
 /// [`StatuslineParts::Hidden`] still gets a row that reads as chrome, not as a
 /// gap.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one distinct input of one frame row"
+)]
 pub(super) fn render_statusline(
     target: &mut CellBuffer,
     area: Rect,

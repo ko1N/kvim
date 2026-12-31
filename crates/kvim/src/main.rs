@@ -10,9 +10,13 @@
 
 mod editor;
 
+use std::env;
 use std::error::Error;
+use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
+use tokio::runtime;
 
 use clap::Parser;
 use kvim_embed::{WorktreeHostReportRequest, WorktreeHostWorkspace};
@@ -37,7 +41,7 @@ const PANIC_PROBE_VARIABLE: &str = "KVIM_PANIC_PROBE";
 enum StartError {
     /// The working directory cannot be read.
     #[error("cannot read the working directory")]
-    CurrentDirectory(#[source] std::io::Error),
+    CurrentDirectory(#[source] io::Error),
     /// The working directory cannot open as a worktree.
     #[error("cannot open the working directory as a worktree")]
     WorkingDirectoryRoot(#[source] kvim_path::WorktreeRootError),
@@ -60,7 +64,7 @@ enum StartError {
         path: String,
         /// The cause.
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
     /// The argument resolves outside its worktree.
     #[error("{path} lies outside the worktree {root}")]
@@ -84,7 +88,7 @@ enum StartError {
     SymbolicLinks(String),
     /// The asynchronous runtime cannot start.
     #[error("cannot start the editor runtime")]
-    Runtime(#[source] std::io::Error),
+    Runtime(#[source] io::Error),
     /// The editor session failed.
     #[error("editor session failed")]
     Editor(#[source] editor::EditorError),
@@ -161,7 +165,7 @@ fn start_editor(path: Option<PathBuf>) -> Result<editor::Writes, StartError> {
     let editor_workers = kvim_runtime::RuntimeLimits::default().blocking_threads();
     let recovery_workers = kvim_runtime::parallelism();
     let blocking_threads = editor_workers + recovery_workers + kvim_runtime::WATCH_BLOCKING_THREADS;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = runtime::Builder::new_multi_thread()
         .enable_all()
         .max_blocking_threads(blocking_threads)
         .build()
@@ -207,7 +211,7 @@ fn collect_children() {}
 fn editor_start(
     path: Option<&Path>,
 ) -> Result<(WorktreeRoot, Option<WorktreeRelativePath>), StartError> {
-    let current = std::env::current_dir().map_err(StartError::CurrentDirectory)?;
+    let current = env::current_dir().map_err(StartError::CurrentDirectory)?;
     let Some(path) = path else {
         return Ok((open_root(&current)?, None));
     };
@@ -286,7 +290,7 @@ fn absolute_argument(current: &Path, path: &Path) -> PathBuf {
 fn follow_links(mut path: PathBuf) -> Result<PathBuf, StartError> {
     let argument = path.clone();
     for _ in 0..=WORKTREE_SYMLINKS_MAX {
-        let Ok(content) = std::fs::read_link(&path) else {
+        let Ok(content) = fs::read_link(&path) else {
             return Ok(path);
         };
         // A relative content resolves from the real directory of the link.
@@ -338,7 +342,7 @@ fn open_root(path: &Path) -> Result<WorktreeRoot, StartError> {
 /// The function reads whether the variable exists. It never reads and never
 /// reports the value.
 fn panic_probe() -> PanicProbe {
-    if std::env::var_os(PANIC_PROBE_VARIABLE).is_some() {
+    if env::var_os(PANIC_PROBE_VARIABLE).is_some() {
         PanicProbe::AfterFirstFrame
     } else {
         PanicProbe::Disabled
@@ -351,7 +355,7 @@ fn panic_probe() -> PanicProbe {
 /// resolved. File operations reject every path outside this root. See
 /// `docs/language-services.md`.
 fn workspace_root() -> Result<WorktreeRoot, StartError> {
-    let current = std::env::current_dir().map_err(StartError::CurrentDirectory)?;
+    let current = env::current_dir().map_err(StartError::CurrentDirectory)?;
     WorktreeRoot::open(current).map_err(StartError::WorkingDirectoryRoot)
 }
 

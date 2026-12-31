@@ -227,6 +227,11 @@ pub struct OpenedRecovery {
 
 /// What one reload target found on disk.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one worker builds one outcome for each reload target and moves it once, so the \
+              size gap of the loaded file costs one copy"
+)]
 pub enum ReloadOutcome {
     /// The file still holds the recorded state, so the buffer is current.
     Unchanged,
@@ -601,6 +606,11 @@ fn resolve_save(root: &Arc<WorktreeRoot>, path: &FilePath) -> Result<FileTarget,
 }
 
 /// The end of one save to a path.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one save builds one value and moves it once, so the size gap of the outcome costs \
+              one copy"
+)]
 enum SaveAs {
     Written {
         target: Option<FileTarget>,

@@ -994,7 +994,7 @@ fn overlapping_changed_directories_add_each_new_watch_once() {
     let new = nested.parent().expect("the nested directory has a parent");
     let src = new.parent().expect("the new directory has a parent");
 
-    let coverage = registration.follow(&changed(&tree, &[&src, &new]));
+    let coverage = registration.follow(&changed(&tree, &[src, new]));
 
     assert!(coverage.is_complete());
     assert_eq!(

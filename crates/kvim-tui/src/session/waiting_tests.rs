@@ -46,9 +46,12 @@ fn modify(session: &mut Session, directory: &TempDir, names: &[&str]) {
         if session.active_buffer().path() != Some(path.as_path()) {
             // A loaded file opens without a read.
             session.open_path(path);
-            if session.take_file_request().map(|request| {
-                let _ = session.apply_file_result(request.run());
-            }) == None
+            if session
+                .take_file_request()
+                .map(|request| {
+                    let _ = session.apply_file_result(request.run());
+                })
+                .is_none()
             {
                 assert_eq!(session.active_buffer().name(), *name);
             }
@@ -878,7 +881,8 @@ fn a_write_of_all_reports_every_buffer_that_it_did_not_write() {
 
 #[test]
 fn a_write_of_all_counts_a_save_that_cannot_start() {
-    let cases: [(fn(&mut Session), &str); 1] = [(
+    type Case<'a> = (fn(&mut Session), &'a str);
+    let cases: [Case<'_>; 1] = [(
         |session| session.access = EditorAccess::ViewOnly,
         "1 buffer written; cannot save: ",
     )];

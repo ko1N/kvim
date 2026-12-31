@@ -1823,16 +1823,12 @@ fn copy_tree(
     }
     // The deepest directory comes first, while the ones above it are private.
     for (path, permissions) in directories.into_iter().rev() {
-        set_copied_mode(
-            &directory,
-            &path,
-            permissions.mode(),
-            PRIVATE_DIRECTORY_MODE,
-        )
-        .map_err(|source| MutationError::Filesystem {
-            path: display_path(root, &path),
-            source,
-        })?;
+        set_copied_mode(directory, &path, permissions.mode(), PRIVATE_DIRECTORY_MODE).map_err(
+            |source| MutationError::Filesystem {
+                path: display_path(root, &path),
+                source,
+            },
+        )?;
     }
     Ok(())
 }

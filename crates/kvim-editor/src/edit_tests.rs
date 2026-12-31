@@ -2838,7 +2838,7 @@ fn a_huge_count_of_a_put_refuses_at_once() {
     let mut session = Session::new("abc\n");
     set_register(
         &mut session,
-        RegisterValue::characterwise(&"X".repeat(1 << 20)).expect("the value is bounded"),
+        RegisterValue::characterwise("X".repeat(1 << 20)).expect("the value is bounded"),
     );
     let outcome = session.apply(Command::PasteAfter, NonZeroU32::new(999_999_999));
 

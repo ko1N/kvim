@@ -134,6 +134,10 @@ impl Step {
 }
 
 #[derive(Debug, Default)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "each lane holds one activity that changes state in place, so the size gap costs no copy"
+)]
 enum Activity {
     #[default]
     Idle,

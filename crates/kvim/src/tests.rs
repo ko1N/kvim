@@ -1,10 +1,19 @@
+use std::env;
 use std::ffi::OsStr;
+use std::fs;
 use std::future::Future as _;
+use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs as std_fs;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
+use std::process;
 use std::task::{Context, Waker};
+use std::thread;
 use std::time::Duration;
+use tokio::process as tokio_process;
+use tokio::runtime;
+use tokio::time;
 
 use kvim_embed::{
     SurfaceOwnership, WorktreeBindingMode, WorktreeEditor, WorktreePresentation, WorktreeShutdown,
@@ -26,35 +35,35 @@ struct TestDirectory(PathBuf);
 
 impl TestDirectory {
     fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
+        let path = env::temp_dir().join(format!(
             "kvim-root-{name}-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
+            process::id(),
+            thread::current().id()
         ));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).expect("the test creates its own directory");
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("the test creates its own directory");
         Self(path.canonicalize().expect("the new directory resolves"))
     }
 
     fn directory(&self, relative: &str) -> PathBuf {
         let path = self.0.join(relative);
-        std::fs::create_dir_all(&path).expect("the test creates its own directory");
+        fs::create_dir_all(&path).expect("the test creates its own directory");
         path
     }
 
     fn file(&self, relative: &str) -> PathBuf {
         let path = self.0.join(relative);
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).expect("the test creates its own directory");
+            fs::create_dir_all(parent).expect("the test creates its own directory");
         }
-        std::fs::write(&path, "text\n").expect("the test writes its own file");
+        fs::write(&path, "text\n").expect("the test writes its own file");
         path
     }
 }
 
 impl Drop for TestDirectory {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -123,8 +132,8 @@ fn a_missing_directory_inside_the_argument_still_opens_one_buffer() {
 
 #[test]
 fn a_path_inside_the_working_directory_keeps_that_directory_as_the_root() {
-    let current = std::env::current_dir()
-        .and_then(std::fs::canonicalize)
+    let current = env::current_dir()
+        .and_then(fs::canonicalize)
         .expect("the test process holds a working directory");
 
     let (root, relative) = editor_start(Some(Path::new("src/main.rs")))
@@ -189,9 +198,9 @@ fn a_link_in_the_last_name_selects_its_target_and_the_root_of_the_target() {
     let target = outside.file("secret/notes.txt");
     let missing = outside.0.join("secret/new.txt");
     // A link to a link, and a link whose target does not exist yet.
-    std::os::unix::fs::symlink(&target, inside.0.join("first")).expect("the test links");
-    std::os::unix::fs::symlink("first", inside.0.join("second")).expect("the test links");
-    std::os::unix::fs::symlink(&missing, inside.0.join("dangling")).expect("the test links");
+    std_fs::symlink(&target, inside.0.join("first")).expect("the test links");
+    std_fs::symlink("first", inside.0.join("second")).expect("the test links");
+    std_fs::symlink(&missing, inside.0.join("dangling")).expect("the test links");
 
     for (link, expected) in [("second", "notes.txt"), ("dangling", "new.txt")] {
         let (root, relative) =
@@ -207,8 +216,8 @@ fn a_link_in_the_last_name_selects_its_target_and_the_root_of_the_target() {
 #[test]
 fn a_loop_of_links_ends_with_its_reason() {
     let directory = TestDirectory::new("link-loop");
-    std::os::unix::fs::symlink("b", directory.0.join("a")).expect("the test links");
-    std::os::unix::fs::symlink("a", directory.0.join("b")).expect("the test links");
+    std_fs::symlink("b", directory.0.join("a")).expect("the test links");
+    std_fs::symlink("a", directory.0.join("b")).expect("the test links");
 
     let refusal = editor_start(Some(&directory.0.join("a"))).expect_err("a loop names no file");
 
@@ -257,12 +266,12 @@ fn standalone_binary_selects_the_traditional_bindings_and_internal_presentation(
 
 #[tokio::test]
 async fn facade_lifecycle_runs_inside_the_binary_runtime() {
-    let root = std::env::current_dir().expect("the test process has a working directory");
+    let root = env::current_dir().expect("the test process has a working directory");
     let mut editor = WorktreeEditor::builder(root, Rect::new(0, 0, 40, 8))
         .open()
         .expect("the worktree facade opens inside Tokio");
     let _ = editor.dispatch();
-    let completed = tokio::time::timeout(Duration::from_secs(10), editor.ready())
+    let completed = time::timeout(Duration::from_secs(10), editor.ready())
         .await
         .expect("initial work completes inside the host runtime");
     editor
@@ -301,16 +310,16 @@ const IGNORED_CHILD_SIGNAL_VARIABLE: &str = "KVIM_TEST_IGNORED_CHILD_SIGNAL";
 /// the state of a signal belongs to the complete process.
 #[test]
 fn inner_a_child_reports_its_status_after_the_repair() {
-    if std::env::var_os(IGNORED_CHILD_SIGNAL_VARIABLE).is_none() {
+    if env::var_os(IGNORED_CHILD_SIGNAL_VARIABLE).is_none() {
         return;
     }
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("the runtime starts");
     let status = runtime.block_on(async {
         collect_children();
-        tokio::process::Command::new("sh")
+        tokio_process::Command::new("sh")
             .args(["-c", "exit 7"])
             .status()
             .await
@@ -323,8 +332,8 @@ fn inner_a_child_reports_its_status_after_the_repair() {
 fn a_start_with_an_ignored_child_signal_still_collects_each_child() {
     // The shell ignores the signal and then becomes this test program, which
     // inherits that state as kvim does from such a parent.
-    let program = std::env::current_exe().expect("the test program has a path");
-    let run = std::process::Command::new("sh")
+    let program = env::current_exe().expect("the test program has a path");
+    let run = process::Command::new("sh")
         .args([
             "-c",
             "trap '' CHLD; exec \"$0\" --exact tests::inner_a_child_reports_its_status_after_the_repair",
@@ -373,7 +382,7 @@ fn ctrl_z_asks_for_a_stop_where_neovim_suspends() {
 #[test]
 fn the_project_walk_reads_every_ancestor_of_a_deep_path() {
     let project = TestDirectory::new("deep-project");
-    std::fs::create_dir(project.0.join(".git")).expect("the temporary directory is writable");
+    fs::create_dir(project.0.join(".git")).expect("the temporary directory is writable");
     let mut deep = project.0.clone();
     for _ in 0..100 {
         deep.push("d");
@@ -386,8 +395,8 @@ fn the_project_walk_reads_every_ancestor_of_a_deep_path() {
 fn only_an_interrupted_read_repeats() {
     use kvim_terminal::TerminalError;
 
-    let interrupted = TerminalError::Read(std::io::ErrorKind::Interrupted.into());
-    let broken = TerminalError::Read(std::io::ErrorKind::BrokenPipe.into());
+    let interrupted = TerminalError::Read(ErrorKind::Interrupted.into());
+    let broken = TerminalError::Read(ErrorKind::BrokenPipe.into());
     assert!(read_interrupted(&interrupted));
     assert!(!read_interrupted(&broken));
 }

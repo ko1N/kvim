@@ -5,6 +5,7 @@
 //! version is rejected. See `docs/language-services.md`.
 
 use std::collections::BTreeMap;
+use std::sync;
 use std::sync::{Arc, Mutex};
 
 use tokio_util::sync::CancellationToken;
@@ -87,6 +88,10 @@ impl AnalysisTarget {
 /// A buffer job carries a snapshot of the buffer, which shares the text and
 /// copies nothing. The worker builds the one string that the parser reads, so
 /// an edit never copies the complete text on the terminal event loop.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the value holds one snapshot and moves once into its request, so the size gap costs one copy"
+)]
 pub(super) enum AnalysisSource {
     /// The snapshot of one buffer revision.
     Buffer(TextBuffer),
@@ -142,7 +147,7 @@ impl AnalysisRequest {
         let mut highlighter = self
             .highlighter
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(sync::PoisonError::into_inner);
         AnalysisResult {
             target: self.target,
             outcome: self.adapter.analyze(&input, &mut highlighter, cancellation),

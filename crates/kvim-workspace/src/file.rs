@@ -465,9 +465,7 @@ pub fn load_named(
     files: &FileSettings,
 ) -> Result<LoadedFile, OpenError> {
     let target = FileTarget::of_real_path(root, real_path(path)?)?;
-    read_target(target, files, || {
-        Ok(real_path(path).map_err(OpenError::from)?)
-    })
+    read_target(target, files, || real_path(path).map_err(OpenError::from))
 }
 
 /// Reads the file of one stored target again.
@@ -478,7 +476,7 @@ pub(crate) fn load_target(
     match target.contained() {
         Some((root, relative)) => load(root, relative, files),
         None => read_target(target.clone(), files, || {
-            Ok(real_path(target.as_path()).map_err(OpenError::from)?)
+            real_path(target.as_path()).map_err(OpenError::from)
         }),
     }
 }

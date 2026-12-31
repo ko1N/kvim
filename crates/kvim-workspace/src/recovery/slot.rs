@@ -35,6 +35,7 @@
 //! that this session wrote there or adopted for a restore. It deletes only a
 //! record that it wrote.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, TryLockError};
 use std::io;
@@ -525,8 +526,7 @@ impl RecoveryHandle {
                 NameState::Unusable => {}
             }
         }
-        scan.undecided
-            .sort_by(|left, right| right.written.cmp(&left.written));
+        scan.undecided.sort_by_key(|entry| Reverse(entry.written));
         if !holds_name {
             if own.is_none() {
                 scan.protection = Protection::Unprotected;

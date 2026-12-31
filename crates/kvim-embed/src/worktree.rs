@@ -3,6 +3,9 @@
 //! `crates/kvim-embed/examples/worktree_editor.rs` demonstrates its complete
 //! lifecycle.
 
+use crate::dialog;
+use kvim_tui::__private;
+use kvim_tui::__private::EditorOpenError;
 use std::cell::Cell;
 use std::error::Error as StdError;
 use std::ffi::OsString;
@@ -494,13 +497,12 @@ pub enum EditorFormatterState {
 /// The wait after which the message line names what the editor waits for.
 ///
 /// The user agreed this value (D-023).
-pub const WAIT_NOTICE_DELAY: Duration = kvim_tui::__private::WAIT_NOTICE_DELAY;
+pub const WAIT_NOTICE_DELAY: Duration = __private::WAIT_NOTICE_DELAY;
 
 /// Maximum bytes in the published worktree-root label.
-pub const FILE_SIDEBAR_ROOT_LABEL_BYTES_MAX: usize =
-    kvim_tui::__private::FILE_SIDEBAR_ROOT_LABEL_BYTES_MAX;
+pub const FILE_SIDEBAR_ROOT_LABEL_BYTES_MAX: usize = __private::FILE_SIDEBAR_ROOT_LABEL_BYTES_MAX;
 /// Maximum depth of one published file-sidebar row.
-pub const FILE_SIDEBAR_DEPTH_MAX: u16 = kvim_tui::__private::FILE_SIDEBAR_DEPTH_MAX;
+pub const FILE_SIDEBAR_DEPTH_MAX: u16 = __private::FILE_SIDEBAR_DEPTH_MAX;
 
 /// Stable semantic kind of one file-sidebar notice.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -2368,7 +2370,7 @@ impl WorktreeUnconfirmedWrite {
 /// thread that waits in the system is not awaited.
 #[must_use = "complete the drain to observe durable-operation events"]
 pub struct WorktreeDrain {
-    drain: Hosted<kvim_tui::__private::EditorDrain>,
+    drain: Hosted<__private::EditorDrain>,
 }
 
 impl fmt::Debug for WorktreeDrain {
@@ -2384,7 +2386,7 @@ impl WorktreeDrain {
     /// that does not end.
     pub async fn complete(self) -> Vec<WorktreeEvent> {
         self.drain
-            .consume(kvim_tui::__private::EditorDrain::complete)
+            .consume(__private::EditorDrain::complete)
             .await
             .finish()
             .into_iter()
@@ -2630,7 +2632,7 @@ impl WorktreeEditorBuilder {
             let mut builder = EmbeddedEditor::builder(Arc::clone(&root), self.area)
                 .registry(registry)
                 .presentation(
-                    kvim_tui::__private::EditorPresentation::new(
+                    __private::EditorPresentation::new(
                         self.presentation.command_line_ownership() == SurfaceOwnership::Embedded,
                         self.presentation.statusline_ownership() == SurfaceOwnership::Embedded,
                         self.presentation.which_key_ownership() == SurfaceOwnership::Embedded,
@@ -2682,16 +2684,14 @@ impl WorktreeEditorBuilder {
             let watcher = match self.capabilities.watcher {
                 ServicePolicy::Disabled => None,
                 ServicePolicy::BuiltIn => Some(
-                    FileWatcher::start(Arc::clone(&root), &kvim_tui::__private::GENERATED_NAMES)
-                        .map_err(|source| {
+                    FileWatcher::start(Arc::clone(&root), &__private::GENERATED_NAMES).map_err(
+                        |source| {
                             WorktreeOpenError::new(WorktreeOpenErrorKind::Watcher, None, source)
-                        })?,
+                        },
+                    )?,
                 ),
                 ServicePolicy::BestEffortBuiltIn => {
-                    match FileWatcher::start(
-                        Arc::clone(&root),
-                        &kvim_tui::__private::GENERATED_NAMES,
-                    ) {
+                    match FileWatcher::start(Arc::clone(&root), &__private::GENERATED_NAMES) {
                         Ok(watcher) => Some(watcher),
                         Err(_) => {
                             builder = builder.watcher_unavailable();
@@ -2704,15 +2704,15 @@ impl WorktreeEditorBuilder {
                 builder = builder.watcher(watcher);
             }
             builder.open().map_err(|error| match error {
-                kvim_tui::__private::EditorOpenError::Settings(source) => {
+                EditorOpenError::Settings(source) => {
                     WorktreeOpenError::new(WorktreeOpenErrorKind::Settings, None, source)
                 }
-                kvim_tui::__private::EditorOpenError::Geometry(source) => WorktreeOpenError::new(
+                EditorOpenError::Geometry(source) => WorktreeOpenError::new(
                     WorktreeOpenErrorKind::Geometry,
                     None,
                     WorktreeGeometryError::from(source),
                 ),
-                kvim_tui::__private::EditorOpenError::LanguageRootMismatch { .. } => {
+                EditorOpenError::LanguageRootMismatch { .. } => {
                     unreachable!("facade constructs services from the same validated root")
                 }
             })
@@ -2724,7 +2724,7 @@ impl WorktreeEditorBuilder {
             binding_mode: self.binding_mode,
             manifest: Arc::new(manifest),
             presentation: self.presentation,
-            dialog: crate::dialog::DialogHost::new(),
+            dialog: dialog::DialogHost::new(),
             facade_generation: Cell::new(generation),
             inner_generation: Cell::new(generation),
             dialog_generation: Cell::new(ContextGeneration::FIRST),
@@ -2777,7 +2777,7 @@ pub struct WorktreeEditor {
     binding_mode: WorktreeBindingMode,
     manifest: Arc<BindingManifest>,
     presentation: WorktreePresentation,
-    dialog: crate::dialog::DialogHost,
+    dialog: dialog::DialogHost,
     facade_generation: Cell<ContextGeneration>,
     inner_generation: Cell<ContextGeneration>,
     dialog_generation: Cell<ContextGeneration>,
@@ -3356,7 +3356,7 @@ impl WorktreeEditor {
 
     /// Opens one validated host dialog above this editor.
     pub fn open_dialog(&mut self, request: DialogRequest) -> Result<(), DialogOpenError> {
-        crate::dialog::validate_dialog_body(&request, self.area())?;
+        dialog::validate_dialog_body(&request, self.area())?;
         self.dialog.open(request)
     }
 

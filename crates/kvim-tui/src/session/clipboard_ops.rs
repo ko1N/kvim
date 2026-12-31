@@ -53,6 +53,10 @@ impl Default for ClipboardState {
 /// resolves the operation that it displaces, so a deferred paste can never
 /// wait for a result that no longer arrives.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one clipboard operation holds one value that moves once, so the size gap costs one copy"
+)]
 pub(super) enum ClipboardWork {
     /// The system clipboard receives this unnamed-register value.
     Copy(RegisterValue),

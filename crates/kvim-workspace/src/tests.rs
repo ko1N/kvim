@@ -119,8 +119,10 @@ fn a_load_rejects_every_unsupported_file() {
         Err(OpenError::NotUtf8 { valid_up_to: 2 })
     ));
 
-    let mut small = FileSettings::default();
-    small.max_file_bytes = 4;
+    let small = FileSettings {
+        max_file_bytes: 4,
+        ..FileSettings::default()
+    };
     let large = directory.write("large.rs", "123456");
     assert!(matches!(
         load_path(&root, &directory, &large, &small),
@@ -337,8 +339,10 @@ fn a_partial_direct_save_is_indeterminate() {
     let root = root(&directory);
     let loaded =
         load_path(&root, &directory, &path, &FileSettings::default()).expect("the file loads");
-    let mut settings = FileSettings::default();
-    settings.atomic_save = false;
+    let settings = FileSettings {
+        atomic_save: false,
+        ..FileSettings::default()
+    };
 
     inject_failure(FailurePoint::SaveDirectPartial);
     let outcome = file::save(
@@ -364,8 +368,10 @@ fn a_direct_save_sync_failure_is_indeterminate_for_empty_content() {
     let root = root(&directory);
     let loaded =
         load_path(&root, &directory, &path, &FileSettings::default()).expect("the file loads");
-    let mut settings = FileSettings::default();
-    settings.atomic_save = false;
+    let settings = FileSettings {
+        atomic_save: false,
+        ..FileSettings::default()
+    };
 
     inject_failure(FailurePoint::SaveDirectSync);
     let outcome = file::save(
@@ -393,8 +399,10 @@ fn a_non_atomic_save_can_create_a_new_file() {
         Arc::clone(&root),
         WorktreeRelativePath::new(Path::new("new.rs")).expect("the path is relative"),
     );
-    let mut settings = FileSettings::default();
-    settings.atomic_save = false;
+    let settings = FileSettings {
+        atomic_save: false,
+        ..FileSettings::default()
+    };
 
     let outcome = file::save(
         &target,
@@ -564,8 +572,10 @@ fn open_ignores_malformed_and_configured_oversize_recovery() {
                 DurableOutcome::Committed(())
             ));
         }
-        let mut settings = FileSettings::default();
-        settings.recovery_max_bytes = maximum;
+        let settings = FileSettings {
+            recovery_max_bytes: maximum,
+            ..FileSettings::default()
+        };
         let opened = FileRequest::Open(OpenRequest {
             root: Arc::clone(&root),
             path: crate::FilePath::Contained(relative.clone()),

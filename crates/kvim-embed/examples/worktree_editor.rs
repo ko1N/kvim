@@ -66,7 +66,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     | WorktreeRecoveryStatus::FileChanged
                     | WorktreeRecoveryStatus::FileGone => WorktreeRecoveryDecision::Defer,
                 };
-                let _ = editor.decide_recovery(&id, decision)?;
+                editor.decide_recovery(&id, decision)?;
             }
         }
         match editor.shutdown(Duration::from_secs(5)).await {

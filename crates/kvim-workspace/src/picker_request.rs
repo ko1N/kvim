@@ -7,7 +7,9 @@
 //! one state transition. See `docs/files.md` and `docs/responsiveness.md`.
 
 use crate::identity::metadata_identity;
+use cap_std::fs as cap_fs;
 use std::io::{self, BufRead, BufReader};
+use std::path;
 use std::path::PathBuf;
 use std::str;
 use std::sync::Arc;
@@ -80,7 +82,7 @@ impl PreviewKey {
 
     /// Returns the root-derived absolute display path.
     #[must_use]
-    pub fn path(&self) -> &std::path::Path {
+    pub fn path(&self) -> &path::Path {
         &self.path
     }
 
@@ -284,7 +286,7 @@ pub fn read_preview(
     let (file, opened) = open_regular(
         root.directory(),
         resolved.path().as_path(),
-        cap_std::fs::OpenOptions::new().read(true),
+        cap_fs::OpenOptions::new().read(true),
     )
     .map_err(|refusal| match refusal {
         OpenRefusal::Directory | OpenRefusal::Special => PreviewError::Unsupported,

@@ -29,12 +29,14 @@
 //! open document. See `docs/language-services.md`.
 
 use std::collections::{HashMap, HashSet};
+use std::future;
 use std::mem;
 use std::num::NonZeroU8;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use tokio::task;
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -645,7 +647,7 @@ pub(super) fn start(
     config: SessionConfig,
     events: mpsc::Sender<LanguageEvent>,
     cancellation: CancellationToken,
-) -> (LanguageServerHandle, tokio::task::JoinHandle<()>) {
+) -> (LanguageServerHandle, task::JoinHandle<()>) {
     let (sender, receiver) = mpsc::unbounded_channel();
     let (withdraw, withdrawn) = watch::channel(0);
     let handle = LanguageServerHandle {
@@ -1862,7 +1864,7 @@ impl Session<'_> {
 async fn sleep_until(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => time::sleep_until(deadline).await,
-        None => std::future::pending().await,
+        None => future::pending().await,
     }
 }
 

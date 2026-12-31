@@ -659,7 +659,8 @@ fn line_splices_name_the_complete_lines_that_a_change_replaced() {
         inserted,
     };
     // (name, text, start, end, replacement, expected splices)
-    let cases: [(&str, &str, usize, usize, &str, &[LineSplice]); 6] = [
+    type Case<'a> = (&'a str, &'a str, usize, usize, &'a str, &'a [LineSplice]);
+    let cases: [Case<'_>; 6] = [
         ("delete a line", "a\nb\nc\n", 2, 4, "", &[splice(1, 1, 0)]),
         (
             "open below an empty line",

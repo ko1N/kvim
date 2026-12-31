@@ -7,6 +7,7 @@
 //! exist. See `docs/files.md`.
 
 use kvim_workspace::FileRequest;
+use std::mem;
 
 use super::PendingFile;
 use crate::embed::EventReservation;
@@ -17,6 +18,10 @@ use crate::embed::EventReservation;
 /// the outbox always has its operation, and a slot always belongs to one
 /// operation that has not settled yet.
 #[derive(Debug, Default)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the session holds one activity that changes state in place, so the size gap costs no copy"
+)]
 pub(in crate::session) enum FileActivity {
     /// No file operation runs.
     #[default]
@@ -97,7 +102,7 @@ impl FileActivity {
     /// Takes the request that the event loop submits. The operation runs from
     /// then on.
     pub(in crate::session) fn take_request(&mut self) -> Option<FileRequest> {
-        match std::mem::take(self) {
+        match mem::take(self) {
             Self::Queued {
                 request,
                 pending,
@@ -137,7 +142,7 @@ impl FileActivity {
 
     /// Takes the operation. A slot that it holds stays until `take_slot`.
     pub(in crate::session) fn take_pending(&mut self) -> Option<PendingFile> {
-        match std::mem::take(self) {
+        match mem::take(self) {
             Self::Queued { pending, slot, .. } | Self::Running { pending, slot } => {
                 if let Some(slot) = slot {
                     *self = Self::Settled { slot };
@@ -153,7 +158,7 @@ impl FileActivity {
 
     /// Takes the slot of the write. The operation, if it still exists, stays.
     pub(in crate::session) fn take_slot(&mut self) -> Option<EventReservation> {
-        match std::mem::take(self) {
+        match mem::take(self) {
             Self::Settled { slot } => Some(slot),
             Self::Queued {
                 request,

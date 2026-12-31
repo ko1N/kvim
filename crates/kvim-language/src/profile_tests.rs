@@ -160,11 +160,9 @@ fn rejects_server_count_identity_and_formatter_dimensions() {
         )),
         Err(DiagnosticsRegistryError::DuplicateFormatter { .. })
     ));
-    for id in [""] {
-        let mut value = server();
-        value.id = id;
-        assert!(registry(profile("demo", &["demo"], &[], &[], servers(vec![value]))).is_err());
-    }
+    let mut value = server();
+    value.id = "";
+    assert!(registry(profile("demo", &["demo"], &[], &[], servers(vec![value]))).is_err());
 }
 
 #[test]

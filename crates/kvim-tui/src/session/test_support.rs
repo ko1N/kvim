@@ -1173,7 +1173,8 @@ pub(super) fn each_prompt(run: impl Fn(&str, &mut Session)) {
         let _ = press_ctrl(session, 'e');
         let _ = session.open_prompt(PromptKind::Tree(TreePrompt::AddDirectory));
     };
-    let prompts: [(&str, &dyn Fn(&mut Session)); 7] = [
+    type Prompt<'a> = (&'a str, &'a dyn Fn(&mut Session));
+    let prompts: [Prompt<'_>; 7] = [
         ("command line", &typed(":")),
         ("search", &typed("/")),
         ("picker", &typed(" ff")),

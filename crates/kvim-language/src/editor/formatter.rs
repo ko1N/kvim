@@ -16,6 +16,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::str;
 
 use kvim_core::{
     BufferRevision, BufferVersion, CharPosition, CharRange, EditTransaction, LineEnding,
@@ -344,7 +345,7 @@ impl FormatterRequest {
                 output.status_code,
             )));
         }
-        let formatted = std::str::from_utf8(&output.stdout)
+        let formatted = str::from_utf8(&output.stdout)
             .map_err(|_| FormatterFailure::Failed(FormatterFault::NotUtf8))?;
         // A program that writes nothing formatted nothing, so its answer would
         // empty a buffer that the user still holds.

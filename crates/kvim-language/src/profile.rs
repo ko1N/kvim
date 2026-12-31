@@ -1,5 +1,6 @@
 //! Grammar-independent language service profiles and diagnostics selection.
 
+use serde_json::error;
 use std::{ffi::OsStr, path::Path};
 
 use thiserror::Error;
@@ -339,7 +340,7 @@ pub enum DiagnosticsRegistryError {
         measure: DiagnosticsRegistryMeasure,
         /// The class of the serializer failure. The error enum stays `Copy`, so
         /// it keeps the class and not the serializer error itself.
-        category: serde_json::error::Category,
+        category: error::Category,
     },
 }
 

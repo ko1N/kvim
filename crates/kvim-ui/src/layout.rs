@@ -9,6 +9,7 @@
 //! host size produce equal rectangles.
 
 use std::collections::HashMap;
+use std::ptr;
 
 use ratatui::layout::Rect;
 
@@ -420,7 +421,7 @@ impl<S> Minima<S> {
         while let Some((node, joined)) = work.pop() {
             match node {
                 Node::Leaf(_) => {
-                    table.insert(std::ptr::from_ref(node), leaf_minima);
+                    table.insert(ptr::from_ref(node), leaf_minima);
                 }
                 Node::Split {
                     orientation,
@@ -429,8 +430,8 @@ impl<S> Minima<S> {
                     ..
                 } => {
                     if joined {
-                        let first_minima = table[&std::ptr::from_ref::<Node<S>>(first)];
-                        let second_minima = table[&std::ptr::from_ref::<Node<S>>(second)];
+                        let first_minima = table[&ptr::from_ref::<Node<S>>(first)];
+                        let second_minima = table[&ptr::from_ref::<Node<S>>(second)];
                         let mut minima = [0; 2];
                         for (slot, axis) in AXES.iter().enumerate() {
                             minima[slot] = if axis == orientation {
@@ -439,7 +440,7 @@ impl<S> Minima<S> {
                                 first_minima[slot].max(second_minima[slot])
                             };
                         }
-                        table.insert(std::ptr::from_ref(node), minima);
+                        table.insert(ptr::from_ref(node), minima);
                     } else {
                         work.push((node, true));
                         work.push((second, false));
@@ -453,7 +454,7 @@ impl<S> Minima<S> {
 
     /// Returns the smallest extent of one subtree along one axis.
     pub(crate) fn of_node(&self, node: &Node<S>, orientation: Orientation) -> u16 {
-        self.table[&std::ptr::from_ref(node)][axis_slot(orientation)]
+        self.table[&ptr::from_ref(node)][axis_slot(orientation)]
     }
 }
 

@@ -17,7 +17,9 @@
 //! ignore file and no Git configuration, because it starts no Git process.
 
 use crate::identity::metadata_identity;
+use cap_std::fs as cap_fs;
 use std::collections::{BTreeSet, VecDeque};
+use std::io::ErrorKind;
 use std::io::Read as _;
 use std::path::Path;
 use std::rc::Rc;
@@ -197,7 +199,7 @@ fn read_rules(root: &WorktreeRoot, directory: &Directory) -> RulesRead {
     let metadata = match root.directory().metadata(resolved.path().as_path()) {
         Ok(metadata) => metadata,
         Err(error)
-            if error.kind() == std::io::ErrorKind::NotFound
+            if error.kind() == ErrorKind::NotFound
                 && resolved.state() == ResolvedTargetState::Missing =>
         {
             return RulesRead::inherited(directory);
@@ -213,7 +215,7 @@ fn read_rules(root: &WorktreeRoot, directory: &Directory) -> RulesRead {
     let Ok((file, opened)) = open_regular(
         root.directory(),
         resolved.path().as_path(),
-        cap_std::fs::OpenOptions::new().read(true),
+        cap_fs::OpenOptions::new().read(true),
     ) else {
         return RulesRead::truncated(directory);
     };

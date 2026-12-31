@@ -12,6 +12,8 @@
 //! rule. Keep both in agreement.
 
 use std::fs;
+use std::io;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use kvim_core::{CharRange, EditTransaction, LineEnding, TextBuffer, TextChange};
@@ -281,7 +283,7 @@ pub enum UndoFileError {
         path: PathBuf,
         /// The operating-system cause.
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
     /// The undo file could not be written, replaced, or removed.
     #[error("cannot write the undo file: {source} ({path})")]
@@ -290,7 +292,7 @@ pub enum UndoFileError {
         path: PathBuf,
         /// The operating-system cause.
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
 }
 
@@ -315,9 +317,7 @@ pub fn write_record(
     };
     if record.is_empty() {
         return match fs::remove_file(undo_path) {
-            Err(source) if source.kind() != std::io::ErrorKind::NotFound => {
-                Err(write_failed(source))
-            }
+            Err(source) if source.kind() != ErrorKind::NotFound => Err(write_failed(source)),
             _ => Ok(()),
         };
     }

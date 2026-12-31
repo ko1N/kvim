@@ -917,6 +917,10 @@ impl Session {
     /// format that produced no document. A user therefore always reads whether
     /// the written file holds formatted content. See
     /// `docs/language-services.md`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is one distinct part of one finished save"
+    )]
     pub(in crate::session) fn publish_save(
         &mut self,
         buffer: BufferId,
@@ -937,7 +941,7 @@ impl Session {
                 }
                 let shown = match &goal {
                     SaveGoal::Path { typed, .. } => self.shown_path(typed),
-                    SaveGoal::Own(_) | SaveGoal::Approved(_) => self.shown_path(&requested),
+                    SaveGoal::Own(_) | SaveGoal::Approved(_) => self.shown_path(requested),
                 };
                 let text = match error {
                     SaveError::Exists => {
@@ -958,10 +962,10 @@ impl Session {
                     // The file on disk is damaged, and the text names the way back.
                     SaveError::Partial { backup, .. } => format!(
                         "{} is only partly written; the old text is in {}",
-                        self.shown_path(&requested),
+                        self.shown_path(requested),
                         self.shown_path(backup)
                     ),
-                    _ => failure_text("prove the save", report, &self.shown_path(&requested)),
+                    _ => failure_text("prove the save", report, &self.shown_path(requested)),
                 };
                 return self.fail_save(text, run);
             }

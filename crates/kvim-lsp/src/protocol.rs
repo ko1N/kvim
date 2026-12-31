@@ -11,8 +11,10 @@
 //! byte or message budget (D-022): a long session never reaches an end.
 
 use serde::de::Error;
+use std::collections;
 use std::fmt;
 use std::io;
+use std::io::ErrorKind;
 use std::marker::PhantomData;
 use std::path::{Component, Path, PathBuf};
 use std::str;
@@ -936,7 +938,7 @@ pub struct ProtocolWriter<W> {
     next_id: u64,
     /// The identities that wait for an answer. A caller settles one when its
     /// answer arrives or when it cancels the request.
-    outstanding: std::collections::BTreeSet<u64>,
+    outstanding: collections::BTreeSet<u64>,
 }
 
 impl<W> ProtocolWriter<W>
@@ -948,7 +950,7 @@ where
         Self {
             stream,
             next_id: 1,
-            outstanding: std::collections::BTreeSet::new(),
+            outstanding: collections::BTreeSet::new(),
         }
     }
 
@@ -1193,7 +1195,7 @@ where
         .await
         .map_err(LspError::Io)?;
     if read != length {
-        return Err(LspError::Io(std::io::ErrorKind::UnexpectedEof.into()));
+        return Err(LspError::Io(ErrorKind::UnexpectedEof.into()));
     }
     Ok(body)
 }
