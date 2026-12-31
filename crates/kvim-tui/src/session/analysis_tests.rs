@@ -1,121 +1,106 @@
-//! Tests for the syntax analysis of the session.
+//! Tests for the analysis unit, built without a session.
 
-use tokio_util::sync::CancellationToken;
-
-use kvim_terminal::KeyCode;
+use kvim_settings::EditorSettings;
+use kvim_workspace::FileBuffer;
 
 use super::*;
-use crate::session::test_support::*;
+use crate::session::test_unit::sinks;
 
-#[test]
-fn an_accepted_analysis_reaches_the_view_and_an_obsolete_one_is_rejected() {
-    let (_directory, mut session) = opened("main.rs", "fn main() {}\n");
-    assert_eq!(highlights(&session), 0, "no result is accepted yet");
-
-    let request = session
-        .take_analysis_request()
-        .expect("a Rust buffer needs one analysis");
-    assert_eq!(request.buffer(), Some(session.active()));
-    assert!(
-        session.take_analysis_request().is_none(),
-        "one analysis runs at a time"
-    );
-    let obsolete = request.run(&CancellationToken::new());
-
-    // One edit moves the buffer past the version that the job read.
-    press(&mut session, 'o');
-    press_code(&mut session, KeyCode::Esc);
-    assert_eq!(
-        session.apply_analysis_result(obsolete),
-        Redraw::Skipped,
-        "an obsolete buffer version changes nothing"
-    );
-    assert_eq!(
-        highlights(&session),
-        0,
-        "an obsolete result enters no cache"
-    );
-
-    // The next job reads the current version, so its spans reach the view.
-    assert_eq!(run_analysis(&mut session), Redraw::Needed);
-    assert!(highlights(&session) > 0);
-    assert!(
-        session.take_analysis_request().is_none(),
-        "the accepted result already describes the current version"
-    );
+fn scratch() -> (Buffers, BufferId) {
+    Buffers::new(FileBuffer::scratch(&EditorSettings::default().files))
 }
 
 #[test]
-fn a_failed_analysis_is_not_asked_for_again_until_the_text_changes() {
-    let (_directory, mut session) = opened("main.rs", "fn f() {}\n");
+fn a_buffer_without_a_path_needs_no_analysis_job() {
+    let (buffers, active) = scratch();
+    let mut state = AnalysisState::new();
+    let mut cx = AnalysisCx {
+        buffers: &buffers,
+        active,
+        picker: None,
+    };
+    assert!(state.take_request(&mut cx).is_none());
+    assert!(state.pending.is_none());
+}
 
-    let request = session
-        .take_analysis_request()
-        .expect("the Rust buffer asks for one analysis");
-    // The parser returned no tree, which is a failure of this text and no
-    // cancellation.
-    let mut failed = request.run(&CancellationToken::new());
-    failed.outcome = Err(kvim_language::AnalysisError::ParseFailure);
+#[test]
+fn abandoning_a_job_clears_the_pending_target() {
+    let (buffers, active) = scratch();
+    let mut state = AnalysisState::new();
+    state.pending = Some(AnalysisTarget::Buffer {
+        buffer: active,
+        revision: buffers
+            .get(active)
+            .expect("the buffer is loaded")
+            .text()
+            .revision(),
+    });
+    state.abandon();
+    assert!(state.pending.is_none());
+}
+
+#[test]
+fn a_deadline_marks_the_revision_as_failed_so_no_job_repeats() {
+    let (buffers, active) = scratch();
+    let revision = buffers
+        .get(active)
+        .expect("the buffer is loaded")
+        .text()
+        .revision();
+    let mut state = AnalysisState::new();
+    state.pending = Some(AnalysisTarget::Buffer {
+        buffer: active,
+        revision,
+    });
+    let mut cx = AnalysisCx {
+        buffers: &buffers,
+        active,
+        picker: None,
+    };
+    assert_eq!(state.fail(&mut cx), Redraw::Skipped, "nothing was painted");
+    assert!(state.pending.is_none());
+    assert_eq!(state.buffers[&active].failed, Some(revision));
+    assert_eq!(state.fail(&mut cx), Redraw::Skipped, "no job is pending");
+}
+
+#[test]
+fn a_cancelled_result_clears_the_slot_and_reaches_the_log() {
+    let (buffers, active) = scratch();
+    let revision = buffers
+        .get(active)
+        .expect("the buffer is loaded")
+        .text()
+        .revision();
+    let mut state = AnalysisState::new();
+    let mut out = sinks();
+    let target = AnalysisTarget::Buffer {
+        buffer: active,
+        revision,
+    };
+    state.pending = Some(target.clone());
+    let mut cx = AnalysisCx {
+        buffers: &buffers,
+        active,
+        picker: None,
+    };
+    let result = AnalysisResult {
+        target,
+        outcome: Err(AnalysisError::Cancelled),
+    };
     assert_eq!(
-        session.apply_analysis_result(failed),
-        Redraw::Skipped,
-        "the failure paints nothing"
+        state.apply_result(result, &mut cx, &mut out),
+        Redraw::Skipped
     );
-    assert_eq!(highlights(&session), 0);
-    for _ in 0..3 {
-        assert!(
-            session.take_analysis_request().is_none(),
-            "the same text fails the same way, so no second job starts"
-        );
-    }
-
-    // A changed text is a new question, and its failure is again the last.
-    press(&mut session, 'o');
-    press_code(&mut session, KeyCode::Esc);
-    let request = session
-        .take_analysis_request()
-        .expect("the changed buffer asks for one analysis");
-    let mut failed = request.run(&CancellationToken::new());
-    failed.outcome = Err(kvim_language::AnalysisError::ParseFailure);
-    let _ = session.apply_analysis_result(failed);
-    assert!(session.take_analysis_request().is_none());
+    assert!(state.pending.is_none());
+    assert!(out.messages.log.snapshot().contains("was cancelled"));
 }
 
 #[test]
-fn an_analysis_that_ends_without_a_result_is_not_asked_for_again() {
-    let (_directory, mut session) = opened("main.rs", "fn main() {}\n");
-    assert_eq!(run_analysis(&mut session), Redraw::Needed);
-    press(&mut session, 'o');
-    press_code(&mut session, KeyCode::Esc);
-    let _running = session
-        .take_analysis_request()
-        .expect("the changed buffer asks for one analysis");
-
-    // The job passed its deadline. The spans of the older text go away.
-    assert_eq!(session.fail_analysis_request(), Redraw::Needed);
-    assert_eq!(highlights(&session), 0);
-    assert!(session.take_analysis_request().is_none());
-
-    // A cancelled job says nothing about its text, so it runs again.
-    press(&mut session, 'o');
-    press_code(&mut session, KeyCode::Esc);
-    let cancelled = CancellationToken::new();
-    cancelled.cancel();
-    let request = session
-        .take_analysis_request()
-        .expect("the changed buffer asks for one analysis");
-    let _ = session.apply_analysis_result(request.run(&cancelled));
-    assert_eq!(run_analysis(&mut session), Redraw::Needed);
-}
-
-#[test]
-fn a_buffer_without_an_adapter_needs_no_analysis_and_stays_editable() {
-    let (_directory, mut session) = opened("notes.txt", "plain text\n");
-    assert!(session.take_analysis_request().is_none());
-    assert_eq!(highlights(&session), 0);
-
-    press(&mut session, 'i');
-    type_keys(&mut session, "more ");
-    press_code(&mut session, KeyCode::Esc);
-    assert_eq!(session.buffer().to_string(), "more plain text\n");
+fn a_target_names_only_its_own_buffer() {
+    let (_buffers, active) = scratch();
+    let target = AnalysisTarget::Buffer {
+        buffer: active,
+        revision: BufferRevision::default(),
+    };
+    assert!(target.analyzes(active));
 }

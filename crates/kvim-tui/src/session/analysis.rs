@@ -15,11 +15,12 @@ use kvim_language::{
     Analysis, AnalysisError, AnalysisInput, BufferSyntax, HighlightSpan, LanguageAdapter,
     LanguageRegistry, Publication, SyntaxHighlighter, SyntaxTree,
 };
-use kvim_workspace::{BufferId, PreviewKey};
+use kvim_workspace::{BufferId, Buffers, PreviewKey};
 
-use super::Session;
 use super::messages::MessageLevel;
+use super::out::Sinks;
 use super::types::{JOB_ANALYSIS, JOB_OBSOLETE, Redraw};
+use crate::picker::PickerState;
 
 /// The syntax analysis of one session: its adapters, its highlighter, and the
 /// state of every buffer that an adapter serves.
@@ -160,8 +161,8 @@ impl AnalysisRequest {
 /// Highlighting is decoration, so a typed failure renders plain text and
 /// changes no buffer content.
 pub struct AnalysisResult {
-    target: AnalysisTarget,
-    outcome: Result<Analysis, AnalysisError>,
+    pub(super) target: AnalysisTarget,
+    pub(super) outcome: Result<Analysis, AnalysisError>,
 }
 
 /// The analysis state of one buffer.
@@ -188,7 +189,17 @@ impl BufferAnalysis {
     }
 }
 
-impl Session {
+/// What one analysis call reads and may update outside the analysis state.
+pub(super) struct AnalysisCx<'a> {
+    /// The loaded buffers, which supply the text of a buffer job.
+    pub(super) buffers: &'a Buffers,
+    /// The buffer that the focused window shows.
+    pub(super) active: BufferId,
+    /// The open picker, which supplies and receives the preview highlight.
+    pub(super) picker: Option<&'a mut PickerState>,
+}
+
+impl AnalysisState {
     /// Moves the reuse tree of one buffer over one applied transaction.
     ///
     /// The move costs one step for each change, so the next analysis reparses
@@ -202,7 +213,7 @@ impl Session {
         after: BufferRevision,
         applied: Option<&EditTransaction>,
     ) {
-        let Some(entry) = self.analysis.buffers.get_mut(&buffer) else {
+        let Some(entry) = self.buffers.get_mut(&buffer) else {
             return;
         };
         let Some((version, tree)) = entry.reuse.take() else {
@@ -224,18 +235,18 @@ impl Session {
 
     /// Returns the analysis job that the visible text needs, if any.
     ///
-    /// The session never parses, so the event loop hands the job to the bounded
+    /// The unit never parses, so the event loop hands the job to the bounded
     /// worker service. Each job carries the identity of its source, and
-    /// [`Session::apply_analysis_result`] rejects an obsolete result. A text
-    /// that no language adapter serves needs no job and renders plain text. See
+    /// [`AnalysisState::apply_result`] rejects an obsolete result. A text that
+    /// no language adapter serves needs no job and renders plain text. See
     /// `docs/language-services.md`.
     ///
     /// An open picker covers the complete terminal, so its preview comes before
     /// the buffer below it. Both share one worker slot, so this transition
     /// starts no second job while the job that it already asked for still runs.
-    pub fn take_analysis_request(&mut self) -> Option<AnalysisRequest> {
-        self.take_preview_analysis_request()
-            .or_else(|| self.take_buffer_analysis_request())
+    pub(super) fn take_request(&mut self, cx: &mut AnalysisCx<'_>) -> Option<AnalysisRequest> {
+        self.take_preview_request(cx)
+            .or_else(|| self.take_buffer_request(cx))
     }
 
     /// Returns the analysis job of the picker preview, if it needs one.
@@ -244,20 +255,20 @@ impl Session {
     /// [`PreviewKey`] of the selected row as its identity. A preview of a file
     /// that no adapter serves answers no span at all, which paints plain text
     /// and asks for no further job.
-    fn take_preview_analysis_request(&mut self) -> Option<AnalysisRequest> {
-        let key = self.picker.open.as_ref()?.highlight_wanted()?.clone();
-        let Ok(adapter) = self.analysis.languages.adapter(key.path()) else {
+    fn take_preview_request(&mut self, cx: &mut AnalysisCx<'_>) -> Option<AnalysisRequest> {
+        let key = cx.picker.as_deref()?.highlight_wanted()?.clone();
+        let Ok(adapter) = self.languages.adapter(key.path()) else {
             // The empty answer paints exactly what the preview already paints,
             // so the frame needs no redraw.
-            let _ = self.picker.open.as_mut()?.apply_highlight(&key, Vec::new());
+            let _ = cx.picker.as_deref_mut()?.apply_highlight(&key, Vec::new());
             return None;
         };
         let target = AnalysisTarget::Preview(key);
-        if self.analysis.pending.as_ref() == Some(&target) {
+        if self.pending.as_ref() == Some(&target) {
             return None;
         }
-        let source = self.picker.open.as_ref()?.preview_source()?;
-        self.analysis.pending = Some(target.clone());
+        let source = cx.picker.as_deref()?.preview_source()?;
+        self.pending = Some(target.clone());
         Some(AnalysisRequest {
             target,
             adapter,
@@ -266,7 +277,7 @@ impl Session {
             source: AnalysisSource::Preview(source),
             revision: BufferRevision::default(),
             reuse: None,
-            highlighter: Arc::clone(&self.analysis.highlighter),
+            highlighter: Arc::clone(&self.highlighter),
         })
     }
 
@@ -278,23 +289,23 @@ impl Session {
     /// A running preview highlight holds the shared slot until it answers. The
     /// two kinds submit through one slot, and a submission cancels the job that
     /// held it, so a buffer job started here would cancel the preview job that
-    /// [`Session::take_preview_analysis_request`] is still waiting for. That
+    /// [`AnalysisState::take_preview_request`] is still waiting for. That
     /// preview would then ask again, cancel this job in turn, and neither kind
     /// would ever finish. The preview covers the buffer while it runs, so it
     /// keeps the slot and the buffer job follows it.
-    fn take_buffer_analysis_request(&mut self) -> Option<AnalysisRequest> {
-        if matches!(self.analysis.pending, Some(AnalysisTarget::Preview(_))) {
+    fn take_buffer_request(&mut self, cx: &AnalysisCx<'_>) -> Option<AnalysisRequest> {
+        if matches!(self.pending, Some(AnalysisTarget::Preview(_))) {
             return None;
         }
-        let buffer = self.active();
-        let file = self.buffers.get(buffer)?;
-        let adapter = self.analysis.languages.adapter(file.path()?).ok()?;
+        let buffer = cx.active;
+        let file = cx.buffers.get(buffer)?;
+        let adapter = self.languages.adapter(file.path()?).ok()?;
         let revision = file.text().revision();
         let target = AnalysisTarget::Buffer { buffer, revision };
-        if self.analysis.pending.as_ref() == Some(&target) {
+        if self.pending.as_ref() == Some(&target) {
             return None;
         }
-        let entry = self.analysis.buffers.entry(buffer).or_default();
+        let entry = self.buffers.entry(buffer).or_default();
         if entry
             .syntax
             .analysis()
@@ -308,7 +319,7 @@ impl Session {
             .as_ref()
             .filter(|(reuse_version, _)| *reuse_version == revision)
             .map(|(_, tree)| tree.clone());
-        self.analysis.pending = Some(target.clone());
+        self.pending = Some(target.clone());
         Some(AnalysisRequest {
             target,
             adapter,
@@ -316,7 +327,7 @@ impl Session {
             source: AnalysisSource::Buffer(file.text().snapshot()),
             revision,
             reuse,
-            highlighter: Arc::clone(&self.analysis.highlighter),
+            highlighter: Arc::clone(&self.highlighter),
         })
     }
 
@@ -330,24 +341,33 @@ impl Session {
     /// decoration. Both therefore reach the editor log, so a user reads why one
     /// file lost its highlighting. See `docs/responsiveness.md`.
     #[must_use]
-    pub fn apply_analysis_result(&mut self, result: AnalysisResult) -> Redraw {
-        self.analysis.pending = None;
+    pub(super) fn apply_result(
+        &mut self,
+        result: AnalysisResult,
+        cx: &mut AnalysisCx<'_>,
+        out: &mut Sinks,
+    ) -> Redraw {
+        self.pending = None;
         match result.target {
             AnalysisTarget::Buffer { buffer, revision } => {
-                self.publish_buffer_analysis(buffer, revision, result.outcome)
+                self.publish_buffer(buffer, revision, result.outcome, cx.buffers, out)
             }
-            AnalysisTarget::Preview(key) => self.publish_preview_highlight(&key, result.outcome),
+            AnalysisTarget::Preview(key) => {
+                Self::publish_preview(&key, result.outcome, cx.picker.as_deref_mut(), out)
+            }
         }
     }
 
     /// Publishes one completed buffer analysis behind the buffer-version gate.
-    fn publish_buffer_analysis(
+    fn publish_buffer(
         &mut self,
         buffer: BufferId,
         revision: BufferRevision,
         outcome: Result<Analysis, AnalysisError>,
+        buffers: &Buffers,
+        out: &mut Sinks,
     ) -> Redraw {
-        let Some(file) = self.buffers.get(buffer) else {
+        let Some(file) = buffers.get(buffer) else {
             // The buffer left the list while the job ran.
             return Redraw::Skipped;
         };
@@ -357,19 +377,19 @@ impl Session {
             // A cancelled job says nothing about its text, so the next
             // transition asks again.
             Err(AnalysisError::Cancelled) => {
-                self.record_job(JOB_ANALYSIS, MessageLevel::Info, "was cancelled");
+                out.job(JOB_ANALYSIS, MessageLevel::Info, "was cancelled");
                 return Redraw::Skipped;
             }
             Err(error) => {
-                self.record_job(
+                out.job(
                     JOB_ANALYSIS,
                     MessageLevel::Warning,
                     &format!("failed: {error}"),
                 );
-                return self.fail_buffer_analysis(buffer, revision);
+                return self.fail_buffer(buffer, revision, buffers);
             }
         };
-        let Some(entry) = self.analysis.buffers.get_mut(&buffer) else {
+        let Some(entry) = self.buffers.get_mut(&buffer) else {
             debug_assert!(
                 false,
                 "the session creates the entry when it builds the job"
@@ -377,7 +397,7 @@ impl Session {
             return Redraw::Skipped;
         };
         if entry.syntax.accept(current, analysis) == Publication::Rejected {
-            self.record_job(JOB_ANALYSIS, MessageLevel::Info, JOB_OBSOLETE);
+            out.job(JOB_ANALYSIS, MessageLevel::Info, JOB_OBSOLETE);
             return Redraw::Skipped;
         }
         entry.reuse = entry
@@ -392,15 +412,16 @@ impl Session {
     /// A failed analysis answers no span, so the preview paints plain text and
     /// asks for no further job. The log names the outcome instead, because a
     /// preview highlight is decoration.
-    fn publish_preview_highlight(
-        &mut self,
+    fn publish_preview(
         key: &PreviewKey,
         outcome: Result<Analysis, AnalysisError>,
+        picker: Option<&mut PickerState>,
+        out: &mut Sinks,
     ) -> Redraw {
         let spans = match outcome {
             Ok(analysis) => analysis.highlights().to_vec(),
             Err(error) => {
-                self.record_job(
+                out.job(
                     JOB_ANALYSIS,
                     MessageLevel::Warning,
                     &format!("failed: {error}"),
@@ -408,7 +429,7 @@ impl Session {
                 Vec::new()
             }
         };
-        let Some(picker) = self.picker.open.as_mut() else {
+        let Some(picker) = picker else {
             // The reader closed the overlay that asked for the highlight.
             return Redraw::Skipped;
         };
@@ -417,17 +438,22 @@ impl Session {
 
     /// Records that the analysis of one buffer revision failed.
     ///
-    /// The same text fails the same way, so the session asks for no further
-    /// job of this revision. The spans of an older version would mark wrong
-    /// text for as long as the revision stays, so the buffer renders plain
-    /// text. A failure of a revision that the buffer already left changes
-    /// nothing, and the next transition asks for the current one.
-    fn fail_buffer_analysis(&mut self, buffer: BufferId, revision: BufferRevision) -> Redraw {
-        let current = self.buffers.get(buffer).map(|file| file.text().revision());
+    /// The same text fails the same way, so the unit asks for no further job of
+    /// this revision. The spans of an older version would mark wrong text for as
+    /// long as the revision stays, so the buffer renders plain text. A failure of
+    /// a revision that the buffer already left changes nothing, and the next
+    /// transition asks for the current one.
+    fn fail_buffer(
+        &mut self,
+        buffer: BufferId,
+        revision: BufferRevision,
+        buffers: &Buffers,
+    ) -> Redraw {
+        let current = buffers.get(buffer).map(|file| file.text().revision());
         if current != Some(revision) {
             return Redraw::Skipped;
         }
-        let entry = self.analysis.buffers.entry(buffer).or_default();
+        let entry = self.buffers.entry(buffer).or_default();
         let painted = !entry.highlights().is_empty();
         *entry = BufferAnalysis {
             failed: Some(revision),
@@ -444,23 +470,23 @@ impl Session {
     ///
     /// The buffer keeps its previous spans, and the next transition asks for the
     /// job again.
-    pub fn abandon_analysis_request(&mut self) {
-        self.analysis.pending = None;
+    pub(super) fn abandon(&mut self) {
+        self.pending = None;
     }
 
     /// Reports that one analysis job ended without a result, for example at
     /// its deadline.
     ///
-    /// A second job of the same text would end the same way, so the session
-    /// asks for none until the text changes.
-    pub fn fail_analysis_request(&mut self) -> Redraw {
-        match self.analysis.pending.take() {
+    /// A second job of the same text would end the same way, so the unit asks
+    /// for none until the text changes.
+    pub(super) fn fail(&mut self, cx: &mut AnalysisCx<'_>) -> Redraw {
+        match self.pending.take() {
             Some(AnalysisTarget::Buffer { buffer, revision }) => {
-                self.fail_buffer_analysis(buffer, revision)
+                self.fail_buffer(buffer, revision, cx.buffers)
             }
             Some(AnalysisTarget::Preview(key)) => {
                 // The empty answer paints plain text and ends the request.
-                self.picker.open.as_mut().map_or(Redraw::Skipped, |picker| {
+                cx.picker.as_deref_mut().map_or(Redraw::Skipped, |picker| {
                     picker.apply_highlight(&key, Vec::new())
                 })
             }
