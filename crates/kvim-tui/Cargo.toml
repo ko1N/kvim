@@ -121,5 +121,8 @@ tokio-util = { workspace = true, optional = true }
 kvim-language = { workspace = true, features = ["all-grammars", "test-support"] }
 kvim-workspace = { workspace = true, features = ["test-support"] }
 
+# The paused clock of the tests
+tokio = { workspace = true, features = ["test-util"] }
+
 # Serialization
 serde_json.workspace = true

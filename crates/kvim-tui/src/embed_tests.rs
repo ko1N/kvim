@@ -13,7 +13,6 @@ use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 
-use tokio::time::timeout;
 
 use kvim_input::{BindingScope, Command, CommandAuthority, CommandLineCommand, PasteText};
 use kvim_path::{FileLocation, WorktreeRelativePath};
@@ -832,9 +831,6 @@ fn an_accepted_area_change_reports_one_frame() {
 /// so this bound covers every chain that one command of these tests starts.
 const DRIVE_STEPS_MAX: usize = 64;
 
-/// The time that one step of an embedded test loop waits for a result.
-const STEP_DEADLINE: Duration = Duration::from_secs(10);
-
 /// The time that an embedded test gives the background work of one editor.
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -876,9 +872,8 @@ async fn drive_until(
                 return seen;
             }
         }
-        let completed = timeout(STEP_DEADLINE, editor.recv())
-            .await
-            .expect("one step of one editor answers inside its deadline");
+        let completed = editor.recv()
+            .await;
         let _redraw = editor.apply(completed, NOW);
     }
     panic!("one editor publishes its event inside the step bound: {seen:?}");

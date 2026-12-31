@@ -467,7 +467,7 @@ async fn expect_cancelled(editor: &mut Editor, request: &Value) {
     assert_eq!(cancel["params"]["id"], request["id"]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_cursor_move_an_edit_or_a_newer_question_cancels_the_waiting_one() {
     for keys in ["l", "j", "~", " k", "gd"] {
         let (mut editor, request) = waiting_hover("language-cancel").await;
@@ -483,7 +483,7 @@ async fn a_cursor_move_an_edit_or_a_newer_question_cancels_the_waiting_one() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_notice_of_a_waiting_question_appears_after_one_second_and_holds_no_key() {
     let (mut editor, request) = waiting_hover("language-notice").await;
     let notice = format!(
@@ -509,7 +509,7 @@ async fn the_notice_of_a_waiting_question_appears_after_one_second_and_holds_no_
     assert_eq!(editor.cursor(), (1, 0));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ctrl_c_keeps_its_binding_while_no_question_waits() {
     let mut editor = Editor::start("language-idle-ctrl-c", &[("main.rs", "fn main() {}\n")]).await;
     editor.press("i");
@@ -518,7 +518,7 @@ async fn ctrl_c_keeps_its_binding_while_no_question_waits() {
     assert_eq!(editor.message(), "");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_save_formats_past_a_waiting_question() {
     let (mut editor, request) = waiting_hover("language-save-past").await;
 
@@ -552,7 +552,7 @@ async fn answer_pull(editor: &mut Editor, items: Value) {
     editor.publish().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn findings_of_an_older_text_read_as_not_current_after_one_second() {
     let mut editor = Editor::start_with_capabilities(
         "language-stale",
@@ -618,7 +618,7 @@ async fn findings_of_an_older_text_read_as_not_current_after_one_second() {
     assert!(statusline(&editor).contains("diag:old"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn findings_of_a_push_server_never_read_as_not_current() {
     let mut editor = Editor::start("language-push", &[("main.rs", "abcdefgh\n")]).await;
     let uri = editor.uri("main.rs");
@@ -637,7 +637,7 @@ async fn findings_of_a_push_server_never_read_as_not_current() {
     assert_eq!(editor.diagnostics(), vec!["broken".to_owned()]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_scrolled_frame_marks_the_findings_of_its_own_lines() {
     // The lone carriage return makes the server count one line more.
     let text: String = std::iter::once("a\rb\n".to_owned())
@@ -679,7 +679,7 @@ async fn a_scrolled_frame_marks_the_findings_of_its_own_lines() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn two_servers_of_one_language_merge_their_diagnostics() {
     let mut editor = Editor::start_with_two_servers(
         "language-two-servers",
@@ -782,7 +782,7 @@ async fn two_servers_of_one_language_merge_their_diagnostics() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_float_names_the_producer_only_while_the_buffer_carries_several_names() {
     let mut editor = Editor::start_with_two_servers(
         "language-source-if-many",
@@ -841,7 +841,7 @@ async fn the_float_names_the_producer_only_while_the_buffer_carries_several_name
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn one_server_that_reports_under_two_names_shows_both_of_them() {
     // rust-analyzer is one server, and it separates its compiler diagnostics
     // from its lints through the `source` field. The reader needs both names,
@@ -888,7 +888,7 @@ async fn one_server_that_reports_under_two_names_shows_both_of_them() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn diagnostics_reach_the_buffer_and_an_obsolete_set_is_dropped() {
     let mut editor = Editor::start(
         "language-diagnostics",
@@ -932,7 +932,7 @@ async fn diagnostics_reach_the_buffer_and_an_obsolete_set_is_dropped() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn diagnostic_navigation_wraps_and_an_empty_set_moves_no_cursor() {
     let mut editor = Editor::start(
         "language-navigation",
@@ -987,7 +987,7 @@ fn signed_lines(editor: &Editor) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn findings_follow_the_edits_of_other_lines_and_undo_moves_them_back() {
     let mut editor = Editor::start(
         "language-follow",
@@ -1059,7 +1059,7 @@ async fn findings_follow_the_edits_of_other_lines_and_undo_moves_them_back() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_diagnostic_float_shows_the_diagnostics_at_the_cursor() {
     let mut editor = Editor::start("language-float", &[("main.rs", "let x = 1;\n")]).await;
     let uri = editor.uri("main.rs");
@@ -1092,7 +1092,7 @@ async fn the_diagnostic_float_shows_the_diagnostics_at_the_cursor() {
     assert_eq!(editor.session.buffer().to_string(), "let x = 1;\n");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_definition_moves_the_cursor_inside_this_file_and_into_another_file() {
     let mut editor = Editor::start(
         "language-definition",
@@ -1161,7 +1161,7 @@ async fn a_definition_moves_the_cursor_inside_this_file_and_into_another_file() 
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_definition_answer_without_a_target_reports_it() {
     let mut editor =
         Editor::start("language-no-definition", &[("main.rs", "fn main() {}\n")]).await;
@@ -1234,7 +1234,7 @@ async fn open_diagnostic_float(editor: &mut Editor, line: u32, message: &str) {
     editor.press(" e");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_diagnostic_float_sits_below_the_cursor_cell() {
     let mut editor = editor_with_lines("float-below", 8).await;
     editor.press("jj");
@@ -1253,7 +1253,7 @@ async fn the_diagnostic_float_sits_below_the_cursor_cell() {
     assert_eq!(float_text(&rows, corner, 1), "unused value");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_diagnostic_float_flips_above_the_cursor_line_at_the_bottom() {
     // The buffer is longer than the window, so `G` leaves the cursor on the
     // last visible row and no row remains below it.
@@ -1280,7 +1280,7 @@ async fn the_diagnostic_float_flips_above_the_cursor_line_at_the_bottom() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_diagnostic_float_moves_left_at_the_right_edge_of_the_window() {
     let text = format!("{}\n", "x".repeat(70));
     let mut editor = Editor::start("float-right-edge", &[("main.rs", &text)]).await;
@@ -1307,7 +1307,7 @@ async fn the_diagnostic_float_moves_left_at_the_right_edge_of_the_window() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_diagnostic_float_shows_every_diagnostic_of_the_cursor_position() {
     let mut editor = editor_with_lines("float-many", 8).await;
     let uri = editor.uri("main.rs");
@@ -1335,7 +1335,7 @@ async fn the_diagnostic_float_shows_every_diagnostic_of_the_cursor_position() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_diagnostic_float_wraps_a_long_message_inside_a_narrow_window() {
     let mut editor = editor_with_lines("float-wrap", 8).await;
     editor.session.handle_event(
@@ -1368,7 +1368,7 @@ async fn the_diagnostic_float_wraps_a_long_message_inside_a_narrow_window() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_diagnostic_float_bounds_its_height_and_reports_the_missing_rows() {
     let mut editor = editor_with_lines("float-height", 8).await;
     let message: String = (0..40)
@@ -1394,7 +1394,7 @@ async fn the_diagnostic_float_bounds_its_height_and_reports_the_missing_rows() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_language_float_stays_inside_its_own_window_after_a_split() {
     let mut editor = editor_with_lines("float-split", 8).await;
     editor.press(" ");
@@ -1418,7 +1418,7 @@ async fn the_language_float_stays_inside_its_own_window_after_a_split() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_hover_float_follows_the_cursor_through_the_same_rule() {
     let mut editor = editor_with_lines("float-hover", 8).await;
     editor.press("jj");
@@ -1443,7 +1443,7 @@ async fn the_hover_float_follows_the_cursor_through_the_same_rule() {
     assert_eq!(float_text(&rows, corner, 1), "fn main()");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn hover_opens_a_float_and_an_empty_answer_reports_it() {
     let mut editor = Editor::start("language-hover", &[("main.rs", "fn main() {}\n")]).await;
 
@@ -1493,7 +1493,7 @@ async fn open_hover(editor: &mut Editor, contents: Value) {
     editor.publish().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_hover_float_renders_the_markdown_that_the_server_wrote() {
     let mut editor = Editor::start("hover-markdown", &[("main.rs", "fn main() {}\n")]).await;
 
@@ -1519,7 +1519,7 @@ async fn the_hover_float_renders_the_markdown_that_the_server_wrote() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_hover_float_paints_the_code_of_a_fence_in_its_syntax_roles() {
     let mut editor = Editor::start("hover-highlight", &[("main.rs", "fn main() {}\n")]).await;
 
@@ -1657,7 +1657,7 @@ fn one_answer_of_plain_text_keeps_the_whole_join_as_text() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_hover_answer_of_plain_text_keeps_every_character() {
     let mut editor = Editor::start("hover-plain", &[("main.rs", "fn main() {}\n")]).await;
     // A markdown parse of this text would drop every marker of it.
@@ -1672,7 +1672,7 @@ async fn a_hover_answer_of_plain_text_keeps_every_character() {
     assert_eq!(editor.float_rows(), vec![message.to_owned()]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_long_hover_answer_reports_the_rows_that_the_float_hides() {
     let mut editor = editor_with_lines("hover-height", 8).await;
     let value: String = (0..40).map(|index| format!("note{index}\n\n")).collect();
@@ -1688,7 +1688,7 @@ async fn a_long_hover_answer_reports_the_rows_that_the_float_hides() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn format_on_save_applies_one_transaction_that_one_undo_reverses() {
     let mut editor = Editor::start("language-format", &[("main.rs", "fn  main( )  {}\n")]).await;
 
@@ -1714,7 +1714,7 @@ async fn format_on_save_applies_one_transaction_that_one_undo_reverses() {
     assert_eq!(editor.session.buffer().to_string(), "fn  main( )  {}\n");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_stale_formatting_answer_is_discarded_and_the_save_still_runs() {
     let mut editor =
         Editor::start("language-stale-format", &[("main.rs", "fn  main() {}\n")]).await;
@@ -1748,7 +1748,7 @@ async fn a_stale_formatting_answer_is_discarded_and_the_save_still_runs() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_formatter_still_saves_the_buffer() {
     let mut editor =
         Editor::start("language-format-failure", &[("main.rs", "fn main() {}\n")]).await;
@@ -1788,7 +1788,7 @@ async fn a_failed_formatter_still_saves_the_buffer() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_file_outside_the_workspace_joins_the_session_that_named_it() {
     let directory = TempDir::new("language-outside");
     directory.dir("ws");
@@ -1881,7 +1881,7 @@ async fn a_file_outside_the_workspace_joins_the_session_that_named_it() {
     assert_eq!(change["params"]["textDocument"]["uri"], uri);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_restart_opens_every_document_again() {
     let mut editor =
         Editor::start_with_attempts("language-restart", &[("main.rs", "fn main() {}\n")], 2).await;
@@ -1941,7 +1941,7 @@ async fn a_restart_opens_every_document_again() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_external_formatter_formats_a_buffer_that_its_server_never_formats() {
     // The Nix adapter declares `nixfmt`, so the declared program formats the
     // buffer and the session sends no formatting request to its server.
@@ -1967,7 +1967,7 @@ async fn an_external_formatter_formats_a_buffer_that_its_server_never_formats() 
     assert_eq!(editor.session.buffer().to_string(), "{  }\n");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_external_formatter_runs_in_the_workspace_root() {
     let mut editor = Editor::start("language-format-directory", &[("flake.nix", "{  }\n")]).await;
 
@@ -1979,7 +1979,7 @@ async fn an_external_formatter_runs_in_the_workspace_root() {
     assert_eq!(command.current_dir.as_deref(), Some(editor.root.as_path()));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_external_formatter_still_saves_the_buffer_and_reports_the_failure() {
     let mut editor = Editor::start("language-external-failure", &[("flake.nix", "{  }\n")]).await;
 
@@ -2027,7 +2027,7 @@ async fn a_failed_external_formatter_still_saves_the_buffer_and_reports_the_fail
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_obsolete_external_format_never_changes_the_buffer() {
     let mut editor = Editor::start("language-external-stale", &[("flake.nix", "{  }\n")]).await;
 
@@ -2058,7 +2058,7 @@ async fn an_obsolete_external_format_never_changes_the_buffer() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_missing_formatter_program_names_its_state_in_the_save_report() {
     let mut editor = Editor::start("language-external-missing", &[("flake.nix", "{  }\n")]).await;
 
@@ -2180,7 +2180,7 @@ async fn the_log_names_the_cause_of_a_server_that_cannot_start() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_format_answer_formats_and_saves_the_buffer_that_asked() {
     let mut editor = Editor::start(
         "language-format-origin",
@@ -2215,7 +2215,7 @@ async fn a_format_answer_formats_and_saves_the_buffer_that_asked() {
     assert_eq!(editor.session.buffer().to_string(), "fn  main( )  {}\n");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_definition_answer_after_a_buffer_or_window_change_is_dropped() {
     let mut editor = Editor::start(
         "language-definition-origin",
@@ -2250,7 +2250,7 @@ async fn a_definition_answer_after_a_buffer_or_window_change_is_dropped() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_open_drops_its_jump_target() {
     let mut editor = Editor::start(
         "language-failed-jump",
@@ -2282,7 +2282,7 @@ async fn a_failed_open_drops_its_jump_target() {
     assert_eq!(editor.cursor(), (0, 0));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_external_format_answer_saves_the_buffer_that_asked() {
     let mut editor = Editor::start(
         "language-external-origin",
@@ -2302,7 +2302,7 @@ async fn an_external_format_answer_saves_the_buffer_that_asked() {
     assert_eq!(editor.file("other.rs"), "mod  other;\n");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn equal_request_numbers_of_two_servers_complete_one_hover() {
     let mut editor =
         Editor::start_with_two_servers("language-equal-ids", &[("main.rs", "fn main() {}\n")])
@@ -2328,7 +2328,7 @@ async fn equal_request_numbers_of_two_servers_complete_one_hover() {
     assert_eq!(editor.float_rows(), ["first", "", "second"]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_save_without_the_formatting_server_says_that_it_is_missing() {
     let directory = TempDir::new("language-no-formatting-server");
     let path = directory.write("main.rs", "fn  main() {}\n");
@@ -2363,7 +2363,7 @@ async fn a_save_without_the_formatting_server_says_that_it_is_missing() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_confirmed_save_notifies_a_server_that_asks_for_it() {
     // The capability, and the text that the notification carries.
     let cases = [
@@ -2404,7 +2404,7 @@ async fn a_confirmed_save_notifies_a_server_that_asks_for_it() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_empty_answer_of_a_loading_server_says_that_it_loads() {
     let mut editor = Editor::start("language-loading", &[("main.rs", "fn main() {}\n")]).await;
     editor
@@ -2425,7 +2425,7 @@ async fn an_empty_answer_of_a_loading_server_says_that_it_loads() {
     assert_eq!(editor.message(), "the language server is still loading");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_save_is_written_when_its_document_opens_again() {
     let mut editor = Editor::start("language-reopen-save", &[("main.rs", "fn main() {}\n")]).await;
     editor.press("ix");
@@ -2452,7 +2452,7 @@ async fn a_save_is_written_when_its_document_opens_again() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_save_whose_formatting_server_proves_missing_says_so() {
     let mut editor = Editor::start(
         "language-server-proves-missing",
@@ -2476,7 +2476,7 @@ async fn a_save_whose_formatting_server_proves_missing_says_so() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_pull_reaches_the_log_and_not_the_message_line() {
     let mut editor = Editor::start_with_capabilities(
         "language-failed-pull",

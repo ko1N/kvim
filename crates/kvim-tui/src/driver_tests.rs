@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 
 use kvim_input::Command;
 use ratatui::layout::Rect;
-use tokio::time::timeout;
 
 use kvim_runtime::RuntimeLimits;
 use kvim_settings::EditorSettings;
@@ -19,22 +18,23 @@ use crate::tree::GENERATED_NAMES;
 /// The publication slot of the parked job of one shutdown test.
 const PARKED_SLOT: RequestSlot = RequestSlot::new(99);
 
-/// The deadline of the parked job of one shutdown test.
-///
-/// The test releases the job, so the deadline only bounds a failed run.
-const PARKED_DEADLINE: Duration = Duration::from_secs(30);
-
 /// The text that the fixture file holds before one save.
 const ORIGINAL: &str = "one\n";
 
 /// The elapsed time that every transition of these tests reports.
 const NOW: Duration = Duration::ZERO;
 
-/// The time that one test waits for the refused registration.
-const REGISTRATION_WAIT: Duration = Duration::from_secs(5);
-
-/// The time that one test waits for a future that must never complete.
-const PARKED_WAIT: Duration = Duration::from_millis(50);
+/// Reports whether one poll of a future leaves it pending.
+///
+/// The poll runs once with a waker that wakes nothing, so a future that must
+/// never complete costs no time window.
+fn is_pending<F: std::future::Future>(future: F) -> bool {
+    let mut future = std::pin::pin!(future);
+    future
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        .is_pending()
+}
 
 /// The report of a workspace that no watcher observes.
 const WATCH_MISSING_NOTE: &str =
@@ -67,7 +67,7 @@ async fn recovery_uses_capacity_independent_from_a_saturated_normal_worker_lane(
         .begin(PARKED_SLOT, &driver.spawner.cancellation_root());
     driver
         .spawner
-        .submit_committing_worker(parked, PARKED_DEADLINE, move |_| {
+        .submit_committing_worker(parked, None, move |_| {
             entered_tx.send(()).unwrap();
             release_rx.recv().unwrap();
             EditorWork(WorkResult::HostReport(String::new()))
@@ -76,16 +76,11 @@ async fn recovery_uses_capacity_independent_from_a_saturated_normal_worker_lane(
     entered_rx.await.unwrap();
 
     let _ = driver.dispatch(&mut editor).unwrap();
-    let completed = timeout(REGISTRATION_WAIT, driver.recv())
-        .await
-        .expect("the independent recovery lane finishes");
+    let completed = driver.recv().await;
     let _ = driver.apply(&mut editor, completed, NOW).unwrap();
 
     release_tx.send(()).unwrap();
-    let _ = driver
-        .shutdown(&mut editor, REGISTRATION_WAIT)
-        .await
-        .unwrap();
+    let _ = driver.shutdown(&mut editor, None).await.unwrap();
 }
 
 /// Runs the recovery drain against a lane whose one worker is taken.
@@ -297,9 +292,7 @@ async fn a_registration_that_fails_reports_that_no_watcher_runs() {
         "the start defers every platform call, so it refuses no root"
     );
 
-    let batch = timeout(REGISTRATION_WAIT, next_watch_batch(&mut watcher))
-        .await
-        .expect("the refused registration ends the published stream");
+    let batch = next_watch_batch(&mut watcher).await;
 
     assert!(batch.is_none(), "the ended stream publishes no burst");
     assert!(
@@ -307,9 +300,7 @@ async fn a_registration_that_fails_reports_that_no_watcher_runs() {
         "the loop drops the ended watch instead of reading it again"
     );
     assert!(
-        timeout(PARKED_WAIT, next_watch_batch(&mut watcher))
-            .await
-            .is_err(),
+        is_pending(next_watch_batch(&mut watcher)),
         "the loop then waits for its other events alone"
     );
 
@@ -339,17 +330,9 @@ async fn a_registration_that_fails_reports_that_no_watcher_runs() {
 /// analysis, so the bound covers every result of that chain.
 const DRIVER_STEPS_MAX: usize = 16;
 
-/// The time that one test waits for one result of the spawner.
-const STEP_WAIT: Duration = Duration::from_secs(10);
-
-/// The shutdown deadline that every ordinary test gives the driver.
+/// The shutdown deadline that one test passes to the code under test. No test
+/// waits for it: the shutdown ends when the work ends.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
-
-/// The reads that one test performs before it gives up on a write.
-const COMMIT_POLLS_MAX: usize = 1000;
-
-/// The time between two reads of one running save.
-const COMMIT_POLL: Duration = Duration::from_millis(10);
 
 /// The modules that the structural check reads.
 fn source_directory() -> PathBuf {
@@ -406,9 +389,7 @@ fn editor_at(root: &Path) -> Session {
 /// Runs one host step: one dispatch, one wait, and one transition.
 async fn step(driver: &mut EditorDriver, editor: &mut Session) {
     let _ = driver.dispatch(editor);
-    let completed = timeout(STEP_WAIT, driver.recv())
-        .await
-        .expect("every accepted request produces one result");
+    let completed = driver.recv().await;
     let _ = driver.apply(editor, completed, NOW);
 }
 
@@ -438,14 +419,14 @@ fn type_one_character(editor: &mut Session) {
 /// proves that the job entered its commit. No cancellation can drop its
 /// result after that point, which is the seam that the two shutdown tests
 /// below need. See `docs/embedding.md`.
+///
+/// The file system reports no event for this write, so the wait yields the
+/// thread to the other tasks between two reads. It sets no time window: the
+/// nextest kill time stops a save that never arrives.
 async fn wait_for_commit(path: &Path, before: &str) {
-    for _ in 0..COMMIT_POLLS_MAX {
-        if std::fs::read_to_string(path).is_ok_and(|text| text != before) {
-            return;
-        }
-        tokio::time::sleep(COMMIT_POLL).await;
+    while !std::fs::read_to_string(path).is_ok_and(|text| text != before) {
+        tokio::task::yield_now().await;
     }
-    panic!("one accepted save reaches its file inside the poll bound");
 }
 
 /// Reports whether the editor published the fact of one completed write.
@@ -473,12 +454,8 @@ async fn wrong_instance_completion_is_rejected_before_clock_or_result_mutation()
 
     let _ = first_driver.dispatch(&mut first_editor).unwrap();
     let _ = second_driver.dispatch(&mut second_editor).unwrap();
-    let completion = timeout(STEP_WAIT, first_driver.recv())
-        .await
-        .expect("the first matching local request completes");
-    let second_completion = timeout(STEP_WAIT, second_driver.recv())
-        .await
-        .expect("the second matching local request completes");
+    let completion = first_driver.recv().await;
+    let second_completion = second_driver.recv().await;
     while second_editor.take_event().is_some() {}
     assert_eq!(second_editor.clock(), Duration::ZERO);
 
@@ -496,14 +473,14 @@ async fn wrong_instance_completion_is_rejected_before_clock_or_result_mutation()
 
     assert!(
         first_driver
-            .shutdown(&mut first_editor, SHUTDOWN_WAIT)
+            .shutdown(&mut first_editor, None)
             .await
             .unwrap()
             .is_none()
     );
     assert!(
         second_driver
-            .shutdown(&mut second_editor, SHUTDOWN_WAIT)
+            .shutdown(&mut second_editor, None)
             .await
             .unwrap()
             .is_none()
@@ -527,9 +504,7 @@ async fn the_driver_submits_every_syntax_request_through_the_caller_spawner() {
             "the dispatch hands every syntax request to the spawner, so no \
                  request stays behind for this loop to run"
         );
-        let completed = timeout(STEP_WAIT, driver.recv())
-            .await
-            .expect("every accepted request produces one result");
+        let completed = driver.recv().await;
         if let Outcome::Work(event) = &completed.outcome
             && let Some(event) = event.as_ref()
             && event.request.slot() == ANALYSIS_SLOT
@@ -547,7 +522,7 @@ async fn the_driver_submits_every_syntax_request_through_the_caller_spawner() {
         "the parse and the highlight query ran on the worker service"
     );
     let drain = driver
-        .shutdown(&mut editor, SHUTDOWN_WAIT)
+        .shutdown(&mut editor, None)
         .await
         .expect("the driver owns this editor");
     assert!(drain.is_none(), "every task of this editor finished");
@@ -567,7 +542,7 @@ async fn shutdown_drains_a_checkpoint_and_its_ordered_cleanup_successor() {
     let _ = driver.dispatch(&mut editor);
 
     let drain = driver
-        .shutdown(&mut editor, SHUTDOWN_WAIT)
+        .shutdown(&mut editor, None)
         .await
         .expect("the driver owns this editor");
 
@@ -597,7 +572,7 @@ async fn a_shutdown_waits_for_the_committed_write_and_publishes_its_fact() {
     // The shutdown cancels every pre-commit request, and the write masks
     // that cancellation, so its reserved slot still publishes its fact.
     let drain = driver
-        .shutdown(&mut editor, SHUTDOWN_WAIT)
+        .shutdown(&mut editor, None)
         .await
         .expect("the driver owns this editor");
 
@@ -623,7 +598,7 @@ async fn an_expired_deadline_returns_the_drain_that_publishes_the_write() {
     let handle = gate.begin(PARKED_SLOT, &spawner.cancellation_root());
     // A shutdown waits for committing work alone, so the parked job commits.
     spawner
-        .submit_committing_worker(handle, PARKED_DEADLINE, move |_cancellation| {
+        .submit_committing_worker(handle, None, move |_cancellation| {
             let _released = parked.recv();
             EditorWork(WorkResult::HostReport(String::new()))
         })
@@ -665,8 +640,8 @@ async fn a_shutdown_right_after_a_yank_still_writes_the_clipboard() {
     // The exit can follow the yank before the loop took the write command, or
     // while the command runs.
     for (dispatched, deadline) in [
-        (false, Some(REGISTRATION_WAIT)),
-        (true, Some(REGISTRATION_WAIT)),
+        (false, Some(SHUTDOWN_WAIT)),
+        (true, Some(SHUTDOWN_WAIT)),
         (false, None),
         (true, None),
     ] {
@@ -1041,9 +1016,7 @@ async fn a_queued_open_waits_for_a_worker_names_its_wait_and_then_runs() {
     // The next result frees the worker, and the dispatch after it submits the
     // open. The loop ends when the open finished.
     for _ in 0..8 {
-        let completed = timeout(REGISTRATION_WAIT, driver.recv())
-            .await
-            .expect("a free worker or a result arrives");
+        let completed = driver.recv().await;
         let _ = driver.apply(&mut editor, completed, NOW).unwrap();
         let _ = driver.dispatch(&mut editor).unwrap();
         if editor.active_buffer().target().is_some() {
@@ -1068,11 +1041,13 @@ async fn ctrl_c_stops_a_queued_open_and_a_free_worker_never_runs_it() {
 
     release.send(()).unwrap();
     // The parked job ends, and its result and the free worker each arrive once.
-    // Every later wait stays pending, because the stopped open queued no work.
-    while let Ok(completed) = timeout(PARKED_WAIT, driver.recv()).await {
+    for _ in 0..2 {
+        let completed = driver.recv().await;
         let _ = driver.apply(&mut editor, completed, NOW).unwrap();
         let _ = driver.dispatch(&mut editor).unwrap();
     }
+    // Every later wait stays pending, because the stopped open queued no work.
+    assert!(is_pending(driver.recv()), "no further result arrives");
     assert!(
         editor.active_buffer().target().is_none(),
         "a free worker never runs the stopped open"
