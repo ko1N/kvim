@@ -342,7 +342,7 @@ pub enum DiagnosticsRegistryError {
         server: usize,
     },
     /// JSON serialization failed before its size could be validated.
-    #[error("profile {profile} server {server} could not serialize {measure:?}")]
+    #[error("profile {profile} server {server} could not serialize {measure:?}: {category:?}")]
     Serialization {
         /// Profile identifier.
         profile: &'static str,
@@ -350,6 +350,9 @@ pub enum DiagnosticsRegistryError {
         server: usize,
         /// Payload kind.
         measure: DiagnosticsRegistryMeasure,
+        /// The class of the serializer failure. The error enum stays `Copy`, so
+        /// it keeps the class and not the serializer error itself.
+        category: serde_json::error::Category,
     },
 }
 
@@ -601,11 +604,12 @@ fn validate_servers(profile: &LanguageServiceProfile) -> Result<(), DiagnosticsR
                     check_depth,
                     diagnostics_enabled,
                 };
-                let options = serde_json::to_vec(&server.options(settings)).map_err(|_| {
+                let options = serde_json::to_vec(&server.options(settings)).map_err(|error| {
                     DiagnosticsRegistryError::Serialization {
                         profile: profile.id,
                         server: index,
                         measure: DiagnosticsRegistryMeasure::InitializationOptions,
+                        category: error.classify(),
                     }
                 })?;
                 bound(
@@ -616,11 +620,12 @@ fn validate_servers(profile: &LanguageServiceProfile) -> Result<(), DiagnosticsR
                     LANGUAGE_INITIALIZATION_OPTIONS_BYTES_MAX,
                 )?;
                 if let Some(value) = server.settings(settings) {
-                    let bytes = serde_json::to_vec(&value).map_err(|_| {
+                    let bytes = serde_json::to_vec(&value).map_err(|error| {
                         DiagnosticsRegistryError::Serialization {
                             profile: profile.id,
                             server: index,
                             measure: DiagnosticsRegistryMeasure::WorkspaceSettings,
+                            category: error.classify(),
                         }
                     })?;
                     bound(

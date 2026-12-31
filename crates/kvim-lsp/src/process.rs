@@ -526,7 +526,11 @@ impl ServerProcessHandle for TokioServerHandle {
         Box::pin(async move {
             waited
                 .await
-                .map_err(|_| ServerWaitError(io::Error::other("process wait owner stopped")))?
+                .map_err(|stopped| {
+                    ServerWaitError(io::Error::other(format!(
+                        "process wait owner stopped: {stopped}"
+                    )))
+                })?
                 .map_err(ServerWaitError)
         })
     }
@@ -538,13 +542,17 @@ impl ServerProcessHandle for TokioServerHandle {
             commands
                 .send(TokioLifecycleCommand::Terminate(answer))
                 .await
-                .map_err(|_| {
-                    ServerTerminateError(io::Error::other("process lifecycle owner stopped"))
+                .map_err(|stopped| {
+                    ServerTerminateError(io::Error::other(format!(
+                        "process lifecycle owner stopped: {stopped}"
+                    )))
                 })?;
             result
                 .await
-                .map_err(|_| {
-                    ServerTerminateError(io::Error::other("process termination answer stopped"))
+                .map_err(|stopped| {
+                    ServerTerminateError(io::Error::other(format!(
+                        "process termination answer stopped: {stopped}"
+                    )))
                 })?
                 .map_err(ServerTerminateError)
         })
@@ -1436,7 +1444,7 @@ impl AsyncWrite for QueuedInput {
         let sent = self.frames.send(bytes.to_vec());
         Poll::Ready(
             sent.map(|()| bytes.len())
-                .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe)),
+                .map_err(|closed| io::Error::new(io::ErrorKind::BrokenPipe, closed)),
         )
     }
 
