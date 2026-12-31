@@ -364,10 +364,8 @@ impl EditorDriver {
     #[must_use]
     pub fn has_outstanding_work(&self) -> bool {
         self.awaiting_worker
-            || self.spawner.has_running_requests()
-            || self.recovery_spawner.has_running_requests()
-            || self.results.has_ready()
-            || self.recovery_results.has_ready()
+            || self.spawner.has_untaken_results()
+            || self.recovery_spawner.has_untaken_results()
     }
 
     /// Waits for the next finished unit of background work.

@@ -246,12 +246,12 @@ async fn an_expired_worker_deadline_reports_timeout() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_request_runs_until_its_result_is_published() {
+async fn a_request_counts_until_its_result_is_taken() {
     let (runtime, mut events) = Runtime::new();
     let gate = PublicationGate::default();
     let request = gate.begin(RequestSlot::new(1), &runtime.cancellation_root());
     let (release, parked) = std::sync::mpsc::channel::<()>();
-    assert!(!runtime.has_running_requests());
+    assert!(!runtime.has_untaken_results());
 
     runtime
         .submit_worker(request, None, move |_| {
@@ -259,11 +259,15 @@ async fn a_request_runs_until_its_result_is_published() {
             7_u32
         })
         .unwrap();
-    assert!(runtime.has_running_requests(), "the job holds its request");
+    assert!(runtime.has_untaken_results(), "the job holds its request");
 
     release.send(()).unwrap();
+    assert!(
+        runtime.has_untaken_results(),
+        "the result waits in the queue"
+    );
     assert_eq!(events.recv().await.unwrap().result.unwrap(), 7);
-    assert!(!events.has_ready(), "the result was taken");
+    assert!(!runtime.has_untaken_results(), "the result was taken");
     runtime.shutdown().await;
 }
 

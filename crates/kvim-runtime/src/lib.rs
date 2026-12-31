@@ -438,18 +438,17 @@ pub struct RuntimeEvent<T> {
 /// runtime is dropped and every accepted result is delivered.
 pub struct EventReceiver<T> {
     receiver: mpsc::UnboundedReceiver<RuntimeEvent<T>>,
+    settled: Arc<AtomicU64>,
 }
 
 impl<T> EventReceiver<T> {
     /// Waits for the next result.
     pub async fn recv(&mut self) -> Option<RuntimeEvent<T>> {
-        self.receiver.recv().await
-    }
-
-    /// Reports whether a result waits to be taken.
-    #[must_use]
-    pub fn has_ready(&self) -> bool {
-        !self.receiver.is_empty()
+        let event = self.receiver.recv().await;
+        if event.is_some() {
+            self.settled.fetch_add(1, Ordering::AcqRel);
+        }
+        event
     }
 
     /// Takes one ready result without waiting.
@@ -458,7 +457,9 @@ impl<T> EventReceiver<T> {
     ///
     /// Returns the queue state when no result is ready.
     pub fn try_recv(&mut self) -> Result<RuntimeEvent<T>, mpsc::error::TryRecvError> {
-        self.receiver.try_recv()
+        let event = self.receiver.try_recv()?;
+        self.settled.fetch_add(1, Ordering::AcqRel);
+        Ok(event)
     }
 }
 
@@ -689,7 +690,7 @@ pub struct ProcessOutput {
 /// });
 /// ```
 pub struct Runtime<T> {
-    event_sender: mpsc::UnboundedSender<RuntimeEvent<T>>,
+    event_sender: ResultSender<T>,
     worker_permits: Arc<Semaphore>,
     process_permits: Arc<Semaphore>,
     shutdown: CancellationToken,
@@ -713,13 +714,16 @@ impl<T> Runtime<T>
 where
     T: Send + 'static,
 {
-    /// Reports whether an accepted request still runs.
+    /// Reports whether the result of an accepted request waits to be taken.
     ///
-    /// A request runs from its acceptance until its task published its result,
-    /// so the answer is false while a published result waits in the queue.
+    /// A request counts from its acceptance until its receiver took its result,
+    /// so the answer stays true while the job runs and while the published
+    /// result waits in the queue. It is false when nothing is left to wait for.
+    /// Only the receiver ends the count, so no moment shows a published result
+    /// as neither running nor waiting.
     #[must_use]
-    pub fn has_running_requests(&self) -> bool {
-        !self.tasks.is_empty()
+    pub fn has_untaken_results(&self) -> bool {
+        self.event_sender.unsettled()
     }
 
     /// Creates a runtime that shares the one process pool of this program.
@@ -745,17 +749,22 @@ where
         limits: RuntimeLimits,
         process_permits: Arc<Semaphore>,
     ) -> (Self, EventReceiver<T>) {
-        let (event_sender, receiver) = mpsc::unbounded_channel();
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let settled = Arc::new(AtomicU64::new(0));
         (
             Self {
-                event_sender,
+                event_sender: ResultSender {
+                    sender,
+                    accepted: Arc::new(AtomicU64::new(0)),
+                    settled: Arc::clone(&settled),
+                },
                 worker_permits: Arc::new(Semaphore::new(limits.workers)),
                 process_permits,
                 shutdown: CancellationToken::new(),
                 shutting_down: AtomicBool::new(false),
                 tasks: TaskTracker::new(),
             },
-            EventReceiver { receiver },
+            EventReceiver { receiver, settled },
         )
     }
 
@@ -880,6 +889,7 @@ where
             .clone()
             .try_acquire_owned()
             .map_err(|_| SubmitError::Saturated(SaturatedResource::Workers))?;
+        self.event_sender.accept();
         self.tasks.spawn(run_worker_job(
             request,
             deadline,
@@ -942,6 +952,7 @@ where
             .clone()
             .try_acquire_owned()
             .map_err(|_| SubmitError::Saturated(SaturatedResource::Processes))?;
+        self.event_sender.accept();
         self.tasks.spawn(run_process(
             request,
             process,
@@ -1030,10 +1041,53 @@ where
 }
 
 /// Puts the one result of an accepted request into the result queue.
-fn publish<T>(results: &mpsc::UnboundedSender<RuntimeEvent<T>>, event: RuntimeEvent<T>) {
-    // The send fails only after the receiver is gone. Nothing reads a result
-    // then, so the result is dropped with the queue.
-    let _closed = results.send(event);
+fn publish<T>(results: &ResultSender<T>, event: RuntimeEvent<T>) {
+    results.send(event);
+}
+
+/// The sending end of the result queue, with the count of requests that it has
+/// not settled yet.
+///
+/// A request settles when its receiver took the result, or when its caller
+/// abandoned a committing request that publishes nothing. The count lets a
+/// host learn that no accepted request is left to wait for.
+struct ResultSender<T> {
+    sender: mpsc::UnboundedSender<RuntimeEvent<T>>,
+    accepted: Arc<AtomicU64>,
+    settled: Arc<AtomicU64>,
+}
+
+impl<T> Clone for ResultSender<T> {
+    fn clone(&self) -> Self {
+        Self {
+            sender: self.sender.clone(),
+            accepted: Arc::clone(&self.accepted),
+            settled: Arc::clone(&self.settled),
+        }
+    }
+}
+
+impl<T> ResultSender<T> {
+    /// Counts one accepted request.
+    fn accept(&self) {
+        self.accepted.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Sends one result. The receiver settles the request when it takes it.
+    fn send(&self, event: RuntimeEvent<T>) {
+        // The send fails only after the receiver is gone. Nothing reads a
+        // result then, so the result is dropped with the queue.
+        let _closed = self.sender.send(event);
+    }
+
+    /// Settles one request that publishes nothing.
+    fn forget(&self) {
+        self.settled.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn unsettled(&self) -> bool {
+        self.settled.load(Ordering::Acquire) < self.accepted.load(Ordering::Acquire)
+    }
 }
 
 /// The tracked tasks of one runtime that already rejected new work.
@@ -1084,7 +1138,7 @@ async fn run_worker_job<T, F>(
     commit: Commit,
     job: F,
     worker_permit: OwnedSemaphorePermit,
-    results: mpsc::UnboundedSender<RuntimeEvent<T>>,
+    results: ResultSender<T>,
     shutdown: CancellationToken,
 ) where
     T: Send + 'static,
@@ -1159,7 +1213,10 @@ async fn run_worker_job<T, F>(
             tokio::select! {
                 biased;
                 // The caller gave up the outcome, so nothing publishes.
-                () = abandoned.cancelled() => return,
+                () = abandoned.cancelled() => {
+                    results.forget();
+                    return;
+                }
                 result = &mut worker => match result {
                     Ok(value) => Ok(value),
                     Err(source) if source.is_cancelled() => Err(stop),
@@ -1223,7 +1280,7 @@ async fn expired(deadline: Option<Duration>) {
 
 /// Publishes one committing worker that completed before a stop condition.
 fn publish_worker_result<T>(
-    results: &mpsc::UnboundedSender<RuntimeEvent<T>>,
+    results: &ResultSender<T>,
     request: RequestHandle,
     result: Result<T, task::JoinError>,
 ) where
@@ -1244,7 +1301,7 @@ async fn run_process<T, F>(
     process: ProcessRequest,
     map: F,
     process_permit: OwnedSemaphorePermit,
-    results: mpsc::UnboundedSender<RuntimeEvent<T>>,
+    results: ResultSender<T>,
     shutdown: CancellationToken,
 ) where
     T: Send + 'static,
