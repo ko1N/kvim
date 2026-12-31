@@ -41,7 +41,7 @@ fn a_result_for_a_closed_picker_changes_nothing() {
         PickerResult::Candidates {
             query: String::new(),
             candidates: Vec::new(),
-            truncated: false,
+            coverage: kvim_ui::CandidateCoverage::Complete,
             oversized_ignore_files: Vec::new(),
         },
         &facts,

@@ -220,9 +220,12 @@ async fn search(root: WorktreeRoot, query: &str) -> (Vec<super::Candidate>, bool
     match request.publish(&output) {
         crate::PickerResult::Candidates {
             candidates,
-            truncated,
+            coverage,
             ..
-        } => (candidates, truncated),
+        } => (
+            candidates,
+            coverage == kvim_ui::CandidateCoverage::Truncated,
+        ),
         other => panic!("a search publishes candidates: {other:?}"),
     }
 }

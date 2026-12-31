@@ -16,7 +16,7 @@ fn selector(names: &[(Entry, &str, &str)]) -> Selector<Entry> {
         .iter()
         .map(|(id, name, container)| SelectorCandidate::new(*id, *name, *container))
         .collect();
-    selector.set_candidates(candidates, false);
+    selector.set_candidates(candidates, CandidateCoverage::Complete);
     selector
 }
 
@@ -115,13 +115,13 @@ fn numbered(ids: &[u32]) -> Vec<SelectorCandidate<u32>> {
 #[test]
 fn the_selection_follows_its_candidate_into_a_replaced_list() {
     let mut selector = Selector::default();
-    selector.set_candidates(numbered(&[1, 2, 3]), false);
+    selector.set_candidates(numbered(&[1, 2, 3]), CandidateCoverage::Complete);
     selector.set_height_rows(2);
     selector.select_next();
     assert_eq!(selector.selected().map(|entry| *entry.id()), Some(2));
 
     // The refreshed list holds new entries before the selected one.
-    selector.set_candidates(numbered(&[9, 8, 7, 1, 2, 3]), false);
+    selector.set_candidates(numbered(&[9, 8, 7, 1, 2, 3]), CandidateCoverage::Complete);
     assert_eq!(selector.selected().map(|entry| *entry.id()), Some(2));
     assert_eq!(selector.selected_row(), Some(4));
     assert!(
@@ -136,15 +136,15 @@ fn the_selection_follows_its_candidate_into_a_replaced_list() {
 #[test]
 fn a_selection_that_the_replaced_list_drops_returns_to_the_best_row() {
     let mut selector = Selector::default();
-    selector.set_candidates(numbered(&[1, 2, 3]), false);
+    selector.set_candidates(numbered(&[1, 2, 3]), CandidateCoverage::Complete);
     selector.select_next();
     selector.select_next();
 
     // Position 2 of the new list holds another entry, so it is not selected.
-    selector.set_candidates(numbered(&[4, 5, 6, 7]), false);
+    selector.set_candidates(numbered(&[4, 5, 6, 7]), CandidateCoverage::Complete);
     assert_eq!(selector.selected().map(|entry| *entry.id()), Some(4));
 
-    selector.set_candidates(Vec::new(), false);
+    selector.set_candidates(Vec::new(), CandidateCoverage::Complete);
     assert_eq!(selector.selected(), None);
 }
 
@@ -263,7 +263,7 @@ fn a_candidate_list_above_the_bound_reports_the_truncation() {
     let candidates = (0..SELECTOR_CANDIDATES_MAX + 8)
         .map(|index| SelectorCandidate::new(Entry::First, format!("entry{index}"), ""))
         .collect();
-    selector.set_candidates(candidates, false);
+    selector.set_candidates(candidates, CandidateCoverage::Complete);
     assert!(selector.is_truncated());
     assert_eq!(selector.matches().len(), SELECTOR_CANDIDATES_MAX);
 }
@@ -286,7 +286,7 @@ fn long_selector(count: usize) -> Selector<usize> {
         (0..count)
             .map(|index| SelectorCandidate::new(index, format!("row{index:02}"), ""))
             .collect(),
-        false,
+        CandidateCoverage::Complete,
     );
     selector
 }

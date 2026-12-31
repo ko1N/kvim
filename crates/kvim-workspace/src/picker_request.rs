@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use kvim_path::{WorktreeConfinementError, WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{ProcessOutput, ProcessRequest};
+use kvim_ui::CandidateCoverage;
 
 use super::picker::{Candidate, PreviewTarget};
 use super::ripgrep::{parse_matches, ripgrep_command};
@@ -152,8 +153,8 @@ pub enum PickerResult {
         query: String,
         /// The collected candidates.
         candidates: Vec<Candidate>,
-        /// Reports whether the source stopped at one of its bounds.
-        truncated: bool,
+        /// States whether the source stopped at one of its bounds.
+        coverage: CandidateCoverage,
         /// The ignore files that the walk did not apply, because they exceed
         /// their byte bound. Each entry is the display path of one file.
         oversized_ignore_files: Vec<String>,
@@ -208,7 +209,7 @@ impl PickerRequest {
                         .into_iter()
                         .map(|path| Candidate::file(&root, path))
                         .collect(),
-                    truncated: outcome.truncated,
+                    coverage: CandidateCoverage::from_truncated(outcome.truncated),
                 }
             }
             Self::Preview(key) => {
@@ -228,7 +229,7 @@ impl PickerRequest {
                 PickerResult::Candidates {
                     query,
                     candidates: Vec::new(),
-                    truncated: false,
+                    coverage: CandidateCoverage::Complete,
                     oversized_ignore_files: Vec::new(),
                 }
             }
@@ -246,7 +247,7 @@ impl PickerRequest {
             return PickerResult::Candidates {
                 query: String::new(),
                 candidates: Vec::new(),
-                truncated: false,
+                coverage: CandidateCoverage::Complete,
                 oversized_ignore_files: Vec::new(),
             };
         };
@@ -256,7 +257,7 @@ impl PickerRequest {
             candidates: parsed.candidates,
             // The process service stopped a search that wrote more than the
             // output limit, and the parser stopped at the match bound.
-            truncated: parsed.truncated || output.truncated,
+            coverage: CandidateCoverage::from_truncated(parsed.truncated || output.truncated),
             oversized_ignore_files: Vec::new(),
         }
     }

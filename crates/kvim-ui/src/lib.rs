@@ -158,7 +158,9 @@ pub use layout::{BorderId, BorderPlacement, Region, RegionKind, WindowLayout};
 pub use line_input::{LineInput, LineInputError, LineInputStyles};
 pub use list::{ListItem, ListMotion, ListPlacement, ListViewport, ListWindow, ScrollDirection};
 pub use pointer::{Cell, HitTarget, OverlayInput, PointerOverlay, contains_cell, hit_test};
-pub use selector::{SELECTOR_CANDIDATES_MAX, Selector, SelectorCandidate, SelectorPlacement};
+pub use selector::{
+    CandidateCoverage, SELECTOR_CANDIDATES_MAX, Selector, SelectorCandidate, SelectorPlacement,
+};
 pub use sidebar::{
     ParentScanRow, RowKind, SidebarAction, SidebarCanvas, SidebarError, SidebarEvent, SidebarInput,
     SidebarPlacement, SidebarRow, SidebarState, parent_row,

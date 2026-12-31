@@ -24,7 +24,7 @@ use kvim_terminal::{
     CellPosition, Key, KeyCode, PasteText, PointerAction, PointerButton, PointerEvent,
     PointerModifiers, PointerWheel, PointerWheelDirection, TerminalEvent,
 };
-use kvim_ui::WindowId;
+use kvim_ui::{CandidateCoverage, WindowId};
 use kvim_workspace::temp::TempDir;
 use kvim_workspace::{
     BufferId, Candidate, DirectoryIdentity, DirectoryListing, DurableOutcome, ExternalChange,
@@ -464,7 +464,7 @@ pub(super) fn apply_completion_walk(session: &mut Session, files: Vec<Candidate>
         session.apply_completion_result(PickerResult::Candidates {
             query: String::new(),
             candidates: files,
-            truncated: false,
+            coverage: CandidateCoverage::Complete,
             oversized_ignore_files: Vec::new(),
         }),
         Redraw::Skipped,

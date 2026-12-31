@@ -111,10 +111,10 @@ impl<R> SelectorCandidate<R> {
 /// # Examples
 ///
 /// ```
-/// use kvim_ui::{Selector, SelectorCandidate};
+/// use kvim_ui::{CandidateCoverage, Selector, SelectorCandidate};
 ///
 /// let mut selector = Selector::default();
-/// selector.set_candidates(vec![SelectorCandidate::new(7_u32, "one", "")], false);
+/// selector.set_candidates(vec![SelectorCandidate::new(7_u32, "one", "")], CandidateCoverage::Complete);
 /// selector.set_height_rows(2);
 ///
 /// let placement = &selector.placements()[0];
@@ -186,6 +186,31 @@ impl SelectorPlacement {
     }
 }
 
+/// States whether a candidate list holds every candidate of its source.
+///
+/// A host that stopped its own search at a bound passes
+/// [`CandidateCoverage::Truncated`], so the selector reports the truncation
+/// with [`Selector::is_truncated`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CandidateCoverage {
+    /// The list holds every candidate of its source.
+    Complete,
+    /// The source held more candidates than the list.
+    Truncated,
+}
+
+impl CandidateCoverage {
+    /// Returns the coverage of a source that reports whether it stopped at a bound.
+    #[must_use]
+    pub const fn from_truncated(truncated: bool) -> Self {
+        if truncated {
+            Self::Truncated
+        } else {
+            Self::Complete
+        }
+    }
+}
+
 /// The bounded selector: one query, one candidate list, and one stable
 /// selection.
 ///
@@ -196,7 +221,7 @@ impl SelectorPlacement {
 /// # Examples
 ///
 /// ```
-/// use kvim_ui::{Selector, SelectorCandidate};
+/// use kvim_ui::{CandidateCoverage, Selector, SelectorCandidate};
 ///
 /// #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 /// enum Command {
@@ -212,7 +237,7 @@ impl SelectorPlacement {
 ///         SelectorCandidate::new(Command::Quit, "Quit", "General"),
 ///         SelectorCandidate::new(Command::OpenSettings, "Open Settings", "Preferences"),
 ///     ],
-///     false,
+///     CandidateCoverage::Complete,
 /// );
 ///
 /// // The best match sits at the top, next to the query.
@@ -304,7 +329,7 @@ impl<R> Selector<R> {
     /// # Examples
     ///
     /// ```
-    /// use kvim_ui::{Selector, SelectorCandidate};
+    /// use kvim_ui::{CandidateCoverage, Selector, SelectorCandidate};
     ///
     /// let branches = |names: &[&'static str]| {
     ///     names
@@ -313,18 +338,22 @@ impl<R> Selector<R> {
     ///         .collect::<Vec<_>>()
     /// };
     /// let mut selector = Selector::default();
-    /// selector.set_candidates(branches(&["main", "topic"]), false);
+    /// selector.set_candidates(branches(&["main", "topic"]), CandidateCoverage::Complete);
     /// selector.select_next();
     ///
     /// // The refreshed list holds a new first entry.
-    /// selector.set_candidates(branches(&["fix", "main", "topic"]), false);
+    /// selector.set_candidates(branches(&["fix", "main", "topic"]), CandidateCoverage::Complete);
     /// assert_eq!(selector.selected().map(|branch| *branch.id()), Some("topic"));
     /// ```
-    pub fn set_candidates(&mut self, candidates: Vec<SelectorCandidate<R>>, truncated: bool)
-    where
+    pub fn set_candidates(
+        &mut self,
+        candidates: Vec<SelectorCandidate<R>>,
+        coverage: CandidateCoverage,
+    ) where
         R: PartialEq,
     {
-        self.truncated = truncated || candidates.len() > SELECTOR_CANDIDATES_MAX;
+        self.truncated =
+            coverage == CandidateCoverage::Truncated || candidates.len() > SELECTOR_CANDIDATES_MAX;
         let mut previous = mem::replace(&mut self.candidates, candidates);
         self.candidates.truncate(SELECTOR_CANDIDATES_MAX);
         // The stored selection is a position of the old list, so it names an
@@ -430,14 +459,14 @@ impl<R> Selector<R> {
     /// # Examples
     ///
     /// ```
-    /// use kvim_ui::{Selector, SelectorCandidate};
+    /// use kvim_ui::{CandidateCoverage, Selector, SelectorCandidate};
     ///
     /// let mut selector = Selector::default();
     /// selector.set_candidates(
     ///     (0..10)
     ///         .map(|index| SelectorCandidate::new(index, format!("row {index}"), ""))
     ///         .collect(),
-    ///     false,
+    ///     CandidateCoverage::Complete,
     /// );
     /// selector.set_height_rows(4);
     ///
@@ -487,14 +516,14 @@ impl<R> Selector<R> {
     /// # Examples
     ///
     /// ```
-    /// use kvim_ui::{Selector, SelectorCandidate, SelectorPlacement};
+    /// use kvim_ui::{CandidateCoverage, Selector, SelectorCandidate, SelectorPlacement};
     ///
     /// let mut selector = Selector::default();
     /// selector.set_candidates(
     ///     (0..10)
     ///         .map(|index| SelectorCandidate::new(index, format!("row {index}"), ""))
     ///         .collect(),
-    ///     false,
+    ///     CandidateCoverage::Complete,
     /// );
     /// selector.apply_motion(kvim_ui::ListMotion::LastRow);
     ///
@@ -563,14 +592,14 @@ impl<R> Selector<R> {
     /// # Examples
     ///
     /// ```
-    /// use kvim_ui::{ListMotion, Selector, SelectorCandidate};
+    /// use kvim_ui::{CandidateCoverage, ListMotion, Selector, SelectorCandidate};
     ///
     /// let mut selector = Selector::default();
     /// selector.set_candidates(
     ///     (0..5)
     ///         .map(|index| SelectorCandidate::new(index, format!("row {index}"), ""))
     ///         .collect(),
-    ///     false,
+    ///     CandidateCoverage::Complete,
     /// );
     ///
     /// // A picker jumps straight to the last row, exactly as a sidebar does.

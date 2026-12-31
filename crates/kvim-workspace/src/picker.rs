@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use kvim_path::{WorktreeRelativePath, WorktreeRoot};
-use kvim_ui::{ListMotion, Selector, SelectorCandidate};
+use kvim_ui::{CandidateCoverage, ListMotion, Selector, SelectorCandidate};
 
 use super::buffer::BufferId;
 
@@ -364,6 +364,7 @@ fn clip(text: &str, chars_max: usize) -> String {
 ///
 /// ```
 /// use kvim_path::{WorktreeRelativePath, WorktreeRoot};
+/// use kvim_ui::CandidateCoverage;
 /// use kvim_workspace::{Candidate, Picker, PickerKind};
 ///
 /// let root = WorktreeRoot::open(std::env::current_dir()?)?;
@@ -373,7 +374,7 @@ fn clip(text: &str, chars_max: usize) -> String {
 ///         Candidate::file(&root, WorktreeRelativePath::new("src/main.rs")?),
 ///         Candidate::file(&root, WorktreeRelativePath::new("README.md")?),
 ///     ],
-///     false,
+///     CandidateCoverage::Complete,
 /// );
 ///
 /// // The best match sits at the top, next to the prompt.
@@ -449,8 +450,12 @@ impl Picker {
     /// candidate that equals the selected one stays selected while the query
     /// keeps it. Without such a candidate the selection returns to the best
     /// row.
-    pub fn set_candidates(&mut self, candidates: Vec<Candidate>, truncated: bool) {
-        let truncated = truncated || candidates.len() > PICKER_CANDIDATES_MAX;
+    pub fn set_candidates(&mut self, candidates: Vec<Candidate>, coverage: CandidateCoverage) {
+        let coverage = if candidates.len() > PICKER_CANDIDATES_MAX {
+            CandidateCoverage::Truncated
+        } else {
+            coverage
+        };
         let selected = self
             .selector
             .selected()
@@ -472,7 +477,7 @@ impl Picker {
                 SelectorCandidate::new(index, candidate.name.clone(), candidate.directory.clone())
             })
             .collect();
-        self.selector.set_candidates(selector_candidates, truncated);
+        self.selector.set_candidates(selector_candidates, coverage);
         // The selector identity is a position, which names another candidate
         // of the new list, so the picker places the selection itself.
         let row = followed

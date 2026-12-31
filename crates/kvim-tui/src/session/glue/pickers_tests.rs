@@ -251,7 +251,7 @@ fn a_walk_that_answers_a_closed_command_line_fills_no_list() {
         session.apply_completion_result(PickerResult::Candidates {
             query: String::new(),
             candidates: walked_files(),
-            truncated: false,
+            coverage: kvim_ui::CandidateCoverage::Complete,
             oversized_ignore_files: Vec::new(),
         }),
         Redraw::Skipped

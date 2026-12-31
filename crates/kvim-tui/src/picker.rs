@@ -36,7 +36,7 @@ use kvim_input::PromptKind;
 use kvim_language::HighlightSpan;
 use kvim_path::WorktreeRoot;
 use kvim_settings::FileTreeIcons;
-use kvim_ui::{LineInput, LineInputStyles, ScrollDirection};
+use kvim_ui::{CandidateCoverage as Coverage, LineInput, LineInputStyles, ScrollDirection};
 use kvim_workspace::{
     Acceptance, Candidate, CandidateTarget, Picker, PickerKind, PickerRequest, PickerResult,
     PickerSlot, Preview, PreviewKey,
@@ -381,7 +381,7 @@ impl PickerState {
         };
         match kind {
             PickerKind::Files => state.source_outbox = Some(PickerRequest::Files { root }),
-            PickerKind::Buffers => state.picker.set_candidates(buffers, false),
+            PickerKind::Buffers => state.picker.set_candidates(buffers, Coverage::Complete),
             // A search without a query would list the complete workspace.
             PickerKind::Search => {}
         }
@@ -542,13 +542,13 @@ impl PickerState {
             PickerResult::Candidates {
                 query,
                 candidates,
-                truncated,
+                coverage,
                 oversized_ignore_files,
             } => {
                 if self.picker.kind() == PickerKind::Search && query != self.picker.query() {
                     return Redraw::Skipped;
                 }
-                self.picker.set_candidates(candidates, truncated);
+                self.picker.set_candidates(candidates, coverage);
                 self.ignore_note = (!oversized_ignore_files.is_empty()).then(|| {
                     format!(
                         "ignore file too large: {}",
@@ -653,7 +653,7 @@ impl PickerState {
     fn start_search(&mut self) {
         let query = self.picker.query().to_owned();
         if query.chars().count() < SEARCH_CHARS_MIN {
-            self.picker.set_candidates(Vec::new(), false);
+            self.picker.set_candidates(Vec::new(), Coverage::Complete);
             self.source_outbox = None;
             return;
         }

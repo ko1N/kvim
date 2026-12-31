@@ -15,7 +15,9 @@
 //! The example needs no editor, no filesystem, and no terminal. It prints what
 //! the selector answers and asserts every fact that it prints.
 
-use kvim_ui::{ListMotion, SELECTOR_CANDIDATES_MAX, Selector, SelectorCandidate};
+use kvim_ui::{
+    CandidateCoverage, ListMotion, SELECTOR_CANDIDATES_MAX, Selector, SelectorCandidate,
+};
 
 /// The identity of one task of this host. The selector copies it and reads
 /// nothing inside it.
@@ -66,7 +68,7 @@ fn main() {
             .iter()
             .map(|task| SelectorCandidate::new(task.id, task.title, task.column))
             .collect(),
-        false,
+        CandidateCoverage::Complete,
     );
     assert!(
         !selector.is_truncated(),
@@ -150,7 +152,7 @@ fn draw_from_a_shared_selector() {
             .iter()
             .map(|task| SelectorCandidate::new(task.id, task.title, task.column))
             .collect(),
-        false,
+        CandidateCoverage::Complete,
     );
     selector.apply_motion(ListMotion::LastRow);
 
@@ -222,7 +224,7 @@ fn show_the_bounds() {
                 )
             })
             .collect(),
-        false,
+        CandidateCoverage::Complete,
     );
     assert!(
         selector.is_truncated(),
@@ -255,7 +257,7 @@ fn show_the_window() {
             .iter()
             .map(|task| SelectorCandidate::new(task.id, task.title, task.column))
             .collect(),
-        false,
+        CandidateCoverage::Complete,
     );
     selector.set_height_rows(2);
     assert_eq!(selector.first_line(), 0, "the window starts at the top");
@@ -295,7 +297,10 @@ fn show_the_window() {
     assert_eq!(empty.candidates_len(), 0, "the list holds no candidate");
 
     let mut narrowed = Selector::default();
-    narrowed.set_candidates(vec![SelectorCandidate::new(1_u32, "one", "")], false);
+    narrowed.set_candidates(
+        vec![SelectorCandidate::new(1_u32, "one", "")],
+        CandidateCoverage::Complete,
+    );
     narrowed.set_height_rows(2);
     narrowed.set_query("zzz");
     assert!(narrowed.matches().is_empty(), "the query keeps no row");

@@ -928,6 +928,10 @@ patch release must not intentionally break a documented public facade.
   - `kvim_tui::FileRowGit` and `kvim_embed::FileSidebarGitState` are gone. Both crates
     re-export `GitStatus`, and `FileSidebarRow::git` returns `Option<GitStatus>`. A host
     renames the type; the variants keep their names.
+  - `kvim_ui::Selector::set_candidates` and `kvim_workspace::Picker::set_candidates` take a
+    `kvim_ui::CandidateCoverage` in place of the `truncated` flag. A host passes
+    `CandidateCoverage::Complete` for `false` and `Truncated` for `true`, or
+    `CandidateCoverage::from_truncated(flag)`.
 
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays
