@@ -117,12 +117,16 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
 
 ### The paged storage
 
-- [ ] Slice 8: Add the piece tree and the page index to `kvim-core`
+- [x] Slice 8: Add the piece tree and the page index to `kvim-core`
   Goal: The paged storage answers every read and applies every transaction, with undo and redo. It reads page text through `PageSource`.
   Acceptance: Each position conversion agrees with a rope of the same text. An edit shares the unchanged nodes. A page that splits a character or a `\r\n` pair reads correctly.
   Verification: Unit tests, and one seeded random test that applies equal edits to both storages and compares them (`simulation-testing`).
   Depends on: 2
   Parallel: yes with 3 to 7 - new files of `kvim-core`
+  Done. `PagedText` is the paged storage, beside `TextBuffer`. Slices 11 and 12 put it behind the buffer interface.
+  It keeps no line splices, no text splices, and no open undo step. Slice 12 adds them.
+  An edit at the end of a running load returns `PagedEditError::LoadingEnd`, and the session waits for the load.
+  A line read scans one page. `tests/paged_simulation.rs` is the seeded test.
 
 - [ ] Slice 9: Add the index pass, the page reads, and the page cache to `kvim-workspace`
   Goal: A worker builds the index in order and reports batches. A page service reads, checks the checksum and the identity, and keeps a cache of the threshold size.
