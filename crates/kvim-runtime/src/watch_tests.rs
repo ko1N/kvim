@@ -1,5 +1,6 @@
 use super::*;
 
+use notify::event::{EventKind, ModifyKind, RenameMode};
 use tokio::sync::Mutex;
 
 /// The generated directory names that a workspace watch ignores.
@@ -324,7 +325,7 @@ fn a_path_outside_the_watched_root_never_reaches_a_burst() {
 fn a_read_of_one_entry_produces_no_event() {
     use notify::event::AccessKind;
 
-    assert_eq!(classify(EventKind::Access(AccessKind::Read)), None);
+    assert_eq!(classify(EventKind::Access(AccessKind::Read), 0), None);
 }
 
 #[test]
@@ -1391,6 +1392,8 @@ fn each_event_kind_names_its_path_as_a_changed_file() {
         WatchKind::Created,
         WatchKind::Removed,
         WatchKind::Renamed,
+        WatchKind::RenamedFrom,
+        WatchKind::RenamedTo,
         WatchKind::Modified,
         WatchKind::Unknown,
     ] {
@@ -1398,6 +1401,83 @@ fn each_event_kind_names_its_path_as_a_changed_file() {
         batch.push(&event("/work/src/main.rs", kind));
         assert_eq!(batch.files(), [event_directory("src/main.rs")], "{kind:?}");
     }
+}
+
+#[test]
+fn a_rename_that_names_both_paths_names_the_old_one_first() {
+    let both = EventKind::Modify(ModifyKind::Name(RenameMode::Both));
+    assert_eq!(classify(both, 0), Some(WatchKind::RenamedFrom));
+    assert_eq!(classify(both, 1), Some(WatchKind::RenamedTo));
+    let any = EventKind::Modify(ModifyKind::Name(RenameMode::Any));
+    assert_eq!(classify(any, 0), Some(WatchKind::Renamed));
+}
+
+#[test]
+fn a_temporary_file_renamed_over_its_target_names_the_target_alone() {
+    let mut batch = WatchBatch::default();
+    for (path, kind) in [
+        ("/work/src/.main.rs.tmp", WatchKind::Created),
+        ("/work/src/.main.rs.tmp", WatchKind::Modified),
+        ("/work/src/.main.rs.tmp", WatchKind::RenamedFrom),
+        ("/work/src/main.rs", WatchKind::RenamedTo),
+    ] {
+        batch.push(&event(path, kind));
+    }
+    assert_eq!(batch.files(), [event_directory("src/main.rs")]);
+    assert_eq!(batch.left_files(), [event_directory("src/.main.rs.tmp")]);
+    assert!(batch.created_files().is_empty());
+    assert_eq!(batch.directories(), [event_directory("src")]);
+}
+
+#[test]
+fn a_file_created_and_removed_in_one_burst_names_no_change() {
+    let mut batch = WatchBatch::default();
+    batch.push(&event("/work/src/new.rs", WatchKind::Created));
+    batch.push(&event("/work/src/new.rs", WatchKind::Removed));
+    batch.push(&event("/work/src/kept.rs", WatchKind::Created));
+    batch.push(&event("/work/src/old.rs", WatchKind::Removed));
+    assert_eq!(
+        batch.files(),
+        [event_directory("src/kept.rs"), event_directory("src/old.rs")],
+        "a removed file that the burst did not create still names its change"
+    );
+    assert_eq!(batch.created_files(), [event_directory("src/kept.rs")]);
+    assert_eq!(
+        batch.left_files(),
+        [event_directory("src/new.rs"), event_directory("src/old.rs")]
+    );
+}
+
+#[test]
+fn a_rename_of_an_unknown_side_leaves_only_a_created_file() {
+    // macOS names no side of a rename, and it reports the content change of
+    // the temporary file after its rename.
+    let mut batch = WatchBatch::default();
+    batch.push(&event("/work/src/.main.rs.tmp", WatchKind::Created));
+    batch.push(&event("/work/src/.main.rs.tmp", WatchKind::Renamed));
+    batch.push(&event("/work/src/.main.rs.tmp", WatchKind::Modified));
+    batch.push(&event("/work/src/main.rs", WatchKind::Renamed));
+    assert_eq!(batch.files(), [event_directory("src/main.rs")]);
+    assert_eq!(batch.left_files(), [event_directory("src/.main.rs.tmp")]);
+}
+
+#[test]
+fn a_merged_burst_keeps_the_creation_of_the_waiting_one() {
+    let mut batch = WatchBatch::default();
+    batch.push(&event("/work/src/.main.rs.tmp", WatchKind::Created));
+    let mut later = WatchBatch::default();
+    later.push(&event("/work/src/.main.rs.tmp", WatchKind::RenamedFrom));
+    later.push(&event("/work/src/main.rs", WatchKind::RenamedTo));
+    assert_eq!(
+        later.files(),
+        [
+            event_directory("src/.main.rs.tmp"),
+            event_directory("src/main.rs")
+        ],
+        "a burst alone cannot tell a temporary file that an earlier burst created"
+    );
+    batch.merge(later);
+    assert_eq!(batch.files(), [event_directory("src/main.rs")]);
 }
 
 #[test]

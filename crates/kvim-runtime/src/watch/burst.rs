@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use notify::event::{EventKind, ModifyKind, RenameMode};
 use thiserror::Error;
 
 use kvim_path::{
@@ -25,8 +26,15 @@ pub enum WatchKind {
     Created,
     /// One entry disappeared from its directory.
     Removed,
-    /// One entry took another name, or another directory.
+    /// One entry took another name, or another directory, and the platform
+    /// did not say whether the path is the old name or the new one.
+    ///
+    /// macOS reports every rename this way.
     Renamed,
+    /// One entry left this path for another name or another directory.
+    RenamedFrom,
+    /// One entry arrived at this path from another name or another directory.
+    RenamedTo,
     /// The content or the metadata of one entry changed.
     ///
     /// The directory of the entry keeps exactly the same entries.
@@ -43,9 +51,35 @@ impl WatchKind {
     #[must_use]
     pub const fn changes_listing(self) -> bool {
         match self {
-            Self::Created | Self::Removed | Self::Renamed | Self::Unknown => true,
+            Self::Created
+            | Self::Removed
+            | Self::Renamed
+            | Self::RenamedFrom
+            | Self::RenamedTo
+            | Self::Unknown => true,
             Self::Modified => false,
         }
+    }
+}
+
+/// Returns the typed kind of the path at `index` of one platform event.
+///
+/// A rename that names both paths names the old one first. A read never
+/// changes an entry, so it produces no value at all.
+pub(super) const fn classify(kind: EventKind, index: usize) -> Option<WatchKind> {
+    match kind {
+        EventKind::Create(_) => Some(WatchKind::Created),
+        EventKind::Remove(_) => Some(WatchKind::Removed),
+        EventKind::Modify(ModifyKind::Name(RenameMode::From)) => Some(WatchKind::RenamedFrom),
+        EventKind::Modify(ModifyKind::Name(RenameMode::To)) => Some(WatchKind::RenamedTo),
+        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) if index == 0 => {
+            Some(WatchKind::RenamedFrom)
+        }
+        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => Some(WatchKind::RenamedTo),
+        EventKind::Modify(ModifyKind::Name(_)) => Some(WatchKind::Renamed),
+        EventKind::Modify(_) => Some(WatchKind::Modified),
+        EventKind::Access(_) => None,
+        EventKind::Any | EventKind::Other => Some(WatchKind::Unknown),
     }
 }
 
@@ -172,6 +206,11 @@ impl WatchCoverage {
 /// have changed, the files that changed, and whether the platform lost an
 /// event.
 ///
+/// A file that the burst shows created and then removed or renamed away is a
+/// temporary file of an atomic write, such as the one of `sed -i`. It names no
+/// changed file, and the target of the rename does. The kinds of the events
+/// tell it, so no consumer reads a file to find it out.
+///
 /// # Examples
 ///
 /// ```
@@ -201,6 +240,21 @@ impl WatchCoverage {
 ///     [root.as_path().join("src/main.rs"), root.as_path().join("src/lib.rs")]
 /// );
 /// assert_eq!(batch.fidelity(), WatchFidelity::Complete);
+///
+/// // A temporary file that is renamed over its target names the target alone.
+/// let temporary = root.as_path().join("src/.main.rs.tmp");
+/// batch.push(&WatchEvent::new(Arc::clone(&root), temporary.clone(), WatchKind::Created)?);
+/// batch.push(&WatchEvent::new(Arc::clone(&root), temporary.clone(), WatchKind::RenamedFrom)?);
+/// batch.push(&WatchEvent::new(
+///     Arc::clone(&root),
+///     root.as_path().join("src/main.rs"),
+///     WatchKind::RenamedTo,
+/// )?);
+/// assert_eq!(
+///     batch.files(),
+///     [root.as_path().join("src/lib.rs"), root.as_path().join("src/main.rs")]
+/// );
+/// assert_eq!(batch.left_files(), [temporary]);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -240,7 +294,7 @@ impl WatchBatch {
             Some(_) => {}
             None => self.root = Some(Arc::clone(&event.root)),
         }
-        self.files.name(event.path.clone());
+        self.files.name(event.path.clone(), event.kind);
         if !event.kind.changes_listing() {
             return;
         }
@@ -306,10 +360,29 @@ impl WatchBatch {
     /// end.
     ///
     /// A path can name a directory that carries no watch, such as one that the
-    /// host refused. The read of the consumer finds that out.
+    /// host refused. The read of the consumer finds that out. A file that the
+    /// burst shows created and then gone is no changed file.
     #[must_use]
     pub fn files(&self) -> Vec<PathBuf> {
         self.files.in_order()
+    }
+
+    /// Returns the changed files that the burst shows created, in path order.
+    #[must_use]
+    pub fn created_files(&self) -> Vec<PathBuf> {
+        self.files.matching(|trace| trace.created && !trace.left())
+    }
+
+    /// Returns the files that the burst shows gone at its end, in path order.
+    ///
+    /// A file left when its last event removed it or renamed it away. A
+    /// rename of an unknown side counts as the leave of a file that the burst
+    /// created, because only the temporary file of an atomic write takes that
+    /// path. A file created in an earlier burst and gone in this one names its
+    /// leave here, so a consumer can end what that burst started.
+    #[must_use]
+    pub fn left_files(&self) -> Vec<PathBuf> {
+        self.files.matching(Trace::left)
     }
 
     /// Returns the root that validated this burst, or `None` before any event.
@@ -343,6 +416,55 @@ pub fn is_ignored(root: &Path, path: &Path, ignored: &[&str]) -> bool {
     })
 }
 
+/// What one window shows about the presence of one named path.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Trace {
+    /// Whether one event of the window created the path.
+    created: bool,
+    /// The last kind that can change the presence of the path.
+    ///
+    /// A content change keeps the presence, so it replaces only a first
+    /// value. macOS reports the content change of a file after its rename.
+    last: WatchKind,
+}
+
+impl Trace {
+    /// Returns the trace of one path that a first event named.
+    const fn new(kind: WatchKind) -> Self {
+        Self {
+            created: matches!(kind, WatchKind::Created),
+            last: kind,
+        }
+    }
+
+    /// Returns the trace after `later`, the trace of a later window.
+    const fn then(self, later: Self) -> Self {
+        Self {
+            created: self.created || later.created,
+            last: match later.last {
+                WatchKind::Modified => self.last,
+                last => last,
+            },
+        }
+    }
+
+    /// Reports whether the path is gone at the end of the window.
+    const fn left(self) -> bool {
+        match self.last {
+            WatchKind::Removed | WatchKind::RenamedFrom => true,
+            WatchKind::Renamed => self.created,
+            WatchKind::Created | WatchKind::RenamedTo | WatchKind::Modified | WatchKind::Unknown => {
+                false
+            }
+        }
+    }
+
+    /// Reports whether the window shows the path created and then gone.
+    const fn passed(self) -> bool {
+        self.created && self.left()
+    }
+}
+
 /// A set of paths in the order of their last naming.
 ///
 /// A path that is named again moves to the end, so the newest change comes
@@ -350,8 +472,8 @@ pub fn is_ignored(root: &Path, path: &Path, ignored: &[&str]) -> bool {
 /// set (D-022).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct NamedPaths<P: Ord> {
-    /// The rank of the last naming of each path.
-    ranks: BTreeMap<P, u64>,
+    /// The rank of the last naming of each path, and its trace.
+    ranks: BTreeMap<P, (u64, Trace)>,
     /// The rank of the next naming.
     next: u64,
 }
@@ -366,9 +488,19 @@ impl<P: Ord> Default for NamedPaths<P> {
 }
 
 impl<P: Ord + Clone> NamedPaths<P> {
-    /// Names one path, after every path named before it.
-    pub(super) fn name(&mut self, path: P) {
-        self.ranks.insert(path, self.next);
+    /// Names one path with the kind of its event, after every path named
+    /// before it.
+    pub(super) fn name(&mut self, path: P, kind: WatchKind) {
+        self.name_trace(path, Trace::new(kind));
+    }
+
+    /// Names one path with the trace of a later window.
+    fn name_trace(&mut self, path: P, trace: Trace) {
+        let trace = self
+            .ranks
+            .get(&path)
+            .map_or(trace, |(_, earlier)| earlier.then(trace));
+        self.ranks.insert(path, (self.next, trace));
         // One naming for each event of one process cannot reach the end of
         // the rank range.
         self.next = self.next.saturating_add(1);
@@ -376,8 +508,8 @@ impl<P: Ord + Clone> NamedPaths<P> {
 
     /// Names every path of a later set, in its own order.
     pub(super) fn extend(&mut self, later: Self) {
-        for path in later.in_order() {
-            self.name(path);
+        for (path, trace) in later.entries() {
+            self.name_trace(path, trace);
         }
     }
 
@@ -386,14 +518,46 @@ impl<P: Ord + Clone> NamedPaths<P> {
         self.ranks.retain(|path, _| keep(path));
     }
 
-    /// Returns the paths, the last named one at the end.
+    /// Returns the same set with each path that `convert` returns.
+    pub(super) fn map<Q: Ord + Clone>(&self, mut convert: impl FnMut(&P) -> Q) -> NamedPaths<Q> {
+        let mut converted = NamedPaths::default();
+        for (path, trace) in self.entries() {
+            converted.name_trace(convert(&path), trace);
+        }
+        converted
+    }
+
+    /// Returns the changed paths, the last named one at the end.
+    ///
+    /// A path that the window shows created and then gone is no changed path.
     pub(super) fn in_order(&self) -> Vec<P> {
-        let mut ranked: Vec<(u64, &P)> = self
+        self.entries()
+            .into_iter()
+            .filter(|(_, trace)| !trace.passed())
+            .map(|(path, _)| path)
+            .collect()
+    }
+
+    /// Returns the paths whose trace `select` accepts, in path order.
+    fn matching(&self, mut select: impl FnMut(Trace) -> bool) -> Vec<P> {
+        self.ranks
+            .iter()
+            .filter(|(_, (_, trace))| select(*trace))
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
+    /// Returns every path with its trace, the last named one at the end.
+    fn entries(&self) -> Vec<(P, Trace)> {
+        let mut ranked: Vec<(u64, &P, Trace)> = self
             .ranks
             .iter()
-            .map(|(path, rank)| (*rank, path))
+            .map(|(path, (rank, trace))| (*rank, path, *trace))
             .collect();
-        ranked.sort_unstable_by_key(|(rank, _)| *rank);
-        ranked.into_iter().map(|(_, path)| path.clone()).collect()
+        ranked.sort_unstable_by_key(|(rank, _, _)| *rank);
+        ranked
+            .into_iter()
+            .map(|(_, path, trace)| (path.clone(), trace))
+            .collect()
     }
 }

@@ -45,7 +45,6 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::task;
 
-use notify::event::{EventKind, ModifyKind};
 use notify::{Config, ErrorKind, PathOp, RecommendedWatcher, Watcher};
 use thiserror::Error;
 use tokio::sync::Notify;
@@ -60,7 +59,7 @@ use kvim_path::{
 
 mod burst;
 
-use burst::NamedPaths;
+use burst::{NamedPaths, classify};
 
 pub use burst::{
     WatchBatch, WatchCoverage, WatchEvent, WatchEventError, WatchFidelity, WatchKind, is_ignored,
@@ -107,20 +106,6 @@ pub enum WatchError {
     /// The platform refused the watch.
     #[error("the filesystem watcher could not start")]
     Start(#[source] notify::Error),
-}
-
-/// Returns the typed kind of one platform event.
-///
-/// A read never changes an entry, so it produces no value at all.
-const fn classify(kind: EventKind) -> Option<WatchKind> {
-    match kind {
-        EventKind::Create(_) => Some(WatchKind::Created),
-        EventKind::Remove(_) => Some(WatchKind::Removed),
-        EventKind::Modify(ModifyKind::Name(_)) => Some(WatchKind::Renamed),
-        EventKind::Modify(_) => Some(WatchKind::Modified),
-        EventKind::Access(_) => None,
-        EventKind::Any | EventKind::Other => Some(WatchKind::Unknown),
-    }
 }
 
 /// The marks of the platform callback, and the wake signal of the coalescer.
@@ -201,7 +186,7 @@ impl MarkState {
         match directory_path(root, path) {
             Some(WorktreeDirectoryPath::Root) => {}
             Some(directory) if self.watched.contains(&directory) => {}
-            Some(WorktreeDirectoryPath::Relative(file)) => self.change.files.name(file),
+            Some(WorktreeDirectoryPath::Relative(file)) => self.change.files.name(file, kind),
             None => self.change.lost = true,
         }
         if !kind.changes_listing() {
@@ -249,12 +234,15 @@ fn mark_notify_result(
         marks.mark_lost();
         return;
     }
-    let Some(kind) = classify(event.kind) else {
+    if classify(event.kind, 0).is_none() {
         return;
-    };
+    }
     let mut marked = false;
     let mut state = marks.lock();
-    for path in &event.paths {
+    for (index, path) in event.paths.iter().enumerate() {
+        let Some(kind) = classify(event.kind, index) else {
+            continue;
+        };
         if path.starts_with(root.as_path()) && is_ignored(root.as_path(), path, ignored) {
             continue;
         }
@@ -582,11 +570,7 @@ impl Registration {
                 .directories
                 .contains(&WorktreeDirectoryPath::Relative(file.clone()))
         });
-        let mut named = NamedPaths::default();
-        for file in files.in_order() {
-            named.name(self.root.as_path().join(file.as_path()));
-        }
-        named
+        files.map(|file| self.root.as_path().join(file.as_path()))
     }
 
     /// Makes the watches follow the directories that one burst changed.
