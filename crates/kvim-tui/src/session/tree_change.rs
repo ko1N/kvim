@@ -220,14 +220,25 @@ impl Session {
     pub(super) fn release_tree_change(&mut self) -> Redraw {
         let mut text = None;
         if let Some(PendingFile::TreeChange {
-            kind, name, wait, ..
+            kind,
+            name,
+            wait,
+            notice,
+            ..
         }) = &mut self.file_pending
         {
             *wait = SaveWait::Released;
-            text = Some(format!(
-                "kvim stopped waiting; {name} is still being {}",
-                kind.participle()
-            ));
+            text = Some(if *kind == ChangeKind::Copy {
+                // A copy goes into a staged place, so it can stop before its
+                // commit point and remove the staged part (D-024).
+                notice.stop();
+                format!("kvim asked the copy of {name} to stop")
+            } else {
+                format!(
+                    "kvim stopped waiting; {name} is still being {}",
+                    kind.participle()
+                )
+            });
         }
         self.release_waiting();
         if let Some(text) = text {

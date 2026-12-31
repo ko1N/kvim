@@ -14,7 +14,7 @@ use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{PermissionsExt as _, fchown};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
@@ -713,6 +713,7 @@ pub struct WriteNotice(Arc<WriteFacts>);
 struct WriteFacts {
     backup: OnceLock<PathBuf>,
     end: OnceLock<WriteEnd>,
+    stop: AtomicBool,
 }
 
 /// How one write ended.
@@ -743,6 +744,20 @@ impl WriteNotice {
     #[must_use]
     pub fn end(&self) -> Option<WriteEnd> {
         self.0.end.get().copied()
+    }
+
+    /// Asks the worker to stop before the change reaches its commit point.
+    ///
+    /// A worker that never checks the flag ignores it, and a worker past its
+    /// commit point finishes the change.
+    pub fn stop(&self) {
+        self.0.stop.store(true, Ordering::Release);
+    }
+
+    /// Reports whether a caller asked the worker to stop.
+    #[must_use]
+    pub fn stop_requested(&self) -> bool {
+        self.0.stop.load(Ordering::Acquire)
     }
 
     /// Records that the request ended before it wrote.

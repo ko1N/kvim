@@ -105,7 +105,7 @@ impl WorkspaceRequest {
                     )
                 });
                 let outcome = match staged {
-                    Ok(plan) => plan.apply(),
+                    Ok(plan) => plan.apply_noting(&request.notice),
                     Err(error) => DurableOutcome::Unchanged(error),
                 };
                 request.notice.finish(&outcome);

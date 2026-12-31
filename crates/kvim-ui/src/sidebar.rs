@@ -40,7 +40,7 @@ pub const SIDEBAR_ROW_LINES_MAX: u16 = 8;
 
 /// The largest depth that one sidebar row holds.
 ///
-/// The bound matches `TREE_DEPTH_MAX` of `kvim-workspace` and
+/// The bound matches
 /// [`SPLIT_DEPTH_MAX`](crate::SPLIT_DEPTH_MAX) of this crate, so a host tree
 /// that already respects those bounds never exceeds this one. It also keeps
 /// the guide string of one row a bounded number of cells.

@@ -997,6 +997,43 @@ fn same_directory_copy_takes_the_first_free_suffix_past_many_taken_names() {
 }
 
 #[test]
+fn a_stopped_copy_leaves_no_staged_part_and_no_target() {
+    let directory = TempDir::new("mutate-copy-stopped");
+    directory.file("src/a.rs", "a");
+    directory.file("src/nested/b.rs", "b");
+    directory.file("dest/keep.rs", "k");
+    let root = root_of(&directory);
+    let before = entry_names(&root);
+
+    let plan = MutationPlan::stage(
+        &FileOperation::Transfer {
+            mode: TransferMode::Copy,
+            sources: vec![relative("src")],
+            destination: directory_of("dest"),
+        },
+        &worktree(&root),
+        &[],
+    )
+    .expect("the copy stages");
+    let notice = crate::file::WriteNotice::default();
+    notice.stop();
+
+    let outcome = plan.apply_noting(&notice);
+
+    assert!(matches!(
+        outcome,
+        DurableOutcome::Unchanged(MutationError::Stopped)
+    ));
+    assert_eq!(entry_names(&root), before);
+    assert!(!root.join("dest/src").exists());
+    let names: Vec<_> = fs::read_dir(root.join("dest"))
+        .expect("the destination lists")
+        .map(|entry| entry.expect("the entry reads").file_name())
+        .collect();
+    assert_eq!(names, ["keep.rs"]);
+}
+
+#[test]
 fn a_copy_collision_in_another_directory_keeps_the_normal_refusal() {
     let directory = TempDir::new("mutate-copy-collision");
     directory.file("lib.rs", "source");

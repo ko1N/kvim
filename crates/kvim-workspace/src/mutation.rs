@@ -51,7 +51,7 @@ use crate::durable::{
 };
 
 use super::buffer::BufferId;
-use super::file::temporary_name;
+use super::file::{WriteNotice, temporary_name};
 use super::tree::{EntryKind, LinkKind};
 use crate::open::{PRIVATE_DIRECTORY_MODE, PRIVATE_FILE_MODE, accept_mode, open_regular};
 
@@ -234,6 +234,9 @@ pub enum MutationError {
     /// The operation names no path.
     #[error("the operation names no entry")]
     Empty,
+    /// The caller stopped the copy before its commit point.
+    #[error("the copy was stopped")]
+    Stopped,
     /// The path did not remain contained in the workspace root.
     ///
     /// The path itself is contained by construction, so this names a link that
@@ -526,12 +529,24 @@ impl MutationPlan {
     /// replaced, [`MutationError::Filesystem`] and the copy bounds when the
     /// filesystem refuses one step.
     pub fn apply(self) -> DurableOutcome<MutationOutcome, MutationError> {
+        self.apply_noting(&WriteNotice::default())
+    }
+
+    /// [`Self::apply`], which a caller can stop before its commit point.
+    ///
+    /// A copy checks the notice for each entry. A stopped copy removes its
+    /// staged part and returns [`MutationError::Stopped`].
+    pub(crate) fn apply_noting(self, notice: &WriteNotice) -> DurableOutcome<MutationOutcome, MutationError> {
         let affected = self.changed.clone();
         let root = &self.root;
         let result = match &self.work {
             PlannedWork::Create(entries) => create(root, entries),
-            PlannedWork::Copy(relocations) => transfer(root, TransferMode::Copy, relocations),
-            PlannedWork::Move(relocations) => transfer(root, TransferMode::Move, relocations),
+            PlannedWork::Copy(relocations) => {
+                transfer(root, TransferMode::Copy, relocations, notice)
+            },
+            PlannedWork::Move(relocations) => {
+                transfer(root, TransferMode::Move, relocations, notice)
+            },
             PlannedWork::Discard(paths) => discard(root, paths),
         };
         match result {
@@ -1333,8 +1348,9 @@ fn transfer(
     root: &WorktreeRoot,
     mode: TransferMode,
     relocations: &[Relocation],
+    notice: &WriteNotice,
 ) -> Result<(), MutationFailure> {
-    let mut staged = StagedTransfer::new(root, mode);
+    let mut staged = StagedTransfer::new(root, mode, notice);
     for relocation in relocations {
         if let Err(mut failure) = staged.stage(relocation) {
             let mut recovery = staged.rollback();
@@ -1396,14 +1412,17 @@ struct StagedTransfer<'a> {
     mode: TransferMode,
     items: Vec<StagedItem>,
     settled: bool,
+    /// The caller that can stop a copy.
+    notice: &'a WriteNotice,
 }
 
 impl<'a> StagedTransfer<'a> {
     /// Creates one empty transfer.
-    fn new(root: &'a WorktreeRoot, mode: TransferMode) -> Self {
+    fn new(root: &'a WorktreeRoot, mode: TransferMode, notice: &'a WriteNotice) -> Self {
         Self {
             root,
             mode,
+            notice,
             items: Vec::new(),
             settled: false,
         }
@@ -1421,7 +1440,12 @@ impl<'a> StagedTransfer<'a> {
         let directory = self.root.directory();
         match self.mode {
             TransferMode::Copy => {
-                if let Err(primary) = copy_tree(self.root, relocation.origin.as_path(), &temporary)
+                if let Err(primary) = copy_tree(
+                    self.root,
+                    relocation.origin.as_path(),
+                    &temporary,
+                    self.notice,
+                )
                 {
                     // A refused copy can stop before it creates the entry.
                     let recovery: Vec<RecoveryFailure> = remove_tree(directory, &temporary)
@@ -1739,12 +1763,20 @@ impl Drop for StagedDiscard<'_> {
 /// stack. A symbolic link is copied as a link and never followed, so a looping
 /// tree ends. Every
 /// step names a contained path, so the copy stays inside the root.
-fn copy_tree(root: &WorktreeRoot, source: &Path, target: &Path) -> Result<(), MutationError> {
+fn copy_tree(
+    root: &WorktreeRoot,
+    source: &Path,
+    target: &Path,
+    notice: &WriteNotice,
+) -> Result<(), MutationError> {
     let directory = root.directory();
     let mut stack = vec![(source.to_path_buf(), target.to_path_buf())];
     // Each copied directory stays private until the walk filled it.
     let mut directories: Vec<(PathBuf, cap_std::fs::Permissions)> = Vec::new();
     while let Some((from, to)) = stack.pop() {
+        if notice.stop_requested() {
+            return Err(MutationError::Stopped);
+        }
         let metadata =
             directory
                 .symlink_metadata(&from)
