@@ -28,6 +28,65 @@ use crate::diagnostics::{HOST_BUFFER_NAME, HostReportRequest, HostWorkspace};
 pub(super) const HOST_REPORT_RUNNING: &str =
     "the host report is running; its buffer opens when it answers";
 
+/// The host-owned command line session, as one state.
+///
+/// The identity never repeats, so a closed session keeps its last identity and
+/// the next open allocates the one after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HostCommandSession {
+    /// No host command line is open; `last` is the newest identity used.
+    Closed { last: u64 },
+    /// The host command line `id` is open.
+    Open { id: u64 },
+}
+
+impl HostCommandSession {
+    /// Opens a new session and returns its identity.
+    pub(super) fn open(&mut self) -> u64 {
+        let last = match *self {
+            Self::Closed { last } => last,
+            Self::Open { id } => id,
+        };
+        let id = last
+            .checked_add(1)
+            .expect("one editor cannot exhaust host command session identities");
+        *self = Self::Open { id };
+        id
+    }
+
+    /// Reports whether `session` is the open session.
+    pub(super) const fn is_current(&self, session: u64) -> bool {
+        matches!(*self, Self::Open { id } if id == session)
+    }
+
+    /// Closes `session` and reports whether it was the open one.
+    pub(super) fn close(&mut self, session: u64) -> bool {
+        if !self.is_current(session) {
+            return false;
+        }
+        *self = Self::Closed { last: session };
+        true
+    }
+}
+
+/// The host command line session and the host probe of `:diagnostics`.
+pub(super) struct HostCommandLine {
+    /// The newest host-owned command line.
+    pub(super) session: HostCommandSession,
+    /// The host probe that `:diagnostics` asked for.
+    pub(super) probe: HostProbe,
+}
+
+impl HostCommandLine {
+    /// Creates the state of an editor that opened no host command line.
+    pub(super) const fn new() -> Self {
+        Self {
+            session: HostCommandSession::Closed { last: 0 },
+            probe: HostProbe::Unasked,
+        }
+    }
+}
+
 /// The host probe that the `:diagnostics` command asked for.
 ///
 /// The state records whether one probe already runs, so a second command starts
@@ -78,8 +137,7 @@ impl Session {
         request: u64,
         line: &str,
     ) -> bool {
-        if !self.host_command_session_open
-            || session != self.host_command_session
+        if !self.host.session.is_current(session)
             || request == 0
             || CommandLineCommand::path_argument(line).is_none()
         {
@@ -120,15 +178,14 @@ impl Session {
 
     /// Reports whether one host-owned session is current.
     pub fn host_command_session_is_current(&self, session: u64) -> bool {
-        self.host_command_session_open && session == self.host_command_session
+        self.host.session.is_current(session)
     }
 
     /// Closes the addressed host-owned command line.
     pub fn close_host_command_session(&mut self, session: u64) -> bool {
-        if !self.host_command_session_open || session != self.host_command_session {
+        if !self.host.session.close(session) {
             return false;
         }
-        self.host_command_session_open = false;
         self.completion_walk = CompletionWalk::Unasked;
         true
     }
@@ -173,9 +230,9 @@ impl Session {
     /// stays fully usable while it runs. A second command reports the same
     /// state and starts no second probe. See `docs/architecture.md`.
     pub(super) fn open_diagnostics(&mut self) -> Redraw {
-        if matches!(self.host_probe, HostProbe::Unasked) {
+        if matches!(self.host.probe, HostProbe::Unasked) {
             let root = self.tree.tree().root().to_path_buf();
-            self.host_probe = HostProbe::Queued {
+            self.host.probe = HostProbe::Queued {
                 request: HostReportRequest::new(self.languages, HostWorkspace::Resolved { root }),
                 window: self.windows.focused_window(),
             };
@@ -189,7 +246,7 @@ impl Session {
     /// The session reads no executable search path, so the event loop hands the
     /// request to the bounded worker service. See `docs/responsiveness.md`.
     pub fn take_host_request(&mut self) -> Option<HostReportRequest> {
-        self.host_probe.take_request()
+        self.host.probe.take_request()
     }
 
     /// Opens the finished host report in a new buffer.
@@ -198,10 +255,10 @@ impl Session {
     /// session already abandoned the request that asked for it.
     #[must_use]
     pub fn apply_host_report(&mut self, report: &str) -> Redraw {
-        let HostProbe::Running { window } = self.host_probe else {
+        let HostProbe::Running { window } = self.host.probe else {
             return Redraw::Skipped;
         };
-        self.host_probe = HostProbe::Unasked;
+        self.host.probe = HostProbe::Unasked;
         // The probe answered, so the note that named the wait is stale.
         let cleared = self.clear_message();
         self.open_generated(HOST_BUFFER_NAME, report, window)
@@ -210,7 +267,7 @@ impl Session {
 
     /// Reports whether a host probe waits for its report.
     pub(super) const fn host_probe_waits(&self) -> bool {
-        !matches!(self.host_probe, HostProbe::Unasked)
+        !matches!(self.host.probe, HostProbe::Unasked)
     }
 
     /// Drops the host probe that `Ctrl-C` stopped. A report that arrives later
@@ -219,8 +276,8 @@ impl Session {
     /// Returns whether the event loop already took the request and must cancel
     /// its job.
     pub(super) fn stop_host_probe(&mut self) -> bool {
-        let taken = matches!(self.host_probe, HostProbe::Running { .. });
-        self.host_probe = HostProbe::Unasked;
+        let taken = matches!(self.host.probe, HostProbe::Running { .. });
+        self.host.probe = HostProbe::Unasked;
         self.set_message("the host report was stopped", MessageLevel::Info);
         taken
     }
@@ -231,7 +288,7 @@ impl Session {
     /// and the next `:diagnostics` starts a fresh probe.
     #[must_use]
     pub fn abandon_host_request(&mut self, failure: HostProbeFailure) -> Redraw {
-        self.host_probe = HostProbe::Unasked;
+        self.host.probe = HostProbe::Unasked;
         self.set_message(failure.message(), MessageLevel::Error);
         Redraw::Needed
     }

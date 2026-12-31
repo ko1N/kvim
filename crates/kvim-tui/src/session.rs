@@ -270,16 +270,8 @@ pub struct Session {
     /// The home directory, for a `~` in a typed path.
     home_directory: Option<PathBuf>,
     file_reach: FileReach,
-    /// Monotonic identity of the newest host-owned command line.
-    host_command_session: u64,
-    /// Whether the newest host-owned command line remains open.
-    host_command_session_open: bool,
-    /// The host probe that `:diagnostics` asked for.
-    ///
-    /// The session reads no executable search path, so the event loop hands the
-    /// request to the bounded worker service and the buffer opens when the
-    /// probe answers. See `docs/architecture.md`.
-    host_probe: HostProbe,
+    /// The host-owned command line session and the host probe of `:diagnostics`.
+    host: HostCommandLine,
     message: Option<Message>,
     /// The bounded history of every report that the editor made.
     ///
@@ -417,9 +409,7 @@ impl Session {
             variables: no_variable,
             home_directory: None,
             file_reach: FileReach::default(),
-            host_command_session: 0,
-            host_command_session_open: false,
-            host_probe: HostProbe::Unasked,
+            host: HostCommandLine::new(),
             message: None,
             log: EditorLog::default(),
             float: None,
@@ -1369,14 +1359,10 @@ impl Session {
                 if self.presentation.command_line_embedded() {
                     return self.open_prompt(PromptKind::CommandLine);
                 }
-                self.host_command_session = self
-                    .host_command_session
-                    .checked_add(1)
-                    .expect("one editor cannot exhaust host command session identities");
-                self.host_command_session_open = true;
+                let session = self.host.session.open();
                 self.completion_walk = CompletionWalk::Unasked;
                 self.note_request(InputRequest::OpenCommandLine {
-                    session: self.host_command_session,
+                    session,
                 });
                 return Redraw::Skipped;
             }
@@ -1632,7 +1618,7 @@ use file_ops::{PendingFile, Waiting, WaitingWrite};
 use focus_follow::FocusFollow;
 pub(crate) use held_input::HELD_INPUTS_MAX;
 use held_input::{HeldInput, InputHold};
-use host_command::HostProbe;
+use host_command::HostCommandLine;
 use language_wait::{OlderFindings, PositionQuestion};
 pub use messages::{Message, MessageLevel};
 use pickers::CompletionWalk;
