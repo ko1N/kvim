@@ -7,8 +7,8 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
 use crate::{
-    ListMotion, ParentScanRow, RowKind, SidebarAction, SidebarError, SidebarEvent, SidebarInput,
-    SidebarRow, SidebarState, parent_row,
+    ListMotion, ParentScanRow, RowKind, ScrollDirection, SidebarAction, SidebarError, SidebarEvent,
+    SidebarInput, SidebarRow, SidebarState, parent_row,
 };
 
 /// The row identity that the host owns. The sidebar only compares the value.
@@ -152,7 +152,7 @@ fn direct_scroll_updates_the_rendered_placements_without_changing_selection() {
         vec![(0, 0, 1, 0), (1, 0, 1, 1), (2, 0, 1, 2)]
     );
 
-    sidebar.scroll(2, true);
+    sidebar.scroll(2, ScrollDirection::Down);
 
     assert_eq!(sidebar.first_line(), 2);
     assert_eq!(sidebar.selected(), Some(&0));
@@ -166,7 +166,7 @@ fn direct_scroll_updates_the_rendered_placements_without_changing_selection() {
 fn a_motion_to_the_selected_row_shows_it_after_a_direct_scroll() {
     let mut sidebar = single_rows(3, 8);
     sidebar.select(&0);
-    sidebar.scroll(4, true);
+    sidebar.scroll(4, ScrollDirection::Down);
     assert_eq!(sidebar.first_line(), 4);
 
     // `gg` resolves to the row that is already selected.
@@ -177,7 +177,7 @@ fn a_motion_to_the_selected_row_shows_it_after_a_direct_scroll() {
     assert_eq!(sidebar.first_line(), 0);
 
     // A host selection of the same row keeps the direct scroll.
-    sidebar.scroll(4, true);
+    sidebar.scroll(4, ScrollDirection::Down);
     assert_eq!(sidebar.select(&0), None);
     assert_eq!(sidebar.first_line(), 4);
 }

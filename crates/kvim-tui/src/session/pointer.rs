@@ -15,7 +15,7 @@ use kvim_terminal::{
 };
 use kvim_ui::{
     BorderId, Cell, HitTarget, LayoutChange, ListItem, Orientation, OverlayInput, PointerOverlay,
-    RegionKind, WindowId, contains_cell, hit_test,
+    RegionKind, ScrollDirection, WindowId, contains_cell, hit_test,
 };
 use kvim_workspace::BufferId;
 
@@ -65,16 +65,16 @@ impl Session {
     fn handle_pointer_wheel(&mut self, pointer: PointerEvent, wheel: PointerWheel) -> Redraw {
         let rows =
             u32::from(self.settings.mouse.scroll_rows).saturating_mul(u32::from(wheel.ticks()));
-        let down = match wheel.direction() {
-            PointerWheelDirection::Down => true,
-            PointerWheelDirection::Up => false,
+        let direction = match wheel.direction() {
+            PointerWheelDirection::Down => ScrollDirection::Down,
+            PointerWheelDirection::Up => ScrollDirection::Up,
             PointerWheelDirection::Left | PointerWheelDirection::Right => return Redraw::Skipped,
         };
         let cell = Cell::new(pointer.position().column(), pointer.position().row());
         if let Some(picker) = self.picker.open.as_mut() {
             let areas = picker_areas(self.area);
             if contains_cell(areas.results, cell) {
-                picker.scroll(rows, down, usize::from(areas.results.height));
+                picker.scroll(rows, direction, usize::from(areas.results.height));
                 self.pointer.scrolled = Some(PointerScrollTarget::Picker);
                 return Redraw::Needed;
             }
@@ -100,7 +100,7 @@ impl Session {
                     .iter()
                     .map(|_| ListItem::new(NonZeroU16::MIN)),
                 rows,
-                down,
+                direction,
             );
             self.pointer.scrolled = Some(PointerScrollTarget::Completion);
             return Redraw::Needed;
@@ -124,7 +124,7 @@ impl Session {
                 if Some(sidebar) != self.sidebar.region {
                     return Redraw::Skipped;
                 }
-                self.sidebar.tree.scroll(rows, down);
+                self.sidebar.tree.scroll(rows, direction);
                 self.pointer.scrolled = Some(PointerScrollTarget::Tree);
                 Redraw::Needed
             }
@@ -139,7 +139,7 @@ impl Session {
                 let Some(state) = self.windows.state_mut(window) else {
                     return Redraw::Skipped;
                 };
-                *state = if down {
+                *state = if direction == ScrollDirection::Down {
                     state.scrolled_down(file.text(), rows as usize, limit, &self.settings.display)
                 } else {
                     state.scrolled_up(file.text(), rows as usize, limit, &self.settings.display)

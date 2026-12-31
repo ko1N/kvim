@@ -36,7 +36,7 @@ use kvim_input::PromptKind;
 use kvim_language::HighlightSpan;
 use kvim_path::WorktreeRoot;
 use kvim_settings::FileTreeIcons;
-use kvim_ui::{LineInput, LineInputStyles};
+use kvim_ui::{LineInput, LineInputStyles, ScrollDirection};
 use kvim_workspace::{
     Acceptance, Candidate, CandidateTarget, Picker, PickerKind, PickerRequest, PickerResult,
     PickerSlot, Preview, PreviewKey,
@@ -606,15 +606,14 @@ impl PickerState {
     }
 
     /// Scrolls visible results without changing the selected candidate.
-    pub(super) fn scroll(&mut self, rows: u32, down: bool, rows_visible: usize) {
+    pub(super) fn scroll(&mut self, rows: u32, direction: ScrollDirection, rows_visible: usize) {
         let count = self.picker.matches().len();
         let visible = rows_visible.min(count);
         let last_start = count.saturating_sub(visible);
         let amount = usize::try_from(rows).unwrap_or(usize::MAX);
-        self.first_row = if down {
-            self.first_row.saturating_add(amount).min(last_start)
-        } else {
-            self.first_row.saturating_sub(amount)
+        self.first_row = match direction {
+            ScrollDirection::Down => self.first_row.saturating_add(amount).min(last_start),
+            ScrollDirection::Up => self.first_row.saturating_sub(amount),
         };
     }
 

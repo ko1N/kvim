@@ -813,6 +813,8 @@ patch release must not intentionally break a documented public facade.
     `SavedBuffer` adds `undo_warning`. `parse_matches` returns `ParsedMatches`.
     `GitStatus` adds `glyph`, and `kvim_tui::FileRowGit` is an alias of it.
   - `kvim_workspace::GitStatusFailure::Unavailable` carries a `GitUnavailable` cause.
+  - `kvim_ui::ListViewport::scroll` and `SidebarState::scroll` take a
+    `ScrollDirection` and not a `down` flag.
   - `kvim_keymap::PointerModifiers::new` is gone. Start from
     `PointerModifiers::NONE` and call `with_control`, `with_alt`, or
     `with_super_key`.

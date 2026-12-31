@@ -30,8 +30,8 @@ use kvim_path::{
 use kvim_runtime::{WatchBatch, WatchFidelity};
 use kvim_settings::{DisplaySettings, FileTreeIcons};
 use kvim_ui::{
-    ListMotion, RowKind, SIDEBAR_GUIDE_BLANK, SidebarCanvas, SidebarEvent, SidebarInput,
-    SidebarRow, SidebarState, sidebar_guides,
+    ListMotion, RowKind, SIDEBAR_GUIDE_BLANK, ScrollDirection, SidebarCanvas, SidebarEvent,
+    SidebarInput, SidebarRow, SidebarState, sidebar_guides,
 };
 use kvim_workspace::{
     DirectoryListing, EntryKind, Expansion, FileClipboard, FileOperation, FileTree, GitStatus,
@@ -1032,8 +1032,8 @@ impl TreeSidebar {
     }
 
     /// Scrolls the tree viewport without changing its selected entry.
-    pub(super) fn scroll(&mut self, rows: u32, down: bool) {
-        self.view.scroll(rows, down);
+    pub(super) fn scroll(&mut self, rows: u32, direction: ScrollDirection) {
+        self.view.scroll(rows, direction);
     }
 
     /// Copies the current rows and the current selection into the row state.

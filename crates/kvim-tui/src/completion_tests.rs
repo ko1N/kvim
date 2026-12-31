@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use kvim_path::{WorktreeRelativePath, WorktreeRoot};
-use kvim_ui::ListItem;
+use kvim_ui::{ListItem, ScrollDirection};
 use kvim_workspace::Candidate;
 
 use super::*;
@@ -110,7 +110,7 @@ fn persistent_completion_layout_uses_candidate_rows_and_visible_width() {
             .iter()
             .map(|_| ListItem::new(NonZeroU16::MIN)),
         7,
-        true,
+        ScrollDirection::Down,
     );
     let layout = completion_menu_layout(body, &open, Some(&viewport))
         .expect("the listed completion has geometry");

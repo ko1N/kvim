@@ -7,9 +7,9 @@ use super::*;
 fn viewport_scrolls_without_selecting_another_item() {
     let mut viewport = ListViewport::new(2);
     viewport.reconcile(uniform(5), Some(0));
-    viewport.scroll(uniform(5), 100, true);
+    viewport.scroll(uniform(5), 100, ScrollDirection::Down);
     assert_eq!(viewport.first_line(), 3);
-    viewport.scroll(uniform(5), 100, false);
+    viewport.scroll(uniform(5), 100, ScrollDirection::Up);
     assert_eq!(viewport.first_line(), 0);
 }
 const ITEMS: usize = 10;

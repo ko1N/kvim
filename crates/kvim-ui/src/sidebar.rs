@@ -22,7 +22,7 @@ use ratatui::style::Style;
 use thiserror::Error;
 
 use crate::layout::fits;
-use crate::list::{ListItem, ListMotion, ListPlacement, ListViewport, ListWindow};
+use crate::list::{ListItem, ListMotion, ListPlacement, ListViewport, ListWindow, ScrollDirection};
 
 /// The reason that the sidebar refused one action or one draw.
 ///
@@ -984,13 +984,13 @@ impl<R: Clone + Eq> SidebarState<R> {
     }
 
     /// Scrolls visible rows without changing the selected row.
-    pub fn scroll(&mut self, rows: u32, down: bool) {
+    pub fn scroll(&mut self, rows: u32, direction: ScrollDirection) {
         let items = self
             .rows
             .iter()
             .zip(&self.visible)
             .map(|(row, &visible)| ListItem::new(row.height_rows).with_visible(visible));
-        self.viewport.scroll(items, rows, down);
+        self.viewport.scroll(items, rows, direction);
         self.viewport_owner = ViewportOwner::ExplicitScroll;
         self.refresh_placements();
     }
