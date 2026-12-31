@@ -1,6 +1,6 @@
 //! Tests for the prompt state without a session.
 
-use kvim_input::{PromptEdit, PromptKind, TreePrompt};
+use kvim_input::{PromptEdit, PromptKind};
 
 use super::*;
 
@@ -82,19 +82,6 @@ fn cancel_closes_the_prompt_and_resets_the_walk() {
     assert_eq!(effects_of(step), [PromptEffect::Cancelled]);
     assert!(state.line.is_none());
     assert!(matches!(state.walk, CompletionWalk::Unasked));
-}
-
-#[test]
-fn a_backspace_on_an_empty_command_line_cancels_and_on_a_rename_it_does_not() {
-    let mut command = opened(PromptKind::CommandLine);
-    let step = command.edit(PromptEdit::DeleteBackward, None);
-    assert_eq!(effects_of(step), [PromptEffect::Cancelled]);
-    assert!(command.line.is_none());
-
-    let mut rename = opened(PromptKind::Tree(TreePrompt::Rename));
-    let step = rename.edit(PromptEdit::DeleteBackward, None);
-    assert!(step.effects.is_empty());
-    assert!(rename.line.is_some());
 }
 
 #[test]

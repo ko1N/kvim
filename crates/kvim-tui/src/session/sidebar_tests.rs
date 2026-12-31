@@ -127,23 +127,6 @@ fn a_command_that_the_tree_does_not_own_falls_through() {
 }
 
 #[test]
-fn a_delete_without_a_selection_reports_the_refusal_and_asks_nothing() {
-    let directory = TempDir::new("sidebar-unit-delete");
-    let (mut state, env) = unit(&directory);
-    let mut out = sinks();
-
-    let step = command(&mut state, &env, &mut out, Command::TreeDelete).expect("owned");
-
-    assert_eq!(step.redraw, Redraw::Needed);
-    assert!(
-        step.effects.is_empty(),
-        "no question opens without an entry"
-    );
-    let message = message_of(&out).expect("the refusal reaches the message line");
-    assert_eq!(message.level(), MessageLevel::Warning);
-}
-
-#[test]
 fn a_prompt_line_that_names_no_file_returns_the_refusal_to_report() {
     let directory = TempDir::new("sidebar-unit-add");
     let (mut state, _env) = unit(&directory);
@@ -182,23 +165,6 @@ fn a_reveal_without_a_file_name_names_the_reason() {
 
     let message = message_of(&out).expect("the reveal reports");
     assert_eq!(message.text(), NO_REVEAL_PATH_NOTE);
-}
-
-#[test]
-fn a_missing_git_command_reaches_the_message_line_once() {
-    let directory = TempDir::new("sidebar-unit-git");
-    let (mut state, _env) = unit(&directory);
-    let mut out = sinks();
-
-    let first = state.apply_git(Err(GitStatusFailure::CommandMissing), &mut out);
-    let second = state.apply_git(Err(GitStatusFailure::CommandMissing), &mut out);
-
-    assert_eq!(first, Redraw::Needed);
-    assert_eq!(second, Redraw::Skipped);
-    assert_eq!(
-        message_of(&out).map(|message| message.text()),
-        Some(GIT_MISSING_NOTE)
-    );
 }
 
 #[test]

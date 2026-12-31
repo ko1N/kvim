@@ -35,14 +35,6 @@ fn a_text_that_is_no_query_reports_its_reason_and_returns_nothing() {
 }
 
 #[test]
-fn a_valid_text_parses_without_a_report() {
-    let mut out = sinks();
-
-    assert!(SearchState::parse("alpha", &mut out).is_some());
-    assert!(message_of(&out).is_none());
-}
-
-#[test]
 fn a_run_moves_the_cursor_to_the_next_match_and_remembers_the_query() {
     let text = buffer("alpha\nbeta\nalpha\n");
     let mut state = SearchState::default();

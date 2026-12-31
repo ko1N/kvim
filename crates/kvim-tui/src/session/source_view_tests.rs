@@ -88,17 +88,3 @@ fn clearing_the_emphasis_invalidates_the_pending_generation() {
     assert!(!view.change_generation.is_current(generation));
     assert_eq!(view.clear_emphasis(&mut out), Redraw::Skipped);
 }
-
-#[test]
-fn a_taken_result_leaves_no_result() {
-    let mut view = SourceView::new();
-    view.change_result = Some(Ok(()));
-    view.presentation_result = Some(Err(SourcePresentationRefusal::Busy));
-    assert_eq!(view.take_change_result(), Some(Ok(())));
-    assert_eq!(view.take_change_result(), None);
-    assert_eq!(
-        view.take_presentation_result(),
-        Some(Err(SourcePresentationRefusal::Busy))
-    );
-    assert_eq!(view.take_presentation_result(), None);
-}

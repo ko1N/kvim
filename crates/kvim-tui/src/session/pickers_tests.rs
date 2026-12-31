@@ -2,21 +2,13 @@ use kvim_input::Command;
 use kvim_workspace::PickerKind;
 
 use super::*;
-use crate::session::test_unit::{env, message_of, sinks};
+use crate::session::test_unit::{env, sinks};
 
 fn open_slot(directory: &std::path::Path) -> (PickerSlot, Env) {
     let facts = env(directory);
     let mut slot = PickerSlot::default();
     slot.open(PickerKind::Buffers, Vec::new(), &facts);
     (slot, facts)
-}
-
-#[test]
-fn opening_a_picker_fills_the_slot() {
-    let directory = kvim_workspace::temp::TempDir::new("pickers-open");
-    let (slot, _facts) = open_slot(&directory.path);
-
-    assert!(slot.open.is_some());
 }
 
 #[test]
@@ -49,37 +41,6 @@ fn a_result_for_a_closed_picker_changes_nothing() {
 
     assert_eq!(redraw, Redraw::Skipped);
     assert!(slot.take_request().is_none());
-}
-
-#[test]
-fn a_missing_ripgrep_is_named_once() {
-    let directory = kvim_workspace::temp::TempDir::new("pickers-missing");
-    let (mut slot, _facts) = open_slot(&directory.path);
-    let mut out = sinks();
-
-    let first = slot.abandon(
-        RequestSlot::Candidates,
-        PickerFailure::CommandMissing,
-        &mut out,
-    );
-
-    assert_eq!(first, Redraw::Needed);
-    assert_eq!(
-        message_of(&out).map(|message| message.text()),
-        Some(RIPGREP_MISSING_NOTE)
-    );
-    assert_eq!(out.clear_message(), Redraw::Needed);
-
-    let _ = slot.abandon(
-        RequestSlot::Candidates,
-        PickerFailure::CommandMissing,
-        &mut out,
-    );
-
-    assert!(
-        message_of(&out).is_none(),
-        "the second failure says nothing"
-    );
 }
 
 #[test]

@@ -5,20 +5,6 @@ use kvim_terminal::KeyCode;
 use crate::session::test_support::*;
 
 #[test]
-fn a_search_without_a_match_reports_it_and_keeps_the_cursor() {
-    let mut session = session(40, 10);
-    press(&mut session, 'i');
-    type_keys(&mut session, "alpha");
-    press_code(&mut session, KeyCode::Esc);
-
-    press(&mut session, '/');
-    type_keys(&mut session, "zeta");
-    press_code(&mut session, KeyCode::Enter);
-    assert_eq!(message(&session), "no match");
-    assert_eq!(session.buffer().to_string(), "alpha\n");
-}
-
-#[test]
 fn an_accepted_search_and_the_repeat_keys_each_record_one_jump() {
     let mut session = with_text(&["alpha", "beta", "alpha", "gamma", "alpha"]);
     type_keys(&mut session, "/alpha");

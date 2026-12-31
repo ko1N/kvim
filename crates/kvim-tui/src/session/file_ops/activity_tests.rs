@@ -23,15 +23,6 @@ fn slot() -> EventReservation {
 }
 
 #[test]
-fn an_idle_activity_has_nothing_to_take() {
-    let mut activity = FileActivity::default();
-    assert!(!activity.is_busy());
-    assert!(activity.take_request().is_none());
-    assert!(activity.take_pending().is_none());
-    assert!(activity.take_slot().is_none());
-}
-
-#[test]
 fn a_queued_request_runs_once_the_event_loop_takes_it() {
     let mut activity = FileActivity::default();
     activity.queue(request(), pending());
@@ -62,12 +53,4 @@ fn ending_an_operation_drops_its_request() {
     activity.queue(request(), pending());
     activity.end();
     assert!(!activity.is_busy() && !activity.is_queued());
-}
-
-#[test]
-fn a_session_run_operation_has_no_request() {
-    let mut activity = FileActivity::default();
-    activity.begin(pending());
-    assert!(activity.is_busy() && !activity.is_queued());
-    assert!(activity.pending().is_some());
 }

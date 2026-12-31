@@ -38,20 +38,6 @@ fn effects(step: Step<ConfirmEffect>) -> Vec<ConfirmEffect> {
 }
 
 #[test]
-fn a_second_question_is_refused_and_changes_nothing() {
-    let mut confirmations = Confirmations::default();
-    open(&mut confirmations);
-    assert_eq!(
-        confirmations.open_question("Another", ConfirmedAction::Report),
-        ConfirmationRequest::Refused
-    );
-    assert_eq!(
-        confirmations.open.as_ref().expect("open").question(),
-        "Delete one entry"
-    );
-}
-
-#[test]
 fn yes_closes_the_question_and_performs_after_the_context_change() {
     let mut confirmations = Confirmations::default();
     open(&mut confirmations);

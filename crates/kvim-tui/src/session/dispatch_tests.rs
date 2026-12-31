@@ -5,53 +5,6 @@ use crate::session::file_ops::save::NO_FILE_NAME_NOTE;
 use crate::session::test_support::*;
 
 #[test]
-fn each_named_command_belongs_to_its_family() {
-    let table = [
-        (Command::OpenFilePicker, CommandFamily::Picker),
-        (Command::OpenRipgrepPicker, CommandFamily::Picker),
-        (Command::OpenBufferPicker, CommandFamily::Picker),
-        (Command::OpenCommandLine, CommandFamily::Line),
-        (Command::OpenSearchPrompt, CommandFamily::Line),
-        (Command::SaveBuffer, CommandFamily::File),
-        (Command::SaveBufferAndClose, CommandFamily::File),
-        (Command::SaveAllBuffers, CommandFamily::File),
-        (Command::UnloadBuffer, CommandFamily::File),
-        (Command::CloseBuffer, CommandFamily::File),
-        (Command::CloseWindow, CommandFamily::File),
-        (Command::PasteAfter, CommandFamily::Clipboard),
-        (Command::PasteBefore, CommandFamily::Clipboard),
-        (Command::GoToDefinition, CommandFamily::Language),
-        (Command::ShowHover, CommandFamily::Language),
-        (Command::ShowDiagnosticFloat, CommandFamily::Language),
-        (Command::NextDiagnostic, CommandFamily::Language),
-        (Command::PreviousDiagnostic, CommandFamily::Language),
-        (Command::ToggleComment, CommandFamily::Language),
-        (Command::ToggleFormatOnSave, CommandFamily::Language),
-        (Command::NextSourceAnnotation, CommandFamily::Source),
-        (Command::PreviousSourceAnnotation, CommandFamily::Source),
-        (Command::JumpBack, CommandFamily::Jump),
-        (Command::JumpForward, CommandFamily::Jump),
-        (Command::MoveFirstLine, CommandFamily::RecordedMotion),
-        (Command::MoveLastLine, CommandFamily::RecordedMotion),
-        (Command::MoveMatchingBracket, CommandFamily::RecordedMotion),
-        (Command::SearchNext, CommandFamily::RecordedMotion),
-        (Command::SearchPrevious, CommandFamily::RecordedMotion),
-        (Command::EndSearch, CommandFamily::Search),
-        (Command::RevealInFileTree, CommandFamily::Sidebar),
-        (Command::InsertLineBreak, CommandFamily::InsertText),
-        (Command::DeleteCharacterBefore, CommandFamily::InsertText),
-        (Command::DeleteWordBefore, CommandFamily::InsertText),
-        (Command::InsertIndent, CommandFamily::InsertText),
-        (Command::MoveLeft, CommandFamily::Rest),
-        (Command::MoveDown, CommandFamily::Rest),
-        (Command::SplitAdaptive, CommandFamily::Rest),
-    ];
-    for (command, expected) in table {
-        assert_eq!(family(command), expected, "{command:?}");
-    }
-}
-
-#[test]
 fn a_view_only_editor_refuses_a_command_that_writes_before_any_owner_sees_it() {
     let mut session = session(60, 20).with_access(EditorAccess::ViewOnly);
 

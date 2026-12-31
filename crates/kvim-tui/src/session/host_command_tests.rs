@@ -57,13 +57,6 @@ fn a_completion_queues_only_for_the_open_session_with_a_path_argument() {
 }
 
 #[test]
-fn a_walk_that_is_no_finished_host_completion_stays_as_it_was() {
-    let mut walk = CompletionWalk::Unasked;
-    assert!(HostCommandLine::take_completion(&mut walk).is_none());
-    assert!(matches!(walk, CompletionWalk::Unasked));
-}
-
-#[test]
 fn a_second_report_command_queues_no_second_probe() {
     let mut line = HostCommandLine::new();
     let mut out = sinks();

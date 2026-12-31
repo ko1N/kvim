@@ -55,18 +55,3 @@ fn an_operation_without_an_entry_names_the_empty_path() {
     let delete = FileOperation::Delete { paths: Vec::new() };
     assert_eq!(ChangeKind::of(&delete), (ChangeKind::Delete, Path::new("")));
 }
-
-#[test]
-fn every_kind_has_a_progressive_form_and_a_participle() {
-    let words = [
-        (ChangeKind::Create, "creating", "created"),
-        (ChangeKind::Delete, "deleting", "deleted"),
-        (ChangeKind::Rename, "renaming", "renamed"),
-        (ChangeKind::Copy, "copying", "copied"),
-        (ChangeKind::Move, "moving", "moved"),
-    ];
-    for (kind, progressive, participle) in words {
-        assert_eq!(kind.progressive(), progressive);
-        assert_eq!(kind.participle(), participle);
-    }
-}

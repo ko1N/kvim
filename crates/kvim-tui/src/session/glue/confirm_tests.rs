@@ -319,6 +319,7 @@ fn a_second_question_is_refused_while_one_waits() {
         session.open_confirmation("Delete two entries", ConfirmedAction::Report),
         ConfirmationRequest::Refused
     );
+    assert_eq!(question(&session), "Delete one entry");
     press(&mut session, 'y');
     assert_eq!(message(&session), CONFIRMED);
 }
