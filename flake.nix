@@ -276,9 +276,11 @@
             # The file tree reads the repository state through the `git`
             # command, so its tests need that command inside the build sandbox.
             # The LSP tests launch a real `rust-analyzer` child, so the check
-            # phase also needs the pinned server on `PATH`.
+            # phase also needs the pinned server on `PATH`. The search tests
+            # run a real `rg`.
             nativeCheckInputs = [
               pkgs.git
+              pkgs.ripgrep
               rustAnalyzer
             ];
 
