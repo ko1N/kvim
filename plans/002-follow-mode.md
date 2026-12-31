@@ -106,12 +106,13 @@ Design: [`002-follow-mode-design.md`](002-follow-mode-design.md)
 
 ### Keys and the follow window
 
-- [ ] Slice 8: Add the keys that move between changes and show one change
+- [x] Slice 8: Add the keys that move between changes and show one change
   Goal: `]c`, `[c`, `Space gp`, and `Space gx` are actions of the registry with their keys.
   Acceptance: `]c` and `[c` visit incoming changes first and commit changes otherwise, and each visit marks the change as seen. The float shows the previous text and the source label. Which-key lists the group `Space g`.
   Verification: Session tests for each key with zero, one, and several changes, and the key table test.
   Depends on: 6, 7
   Parallel: no - the registry and the key table
+  Done. The four commands join `CommandGroup::Buffer`, so `Space g` shows one group icon. A seen incoming range stops to paint and keeps its previous text, so `Space gp` still shows it after `]c` visited it. The steps do not wrap and record no jump, as `]d` does. Without a host the source label is empty, so the float shows no source row.
 
 - [ ] Slice 9: Add the change list
   Goal: `Space gc` opens a picker of the files with incoming or commit changes. A file without a buffer enters the list by its path alone.
