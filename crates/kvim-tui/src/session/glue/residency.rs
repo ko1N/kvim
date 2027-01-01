@@ -23,6 +23,10 @@ use crate::session::waiting::StoppedWork;
 /// The message of a far command that `Ctrl-C` stopped.
 pub(crate) const FAR_COMMAND_STOPPED_NOTE: &str = "the command was stopped";
 
+/// The message of a command over a text that no register holds.
+pub(crate) const REGISTER_SKIPPED_NOTE: &str =
+    "the text is larger than a register holds; the register is unchanged";
+
 /// The message of a far command that met a changed state on each of its runs.
 pub(crate) const FAR_COMMAND_DROPPED_NOTE: &str =
     "the text changed while the command ran; the command and the keys after it were dropped";
@@ -192,6 +196,17 @@ impl Session {
     /// A command that ran on the event loop and one that a worker ran both end
     /// here, so both show the same report.
     fn after_request(&mut self, request: &EditRequest, outcome: CommandOutcome) -> Redraw {
+        let redraw = self.report_request(request, outcome);
+        // A text above the register limit changes as the command says, and it
+        // fills no register (`docs/large-files.md`).
+        if self.registers.take_skipped() {
+            self.set_message(REGISTER_SKIPPED_NOTE, MessageLevel::Warning);
+            return Redraw::Needed;
+        }
+        redraw
+    }
+
+    fn report_request(&mut self, request: &EditRequest, outcome: CommandOutcome) -> Redraw {
         self.sync_context();
         match request {
             EditRequest::ToggleComment(_) if outcome == CommandOutcome::Unhandled => {

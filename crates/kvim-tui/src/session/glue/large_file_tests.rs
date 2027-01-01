@@ -10,6 +10,7 @@ use kvim_workspace::INDEX_BATCH_PAGES;
 use kvim_workspace::temp::TempDir;
 
 use super::*;
+use crate::session::glue::residency::REGISTER_SKIPPED_NOTE;
 use crate::session::large_file::{LARGE_READ_ONLY_NOTE, LoadState};
 use crate::session::test_support::*;
 
@@ -285,4 +286,111 @@ fn a_closed_buffer_ends_its_load() {
         Redraw::Skipped
     );
     assert!(session.take_large_index_job().is_none());
+}
+
+fn first_line(session: &Session) -> String {
+    let buffer = session.buffer();
+    buffer
+        .line_text(buffer.line_index(0).expect("every buffer holds line zero"))
+        .expect("the first page is resident")
+}
+
+#[test]
+fn an_edit_in_front_of_the_loaded_end_works_while_the_buffer_grows() {
+    let (_directory, mut session) = open_large(numbered(LONG_LINES).as_bytes());
+    let loaded = session.buffer().line_count();
+
+    type_keys(&mut session, "dd");
+    assert!(session.buffer().is_modified());
+    assert_eq!(session.buffer().line_count(), loaded - 1);
+    assert_eq!(first_line(&session), "000000001");
+    type_keys(&mut session, "ix");
+    press_code(&mut session, KeyCode::Esc);
+    assert_eq!(first_line(&session), "x000000001");
+
+    // The load goes on behind the edits, and no edit is lost.
+    run_large_work(&mut session, usize::MAX);
+    assert_eq!(load(&session), Some(LoadState::Complete));
+    assert_eq!(session.buffer().line_count(), LONG_LINES - 1);
+    assert_eq!(first_line(&session), "x000000001");
+
+    // Each step undoes alone, also behind the load.
+    press(&mut session, 'u');
+    assert_eq!(first_line(&session), "000000001");
+    press(&mut session, 'u');
+    assert_eq!(first_line(&session), "000000000");
+    assert_eq!(session.buffer().line_count(), LONG_LINES);
+    assert!(!session.buffer().is_modified());
+    press_ctrl(&mut session, 'r');
+    assert_eq!(first_line(&session), "000000001");
+}
+
+#[test]
+fn an_edit_at_the_loaded_end_waits_for_the_load() {
+    let (_directory, mut session) = open_large(numbered(LONG_LINES).as_bytes());
+
+    // `G` waits for the load, and the delete waits behind it (D-017).
+    type_keys(&mut session, "Gdd");
+    assert!(!session.buffer().is_modified());
+    run_large_work(&mut session, usize::MAX);
+    run_far(&mut session);
+    run_held(&mut session);
+    run_held(&mut session);
+
+    assert_eq!(session.buffer().line_count(), LONG_LINES - 1);
+    assert_eq!(cursor_line(&session), LONG_LINES - 2);
+    assert!(session.buffer().is_modified());
+}
+
+#[test]
+fn a_far_edit_undoes_and_repeats() {
+    let lines = 4 * PAGE_BYTES / 10;
+    let (_directory, mut session) = open_large(numbered(lines).as_bytes());
+    press(&mut session, 'G');
+    run_far(&mut session);
+
+    type_keys(&mut session, "dd");
+    assert_eq!(session.buffer().line_count(), lines - 1);
+    press(&mut session, '.');
+    assert_eq!(session.buffer().line_count(), lines - 2);
+
+    // The undo of a far change needs the pages of its place.
+    type_keys(&mut session, "gg");
+    press(&mut session, 'u');
+    if session.take_far_command_job().is_some() {
+        panic!("the loop holds the pages of both places");
+    }
+    assert_eq!(session.buffer().line_count(), lines - 1);
+
+    session.large.clear_pages(session.active());
+    press(&mut session, 'u');
+    run_far(&mut session);
+    assert_eq!(session.buffer().line_count(), lines);
+    assert_eq!(cursor_line(&session), lines - 1);
+    assert!(!session.buffer().is_modified());
+}
+
+#[test]
+fn a_delete_above_the_register_limit_works_and_fills_no_register() {
+    // The file is larger than the largest register value.
+    let lines = 340 * PAGE_BYTES / 10;
+    let (_directory, mut session) = open_large(numbered(lines).as_bytes());
+    run_large_work(&mut session, usize::MAX);
+    type_keys(&mut session, "yy");
+    let yanked = session.registers.unnamed().cloned();
+    assert!(yanked.is_some());
+
+    type_keys(&mut session, "dG");
+    run_far(&mut session);
+
+    assert_eq!(message(&session), REGISTER_SKIPPED_NOTE);
+    assert_eq!(session.buffer().logical_len_bytes(), 0);
+    assert_eq!(session.registers.unnamed().cloned(), yanked);
+
+    press(&mut session, 'u');
+    if session.far.is_active() {
+        run_far(&mut session);
+    }
+    assert_eq!(session.buffer().line_count(), lines);
+    assert_eq!(first_line(&session), "000000000");
 }
