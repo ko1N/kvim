@@ -70,6 +70,10 @@ const FEATURE_EXAMPLES: [(&str, &str); 25] = [
         "crates/kvim-language/examples/headless_diagnostics.rs",
     ),
     (
+        "crates/kvim-language/src/line_colors.rs",
+        "crates/kvim-language/examples/visible_line_colors.rs",
+    ),
+    (
         "crates/kvim-ui/src/sidebar.rs",
         "crates/kvim-ui/examples/sidebar.rs",
     ),

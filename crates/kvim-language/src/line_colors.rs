@@ -375,16 +375,24 @@ impl LineColorRequest {
     }
 }
 
+/// Returns the byte offset of the start of one line.
+#[cfg_attr(
+    not(feature = "engine-syntect"),
+    allow(dead_code, reason = "only the engine reads it")
+)]
+fn byte_of(text: &TextBuffer, line: usize) -> Option<usize> {
+    let index = text.line_index(line).ok()?;
+    let start = text.line_start(index).ok()?;
+    Some(text.char_to_byte(start).ok()?.get())
+}
+
 /// Returns the page of the file that holds the start of one line.
 #[cfg_attr(
     not(feature = "engine-syntect"),
     allow(dead_code, reason = "only the engine reads it")
 )]
 fn page_of(text: &TextBuffer, line: usize) -> Option<usize> {
-    let index = text.line_index(line).ok()?;
-    let start = text.line_start(index).ok()?;
-    let byte = text.char_to_byte(start).ok()?;
-    Some(byte.get() / PAGE_BYTES)
+    byte_of(text, line).map(|byte| byte / PAGE_BYTES)
 }
 
 #[cfg(feature = "engine-syntect")]
@@ -399,7 +407,9 @@ mod engine {
         CancellationSignal, HighlightFailure, LINE_CHARS_MAX, LineState, LineSyntax, LineSyntaxes,
     };
 
-    use super::{JobRange, LineColorRequest, LineColors, page_of};
+    use kvim_core::PAGE_BYTES;
+
+    use super::{JobRange, LineColorRequest, LineColors, byte_of, page_of};
 
     /// Returns the bundled syntaxes. The first job decodes them on its worker.
     fn syntaxes() -> &'static LineSyntaxes {
@@ -475,12 +485,15 @@ mod engine {
         colors: &mut LineColors,
         signal: &dyn CancellationSignal,
     ) -> Result<usize, HighlightFailure> {
-        let mut page = page_of(text, start);
+        // The byte offset of each line follows from the line before it, so a
+        // line costs no position conversion.
+        let mut byte = byte_of(text, start);
+        let mut page = byte.map(|byte| byte / PAGE_BYTES);
         for line in start..walked.end {
             if signal.is_cancelled() {
                 return Err(HighlightFailure::Cancelled);
             }
-            let this_page = page_of(text, line);
+            let this_page = byte.map(|byte| byte / PAGE_BYTES);
             if line > start && this_page != page {
                 colors.states.kept.insert(line, state.clone());
             }
@@ -494,11 +507,13 @@ mod engine {
             };
             if chars > LINE_CHARS_MAX {
                 *state = syntax.fresh_state();
+                byte = byte_of(text, line + 1);
                 continue;
             }
             let Ok(content) = text.line_text(index) else {
                 return Ok(line);
             };
+            byte = byte.map(|byte| byte + content.len() + 1);
             let Ok(number) = u32::try_from(line) else {
                 // A span names its line in 32 bits, so a later line has none.
                 let _spans = syntax.color_line(state, 0, &content);

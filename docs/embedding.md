@@ -1245,6 +1245,7 @@ The required examples are:
 - `crates/kvim-lsp/examples/lsp_diagnostics.rs`
 - `crates/kvim-lsp/examples/custom_lsp_transport.rs`
 - `crates/kvim-language/examples/headless_diagnostics.rs`
+- `crates/kvim-language/examples/visible_line_colors.rs`
 - `crates/kvim-embed/examples/confirmation_dialog.rs`
 - `crates/kvim-embed/examples/host_owned_chrome.rs`
 - `crates/kvim-embed/examples/host_sidebar.rs`

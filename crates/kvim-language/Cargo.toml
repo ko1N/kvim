@@ -135,3 +135,7 @@ kvim-lsp = { workspace = true, features = ["test-support"] }
 # Runtime
 tokio = { workspace = true, features = ["test-util"] }
 tokio-util.workspace = true
+
+[[example]]
+name = "visible_line_colors"
+required-features = ["engine-syntect", "grammar-rust"]
