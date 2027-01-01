@@ -1231,6 +1231,7 @@ combined example does not replace a feature example.
 
 The required examples are:
 
+- `crates/kvim-core/examples/edit_paged_text.rs`
 - `crates/kvim-core/examples/edit_with_undo.rs`
 - `crates/kvim-core/examples/merge_outside_change.rs`
 - `crates/kvim-settings/examples/realize_settings.rs`
@@ -1263,6 +1264,7 @@ The required examples are:
 - `crates/kvim-ui/examples/chrome_band.rs`
 - `crates/kvim-ui/examples/which_key.rs`
 - `crates/kvim-tui/examples/completion_menu.rs`
+- `crates/kvim-workspace/examples/index_large_file.rs`
 
 Each example demonstrates one feature and its minimum setup. Supporting public
 types use their owning feature example. Internal helpers do not require another
