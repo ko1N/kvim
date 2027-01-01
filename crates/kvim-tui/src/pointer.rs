@@ -1,6 +1,6 @@
 //! Pure inverse mapping from a terminal cell to buffer source text.
 //!
-//! The renderer and this module share `layout_row`, so tabs, combining marks,
+//! The renderer and this module share `ShownLine`, so tabs, combining marks,
 //! wide glyphs, horizontal clipping, and end-of-line cells have one rule.
 
 use ratatui::layout::Rect;
@@ -10,7 +10,7 @@ use kvim_settings::DisplaySettings;
 use kvim_terminal::CellPosition;
 
 use super::buffer_view::text_surface_geometry;
-use super::cells::{layout_row, terminal_column};
+use super::shown_line::ShownLine;
 
 /// Resolves one terminal cell in a published window rectangle to source text.
 ///
@@ -42,17 +42,17 @@ pub(super) fn source_at_cell(
     let Ok(index) = buffer.line_index(line) else {
         return Ok(None);
     };
-    let line_len = buffer.line_len_chars(index)?;
     let gutter = geometry.gutter;
     let text_x = geometry.content.x.saturating_add(gutter);
+    let width = usize::from(geometry.text_width());
+    let shown = ShownLine::read(buffer, index, left_column, width)?;
+    let line_len = shown.line_len;
     let column = if cell.column() < text_x {
         0
     } else {
-        let width = usize::from(geometry.text_width());
         let offset = usize::from(cell.column().saturating_sub(text_x));
-        let content = buffer.line_text(index)?;
-        let first_cell = terminal_column(&content, tab_width, left_column);
-        layout_row(&content, tab_width, first_cell, width)
+        shown
+            .layout(tab_width, left_column, width)
             .get(offset)
             .map_or(line_len, |mapped| mapped.column.min(line_len))
     };

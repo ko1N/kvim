@@ -12,13 +12,14 @@ use ratatui::buffer::Buffer as CellBuffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 
-use kvim_core::{LineIndex, TextBuffer, TextRead};
+use kvim_core::{LONG_LINE_CHARS, LineIndex, TextBuffer, TextRead};
 use kvim_editor::{Cursor, Delimiter, DelimiterShape, SearchQuery, Selection, matching_bracket};
 use kvim_language::{Diagnostic, DiagnosticSeverity, HighlightSpan, SyntaxRole};
 use kvim_settings::{DisplaySettings, SearchSettings, SignColumn};
 use kvim_workspace::ExternalChange;
 
-use super::cells::{RowCell, layout_row, terminal_column};
+use super::cells::RowCell;
+use super::shown_line::ShownLine;
 use super::changes::{ChangeKind, ChangeRange, kind_of};
 use super::commit_marks::LineMarks;
 use super::theme::{Theme, ThemeRole};
@@ -374,7 +375,7 @@ pub(super) fn render_window(
         view,
         theme,
         gutter: geometry.gutter,
-        spans: view.match_spans(geometry.content.height)?,
+        spans: view.match_spans(geometry.content.height, geometry.text_width())?,
         brackets: view.bracket_cells(geometry.content.height)?,
     };
     let mut scratch = String::new();
@@ -498,17 +499,26 @@ impl RowPainter<'_> {
             debug_assert!(false, "the caller checked the line against the buffer");
             return Ok(());
         };
-        let content = self.view.buffer.line_text(index)?;
-        let tab_width = self.view.tab_width;
-        let first_cell = terminal_column(&content, tab_width, self.view.left_column);
-        let row = layout_row(&content, tab_width, first_cell, usize::from(width));
-        let line_len = self.view.buffer.line_len_chars(index)?;
+        let left_column = self.view.left_column;
+        let shown = ShownLine::read(self.view.buffer, index, left_column, usize::from(width))?;
+        let row = shown.layout(self.view.tab_width, left_column, usize::from(width));
+        let line_len = shown.line_len;
+        // The spans of a long line count bytes from its start, which the row
+        // does not read, so such a line shows no colors and no underline.
+        let (roles, marked) = if shown.is_part() {
+            (Vec::new(), Vec::new())
+        } else {
+            (
+                line_roles(self.view.highlights, line, &shown.text),
+                line_severities(self.view.diagnostics, line, &shown.text),
+            )
+        };
         let overlays = LineOverlays {
             line,
             line_len,
             selected: self.view.selected_columns(index, line_len)?,
-            roles: line_roles(self.view.highlights, line, &content),
-            marked: line_severities(self.view.diagnostics, line, &content),
+            roles,
+            marked,
             changed: kind_of(self.view.changes, line),
             presented: self
                 .view
@@ -625,11 +635,9 @@ pub(super) fn cursor_cell(area: Rect, view: &WindowView<'_>) -> TextRead<Option<
     let (Some(row), Ok(index)) = (row, view.buffer.line_index(line)) else {
         return Ok(None);
     };
-    let content = view.buffer.line_text(index)?;
-    let first_cell = terminal_column(&content, view.tab_width, view.left_column).get();
-    let cursor_cell = terminal_column(&content, view.tab_width, view.cursor.column().get()).get();
-    let column = cursor_cell
-        .checked_sub(first_cell)
+    let shown = ShownLine::read(view.buffer, index, view.left_column, usize::from(width))?;
+    let column = shown
+        .cell_of(view.tab_width, view.left_column, view.cursor.column().get())
         .and_then(|column| u16::try_from(column).ok())
         .filter(|column| *column < width);
     let Some(column) = column else {
@@ -860,7 +868,9 @@ impl WindowView<'_> {
     ///
     /// The scan reads the visible lines alone, so its cost is independent of the
     /// buffer length and of the number of matches in the buffer.
-    fn match_spans(&self, rows: u16) -> TextRead<Vec<MatchSpan>> {
+    ///
+    /// Of a long line it reads the `width` visible columns alone.
+    fn match_spans(&self, rows: u16, width: u16) -> TextRead<Vec<MatchSpan>> {
         let Some((query, settings)) = self.search else {
             return Ok(Vec::new());
         };
@@ -878,7 +888,15 @@ impl WindowView<'_> {
                 debug_assert!(false, "the loop stops at the line count");
                 break;
             };
-            for column in query.line_matches(self.buffer, index, settings)? {
+            let columns = if self.buffer.line_len_chars(index)? > LONG_LINE_CHARS {
+                // A match that starts left of the row can still reach into it.
+                let start = self.left_column.saturating_sub(match_chars - 1);
+                let end = self.left_column.saturating_add(usize::from(width));
+                query.part_matches(self.buffer, index, start..end, settings)?
+            } else {
+                query.line_matches(self.buffer, index, settings)?
+            };
+            for column in columns {
                 let first_column = column.get();
                 let last_column = first_column + match_chars - 1;
                 spans.push(MatchSpan {
@@ -916,9 +934,9 @@ impl WindowView<'_> {
         let line = buffer.char_to_line(cursor)?;
         let column = buffer.char_to_column(cursor)?.get();
         if !buffer
-            .line_text(line)?
+            .line_part(line, column..column + 1)?
             .chars()
-            .nth(column)
+            .next()
             .is_some_and(is_match_pair)
         {
             return Ok(Vec::new());

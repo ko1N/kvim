@@ -10,7 +10,7 @@
 //! asks for the matches of the lines that it shows. Thus an edit costs no
 //! search work, and no match is out of reach.
 
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 
 use thiserror::Error;
 
@@ -224,6 +224,64 @@ impl SearchQuery {
             .collect()
     }
 
+    /// Returns the column of each match that starts in `columns` of one line,
+    /// in ascending order.
+    ///
+    /// It reads only those columns and the rest of a match that starts in
+    /// them, so a window marks the matches of a long line at the cost of its
+    /// visible part (`docs/large-files.md`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kvim_core::TextBuffer;
+    /// use kvim_editor::{SearchDirection, SearchQuery};
+    /// use kvim_settings::SearchSettings;
+    ///
+    /// let buffer = TextBuffer::from_text("foo foo foo\n");
+    /// let query = SearchQuery::new("foo", SearchDirection::Forward)
+    ///     .expect("the query holds one short line");
+    /// let line = buffer.line_index(0).expect("the first line exists");
+    /// let columns: Vec<usize> = query
+    ///     .part_matches(&buffer, line, 2..6, &SearchSettings::default())
+    ///     .expect("every line is resident")
+    ///     .into_iter()
+    ///     .map(|column| column.get())
+    ///     .collect();
+    /// assert_eq!(columns, [4]);
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NotResident`](kvim_core::NotResident) when the columns are
+    /// not resident.
+    pub fn part_matches(
+        &self,
+        buffer: &TextBuffer,
+        line: LineIndex,
+        columns: Range<usize>,
+        settings: &SearchSettings,
+    ) -> TextRead<Vec<SourceColumn>> {
+        let scan = Scan::new(self, buffer, settings);
+        let tail = scan.needle_chars.len().saturating_sub(1);
+        let text = buffer.line_part(line, columns.start..columns.end.saturating_add(tail))?;
+        let mut found = Vec::new();
+        scan.each_in(&text, |column| {
+            if columns.start + column < columns.end {
+                found.push(columns.start + column);
+            }
+            ControlFlow::Continue(())
+        });
+        found
+            .into_iter()
+            .map(|column| {
+                Ok(buffer
+                    .source_column(line, column)?
+                    .expect("a match starts inside its line"))
+            })
+            .collect()
+    }
+
     /// Returns the next match after a position, and wraps at the buffer limit.
     ///
     /// The scan starts at the line of the position and stops at the first
@@ -334,14 +392,19 @@ impl<'a> Scan<'a> {
     ) -> TextRead<()> {
         self.lines_read += 1;
         let text = self.buffer.line_text(line)?;
+        self.each_in(&text, visit);
+        Ok(())
+    }
+
+    /// Calls `visit` with the character column of each match in `text`.
+    fn each_in(&self, text: &str, visit: impl FnMut(usize) -> ControlFlow<()>) {
         let _ = match self.case {
-            MatchCase::Sensitive => each_exact(&text, self.needle, visit),
+            MatchCase::Sensitive => each_exact(text, self.needle, visit),
             MatchCase::Insensitive if text.is_ascii() && self.needle.is_ascii() => {
                 each_ascii_folded(text.as_bytes(), self.needle.as_bytes(), visit)
             }
-            MatchCase::Insensitive => each_folded(&text, &self.needle_chars, visit),
+            MatchCase::Insensitive => each_folded(text, &self.needle_chars, visit),
         };
-        Ok(())
     }
 
     /// Returns the first match of one line at or after a column.

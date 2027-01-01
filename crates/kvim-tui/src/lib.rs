@@ -89,6 +89,8 @@ mod render;
 #[cfg(feature = "editor")]
 mod session;
 #[cfg(feature = "editor")]
+mod shown_line;
+#[cfg(feature = "editor")]
 mod source_presentation;
 #[cfg(feature = "editor")]
 mod source_report;
