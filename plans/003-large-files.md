@@ -101,12 +101,15 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   The worker reads a whole file in pages, and the notice of an open shows the percent (`LoadProgress`).
   `MemoryEditorError::Text` is gone already, because its source type ended. Slice 24 still owns the other facade changes.
 
-- [ ] Slice 6: Store only changes in the recovery record
+- [x] Slice 6: Store only changes in the recovery record
   Goal: The record holds the baseline and an appended log of transactions. A restart replays the log.
   Acceptance: One edit of a 20 MiB file appends its change, not the text. A damaged tail keeps the changes before it. Old records are still listed and never deleted.
   Verification: Recovery tests for append, replay, a damaged tail, and a changed baseline.
   Depends on: 5
   Parallel: yes with 7 - `recovery.rs`
+  Done. Version 3 records start with the text of the first checkpoint and append one entry for each later change, with its replaced text.
+  So a whole file restores for each status (D-012, D-046 amendment). The worker finds the change from the common start and end of two snapshots.
+  `files.recovery_max_bytes`, `RECOVERY_BYTES_MAX`, and `RECOVERY_RECORD_BYTES_MAX` end. Slice 15 adds the large-file log without start text and its merge.
 
 - [x] Slice 7: Store only changes in the undo file
   Goal: The undo file holds the hash of the saved text and a chain of changes with both texts. The three `UNDO_FILE_*` values end.

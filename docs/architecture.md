@@ -985,6 +985,8 @@ patch release must not intentionally break a documented public facade.
     `SyntaxTree::edited` returns `TextRead`. `FORMATTER_OUTPUT_BYTES_MAX` is 20 MiB.
   - `kvim_settings`: `files.max_file_bytes` is now `files.large_file_bytes`, and `FILE_BYTES_MAX` is now
     `LARGE_FILE_BYTES`. The value is 20 MiB. A host that set the old field sets the new one.
+    `files.recovery_max_bytes` and `RECOVERY_BYTES_MAX` are removed, because a recovery record stores changes.
+    A host that set the field drops it.
   - `kvim_lsp`: `LSP_DOCUMENT_BYTES_MAX` is 20 MiB.
   - `kvim_embed`: `MemoryEditorError::Text` is removed. `MemoryEditor::open` takes a text of any size.
 

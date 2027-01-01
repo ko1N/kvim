@@ -298,6 +298,13 @@ Statuses: `Accepted`, `Rejected`, `Superseded`, `Deferred follow-up`.
 - Consequences/constraints: Each text read of `kvim-core` can report text that is not in
   memory. `files.max_file_bytes` and the error `TooLarge` end for a host.
   `syntect` 5.3.0 passed the D-011 review with the one exception above.
+- Amendment (2027-01-01, orchestrator): A recovery record of a whole file starts with
+  the complete text of its first checkpoint. Each later checkpoint appends only its
+  change. So Restore rebuilds the text without the file and works for each status, as
+  D-012 says. A record of a large file holds no text. Each change carries its replaced
+  text, and Restore over a changed file merges the changes as follow mode does. A change
+  whose replaced text no longer matches becomes a conflict range that keeps the user's
+  lines. Only a large file whose file is gone refuses Restore, with a typed refusal.
 - Owning architecture section: [Large Files](large-files.md)
 
 **D-027 - kvim opens and saves every file that the user names**

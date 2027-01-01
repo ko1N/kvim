@@ -826,21 +826,40 @@ of the absolute target path, `<hash>.kvr`. The names `<hash>.1.kvr` to
 collision cannot select a record for another target. A damaged record counts as
 a free name.
 
-A version 2 record stores the `KVIMRECV` magic, complete target path, disk
-baseline, buffer revision, recovered text length and hash, and complete UTF-8
-text. The baseline is either `Missing` or the saved file length and content
-hash. The reader rejects a record with an unsupported version, malformed header,
-target mismatch, or invalid baseline. It also rejects non-UTF-8 text, incorrect
-length or hash, or a value above the realized recovery and file-size limits. A
-record that is valid but above a configured limit is not listed, and its name is
-not free.
+A version 3 record stores the `KVIMRECV` magic, complete target path, disk
+baseline, and buffer revision. The complete UTF-8 start text follows, with its
+length and hash. Then comes an appended log of changes (D-046). Each entry
+holds its length and the buffer revision after the change. It also holds the
+byte offset of the change, the replaced text, the inserted text, and its hash.
+The baseline is either `Missing` or the saved file length and content hash. The
+reader rejects a record with an unsupported version, malformed header, target
+mismatch, or invalid baseline. It also rejects a start text that is not UTF-8 or
+fails its length or hash. The replay of the log stops at the first damaged entry.
+An entry is damaged when it is torn, fails its hash, or is not UTF-8, or when
+its replaced text is not at its offset. The changes in front of it stay. A record has no size bound: its log holds the
+changes since the last save, and a save removes it.
 
-The writer writes a complete replacement record to a temporary file in the
-recovery directory. It synchronizes that file and atomically renames it over
-the current record. It also synchronizes the containing directory where the
-platform supports directory synchronization. A failure leaves the old current
-record usable when the durable outcome proves that the replacement did not
-commit. An interrupted or invalid record never replaces live buffer text.
+The reader also lists a version 2 record, which holds one complete text and no
+log. No version 2 record is written, and only a decision of the user removes one.
+
+A complete new record comes with the first checkpoint of a session and with
+each checkpoint after the baseline changed. The writer writes it to a temporary
+file in the recovery directory. It synchronizes that file and atomically renames it over the current
+record. It also synchronizes the containing directory where the platform
+supports directory synchronization. Each later checkpoint appends one entry for
+the change since the last one and synchronizes the record. The worker finds the
+change from the common start and end of the two texts. So one edit of a whole
+file appends that edit, not the text. An append first cuts a torn entry of a
+failed append away. A failure leaves the old current record usable when the
+durable outcome proves that the write did not commit. An interrupted or invalid
+record never replaces live buffer text.
+
+A large file gets the same log with no start text (D-046). Its replay runs over
+the file. Over a changed file, Restore merges the changes as follow mode does.
+A change whose replaced text still matches applies. Each other change becomes a
+conflict range that keeps the user's lines. A large file whose file is
+gone refuses Restore with a typed refusal. Every whole file restores for each
+status.
 
 ### Lock Files
 
@@ -885,15 +904,15 @@ terminal event loop only records the request. A dedicated committing worker
 lane does the file work. Scheduling has no timer owner.
 
 Each buffer keeps at most one active job and one newest pending job. A newer
-accepted revision replaces the pending text. Different buffers use independent
+accepted revision replaces the pending text. The event loop hands the job a
+snapshot of the text, which shares the text of the buffer. Different buffers use independent
 bounded slots. Every completion carries the editor instance and the buffer
 identity, and the owner rejects a wrong or obsolete completion before it changes
 state. Saturation, timeout, or failure retains the newest recoverable state and
 reports one failure without delaying ordinary open or save work.
 
-The realized `recovery_enabled` setting controls scheduling. The realized
-`recovery_max_bytes` setting bounds recovered text and cannot exceed the
-realized large-file threshold. Both default to 20 MiB.
+The realized `recovery_enabled` setting controls scheduling. No setting bounds
+the recovered text.
 
 ### Open And Lifecycle
 

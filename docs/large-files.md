@@ -227,7 +227,10 @@ Both state files store changes only, for both storages.
 - **Recovery record.** It holds the baseline, the path, and an appended log of transactions.
   The baseline of a whole file is its length and hash, as today. The baseline of a large file is its identity and the checksum of the index.
   Each checkpoint appends the new transactions and synchronizes. A save or a clean buffer removes the record.
-  A restart replays the log over the file. A file whose baseline differs gets the present recovery question.
+  The record of a whole file starts with the text of its first checkpoint, so a restart replays the log without the file.
+  A file whose baseline differs gets the present recovery question, and Restore works for each status (D-012).
+  Each change carries its replaced text. A large file replays its log over the file and merges over a changed file, as follow mode does.
+  A change whose replaced text does not match becomes a conflict range with the user's lines. A large file whose file is gone refuses Restore (D-046).
 - **The change store of a large file is that log.** The added text exists once: in the record and in its cache in memory.
 - **Undo file.** It holds the hash of the saved text and a chain of changes, each with its removed and its inserted text.
   It holds no base text. Undo walks the chain backward from the saved text. Each change carries a checksum.
