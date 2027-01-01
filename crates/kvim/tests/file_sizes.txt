@@ -3,13 +3,13 @@ crates/kvim-editor/src/state.rs 1939
 crates/kvim-embed/src/worktree.rs 4548
 crates/kvim-keymap/src/resolver.rs 1325
 crates/kvim-language/src/editor.rs 1294
-crates/kvim-language/src/editor/session.rs 2060
+crates/kvim-language/src/editor/session.rs 2059
 crates/kvim-lsp/src/diagnostics.rs 1951
 crates/kvim-lsp/src/process.rs 1432
 crates/kvim-lsp/src/protocol.rs 1357
 crates/kvim-tui/src/driver.rs 1429
 crates/kvim-tui/src/embed.rs 1740
-crates/kvim-tui/src/language.rs 1250
+crates/kvim-tui/src/language.rs 1246
 crates/kvim-tui/src/tree.rs 1750
 crates/kvim-ui/src/composer.rs 1261
 crates/kvim-ui/src/dialog.rs 1467

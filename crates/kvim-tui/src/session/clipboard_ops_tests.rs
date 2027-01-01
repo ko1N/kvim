@@ -133,7 +133,11 @@ fn a_copy_that_displaces_a_paste_reports_after_the_paste() {
         editing: EditingState::new(),
     };
     unit.activity.queue(
-        ProcessRequest::new("read", OutputBound::Unbounded, OutputBound::Unbounded),
+        Box::new(ProcessRequest::new(
+            "read",
+            OutputBound::Unbounded,
+            OutputBound::Unbounded,
+        )),
         ClipboardWork::Paste(PendingPaste {
             target: Some(target),
             ..paste()

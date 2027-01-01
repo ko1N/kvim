@@ -427,3 +427,43 @@ fn a_line_of_many_pages_scrolls_sideways_and_edits_on_the_loop() {
     assert!(frame_text(&session).contains("ababab"));
     assert!(session.take_far_command_job().is_none());
 }
+
+#[test]
+fn a_large_buffer_that_shrinks_to_the_threshold_opens_its_document_from_its_file() {
+    let lines = 3 * PAGE_BYTES / 10;
+    let (_directory, mut session) = open_large(numbered(lines).as_bytes());
+    run_large_work(&mut session, usize::MAX);
+    let mut requests = Vec::new();
+    while let Some(request) = session.take_language_request() {
+        requests.push(request);
+    }
+    assert!(
+        requests.is_empty(),
+        "a large file has no document: {requests:?}"
+    );
+
+    session.env.settings.files.large_file_bytes = 30;
+    type_keys(&mut session, "4GdG");
+    if session.far.is_active() {
+        run_far(&mut session);
+    }
+    assert_eq!(session.buffer().logical_len_bytes(), 30);
+    assert_eq!(message(&session), crate::session::whole_text::BELOW_NOTE);
+    // The loop holds no page now, so only a read of the file builds the text.
+    session.large.clear_pages(session.active());
+    let start = session.take_language_request();
+    assert!(
+        matches!(start, Some(crate::language::LanguageRequest::Start { .. })),
+        "the servers of the path start first, not {start:?}"
+    );
+    let request = session
+        .take_language_request()
+        .expect("the shrink opens the document");
+    let crate::language::LanguageRequest::Open { text, .. } = request else {
+        panic!("the open follows, not {request:?}");
+    };
+    assert_eq!(
+        text.build().as_deref(),
+        Some("000000000\n000000001\n000000002\n")
+    );
+}

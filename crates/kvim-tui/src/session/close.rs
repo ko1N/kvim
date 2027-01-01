@@ -572,6 +572,7 @@ impl Session {
         self.close_recovery(id);
         self.buffers.remove(id);
         self.forget_large_file(id);
+        self.whole_text.forget(id);
         self.recent.forget(id);
         self.files.discards.remove(&id);
         self.language.forget(id);

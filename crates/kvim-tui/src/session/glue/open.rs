@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use kvim_core::BufferRevision;
-use kvim_language::{LanguageFormatter, LanguageServerId};
+use kvim_language::{LanguageFormatter, LanguageServerId, WholeTextService};
 use kvim_path::WorktreeRelativePath;
 use kvim_ui::WindowId;
 use kvim_workspace::{
@@ -74,8 +74,22 @@ impl Session {
     pub(in crate::session) fn document_path(&self, buffer: BufferId) -> Option<PathBuf> {
         let file = self.buffers.get(buffer)?;
         // A language server needs the complete text in one message, so a
-        // large file has none (`docs/large-files.md`).
-        let target = file.target().filter(|_| !file.text().is_large())?;
+        // buffer above the threshold has none (`docs/large-files.md`).
+        if self
+            .whole_text_refusal(file.text(), WholeTextService::LanguageServer)
+            .is_some()
+        {
+            return None;
+        }
+        self.served_path(buffer)
+    }
+
+    /// Returns the path of the document of one buffer, whatever its size.
+    ///
+    /// The close of a document that a growth took above the threshold needs
+    /// it, because [`Self::document_path`] no longer names that document.
+    pub(in crate::session) fn served_path(&self, buffer: BufferId) -> Option<PathBuf> {
+        let target = self.buffers.get(buffer)?.target()?;
         let served =
             target.contained().is_some() || self.language.route_of(target.as_path()).is_some();
         served.then(|| target.as_path().to_path_buf())

@@ -90,6 +90,7 @@ impl Session {
             hold: InputHold::default(),
             far: FarCommands::default(),
             large: LargeFiles::default(),
+            whole_text: WholeText::default(),
             resolver: Resolver::new(registry, settings.input),
             analysis: AnalysisState::new(),
             recovery: RecoveryState::default(),

@@ -109,7 +109,7 @@ pub(super) enum ClipboardActivity {
     /// One operation waits for the event loop to take its command.
     Queued {
         /// The command that the bounded process service must run.
-        request: ProcessRequest,
+        request: Box<ProcessRequest>,
         /// The operation that the output of that command finishes.
         work: ClipboardWork,
     },
@@ -122,7 +122,7 @@ pub(super) enum ClipboardActivity {
 
 impl ClipboardActivity {
     /// Holds one operation until the event loop takes its command.
-    pub(super) fn queue(&mut self, request: ProcessRequest, work: ClipboardWork) {
+    pub(super) fn queue(&mut self, request: Box<ProcessRequest>, work: ClipboardWork) {
         *self = Self::Queued { request, work };
     }
 
@@ -134,7 +134,7 @@ impl ClipboardActivity {
         match mem::replace(self, Self::Idle) {
             Self::Queued { request, work } => {
                 *self = Self::Running { work };
-                Some(request)
+                Some(*request)
             }
             // A running operation already handed its command over.
             Self::Running { work } => {

@@ -33,3 +33,4 @@ mod source_report;
 mod source_view;
 mod tree_change;
 mod waiting;
+mod whole_text;

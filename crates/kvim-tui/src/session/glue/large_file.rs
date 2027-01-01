@@ -36,6 +36,7 @@ impl Session {
         let end = file.end;
         let size = file.total_bytes;
         self.large.insert(buffer, file, store);
+        self.record_large_open(buffer);
         self.set_message(
             format!("\"{name}\" {size}B, {LARGE_FILE_NOTE}"),
             MessageLevel::Info,

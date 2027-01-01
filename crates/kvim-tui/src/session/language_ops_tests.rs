@@ -214,6 +214,8 @@ fn a_transaction_of_many_changes_sends_the_complete_text_in_one_replacement() {
     let crate::language::LanguageRequest::Replace { text, .. } = request else {
         panic!("many changes become one replacement, not {request:?}");
     };
+    // A worker builds the text from the snapshot of the request.
+    let text = text.build().expect("a rope snapshot builds");
     assert_eq!(&*text, session.buffer().to_string().as_str());
     assert_eq!(&*text, "\n\n\n\n", "the replacement carries the new text");
     assert!(

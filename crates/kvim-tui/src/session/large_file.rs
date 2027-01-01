@@ -62,9 +62,30 @@ pub(crate) enum LoadState {
 pub(crate) struct LargeAccess {
     file: Arc<PagedFile>,
     pages: Arc<ResidentPages>,
+    /// Stops the reads of [`LargeAccess::worker_copy`] when the buffer closes.
+    closed: CancellationToken,
 }
 
 impl LargeAccess {
+    /// Returns a copy of `text` whose pages a worker reads from the file.
+    ///
+    /// A server open, a formatter run, and a commit difference read the whole
+    /// text of a large buffer below the threshold through it. A close of the
+    /// buffer stops each later page read.
+    pub(crate) fn worker_copy(&self, text: &TextBuffer) -> TextBuffer {
+        let index = text
+            .paged_text()
+            .map(|paged| paged.index().clone())
+            .unwrap_or_default();
+        let pages = WorkerPages::new(
+            Arc::clone(&self.file),
+            index,
+            Some(Arc::clone(&self.pages)),
+            self.closed.clone(),
+        );
+        text.with_page_source(Arc::new(pages))
+    }
+
     /// Gives `text` a page source that reads each page from the file and
     /// records it.
     fn attach(&self, text: &mut TextBuffer, cancellation: &CancellationToken) -> Arc<Recorder> {
@@ -330,6 +351,7 @@ impl LargeFiles {
                 access: LargeAccess {
                     file: file.file,
                     pages: file.pages,
+                    closed: CancellationToken::new(),
                 },
                 store,
                 load,
@@ -341,7 +363,9 @@ impl LargeFiles {
 
     /// Forgets one buffer that closed. Its jobs then apply nothing.
     pub(crate) fn remove(&mut self, buffer: BufferId) {
-        self.buffers.remove(&buffer);
+        if let Some(large) = self.buffers.remove(&buffer) {
+            large.access.closed.cancel();
+        }
         if self.wait.as_ref().is_some_and(|wait| wait.buffer == buffer) {
             self.wait = None;
         }

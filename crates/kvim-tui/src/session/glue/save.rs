@@ -8,7 +8,9 @@ use kvim_core::TextRead;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use kvim_language::{FormattedDocument, FormatterFailure, FormatterRequest, LanguageFormatter};
+use kvim_language::{
+    FormattedDocument, FormatterFailure, FormatterRequest, LanguageFormatter, WholeTextService,
+};
 use kvim_workspace::{
     BufferId, DurableOutcome, FileBuffer, FileRequest, FileTarget, SaveApplyOutcome, SaveAsRequest,
     SaveError, SaveIntent, SaveRequest, SavedBuffer, WriteNotice, render_content,
@@ -240,10 +242,12 @@ impl Session {
         }
         // A formatting server holds no document of a buffer without a file, so
         // only an external formatter runs before the buffer has its name.
+        let formats = !self.language.formats()
+            && self
+                .whole_text_refusal(file.text(), WholeTextService::Formatter)
+                .is_none();
         let external = match formatter(self.analysis.languages, Some(target.as_path())) {
-            Some(LanguageFormatter::External(declaration)) if !self.language.formats() => {
-                Some(declaration)
-            }
+            Some(LanguageFormatter::External(declaration)) if formats => Some(declaration),
             Some(_) | None => None,
         };
         let Some(declaration) = external else {
@@ -255,11 +259,14 @@ impl Session {
             };
             return self.start_buffer_save(buffer, then, FormatBeforeSave::Silent, None, goal);
         };
+        let Some(content) = self.document_text(buffer) else {
+            return Redraw::Skipped;
+        };
         let request = FormatterRequest::new(
             declaration,
             target.as_path().to_path_buf(),
             file.text().revision(),
-            file.text().to_string(),
+            content,
         )
         .in_directory(self.formatter_directory(&target));
         let name = NamedPath { path, typed };
@@ -371,8 +378,12 @@ impl Session {
         if self.formats_through_server() || self.language.formats() {
             return false;
         }
-        // A formatter reads the complete text, which a large file does not give.
-        let large = |file: &FileBuffer| file.text().is_large();
+        // A formatter reads the complete text in one pipe, so a buffer above
+        // the threshold saves without it (`docs/large-files.md`).
+        let large = |file: &FileBuffer| {
+            self.whole_text_refusal(file.text(), WholeTextService::Formatter)
+                .is_some()
+        };
         if self.buffer_formatter(buffer).is_none() || self.buffers.get(buffer).is_some_and(large) {
             return false;
         }
@@ -404,8 +415,10 @@ impl Session {
             formatter(self.analysis.languages, Some(&path))
         {
             // The run carries the exact text of this version, because the
-            // answer replaces that text.
-            let content = file.text().to_string();
+            // answer replaces that text. A worker builds it.
+            let Some(content) = self.document_text(buffer) else {
+                return self.save_formatted(buffer, save, FormatBeforeSave::Silent);
+            };
             let directory = file.target().map_or_else(
                 || self.env.root.as_path().to_path_buf(),
                 |target| self.formatter_directory(target),

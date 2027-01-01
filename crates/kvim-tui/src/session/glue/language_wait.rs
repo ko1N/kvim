@@ -2,7 +2,7 @@
 //! the cursor, its withdrawal and its notice, and the delegates to
 //! [`LanguageWait`](crate::session::language_wait::LanguageWait).
 
-use kvim_language::DocumentPosition;
+use kvim_language::{DocumentPosition, WholeTextService};
 
 use crate::language::{
     LanguageNotice, LanguageQuery, LanguageRequest, Origin, PendingQuery, QueryPurpose,
@@ -33,6 +33,13 @@ impl Session {
             return replaced;
         };
         let Some(path) = self.document_path(buffer) else {
+            let refusal = file.target().and_then(|_| {
+                self.whole_text_refusal(file.text(), WholeTextService::LanguageServer)
+            });
+            if let Some(refusal) = refusal {
+                self.set_message(refusal.to_string(), MessageLevel::Warning);
+                return replaced.or(Redraw::Needed);
+            }
             return self.report_language_notice(LanguageNotice::NoServer);
         };
         let text = file.text();

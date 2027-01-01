@@ -15,6 +15,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use kvim_core::{BufferRevision, TextBuffer, line_difference};
+use kvim_language::{WholeTextService, whole_text_service};
 use kvim_path::{WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{ProcessOutput, ProcessRequest};
 use kvim_workspace::{BufferId, Buffers, CommittedText, CommittedTextRequest, GitHead, GitStatus};
@@ -116,16 +117,39 @@ pub(crate) struct CommitDifferenceJob {
 }
 
 impl CommitDifferenceJob {
+    /// Replaces the snapshot by one that `copy` makes for a worker.
+    ///
+    /// A large buffer within the threshold reads its pages on the worker.
+    #[must_use]
+    pub(crate) fn with_worker_text(
+        mut self,
+        copy: impl FnOnce(BufferId, &TextBuffer) -> TextBuffer,
+    ) -> Self {
+        self.text = copy(self.buffer, &self.text);
+        self
+    }
+
     /// Computes the marks on a worker.
     ///
     /// A job that a newer request cancelled before it started computes
     /// nothing. Its result never publishes, so its marks stay empty.
     pub(crate) fn run(self, cancellation: &CancellationToken) -> CommitDifferenceResult {
-        let marks = if cancellation.is_cancelled() {
-            LineMarks::Runs(Vec::new())
+        // The difference compares two ropes, so a large buffer reads its
+        // text into one here. A page that no read returns gives no marks.
+        let text = if self.text.is_large() {
+            self.text
+                .text()
+                .ok()
+                .map(|text| TextBuffer::from_text(&text))
         } else {
-            let difference = line_difference(&self.base, &self.text);
-            LineMarks::from_hunks(difference.hunks(), self.text.line_count())
+            Some(self.text)
+        };
+        let marks = match text {
+            Some(text) if !cancellation.is_cancelled() => {
+                let difference = line_difference(&self.base, &text);
+                LineMarks::from_hunks(difference.hunks(), text.line_count())
+            }
+            Some(_) | None => LineMarks::Runs(Vec::new()),
         };
         CommitDifferenceResult {
             buffer: self.buffer,
@@ -213,10 +237,15 @@ impl CommitMarks {
             let Some(file) = cx.buffers.get(id) else {
                 continue;
             };
-            // A large file has no line difference, so it has no commit marks.
+            // A buffer above the threshold has no line difference, so it has
+            // no commit marks. The rule follows the present size (D-046).
+            let threshold = u64::try_from(cx.text_bytes_max).unwrap_or(u64::MAX);
             let place = file
                 .target()
-                .filter(|_| !file.text().is_large())
+                .filter(|_| {
+                    whole_text_service(WholeTextService::CommitMarks, file.text(), threshold)
+                        .is_ok()
+                })
                 .and_then(|target| target.relative_path())
                 .zip(file.path());
             let Some((path, absolute)) = place else {

@@ -8,14 +8,13 @@
 use std::iter;
 use std::num::NonZeroU16;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use kvim_core::{BufferRevision, EditTransaction, TextBuffer, TextRead};
 use kvim_editor::{EditContext, EditingState, Viewport, WindowState};
 use kvim_language::{
-    DiagnosticSet, DocumentPosition, FormatEdits, FormattedDocument, FormatterFailure,
-    FormatterFault, LanguageEvent, LanguageOutcome, LanguageRequestId, LanguageServerId, LspError,
-    content_changes, document_position,
+    DiagnosticSet, DocumentPosition, DocumentText, FormatEdits, FormattedDocument,
+    FormatterFailure, FormatterFault, LanguageEvent, LanguageOutcome, LanguageRequestId,
+    LanguageServerId, LspError, content_changes, document_position,
 };
 use kvim_workspace::BufferId;
 
@@ -23,6 +22,7 @@ use super::Session;
 use super::file_ops::save::{FormatBeforeSave, NO_FORMATTER_NOTE};
 use super::messages::MessageLevel;
 use super::types::Redraw;
+use super::whole_text::worker_text;
 use crate::embed::{EditorAccess, Refusal};
 use crate::float::Float;
 use crate::language::{
@@ -50,6 +50,7 @@ impl Session {
         if after == before.revision() {
             return;
         }
+        self.follow_whole_text(buffer);
         let Some(path) = self.document_path(buffer) else {
             return;
         };
@@ -75,7 +76,7 @@ impl Session {
                 buffer,
                 path,
                 revision: after,
-                text: Arc::from(file.text().to_string()),
+                text: DocumentText::snapshot(worker_text(&self.large, buffer, file.text())),
             });
             return;
         }
@@ -247,12 +248,11 @@ impl Session {
     fn open_request(&self, buffer: BufferId) -> Option<LanguageRequest> {
         let file = self.buffers.get(buffer)?;
         let path = self.document_path(buffer)?;
-        let text = file.text();
         Some(LanguageRequest::Open {
             buffer,
             path,
-            revision: text.revision(),
-            text: Arc::from(text.to_string()),
+            revision: file.text().revision(),
+            text: self.document_text(buffer)?,
         })
     }
 

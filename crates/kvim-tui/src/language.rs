@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use kvim_core::{BufferRevision, HistoryMove};
 use kvim_language::{
-    ContentChange, DiagnosticSet, DocumentPosition, FormatEdits, FormatterRequest,
+    ContentChange, DiagnosticSet, DocumentPosition, DocumentText, FormatEdits, FormatterRequest,
     LanguageFormatter, LanguageRegistry, LanguageRequestId, LanguageServerHandle, LanguageServerId,
     LspError, MarkupText, ServerFormatting, SourceLocation,
 };
@@ -84,8 +84,8 @@ pub enum LanguageRequest {
         path: PathBuf,
         /// The buffer revision of the text.
         revision: BufferRevision,
-        /// The exact text of that buffer version.
-        text: Arc<str>,
+        /// The exact text of that buffer version, which a worker builds.
+        text: DocumentText,
     },
     /// Synchronize one applied edit transaction.
     Change {
@@ -111,8 +111,8 @@ pub enum LanguageRequest {
         path: PathBuf,
         /// The buffer revision of the text.
         revision: BufferRevision,
-        /// The exact text of that buffer version.
-        text: Arc<str>,
+        /// The exact text of that buffer version, which a worker builds.
+        text: DocumentText,
     },
     /// Stop the work of a question that the editor no longer waits for.
     Withdraw {
@@ -339,9 +339,7 @@ fn send_one(
             revision,
             text,
             ..
-        } => handle
-            .open(path, *revision, Arc::clone(text))
-            .map(|()| None),
+        } => handle.open(path, *revision, text.clone()).map(|()| None),
         LanguageRequest::Change {
             path,
             revision,
@@ -355,9 +353,7 @@ fn send_one(
             revision,
             text,
             ..
-        } => handle
-            .replace(path, *revision, Arc::clone(text))
-            .map(|()| None),
+        } => handle.replace(path, *revision, text.clone()).map(|()| None),
         LanguageRequest::Close { path } => handle.close(path).map(|()| None),
         LanguageRequest::Saved { path, text } => handle.save(path, Arc::clone(text)).map(|()| None),
         LanguageRequest::Query {

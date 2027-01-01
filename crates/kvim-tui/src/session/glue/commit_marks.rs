@@ -8,6 +8,7 @@ use super::super::commit_marks::{
     CommitDifferenceJob, CommitDifferenceResult, CommitTextJob, CommitTextResult, ReplacedJobs,
     ScanContext,
 };
+use super::super::whole_text::worker_text;
 use super::super::{Redraw, Session};
 
 impl Session {
@@ -41,7 +42,10 @@ impl Session {
         if !self.env.settings.changes.commit_marks {
             return None;
         }
-        self.commit.take_difference_job(&self.buffers)
+        let large = &self.large;
+        self.commit
+            .take_difference_job(&self.buffers)
+            .map(|job| job.with_worker_text(|buffer, text| worker_text(large, buffer, text)))
     }
 
     /// Applies one committed text.

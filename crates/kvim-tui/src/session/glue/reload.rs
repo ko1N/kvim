@@ -8,6 +8,7 @@ use std::path::Path;
 
 use kvim_core::TextBuffer;
 use kvim_editor::ColumnLimit;
+use kvim_language::WholeTextService;
 use kvim_ui::WindowId;
 use kvim_workspace::{
     BufferId, ExternalChange, FileBuffer, FileIdentity, FileRequest, MergedChange, OpenError,
@@ -152,10 +153,16 @@ impl Session {
                 continue;
             };
             let identity = file.identity();
+            // A buffer above the threshold has no merge, so a change under
+            // unsaved lines is compared and asked about at `:w` (D-009).
+            let merges = file.is_modified()
+                && self
+                    .whole_text_refusal(file.text(), WholeTextService::Merge)
+                    .is_none();
             targets.push(ReloadTarget {
                 buffer: id,
                 target: target.clone(),
-                trigger: if let Some(base) = file.base().filter(|_| file.is_modified()) {
+                trigger: if let Some(base) = file.base().filter(|_| merges) {
                     ReloadTrigger::Merge {
                         recorded: identity,
                         base: base.snapshot(),

@@ -42,7 +42,7 @@ pub(super) enum ClipboardStep<T> {
     /// The operation finished without any external command.
     Done(T),
     /// The operation needs this command before it can finish.
-    Waiting(ProcessRequest),
+    Waiting(Box<ProcessRequest>),
 }
 
 /// The recorded command and the delivered output of one deferred operation.
@@ -254,7 +254,7 @@ impl SessionClipboard {
     /// Returns the recorded command, or the finished value of the operation.
     fn step<T>(&self, done: T) -> ClipboardStep<T> {
         match self.deferred.0.borrow_mut().recorded.take() {
-            Some(request) => ClipboardStep::Waiting(request),
+            Some(request) => ClipboardStep::Waiting(Box::new(request)),
             None => ClipboardStep::Done(done),
         }
     }

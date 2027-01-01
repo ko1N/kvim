@@ -284,3 +284,53 @@ fn a_replaced_job_is_named_for_its_cancellation() {
         "the newer difference starts at once"
     );
 }
+
+#[test]
+fn the_commit_marks_follow_the_present_size_of_the_buffer() {
+    let repository = changed_repository("marks-threshold");
+    let env = env(repository.path());
+    // The worktree file holds 8 bytes.
+    let (buffers, _buffer) = Buffers::new(file(&env, "one.txt"));
+    let mut marks = CommitMarks::default();
+    marks.set_head(Some(&head(&repository)));
+    let mut scan = |text_bytes_max| {
+        marks.take_text_job(&ScanContext {
+            buffers: &buffers,
+            root: &env.root,
+            status: &|_| None,
+            text_bytes_max,
+        })
+    };
+
+    assert!(scan(7).is_none(), "8 bytes are above the threshold of 7");
+    assert!(
+        scan(8).is_some(),
+        "a buffer at the threshold reads its text"
+    );
+}
+
+#[test]
+fn a_large_buffer_within_the_threshold_gets_the_marks_of_its_rope() {
+    let base = Arc::new(TextBuffer::from_text("a\nb\n"));
+    let pages = kvim_core::MemoryPages::new(b"a\nB\nnew\n");
+    let mut paged =
+        kvim_core::PagedText::new(pages.index(), Arc::new(pages), kvim_core::LineEnding::Lf);
+    paged.finish_load();
+    let job = |text: TextBuffer| CommitDifferenceJob {
+        buffer: BufferId::new(1),
+        key: ReadKey {
+            path: WorktreeRelativePath::new("one.txt").expect("the name is relative"),
+            head: GitHead::Commit("0".repeat(40)),
+        },
+        revision: text.revision(),
+        base: Arc::clone(&base),
+        text,
+    };
+    let cancellation = CancellationToken::new();
+
+    let large = job(TextBuffer::paged(paged)).run(&cancellation);
+    let whole = job(TextBuffer::from_text("a\nB\nnew\n")).run(&cancellation);
+
+    assert!(matches!(&large.marks, LineMarks::Runs(runs) if !runs.is_empty()));
+    assert_eq!(large.marks, whole.marks);
+}

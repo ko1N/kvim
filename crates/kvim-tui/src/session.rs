@@ -156,6 +156,9 @@ pub struct Session {
     far: FarCommands,
     /// The files, the loads, and the pages of the large buffers.
     large: LargeFiles,
+    /// The buffers above the threshold of the services that read the whole
+    /// text.
+    whole_text: WholeText,
     resolver: Resolver,
     /// The language adapters, the highlighter, and the analysis of every buffer.
     analysis: AnalysisState,
@@ -246,6 +249,7 @@ mod test_unit;
 mod tree_change;
 mod types;
 mod waiting;
+mod whole_text;
 
 use crate::change_list::ChangeList;
 use crate::changes::IncomingChanges;
@@ -297,6 +301,7 @@ use types::{EditorStatusContext, cursor_shape, editor_status, focus_direction};
 pub(crate) use types::{
     JOB_ANALYSIS, JOB_OBSOLETE, JOB_REFUSED, JOB_WALK, Visible, diagnostic_summary,
 };
+use whole_text::WholeText;
 
 #[cfg(test)]
 #[path = "session_tests.rs"]
