@@ -225,12 +225,19 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   Parallel: yes with 8 to 16 - `kvim-syntax` only
   Done. `LineSyntaxes` and `LineSyntax::color_line` live in `line_engine.rs`, and the scope table in `scope_role.rs`. The syntaxes scope `let` and `u32` alike as `storage.type`, so a short list of declaration words takes the keyword role.
 
-- [ ] Slice 18: Apply the engine rule
+- [x] Slice 18: Apply the engine rule
   Goal: `kvim-language` colors a large file, and a whole file whose first analysis is late, with `syntect` jobs for the visible lines.
   Acceptance: One job runs and one waits for each buffer. A kept state exists for each page that a job passed. A jump into the middle starts one screen above the view. Tree-sitter colors replace the others when its analysis arrives.
   Verification: Language tests for the rule and the states, and a render test for a large file.
   Depends on: 11, 17
   Parallel: no - the analysis path
+  Done. `ColorFacts::engine` is the rule, and `LineColorRequest` with `LineStates` is the job in `kvim-language/src/line_colors.rs`.
+  `session/line_colors.rs` builds the job, and it runs as `LargeJob::Colors` in its own slot. The waiting job is the newest view.
+  A near state lies in the page of the view start or the page before it. An edit keeps the states in front of its first line.
+  `engine-syntect` is a feature of `kvim-language`, `kvim-tui`, and `kvim-embed`. The `kvim` binary enables it. `files.large_file_colors` turns it off.
+  A whole file above the threshold after edits drops its tree and takes the line engine. A large file that shrinks keeps the line engine.
+  A language without an adapter gets no colors, because only an adapter selects a language.
+  `syntect` is quadratic in the length of one word, so a long word without a space parses slowly. The cancel check runs per line.
 
 - [x] Slice 19: Turn off the services that need the whole text
   Goal: A large file gets no language server, no formatter, and no commit marks. A whole file keeps them up to the threshold.

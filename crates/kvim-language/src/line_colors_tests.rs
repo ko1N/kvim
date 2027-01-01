@@ -1,3 +1,9 @@
+//! Tests for the engine rule and the line-engine jobs.
+#![expect(
+    clippy::single_range_in_vec_init,
+    reason = "a view of one window is one line range"
+)]
+
 use super::*;
 
 fn whole() -> ColorFacts {
