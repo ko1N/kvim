@@ -80,6 +80,9 @@ impl Session {
             ) => {
                 return;
             }
+            Ok(ReloadOutcome::Loaded(opened)) if opened.large.is_some() => {
+                SourceReportResult::Reloaded
+            }
             Ok(ReloadOutcome::Unchanged | ReloadOutcome::Loaded(_)) => {
                 SourceReportResult::Unchanged
             }

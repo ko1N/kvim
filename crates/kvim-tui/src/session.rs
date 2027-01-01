@@ -159,6 +159,8 @@ pub struct Session {
     /// The buffers above the threshold of the services that read the whole
     /// text.
     whole_text: WholeText,
+    /// The text reads of a host.
+    host_texts: HostTexts,
     resolver: Resolver,
     /// The language adapters, the highlighter, and the analysis of every buffer.
     analysis: AnalysisState,
@@ -217,6 +219,7 @@ mod glue;
 mod held_input;
 mod host_api;
 mod host_command;
+mod host_text;
 mod jumps;
 mod keys;
 mod language_ops;
@@ -274,6 +277,11 @@ use follow::FollowWindow;
 pub(crate) use held_input::HELD_INPUTS_MAX;
 use held_input::{HeldInput, InputHold};
 use host_command::HostCommandLine;
+use host_text::HostTexts;
+pub use host_text::{
+    HostLoad, HostServices, HostStorage, HostTextId, HostTextOutcome, HostTextRange,
+    HostTextRefusal, HostTextResult, HostTextState,
+};
 use language_wait::{LanguageWait, PositionQuestion};
 use large_file::LargeFiles;
 pub(crate) use large_file::{LargeJob, LargeResult, LargeSlot};

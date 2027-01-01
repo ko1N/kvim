@@ -92,7 +92,8 @@ impl SourceChange {
     ///
     /// The ranges replace the computed hunks when they fit the text after
     /// the check. Otherwise the computed hunks stay. The host holds its own
-    /// list, so the ranges have no bound of their own.
+    /// list, so the ranges have no bound of their own. A large file ignores
+    /// them: its growth is the change, and the new lines take the label.
     #[must_use]
     pub fn with_ranges(mut self, ranges: Vec<SourceLineRange>) -> Self {
         self.ranges = ranges;
@@ -142,6 +143,10 @@ pub enum SourceChangeResult {
     Labelled,
     /// The file held the text of the buffer, so no change took the label.
     Unchanged,
+    /// The buffer opened its large file again, because the file was replaced
+    /// or changed in place. No line difference of a large file exists, so no
+    /// change took the label.
+    Reloaded,
     /// The check could not read the file, or the buffer kept its own text.
     Failed,
 }
@@ -220,6 +225,7 @@ impl WorktreeEditor {
             .map(|result| match result {
                 TuiSourceReportResult::Labelled => SourceChangeResult::Labelled,
                 TuiSourceReportResult::Unchanged => SourceChangeResult::Unchanged,
+                TuiSourceReportResult::Reloaded => SourceChangeResult::Reloaded,
                 TuiSourceReportResult::Failed => SourceChangeResult::Failed,
             })
     }

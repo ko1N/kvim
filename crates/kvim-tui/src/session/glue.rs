@@ -17,6 +17,7 @@ mod file_ops;
 mod follow;
 mod held_input;
 mod host_command;
+mod host_text;
 mod language_wait;
 mod large_change;
 mod large_file;

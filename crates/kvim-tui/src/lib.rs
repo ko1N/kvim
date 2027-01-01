@@ -128,9 +128,10 @@ pub mod __private {
     };
     pub use crate::session::{
         EditorDiagnosticSummary, EditorFormatterStatus, EditorStatus, FileReach, FollowState,
-        RecoveryDecision, RecoveryDecisionError, RecoveryIdentity, RecoveryOutcome,
-        RecoveryRefused, RecoveryStatus, Redraw, RunState, Session, UnconfirmedWrite,
-        WAIT_NOTICE_DELAY,
+        HostLoad, HostServices, HostStorage, HostTextId, HostTextOutcome, HostTextRange,
+        HostTextRefusal, HostTextResult, HostTextState, RecoveryDecision, RecoveryDecisionError,
+        RecoveryIdentity, RecoveryOutcome, RecoveryRefused, RecoveryStatus, Redraw, RunState,
+        Session, UnconfirmedWrite, WAIT_NOTICE_DELAY,
     };
     pub use crate::source_presentation::{
         SourceAnnotation, SourcePresentation, SourcePresentationRefusal,

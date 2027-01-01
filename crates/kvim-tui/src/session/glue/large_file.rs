@@ -107,8 +107,17 @@ impl Session {
     /// view comes here: the rows without a page show no text until the read
     /// returns. No frame reads the file.
     pub(crate) fn take_large_pin_job(&mut self) -> Option<LargeJob> {
-        // A restore shares the slot of the page reads, and it goes first.
+        // The text read of a host shares the slot of the page reads.
+        if self.host_texts.runs() {
+            return None;
+        }
+        // A restore shares the slot too, and it goes first.
         if let Some(job) = self.take_large_restore_job() {
+            return Some(job);
+        }
+        if !self.large.page_read_runs()
+            && let Some(job) = self.take_host_text_job()
+        {
             return Some(job);
         }
         let shown: BTreeSet<BufferId> = self
@@ -158,6 +167,7 @@ impl Session {
             LargeResult::Pins { key, pages } => self.apply_pins(key, pages.is_some(), pages),
             LargeResult::Colors(result) => self.apply_line_colors(*result),
             LargeResult::Restore(result) => self.apply_large_restore(*result),
+            LargeResult::HostText(result) => self.apply_host_text(*result),
             LargeResult::Index {
                 buffer,
                 generation,
@@ -219,7 +229,10 @@ impl Session {
     pub(crate) fn abandon_large_job(&mut self, slot: LargeSlot) -> Redraw {
         match slot {
             LargeSlot::Index => self.large.abandon_index_job(),
-            LargeSlot::Pages => self.large.abandon_pin_job(),
+            LargeSlot::Pages => {
+                self.large.abandon_pin_job();
+                self.abandon_host_text();
+            }
             LargeSlot::Colors => self.analysis.abandon_line_request(),
         }
         Redraw::Skipped

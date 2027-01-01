@@ -1731,6 +1731,7 @@ impl EditorDrain {
     }
 }
 
+mod host_text;
 mod idle;
 mod presentation;
 

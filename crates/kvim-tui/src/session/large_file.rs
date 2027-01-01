@@ -30,6 +30,7 @@ use kvim_workspace::{
     PagedFile, ResidentPages, WorkerPages, restore_large_record, write_page_index,
 };
 
+use crate::session::host_text::{HostTextJob, HostTextResult};
 use crate::session::large_restore::{LargeRestores, RestoreJob, RestoreResult};
 use crate::session::line_colors::{LineColorJob, LineColorResult};
 use crate::session::residency::EditRequest;
@@ -149,7 +150,11 @@ impl LargeAccess {
 
     /// Returns a copy of `text` that reads each page from its file, until
     /// `cancellation` stops the reads.
-    fn worker_text(&self, text: &TextBuffer, cancellation: &CancellationToken) -> TextBuffer {
+    pub(crate) fn worker_text(
+        &self,
+        text: &TextBuffer,
+        cancellation: &CancellationToken,
+    ) -> TextBuffer {
         let mut copy = text.clone();
         if let Some(paged) = copy.paged_text_mut() {
             let sources: BTreeMap<u32, Arc<dyn PageSource>> = self
@@ -308,6 +313,8 @@ pub(crate) enum LargeJob {
     /// The restore of a recovery record over the present file. It shares
     /// the slot of the page reads.
     Restore(Box<RestoreJob>),
+    /// The text read of a host. It shares the slot of the page reads.
+    HostText(Box<HostTextJob>),
 }
 
 /// The slot of one kind of [`LargeJob`]. Each kind runs one job at a time.
@@ -336,6 +343,7 @@ pub(crate) enum LargeResult {
     },
     Colors(Box<LineColorResult>),
     Restore(Box<RestoreResult>),
+    HostText(Box<HostTextResult>),
 }
 
 impl LargeJob {
@@ -386,6 +394,7 @@ impl LargeJob {
             }
             Self::Colors(job) => LargeResult::Colors(Box::new(job.run(cancellation))),
             Self::Restore(job) => LargeResult::Restore(Box::new(job.run(cancellation))),
+            Self::HostText(job) => LargeResult::HostText(Box::new(job.run(cancellation))),
         }
     }
 
@@ -395,7 +404,7 @@ impl LargeJob {
             Self::Index(_) => LargeSlot::Index,
             Self::Pins(_) => LargeSlot::Pages,
             Self::Colors(_) => LargeSlot::Colors,
-            Self::Restore(_) => LargeSlot::Pages,
+            Self::Restore(_) | Self::HostText(_) => LargeSlot::Pages,
         }
     }
 }
@@ -808,6 +817,11 @@ impl LargeFiles {
             text: text.clone(),
             access: large.access.clone(),
         })
+    }
+
+    /// Reports whether a job reads pages in the slot of the page reads.
+    pub(crate) fn page_read_runs(&self) -> bool {
+        self.pins_running.is_some() || self.restores.runs()
     }
 
     /// Ends the pin job whose worker gave no result.

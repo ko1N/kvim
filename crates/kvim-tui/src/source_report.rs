@@ -113,6 +113,9 @@ pub enum SourceReportResult {
     Labelled,
     /// The file held the text of the buffer, so no change took the label.
     Unchanged,
+    /// The buffer opened its large file again. No line difference of a large
+    /// file exists, so no change took the label.
+    Reloaded,
     /// The check could not read the file, or the buffer kept its own text.
     Failed,
 }
