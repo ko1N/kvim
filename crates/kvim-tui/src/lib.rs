@@ -44,6 +44,7 @@ mod changes;
 mod chrome;
 #[cfg(feature = "editor")]
 mod clipboard;
+#[cfg(feature = "editor")]
 mod commit_marks;
 #[cfg(feature = "editor")]
 mod completion;
@@ -57,6 +58,7 @@ mod embed;
 mod file_sidebar;
 #[cfg(feature = "editor")]
 mod finding_moves;
+#[cfg(feature = "editor")]
 mod findings;
 #[cfg(feature = "editor")]
 mod float;
