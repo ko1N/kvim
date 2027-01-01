@@ -567,3 +567,6 @@ struct RangeEnds {
     /// Whether the range starts at a line start and ends behind a line break.
     whole_lines: bool,
 }
+
+#[path = "paged_record.rs"]
+mod record;

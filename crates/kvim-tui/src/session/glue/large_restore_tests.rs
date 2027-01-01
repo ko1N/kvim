@@ -11,7 +11,9 @@ use kvim_core::{BufferGeneration, BufferRevision, BufferVersion};
 use kvim_settings::EditorSettings;
 use kvim_terminal::KeyCode;
 use kvim_workspace::temp::TempDir;
-use kvim_workspace::{RecoveredChange, RecoveryBaseline, RecoveryRecord, write_recovery_record};
+use kvim_workspace::{
+    DurableOutcome, RecoveredChange, RecoveryBaseline, RecoveryRecord, write_recovery_record,
+};
 
 use super::super::large_file::tests::{numbered, run_large_work};
 use crate::changes::ChangeKind;
@@ -188,7 +190,7 @@ fn a_large_record_without_its_file_refuses_the_restore_and_stays() {
     let record = RecoveryRecord::large(&target, baseline, revision, changes).expect("UTF-8");
     assert!(matches!(
         write_recovery_record(&record_path, &record),
-        kvim_workspace::DurableOutcome::Committed(())
+        DurableOutcome::Committed(())
     ));
     std::fs::remove_file(&path).expect("the test removes the file");
 

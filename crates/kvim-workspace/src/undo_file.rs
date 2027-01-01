@@ -17,7 +17,9 @@ use std::io;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use kvim_core::{RecordedChange, RecordedStep, TextBuffer, UNDO_HISTORY_ENTRIES_MAX};
+use kvim_core::{
+    NotResident, RecordedChange, RecordedStep, TextBuffer, TextRead, UNDO_HISTORY_ENTRIES_MAX,
+};
 use kvim_settings::LARGE_FILE_BYTES;
 
 use super::file::FileTarget;
@@ -94,6 +96,39 @@ impl UndoRecord {
         Self { steps }
     }
 
+    /// Reads the undo chain below the current state of one large buffer.
+    ///
+    /// The record keeps the newest steps whose encoded texts fit the same sum
+    /// as [`UndoRecord::capture`]. A larger step, and each step below it, stay
+    /// in memory for the session only (D-046). The steps hold no text, so the
+    /// call reads the pages of each kept change: only a worker calls it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NotResident`] when a page does not read, or when the buffer
+    /// is no large buffer.
+    pub fn capture_large(buffer: &TextBuffer) -> TextRead<Self> {
+        let paged = buffer.paged_text().ok_or(NotResident)?;
+        let mut steps = paged.recorded_steps(STEPS_BYTES_MAX)?;
+        // The framing of each step counts too, so the oldest steps leave first.
+        let framed = |step: &RecordedStep| {
+            STEP_BYTES
+                + step
+                    .changes
+                    .iter()
+                    .map(|change| CHANGE_BYTES + change.removed.len() + change.inserted.len())
+                    .sum::<usize>()
+        };
+        let mut bytes: usize = steps.iter().map(framed).sum();
+        let mut first = 0;
+        while bytes > STEPS_BYTES_MAX {
+            bytes -= framed(&steps[first]);
+            first += 1;
+        }
+        steps.drain(..first);
+        Ok(Self { steps })
+    }
+
     /// Reports whether the record holds no undo step.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -112,11 +147,21 @@ impl UndoRecord {
     /// record when the file content no longer matches.
     #[must_use]
     pub fn encode(&self, content: &str) -> Vec<u8> {
+        self.encode_for(content.len() as u64, content_hash(content.as_bytes()))
+    }
+
+    /// Writes the record with a given identity of the saved content: its
+    /// length and its hash.
+    ///
+    /// A large file passes the hash that its streamed save computed, because
+    /// no step holds its complete text.
+    #[must_use]
+    pub fn encode_for(&self, len_bytes: u64, saved_hash: u64) -> Vec<u8> {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&UNDO_FILE_MAGIC);
         bytes.extend_from_slice(&UNDO_FILE_VERSION.to_le_bytes());
-        bytes.extend_from_slice(&(content.len() as u64).to_le_bytes());
-        bytes.extend_from_slice(&content_hash(content.as_bytes()).to_le_bytes());
+        bytes.extend_from_slice(&len_bytes.to_le_bytes());
+        bytes.extend_from_slice(&saved_hash.to_le_bytes());
         bytes.extend_from_slice(&(self.steps.len() as u64).to_le_bytes());
         for step in &self.steps {
             let start = bytes.len();
@@ -143,6 +188,18 @@ impl UndoRecord {
     /// bounds. An ignored undo file is not a failure.
     #[must_use]
     pub fn decode(bytes: &[u8], content: &str) -> Option<Self> {
+        Self::decode_for(
+            bytes,
+            content.len() as u64,
+            content_hash(content.as_bytes()),
+        )
+    }
+
+    /// Reads one record that belongs to the content of this length and hash.
+    ///
+    /// The rules of [`UndoRecord::decode`] apply.
+    #[must_use]
+    pub fn decode_for(bytes: &[u8], len_bytes: u64, saved_hash: u64) -> Option<Self> {
         if bytes.len() as u64 > UNDO_FILE_READ_BYTES {
             return None;
         }
@@ -155,9 +212,7 @@ impl UndoRecord {
         }
         // The recorded content identity decides whether this chain still
         // belongs to the file that the editor just loaded.
-        if reader.u64()? != content.len() as u64
-            || reader.u64()? != content_hash(content.as_bytes())
-        {
+        if reader.u64()? != len_bytes || reader.u64()? != saved_hash {
             return None;
         }
         let count = usize::try_from(reader.u64()?).ok()?;
@@ -182,6 +237,23 @@ impl UndoRecord {
     #[must_use]
     pub fn restore(&self, content: &str) -> Option<TextBuffer> {
         TextBuffer::with_history(content, &self.steps)
+    }
+
+    /// Builds one large buffer that holds its saved text and this undo
+    /// history, or `None` when a step does not match.
+    ///
+    /// The walk reads the pages of each change, so only a worker calls it, and
+    /// the load of `text` must be complete.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NotResident`] when a page does not read, or when `text` is no
+    /// large buffer.
+    pub fn restore_large(&self, text: &TextBuffer) -> TextRead<Option<TextBuffer>> {
+        let paged = text.paged_text().ok_or(NotResident)?;
+        Ok(paged
+            .with_recorded_history(&self.steps)?
+            .map(TextBuffer::paged))
     }
 }
 

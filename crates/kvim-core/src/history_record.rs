@@ -84,7 +84,7 @@ pub struct RecordedStep {
 
 impl RecordedStep {
     /// Returns the transaction that applies the step.
-    fn forward(&self) -> Option<EditTransaction> {
+    pub(super) fn forward(&self) -> Option<EditTransaction> {
         let mut changes = Vec::with_capacity(self.changes.len());
         for change in &self.changes {
             let end = change.start.checked_add(change.removed.chars().count())?;
