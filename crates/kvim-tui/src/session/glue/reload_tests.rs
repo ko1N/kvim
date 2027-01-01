@@ -431,7 +431,7 @@ fn a_reload_result_for_a_moved_target_is_obsolete() {
 }
 
 #[test]
-fn a_file_that_grew_past_the_size_limit_keeps_its_buffer() {
+fn a_file_that_grew_above_the_threshold_opens_again_as_a_large_file() {
     let directory = TempDir::new("session-reload-limit");
     let path = directory.write("main.rs", "one\n");
     let mut settings = EditorSettings::default();
@@ -449,11 +449,12 @@ fn a_file_that_grew_past_the_size_limit_keeps_its_buffer() {
     std::fs::write(&path, "far above the limit\n").expect("the file is writable");
     run_watch_reload(&mut session, &directory.path);
 
-    assert_eq!(session.buffer().to_string(), "one\n");
-    assert_eq!(external(&session), Some(ExternalChange::Changed));
+    // No line difference of a large file exists, so the clean buffer opens it.
+    assert!(session.buffer().is_large());
+    assert_eq!(external(&session), None);
     assert_eq!(
-        session.message().map(|message| message.level()),
-        Some(MessageLevel::Error)
+        session.buffer().line_text(session.buffer().line_index(0).unwrap()),
+        Ok("far above the limit".to_owned())
     );
 }
 
