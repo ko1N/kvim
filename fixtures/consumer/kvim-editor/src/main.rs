@@ -36,9 +36,12 @@ fn main() {
         None,
         None,
     );
+    let changed = changed.expect("a buffer without pins reads every line");
     assert_eq!(changed.outcome(), CommandOutcome::Changed);
     assert_eq!(context.buffer.to_string(), "beta\n");
 
-    editing.apply(&mut context, &mut window, Command::Undo, None);
+    editing
+        .apply(&mut context, &mut window, Command::Undo, None)
+        .expect("a buffer without pins reads every line");
     assert_eq!(context.buffer.to_string(), "alpha beta\n");
 }
