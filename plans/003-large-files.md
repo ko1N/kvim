@@ -194,12 +194,21 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   A long line shows no colors and no diagnostic underline. `kvim-embed` still reads whole lines; slice 24 owns the host.
   The tests use lines of 4 MiB with counting page sources. No terminal run with a line of 1 GiB took place.
 
-- [ ] Slice 14: Save a large file
+- [x] Slice 14: Save a large file
   Goal: The file lane streams the pieces into a staged file, renames it, and returns the new index. The buffer then holds one piece.
   Acceptance: The old file is complete until the rename. A full disk and `Ctrl-C` remove the staged file. Undo across the save works while the old file stays open. The write in place uses the staged copy. Linux uses `copy_file_range` with a plain copy as the fallback.
   Verification: Workspace tests for each outcome, and a session test for undo after a save.
   Depends on: 12
   Parallel: no - the save path
+  Done. `paged/save.rs` streams the pieces, and `file/large.rs` is the content of a save and the write in place.
+  `PagedText::replace_file` makes the text one piece over the new file. `paged_files.rs` keeps the index and the source of each older file.
+  A text state names one file, so no piece names its file. `LargeAccess` of the session holds the open files by their number.
+  A write in place ends the undo history, because it replaces the bytes that the older steps name.
+  `Ctrl-C` stops the stream in front of the rename (`SaveError::Stopped`). The free-space check is `fstatvfs` in front of the write.
+  No test fills a disk: the stopped save and the shortened file cover the removal of the staged file.
+  The save writes the undo file of slice 15: the worker captures the steps in front of the save, and the hash of the page checksums names the content.
+  An open that ends the load reads the undo file on the file lane. A longer load reads it in the job of its last part.
+  A save sets the recovery baseline and its text to the new file. A text that reads an older file than its baseline keeps no record.
 
 - [x] Slice 15: Recover and persist the changes of a large file
   Goal: The change store is the recovery log. The undo file keeps the steps whose texts fit.
@@ -213,12 +222,22 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   A gone file or an early end of the load refuses Restore with `BaselineChanged`, and the record stays.
   `UndoRecord::capture_large`, `encode_for`, and `restore_large` keep the steps that fit `T`. Slice 14 writes and reads them at the save and the open.
 
-- [ ] Slice 16: Handle an outside change of a large file
+- [x] Slice 16: Handle an outside change of a large file
   Goal: Growth continues the index and marks the new lines as incoming. Every other change follows the table of the design.
   Acceptance: Follow mode jumps to new lines of a growing log. A replaced file reloads a clean buffer and keeps each view line. A shortened file gives no wrong text and no signal. A changed page under unsaved changes makes the buffer read-only.
   Verification: Session tests for the four rows of the table, and one terminal run with a script that appends, shortens, and replaces a file.
   Depends on: 12
   Parallel: no - the reload path
+  Done. `ReloadTrigger::Large` carries a `LargeCheck`, and `LargeCheck::classify` names the change without a read of text.
+  `ReloadOutcome::Grown` starts the index pass again, and its end records the new lines as one incoming hunk.
+  `ReloadOutcome::Untrusted` is a change in place under unsaved changes, and each shorter file: the mark and a read-only buffer.
+  A clean buffer whose file was replaced or changed in place loads the new file, and `:e!` reads a large file again.
+  An edit at the end of a complete load keeps the tail open, so a growth continues the text of a buffer with changes.
+  Follow reaches a new line that is not resident through the command of `G`, in the focused window only.
+  The reload marks no change range, because no line difference of a large file exists.
+  A reload of a file that still loads clamps a view behind the loaded part to its end, so that view loses its line.
+  The terminal run: a 32 MiB file grew, was replaced, and was shortened under a view of its end, then `:e!` and `:w` ran.
+  It found two faults, which have tests now: a grown last page read its cached bytes, and a reloaded view kept a line behind the text.
 
 ### Colors and language services
 

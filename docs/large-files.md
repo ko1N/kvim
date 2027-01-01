@@ -111,6 +111,21 @@ A long line holds more than 65,535 characters. A short line reads and aligns as 
   The system frees its space when the last such step leaves the history or the buffer closes.
 - A write in place (hard link, foreign owner) first writes the complete staged copy, then copies it over the target.
   This is the backup copy of [`files.md`](files.md#write-in-place). It needs the same free space.
+  The old bytes are gone then, so the undo history of the buffer ends with that save.
+- The worker asks the file system for its free space before the write, and refuses a save that cannot fit.
+- A page of the old file that lands at the same place in a page of the new file keeps its summary.
+  Only such pages go through `copy_file_range`. Each other byte passes through one page buffer.
+- The worker compares the size and the time of the old file in front of the stream and behind it.
+  A file that changed in between fails the save, and the target stays as it was.
+- A buffer whose load did not end refuses its save, because it holds only a part of its file.
+- Each text state names the bytes of one file. An undo across a save reads the file in front of it.
+  The buffer closes a file when no state of the history names it any longer.
+- The undo file of a large file names its content by the hash of the page checksums, so no side reads the file for it.
+  A write in place removes the undo file, because it ends the history.
+- Behind an undo across a save the text reads an older file than its recovery baseline.
+  The buffer then keeps no recovery record until the next save.
+- A buffer that changed behind a released save keeps its pieces of the old file and stays modified.
+  Behind a write in place these bytes are gone, so that buffer becomes read-only.
 
 ### Outside Changes
 
@@ -125,6 +140,17 @@ A shortened file therefore gives a short read and a typed result, never a signal
 | The file shrinks or disappears | A short read, or no file | The buffer keeps its resident text and the mark `[!]`. | As the row above. |
 
 Each page read compares the page with the checksum of the index. So kvim never mixes old and new bytes silently.
+A page that does not read starts the check of the file, which names the row of the table.
+The check reads no text: it compares the path with the open file, and a growth reads the old last page.
+
+- A growth starts the index pass again at the old last page. The winbar shows its percent.
+- A shorter file makes a clean buffer read-only too, because its index names bytes that are gone.
+  `:e!` reads the file again.
+- A buffer that reads an older file, as behind an undo across a save, is only compared with the path.
+- An edit at the end of a file without a final line ending keeps the line ending that the load added.
+  A growth cannot continue that text, so the buffer gets the mark `[!]` and stays editable.
+- Follow jumps to a new line that is not resident as the count and `G` do, on a worker.
+  Only the focused window runs such a command.
 The change list shows a large file without ranges. `]c` and `[c` work for the incoming lines of a growth.
 
 ### The Color Engine

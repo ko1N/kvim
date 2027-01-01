@@ -1268,6 +1268,7 @@ The required examples are:
 - `crates/kvim-ui/examples/which_key.rs`
 - `crates/kvim-tui/examples/completion_menu.rs`
 - `crates/kvim-workspace/examples/index_large_file.rs`
+- `crates/kvim-workspace/examples/save_large_file.rs`
 
 Each example demonstrates one feature and its minimum setup. Supporting public
 types use their owning feature example. Internal helpers do not require another
