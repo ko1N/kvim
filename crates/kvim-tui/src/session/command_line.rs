@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use kvim_input::{CommandLineCommand, expand_path};
+use kvim_input::{Command, CommandLineCommand, expand_path};
 use kvim_workspace::SaveIntent;
 
 use super::Session;
@@ -158,6 +158,14 @@ impl Session {
                 // `:<number>` is a jump, so the line under the command line
                 // joins the list before the cursor leaves it.
                 self.record_jump();
+                if self.buffer().is_large() {
+                    // The line can lie outside the pinned pages or behind the
+                    // loaded part, so the jump runs as the command `<line>G`:
+                    // on a worker when it must, and behind the load.
+                    return self
+                        .apply_editing_command(Command::MoveLastLine, Some(line), None)
+                        .or(Redraw::Needed);
+                }
                 let target = usize::try_from(line.get()).unwrap_or(usize::MAX);
                 self.place_cursor(target - 1, 0);
             }

@@ -216,6 +216,24 @@ fn a_far_jump_brings_the_pages_of_its_view() {
 }
 
 #[test]
+fn a_line_number_of_the_command_line_jumps_as_the_count_does() {
+    let lines = 4 * PAGE_BYTES / 10;
+    let (_directory, mut session) = open_large(numbered(lines).as_bytes());
+
+    run_command(&mut session, &format!("{}", lines - 100));
+    run_far(&mut session);
+    assert_eq!(cursor_line(&session), lines - 101);
+
+    // A line behind the loaded part waits for the load.
+    let (_directory, mut session) = open_large(numbered(LONG_LINES).as_bytes());
+    run_command(&mut session, &format!("{}", LONG_LINES - 100));
+    assert!(session.input_wait().is_some());
+    run_large_work(&mut session, usize::MAX);
+    run_far(&mut session);
+    assert_eq!(cursor_line(&session), LONG_LINES - 101);
+}
+
+#[test]
 fn a_view_without_its_pages_asks_the_page_service() {
     let lines = 4 * PAGE_BYTES / 10;
     let (_directory, mut session) = open_large(numbered(lines).as_bytes());
