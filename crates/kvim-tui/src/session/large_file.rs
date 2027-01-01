@@ -14,20 +14,20 @@
 //! A command that reaches the end of a running load waits for the load
 //! ([`LoadWait`]), and `Ctrl-C` stops that wait (D-023).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio_util::sync::CancellationToken;
 
 use kvim_core::{
-    BufferGeneration, BufferRevision, PAGE_BYTES, PageIndex, PageNumber, PageSource, TextBuffer,
-    TextRead, VisibleText,
+    BufferGeneration, BufferRevision, PAGE_BYTES, PageIndex, PageNumber, PageSource, PagedText,
+    TextBuffer, TextRead, VisibleText,
 };
 use kvim_ui::WindowId;
 use kvim_workspace::{
-    BufferId, IndexChunk, IndexOutcome, IndexRequest, LargeFile, PagedFile, ResidentPages,
-    WorkerPages, write_page_index,
+    BufferId, IndexChunk, IndexOutcome, IndexRequest, LargeFile, LargeSaved, LoadProgress,
+    PagedFile, ResidentPages, WorkerPages, restore_large_record, write_page_index,
 };
 
 use crate::session::large_restore::{LargeRestores, RestoreJob, RestoreResult};
@@ -40,13 +40,26 @@ pub(crate) const LARGE_FILE_NOTE: &str = "large file: no language server, no for
 
 /// The message of an edit of a large buffer whose load did not end.
 pub(crate) const LARGE_READ_ONLY_NOTE: &str =
-    "the buffer is read-only, because its file did not load completely";
+    "the buffer is read-only, because kvim cannot read its complete file";
 
-/// The message of a save of a large buffer.
-pub(crate) const LARGE_SAVE_NOTE: &str = "kvim cannot save a large file yet";
+/// The message of a save of a large buffer that does not hold its file.
+pub(crate) const LARGE_SAVE_NOTE: &str =
+    "the buffer does not hold its complete file; a save would damage the file";
 
-/// The pages that one worker run read, with their bytes.
-pub(crate) type ReadPages = Vec<(PageNumber, Arc<[u8]>)>;
+/// The warning of a write in place, which ends the undo history.
+pub(crate) const LARGE_HISTORY_NOTE: &str =
+    "the file was written in place, so the undo history ended";
+
+/// The message of a write in place that ended behind a newer change.
+pub(crate) const LARGE_STALE_NOTE: &str = "the file was written in place while the buffer changed;      the buffer is read-only, because its text cannot be read again";
+
+/// The pages of one file that one worker run read, with their bytes.
+#[derive(Debug, Default)]
+pub(crate) struct ReadPages {
+    /// The number of the file, as the text counts its files.
+    file: u32,
+    pages: Vec<(PageNumber, Arc<[u8]>)>,
+}
 
 /// How far the load of one large buffer is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -59,84 +72,107 @@ pub(crate) enum LoadState {
     Complete,
 }
 
-/// The file of one large buffer for a worker.
+/// One open file of a large buffer and its page cache.
 #[derive(Clone, Debug)]
-pub(crate) struct LargeAccess {
+struct OpenFile {
     file: Arc<PagedFile>,
     pages: Arc<ResidentPages>,
+}
+
+/// The files of one large buffer for a worker.
+///
+/// A save writes a new file, and the older undo steps read the file in front
+/// of it. So the buffer keeps each file that a state of its text names, under
+/// the number that the text gives it.
+#[derive(Clone, Debug)]
+pub(crate) struct LargeAccess {
+    files: Arc<BTreeMap<u32, OpenFile>>,
     /// Stops the reads of [`LargeAccess::worker_copy`] when the buffer closes.
     closed: CancellationToken,
 }
 
 impl LargeAccess {
-    /// Returns a copy of `text` whose pages a worker reads from the file.
+    /// Returns a copy of `text` whose pages a worker reads from the files.
     ///
-    /// A server open, a formatter run, and a commit difference read the whole
-    /// text of a large buffer below the threshold through it. A close of the
+    /// A server open, a formatter run, a commit difference, and a recovery
+    /// checkpoint read the text of a large buffer through it. A close of the
     /// buffer stops each later page read.
     pub(crate) fn worker_copy(&self, text: &TextBuffer) -> TextBuffer {
-        let index = text
-            .paged_text()
-            .map(|paged| paged.index().clone())
-            .unwrap_or_default();
-        let pages = WorkerPages::new(
-            Arc::clone(&self.file),
-            index,
-            Some(Arc::clone(&self.pages)),
-            self.closed.clone(),
-        );
-        text.with_page_source(Arc::new(pages))
+        self.worker_text(text, &self.closed)
     }
 
-    /// Gives `text` a page source that reads each page from the file and
-    /// records it.
-    fn attach(&self, text: &mut TextBuffer, cancellation: &CancellationToken) -> Arc<Recorder> {
-        let index = text
-            .paged_text()
-            .map(|paged| paged.index().clone())
-            .unwrap_or_default();
-        let recorder = Arc::new(Recorder {
-            pages: WorkerPages::new(
-                Arc::clone(&self.file),
-                index,
-                Some(Arc::clone(&self.pages)),
-                cancellation.clone(),
-            ),
-            record: Mutex::new(None),
-        });
-        if let Some(paged) = text.paged_text_mut() {
-            paged.set_page_source(Arc::clone(&recorder) as Arc<dyn PageSource>);
-        }
-        recorder
-    }
-
-    /// Returns a copy of `text` that reads each page from the file, for a
-    /// recovery checkpoint on a worker.
-    pub(crate) fn worker_text(
+    /// Returns the page source of a worker for each file that `paged` names.
+    fn worker_sources(
         &self,
-        text: &TextBuffer,
+        paged: &PagedText,
         cancellation: &CancellationToken,
-    ) -> TextBuffer {
-        let index = text
-            .paged_text()
-            .map(|paged| paged.index().clone())
-            .unwrap_or_default();
-        text.with_page_source(Arc::new(WorkerPages::new(
-            Arc::clone(&self.file),
-            index,
-            Some(Arc::clone(&self.pages)),
-            cancellation.clone(),
-        )))
+    ) -> BTreeMap<u32, WorkerPages> {
+        self.files
+            .iter()
+            .filter_map(|(number, open)| {
+                let index = paged.file_index(*number)?.clone();
+                let pages = WorkerPages::new(
+                    Arc::clone(&open.file),
+                    index,
+                    Some(Arc::clone(&open.pages)),
+                    cancellation.clone(),
+                );
+                Some((*number, pages))
+            })
+            .collect()
     }
 
-    /// Gives `text` the page source of the event loop again.
+    /// Gives `text` page sources that read each page from its file and
+    /// record it.
+    fn attach(
+        &self,
+        text: &mut TextBuffer,
+        cancellation: &CancellationToken,
+    ) -> BTreeMap<u32, Arc<Recorder>> {
+        let Some(paged) = text.paged_text_mut() else {
+            return BTreeMap::new();
+        };
+        let recorders: BTreeMap<u32, Arc<Recorder>> = self
+            .worker_sources(paged, cancellation)
+            .into_iter()
+            .map(|(number, pages)| {
+                let record = Mutex::new(None);
+                (number, Arc::new(Recorder { pages, record }))
+            })
+            .collect();
+        paged.set_file_sources(|number| {
+            let recorder = recorders.get(&number)?;
+            Some(Arc::clone(recorder) as Arc<dyn PageSource>)
+        });
+        recorders
+    }
+
+    /// Returns a copy of `text` that reads each page from its file, until
+    /// `cancellation` stops the reads.
+    fn worker_text(&self, text: &TextBuffer, cancellation: &CancellationToken) -> TextBuffer {
+        let mut copy = text.clone();
+        if let Some(paged) = copy.paged_text_mut() {
+            let sources: BTreeMap<u32, Arc<dyn PageSource>> = self
+                .worker_sources(paged, cancellation)
+                .into_iter()
+                .map(|(number, pages)| (number, Arc::new(pages) as Arc<dyn PageSource>))
+                .collect();
+            paged.set_file_sources(|number| sources.get(&number).cloned());
+        }
+        copy
+    }
+
+    /// Gives `text` the page sources of the event loop again.
     fn detach(&self, text: &mut TextBuffer) {
         if let Some(paged) = text.paged_text_mut() {
-            paged.set_page_source(Arc::clone(&self.pages) as Arc<dyn PageSource>);
+            paged.set_file_sources(|number| {
+                let open = self.files.get(&number)?;
+                Some(Arc::clone(&open.pages) as Arc<dyn PageSource>)
+            });
         }
     }
 
-    /// Runs `run` over `text` with a page source that reads the file.
+    /// Runs `run` over `text` with page sources that read the files.
     ///
     /// Then it reads the pages of `lines` and one page on each side, and
     /// returns them. The event loop pins them before the view changes. `lines`
@@ -148,30 +184,30 @@ impl LargeAccess {
         run: impl FnOnce(&mut TextBuffer) -> T,
         lines: impl FnOnce(&T, &TextBuffer) -> Vec<VisibleText>,
     ) -> (T, Option<ReadPages>) {
-        let recorder = self.attach(text, cancellation);
+        let recorders = self.attach(text, cancellation);
         let value = run(text);
         let wanted = lines(&value, text);
-        *recorder
-            .record
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(BTreeMap::new());
+        // The command can leave the text at another file, as an undo does.
+        let file = text.paged_text().map_or(0, PagedText::file_number);
+        let record = recorders.get(&file).map(|recorder| &recorder.record);
+        if let Some(record) = record {
+            *record.lock().unwrap_or_else(PoisonError::into_inner) = Some(BTreeMap::new());
+        }
         let read = text.paged_text().is_none_or(|paged| {
             wanted
                 .into_iter()
                 .all(|visible| paged.read_around(&visible).is_ok())
         });
-        let pages = recorder
-            .record
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .filter(|_| read)
-            .map(|pages| {
-                pages
-                    .into_iter()
-                    .map(|(page, bytes)| (PageNumber::new(page), bytes))
-                    .collect()
-            });
+        let pages = record
+            .and_then(|record| record.lock().unwrap_or_else(PoisonError::into_inner).take())
+            .unwrap_or_default();
+        let pages = read.then(|| ReadPages {
+            file,
+            pages: pages
+                .into_iter()
+                .map(|(page, bytes)| (PageNumber::new(page), bytes))
+                .collect(),
+        });
         self.detach(text);
         (value, pages)
     }
@@ -210,6 +246,39 @@ pub(crate) struct IndexJob {
     /// The job that reaches the end of the file writes the complete index.
     index: PageIndex,
     store: Option<PathBuf>,
+    /// The undo file of a first load without an edit. The job that reaches
+    /// the end of the file rebuilds the undo history from it.
+    undo: Option<UndoRestore>,
+}
+
+/// The undo file of one large buffer and the text that its history joins.
+#[derive(Debug)]
+struct UndoRestore {
+    path: PathBuf,
+    text: TextBuffer,
+    access: LargeAccess,
+}
+
+impl UndoRestore {
+    /// Returns the text behind `chunk` with the history of the undo file, and
+    /// the revision of the edits that it starts from.
+    fn run(self, chunk: &IndexChunk) -> Option<(BufferRevision, Box<TextBuffer>)> {
+        let Self {
+            path,
+            mut text,
+            access,
+        } = self;
+        let revision = text.edit_revision();
+        let paged = text.paged_text_mut()?;
+        for batch in &chunk.batches {
+            paged
+                .extend_index(batch.first, batch.summaries.iter().copied())
+                .ok()?;
+        }
+        paged.finish_load();
+        let restored = restore_large_record(&path, &access.worker_copy(&text))?;
+        Some((revision, Box::new(restored)))
+    }
 }
 
 /// The lines of one buffer whose pages the windows need.
@@ -256,6 +325,9 @@ pub(crate) enum LargeResult {
         buffer: BufferId,
         generation: BufferGeneration,
         chunk: IndexChunk,
+        /// The text with the history of its undo file, for the buffer that
+        /// still has this revision of its edits.
+        restored: Option<(BufferRevision, Box<TextBuffer>)>,
     },
     Pins {
         key: PinKey,
@@ -276,12 +348,15 @@ impl LargeJob {
                     request,
                     mut index,
                     store,
+                    undo,
                 } = *job;
                 let (buffer, generation) = (request.buffer, request.generation);
                 let chunk = request.run_chunk(cancellation);
-                if let (Some(IndexOutcome::Complete { identity }), Some(store)) =
-                    (chunk.end.map(|end| end.outcome), store)
-                {
+                let end = chunk.end.map(|end| end.outcome);
+                let restored = undo
+                    .filter(|_| matches!(end, Some(IndexOutcome::Complete { .. })))
+                    .and_then(|undo| undo.run(&chunk));
+                if let (Some(IndexOutcome::Complete { identity }), Some(store)) = (end, store) {
                     let fits = chunk
                         .batches
                         .iter()
@@ -296,6 +371,7 @@ impl LargeJob {
                     buffer,
                     generation,
                     chunk,
+                    restored,
                 }
             }
             Self::Pins(job) => {
@@ -345,10 +421,15 @@ struct LargeBuffer {
     load: LoadState,
     /// Whether the buffer refuses each edit.
     read_only: bool,
-    /// The cancel signal of the recovery checkpoints, which a close gives.
-    closed: CancellationToken,
     /// The lines whose pages the cache pins, or whose read failed.
     pinned: Option<PinKey>,
+    /// The number of the file that the path of the buffer holds, as the text
+    /// counts its files. `None` behind a save that the buffer did not take.
+    disk: Option<u32>,
+    /// The first line that a running growth of the file adds or changes.
+    growth: Option<usize>,
+    /// The undo file, while the first load runs. Its end reads the file.
+    undo: Option<PathBuf>,
 }
 
 /// The large buffers of the session and their work.
@@ -364,6 +445,8 @@ pub(crate) struct LargeFiles {
     pins_running: Option<PinKey>,
     /// The command that waits for a load.
     wait: Option<LoadWait>,
+    /// The buffer whose streamed save runs, and the written part of its file.
+    saving: Option<(BufferId, LoadProgress)>,
     /// The restores of recovery records. Their jobs share the slot of the
     /// page reads.
     pub(crate) restores: LargeRestores,
@@ -382,7 +465,16 @@ pub(crate) enum LoadEnd {
 
 impl LargeFiles {
     /// Records the file side of one buffer that the file lane opened.
-    pub(crate) fn insert(&mut self, buffer: BufferId, file: LargeFile, store: Option<PathBuf>) {
+    ///
+    /// `store` is the file of the stored page index, and `undo` is the undo
+    /// file of the buffer.
+    pub(crate) fn insert(
+        &mut self,
+        buffer: BufferId,
+        file: LargeFile,
+        store: Option<PathBuf>,
+        undo: Option<PathBuf>,
+    ) {
         let (load, read_only) = match file.end {
             None => (
                 LoadState::Running {
@@ -398,15 +490,22 @@ impl LargeFiles {
             buffer,
             LargeBuffer {
                 access: LargeAccess {
-                    file: file.file,
-                    pages: file.pages,
+                    files: Arc::new(BTreeMap::from([(
+                        0,
+                        OpenFile {
+                            file: file.file,
+                            pages: file.pages,
+                        },
+                    )])),
                     closed: CancellationToken::new(),
                 },
                 store,
                 load,
                 read_only,
-                closed: CancellationToken::new(),
                 pinned: None,
+                disk: Some(0),
+                growth: None,
+                undo: undo.filter(|_| load != LoadState::Complete),
             },
         );
     }
@@ -415,7 +514,6 @@ impl LargeFiles {
     pub(crate) fn remove(&mut self, buffer: BufferId) {
         if let Some(large) = self.buffers.remove(&buffer) {
             large.access.closed.cancel();
-            large.closed.cancel();
         }
         if self.wait.as_ref().is_some_and(|wait| wait.buffer == buffer) {
             self.wait = None;
@@ -430,7 +528,7 @@ impl LargeFiles {
         text: &TextBuffer,
     ) -> Option<TextBuffer> {
         let large = self.buffers.get(&buffer)?;
-        Some(large.access.worker_text(text, &large.closed))
+        Some(large.access.worker_copy(text))
     }
 
     /// Returns the file of one large buffer for a worker.
@@ -442,7 +540,112 @@ impl LargeFiles {
     #[cfg(test)]
     pub(crate) fn clear_pages(&self, buffer: BufferId) {
         if let Some(large) = self.buffers.get(&buffer) {
-            large.access.pages.clear();
+            large
+                .access
+                .files
+                .values()
+                .for_each(|open| open.pages.clear());
+        }
+    }
+
+    /// Returns the open file with one number, for the worker of a save.
+    pub(crate) fn file(&self, buffer: BufferId, number: u32) -> Option<Arc<PagedFile>> {
+        let open = self.buffers.get(&buffer)?.access.files.get(&number)?;
+        Some(Arc::clone(&open.file))
+    }
+
+    /// Records the streamed save that starts, for the percent of its notice.
+    pub(crate) fn start_save(&mut self, buffer: BufferId, progress: LoadProgress) {
+        self.saving = Some((buffer, progress));
+    }
+
+    /// Forgets the streamed save that ended.
+    pub(crate) fn end_save(&mut self) {
+        self.saving = None;
+    }
+
+    /// Returns the written part of the running save of `buffer` in percent.
+    pub(crate) fn save_percent(&self, buffer: BufferId) -> Option<u8> {
+        let (saving, progress) = self.saving.as_ref()?;
+        (*saving == buffer).then(|| progress.percent()).flatten()
+    }
+
+    /// Takes the file that a save wrote, under the number that the text gave
+    /// it. The view asks for its pins again.
+    pub(crate) fn adopt_saved(&mut self, buffer: BufferId, number: u32, saved: &LargeSaved) {
+        let Some(large) = self.buffers.get_mut(&buffer) else {
+            return;
+        };
+        let open = OpenFile {
+            file: Arc::clone(&saved.file),
+            pages: Arc::clone(&saved.pages),
+        };
+        Arc::make_mut(&mut large.access.files).insert(number, open);
+        large.pinned = None;
+        large.disk = Some(number);
+    }
+
+    /// Records that the path holds a file that the buffer does not read, as
+    /// behind a save that ended after a newer change.
+    pub(crate) fn forget_disk_file(&mut self, buffer: BufferId) {
+        if let Some(large) = self.buffers.get_mut(&buffer) {
+            large.disk = None;
+        }
+    }
+
+    /// Returns the open file of the path, when the text reads that file.
+    pub(crate) fn disk_file(&self, buffer: BufferId, number: u32) -> Option<Arc<PagedFile>> {
+        let large = self.buffers.get(&buffer)?;
+        (large.disk == Some(number))
+            .then(|| self.file(buffer, number))
+            .flatten()
+    }
+
+    /// Starts the load of the part that the file grew by. `line` is the
+    /// first line that the part adds or changes.
+    pub(crate) fn start_growth(&mut self, buffer: BufferId, line: usize, read: u64, total: u64) {
+        if let Some(large) = self.buffers.get_mut(&buffer) {
+            large.load = LoadState::Running { read, total };
+            large.growth = Some(line);
+        }
+    }
+
+    /// Takes the first line of the growth whose load ended.
+    pub(crate) fn take_growth(&mut self, buffer: BufferId) -> Option<usize> {
+        self.buffers.get_mut(&buffer)?.growth.take()
+    }
+
+    /// Closes each file of one buffer that no state of its text names any
+    /// longer. The system then frees the space of a replaced file.
+    pub(crate) fn keep_files(&mut self, buffer: BufferId, named: &BTreeSet<u32>) {
+        let Some(large) = self.buffers.get_mut(&buffer) else {
+            return;
+        };
+        if large.access.files.keys().any(|file| !named.contains(file)) {
+            Arc::make_mut(&mut large.access.files).retain(|file, _| named.contains(file));
+        }
+    }
+
+    /// Reports whether one buffer holds more than one open file.
+    pub(crate) fn holds_old_files(&self, buffer: BufferId) -> bool {
+        self.buffers
+            .get(&buffer)
+            .is_some_and(|large| large.access.files.len() > 1)
+    }
+
+    /// Gives a text that a worker made the page sources of the event loop,
+    /// and ends the wait for the undo file of the buffer.
+    pub(crate) fn take_worker_text(&mut self, buffer: BufferId, text: &mut TextBuffer) {
+        if let Some(large) = self.buffers.get_mut(&buffer) {
+            large.access.detach(text);
+            large.undo = None;
+        }
+    }
+
+    /// Makes one buffer refuse each edit.
+    pub(crate) fn set_read_only(&mut self, buffer: BufferId) {
+        if let Some(large) = self.buffers.get_mut(&buffer) {
+            large.read_only = true;
         }
     }
 
@@ -475,7 +678,7 @@ impl LargeFiles {
     /// the last job comes first.
     pub(crate) fn take_index_job(
         &mut self,
-        text_of: impl Fn(BufferId) -> Option<(BufferGeneration, PageIndex)>,
+        text_of: impl Fn(BufferId) -> Option<TextBuffer>,
     ) -> Option<IndexJob> {
         if self.index_running.is_some() {
             return None;
@@ -491,7 +694,18 @@ impl LargeFiles {
             .find(|buffer| last.is_none_or(|last| *buffer > last))
             .or_else(|| self.buffers.iter().find_map(loading))?;
         let large = self.buffers.get(&buffer)?;
-        let (generation, index) = text_of(buffer)?;
+        let text = text_of(buffer)?;
+        let paged = text.paged_text()?;
+        let generation = text.revision().generation();
+        let index = paged.index().clone();
+        let file = Arc::clone(&large.access.files.get(&paged.file_number())?.file);
+        // An edit during the load starts a history of its own.
+        let undo = large.undo.clone().filter(|_| !text.is_modified());
+        let undo = undo.map(|path| UndoRestore {
+            path,
+            access: large.access.clone(),
+            text,
+        });
         // A short last page is read again, because the file can have grown.
         let pages = index.page_count();
         let last_page = pages.checked_sub(1).map(PageNumber::new);
@@ -505,11 +719,12 @@ impl LargeFiles {
             request: IndexRequest {
                 buffer,
                 generation,
-                file: Arc::clone(&large.access.file),
+                file,
                 first,
             },
             index,
             store: large.store.clone(),
+            undo,
         })
     }
 
@@ -631,7 +846,7 @@ impl LargeFiles {
             return false;
         };
         if let Some(pages) = pages {
-            pin(&large.access.pages, pages);
+            pin(&large.access, pages);
         }
         // A failed read keeps the key too, so the same lines ask once.
         large.pinned = Some(key);
@@ -641,7 +856,7 @@ impl LargeFiles {
     /// Takes the pages that a far command read for its view, and pins them.
     pub(crate) fn pin_pages(&mut self, buffer: BufferId, pages: ReadPages) {
         if let Some(large) = self.buffers.get_mut(&buffer) {
-            pin(&large.access.pages, pages);
+            pin(&large.access, pages);
             large.pinned = None;
         }
     }
@@ -697,12 +912,21 @@ impl LargeFiles {
     }
 }
 
-/// Stores `pages` and makes them the pinned pages of the cache.
-fn pin(cache: &ResidentPages, pages: ReadPages) {
-    let numbers: Vec<PageNumber> = pages.iter().map(|(page, _)| *page).collect();
+/// Stores `pages` and makes them the pinned pages of the buffer.
+fn pin(access: &LargeAccess, pages: ReadPages) {
+    for (number, open) in access.files.iter() {
+        if *number != pages.file {
+            // The windows show the text of one file.
+            open.pages.pin([]);
+        }
+    }
+    let Some(open) = access.files.get(&pages.file) else {
+        return;
+    };
+    let numbers: Vec<PageNumber> = pages.pages.iter().map(|(page, _)| *page).collect();
     // The pin comes first, so no new page pushes out another one of the set.
-    cache.pin(numbers);
-    for (page, bytes) in pages {
-        cache.insert(page, bytes);
+    open.pages.pin(numbers);
+    for (page, bytes) in pages.pages {
+        open.pages.insert(page, bytes);
     }
 }

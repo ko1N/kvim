@@ -3,9 +3,9 @@
 
 use std::collections::BTreeSet;
 
-use kvim_core::LONG_LINE_CHARS;
+use kvim_core::{BufferRevision, LONG_LINE_CHARS, TextBuffer};
 use kvim_ui::WindowId;
-use kvim_workspace::{BufferId, IndexOutcome, LargeFile, page_index_path};
+use kvim_workspace::{BufferId, IndexOutcome, LargeFile, page_index_path, undo_file_path};
 
 use crate::session::Session;
 use crate::session::large_file::{
@@ -27,23 +27,50 @@ impl Session {
     /// Records the file side of one large buffer that just opened, and shows
     /// the notice that names the features that are off.
     pub(super) fn adopt_large_file(&mut self, buffer: BufferId, name: &str, file: LargeFile) {
+        let size = file.total_bytes;
+        self.set_message(
+            format!("\"{name}\" {size}B, {LARGE_FILE_NOTE}"),
+            MessageLevel::Info,
+        );
+        // A load that ended early replaces the notice with its cause.
+        self.install_large_file(buffer, file);
+    }
+
+    /// Records the file side of one large buffer behind its open or reload.
+    pub(super) fn install_large_file(&mut self, buffer: BufferId, file: LargeFile) {
         let store = self
             .recovery
             .state_directory
             .as_ref()
             .zip(self.buffers.get(buffer).and_then(|file| file.path()))
             .map(|(state, path)| page_index_path(state, path));
+        let undo = self
+            .recovery
+            .state_directory
+            .as_ref()
+            .filter(|_| self.env.settings.files.undo_file)
+            .zip(self.buffers.get(buffer).and_then(|file| file.target()))
+            .map(|(state, target)| undo_file_path(state, target));
         let end = file.end;
-        let size = file.total_bytes;
-        self.large.insert(buffer, file, store);
+        self.large.insert(buffer, file, store, undo);
         self.record_large_open(buffer);
-        self.set_message(
-            format!("\"{name}\" {size}B, {LARGE_FILE_NOTE}"),
-            MessageLevel::Info,
-        );
         if let Some(outcome) = end {
             self.report_load_end(outcome);
         }
+    }
+
+    /// Gives one buffer the undo history that a worker read from its undo
+    /// file at the end of the load, while no edit changed the buffer.
+    fn adopt_undo_history(&mut self, buffer: BufferId, revision: BufferRevision, text: TextBuffer) {
+        let Some(file) = self.buffers.get_mut(buffer) else {
+            return;
+        };
+        if file.is_modified() || file.text().edit_revision() != revision {
+            return;
+        }
+        let mut text = text;
+        self.large.take_worker_text(buffer, &mut text);
+        *file.text_mut() = text;
     }
 
     /// Reports a load that ended in front of the end of its file.
@@ -67,11 +94,9 @@ impl Session {
     /// Takes the next part of an index pass for a worker, while none runs.
     pub(crate) fn take_large_index_job(&mut self) -> Option<LargeJob> {
         let buffers = &self.buffers;
-        let job = self.large.take_index_job(|buffer| {
-            let text = buffers.get(buffer)?.text();
-            let paged = text.paged_text()?;
-            Some((text.revision().generation(), paged.index().clone()))
-        })?;
+        let job = self
+            .large
+            .take_index_job(|buffer| Some(buffers.get(buffer)?.text().clone()))?;
         Some(LargeJob::Index(Box::new(job)))
     }
 
@@ -100,6 +125,10 @@ impl Session {
             let Some(paged) = text.paged_text() else {
                 continue;
             };
+            if self.large.holds_old_files(buffer) {
+                // The last step that named an old file can have left the history.
+                self.large.keep_files(buffer, &paged.file_numbers());
+            }
             let lines = self.visible_text(buffer);
             // The last line of a running load waits for the load, not for a page.
             let readable = text.line_count() - usize::from(paged.is_loading());
@@ -133,6 +162,7 @@ impl Session {
                 buffer,
                 generation,
                 chunk,
+                restored,
             } => {
                 if !self.large.finish_index_job(buffer) {
                     return Redraw::Skipped;
@@ -154,7 +184,13 @@ impl Session {
                 debug_assert!(fits, "a part starts at the end of the index of its request");
                 match self.large.record_load(buffer, &chunk) {
                     LoadEnd::Running => {}
-                    LoadEnd::Complete => paged.finish_load(),
+                    LoadEnd::Complete => {
+                        paged.finish_load();
+                        self.finish_large_growth(buffer, &chunk);
+                        if let Some((revision, text)) = restored {
+                            self.adopt_undo_history(buffer, revision, *text);
+                        }
+                    }
                     LoadEnd::Stopped(outcome) => {
                         paged.finish_load();
                         self.report_load_end(outcome);
@@ -166,7 +202,13 @@ impl Session {
     }
 
     fn apply_pins(&mut self, key: PinKey, read: bool, pages: Option<ReadPages>) -> Redraw {
-        if self.large.apply_pins(key, pages) && read {
+        let known = self.large.apply_pins(key, pages);
+        if known && !read {
+            // A page that is shorter or holds other bytes gives a typed
+            // result and no text. The check names what happened to the file.
+            self.start_watch_reload();
+        }
+        if known && read {
             Redraw::Needed
         } else {
             Redraw::Skipped

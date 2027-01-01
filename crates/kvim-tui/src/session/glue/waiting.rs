@@ -290,6 +290,7 @@ impl Session {
             wait,
             buffer,
             goal,
+            notice,
             ..
         }) = self.files.activity.pending_mut()
         {
@@ -298,12 +299,19 @@ impl Session {
             if let Some(run) = run {
                 run.end = RunEnd::Stay;
             }
+            // The streamed save of a large buffer stops in front of its
+            // rename. The save of a whole file is one write and goes on.
+            notice.stop();
             saved = Some((*buffer, goal.clone()));
         }
         self.release_waiting();
         if let Some((buffer, goal)) = saved {
             let name = self.saved_name(buffer, &goal);
-            let text = format!("kvim stopped waiting; {name} is still being saved");
+            let text = if self.large.load(buffer).is_some() {
+                format!("the save of {name} stops in front of its rename")
+            } else {
+                format!("kvim stopped waiting; {name} is still being saved")
+            };
             self.set_message(text, MessageLevel::Warning);
         }
         Redraw::Needed
@@ -638,7 +646,11 @@ impl Session {
             PendingFile::Save {
                 buffer, goal, wait, ..
             } => {
-                let name = self.saved_name(*buffer, goal);
+                let mut name = self.saved_name(*buffer, goal);
+                // A large buffer streams its save, and the notice shows how far.
+                if let Some(percent) = self.large.save_percent(*buffer) {
+                    name = format!("{name} {percent} %");
+                }
                 if self.save_is_waited_for() {
                     let quits = self.quit_waits()
                         && self
@@ -646,6 +658,8 @@ impl Session {
                             .is_none();
                     let effect = if quits {
                         "quits without waiting"
+                    } else if self.large.load(*buffer).is_some() {
+                        "stops the save"
                     } else {
                         "stops waiting"
                     };

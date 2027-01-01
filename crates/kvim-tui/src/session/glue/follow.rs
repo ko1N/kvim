@@ -244,7 +244,7 @@ impl Session {
         let text = file.text();
         let line = line.min(file_counts(text).0.saturating_sub(1));
         let Ok(column) = first_non_blank(text, line) else {
-            return self.out.not_resident();
+            return self.follow_far_line(window, buffer, line);
         };
         if let Some(state) = self.windows.state_mut(window) {
             // A line that is not resident keeps the cursor of the window.

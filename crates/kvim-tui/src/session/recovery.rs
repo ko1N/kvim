@@ -522,6 +522,14 @@ impl RecoveryState {
             let baseline = file.recovery_baseline().clone();
             let record = match file.recovery_base() {
                 Some(base) => {
+                    // Behind an undo across a save the text reads an older
+                    // file than its baseline. No change leads from one to the
+                    // other without a read of both files, so no record is kept.
+                    let base_file = base.paged_text().map(|paged| paged.file_number());
+                    let text_file = file.text().paged_text().map(|paged| paged.file_number());
+                    if base_file != text_file {
+                        return;
+                    }
                     let Some(text) = cx.large.checkpoint_text(buffer, file.text()) else {
                         return;
                     };

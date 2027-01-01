@@ -486,11 +486,11 @@ impl Session {
                 self.advance_save_all(run, SaveRun::Kept)
             });
         };
-        if file.text().is_large() {
+        let revision = file.text().revision();
+        if !self.large_buffer_saves(buffer) {
             self.set_message(LARGE_SAVE_NOTE, MessageLevel::Error);
             return self.fail_start(buffer, LARGE_SAVE_NOTE, run, Redraw::Needed);
         }
-        let revision = file.text().revision();
         // Build the complete request before the operation starts, so a rejected
         // save never changes the buffer.
         let notice = WriteNotice::default();
@@ -540,6 +540,7 @@ impl Session {
             "the editor runs one file operation at a time"
         );
         let slot = self.out.reduction.events.reserve();
+        self.note_large_save(buffer, &request);
         let redraw = self.start_file_request(
             request,
             PendingFile::Save {
@@ -587,9 +588,18 @@ impl Session {
         let Some(file) = self.buffers.get(buffer) else {
             return Ok(None);
         };
-        let content = render_content(file.text())?;
+        // A large buffer streams its pieces, so it renders no text.
+        let large = self.large_save(buffer);
+        let content = match large {
+            Some(_) => String::new(),
+            None => render_content(file.text())?,
+        };
         let revision = file.text().revision();
-        let snapshot = file.text().clone();
+        // The worker reads the undo steps of a large buffer from its files.
+        let snapshot = self
+            .large
+            .checkpoint_text(buffer, file.text())
+            .unwrap_or_else(|| file.text().clone());
         let files = self.env.settings.files;
         let state_directory = self.recovery.state_directory.clone();
         let (expected, intent) = match goal {
@@ -627,6 +637,7 @@ impl Session {
                     revision,
                     intent: *intent,
                     snapshot,
+                    large,
                     files,
                     state_directory,
                     format_first,
@@ -645,6 +656,7 @@ impl Session {
             expected,
             intent,
             snapshot,
+            large,
             files,
             state_directory,
             notice: notice.clone(),
@@ -773,6 +785,7 @@ impl Session {
         goal: SaveGoal,
     ) -> Redraw {
         let slot = self.files.activity.take_slot();
+        self.large.end_save();
         let saved = match outcome {
             DurableOutcome::Committed(saved) => saved,
             DurableOutcome::Unchanged(error) => {
@@ -829,10 +842,21 @@ impl Session {
         // nothing in the buffer.
         let copy = target.target().is_some_and(|own| *own != saved.target);
         let named = target.target().is_none();
-        let applied = if copy {
-            None
-        } else {
-            Some(target.apply_save(saved.target, saved.identity, saved.revision, &saved.content))
+        let applied = match (copy, &saved.large) {
+            (true, _) => None,
+            (false, None) => Some(target.apply_save(
+                saved.target,
+                saved.identity,
+                saved.revision,
+                &saved.content,
+            )),
+            (false, Some(large)) => {
+                Some(target.apply_large_save(saved.target, saved.identity, saved.revision, large))
+            }
+        };
+        let large_warning = match (applied, &saved.large) {
+            (Some(applied), Some(large)) => self.adopt_large_save(buffer, large, applied),
+            _ => None,
         };
         if named {
             // The new name selects the language, so the colors and the server
@@ -843,7 +867,9 @@ impl Session {
         if !copy {
             // The save wrote the lines of each conflict.
             self.incoming.end_conflicts(buffer);
-            self.notify_saved(buffer, saved.content);
+            if saved.large.is_none() {
+                self.notify_saved(buffer, saved.content);
+            }
         }
         // A current save deletes the record of the session. A stale one writes
         // the newer text.
@@ -863,6 +889,10 @@ impl Session {
         // The save is correct without its undo file, and editing goes on with
         // the in-memory undo history. The report still names the cause.
         if let Some(warning) = undo_warning {
+            report = format!("{report}; {warning}");
+            level = MessageLevel::Warning;
+        }
+        if let Some(warning) = large_warning {
             report = format!("{report}; {warning}");
             level = MessageLevel::Warning;
         }

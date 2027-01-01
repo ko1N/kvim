@@ -146,13 +146,17 @@ impl Session {
                 debug_assert!(false, "the list answers for every identity that it named");
                 continue;
             };
-            // A large file follows its file by the page checksums and the
-            // growth rule, and not by a read of the whole file.
-            let Some(target) = file.target().filter(|_| !file.text().is_large()).cloned() else {
+            let Some(target) = file.target().cloned() else {
                 // A buffer without a file name has no file to compare.
                 continue;
             };
             let identity = file.identity();
+            // A large file follows its file by the page checksums and the
+            // growth rule, and not by a read of the whole file.
+            let large = self.large_reload_trigger(id, file);
+            if file.text().is_large() && large.is_none() {
+                continue;
+            }
             // A buffer above the threshold has no merge, so a change under
             // unsaved lines is compared and asked about at `:w` (D-009).
             let merges = file.is_modified()
@@ -162,7 +166,9 @@ impl Session {
             targets.push(ReloadTarget {
                 buffer: id,
                 target: target.clone(),
-                trigger: if let Some(base) = file.base().filter(|_| merges) {
+                trigger: if let Some(large) = large {
+                    large
+                } else if let Some(base) = file.base().filter(|_| merges) {
                     ReloadTrigger::Merge {
                         recorded: identity,
                         base: base.snapshot(),
@@ -240,6 +246,10 @@ impl Session {
                 Ok(ReloadOutcome::Conflict) => {
                     self.report_external(result.buffer, ExternalChange::Changed, origin)
                 }
+                Ok(ReloadOutcome::Grown(identity)) => {
+                    self.follow_large_growth(result.buffer, identity, origin)
+                }
+                Ok(ReloadOutcome::Untrusted) => self.distrust_large_file(result.buffer, origin),
                 // The file holds nothing, so a discard leaves the buffer empty.
                 Ok(ReloadOutcome::Missing) if origin == ReloadOrigin::Discard => {
                     self.discard_to_empty(result.buffer)
@@ -396,13 +406,19 @@ impl Session {
             loaded.target() == Some(&file.target),
             "a reload reads the path that its own buffer holds"
         );
-        self.replace_buffer_text(
+        // The text reads another file now, also when both are large.
+        self.forget_large_file(target.buffer);
+        let redraw = self.replace_buffer_text(
             target.buffer,
             file.text,
             file.identity,
             target.unsaved,
             origin,
-        )
+        );
+        if let Some(large) = file.large {
+            self.install_large_file(target.buffer, *large);
+        }
+        redraw
     }
 
     /// Replaces the text of one loaded buffer with its saved state.
@@ -509,10 +525,13 @@ impl Session {
                 state.following(text, text.line_splices(), limit, &self.env.settings.display)
             };
             // A window whose lines are not resident keeps its positions. Its
-            // next reconciliation moves them, when the pages arrived.
-            if let Ok(moved) = moved {
-                *state = moved;
-            }
+            // next reconciliation moves them, when the pages arrived. A text
+            // that replaced a longer one still needs each position inside it.
+            *state = match (moved, text.line_index(text.line_count() - 1)) {
+                (Ok(moved), _) => moved,
+                (Err(_), Ok(last)) => state.clamped_to_line(last),
+                (Err(_), Err(_)) => *state,
+            };
         }
         // A waiting operator belongs to the text that its key named.
         if buffer == self.active() {
@@ -534,7 +553,7 @@ impl Session {
     /// only copy that kvim can still write. The answer names whether the editor
     /// must report the state: a background check reports one state once, so a
     /// workspace that changes often never fills the message line.
-    fn mark_external(
+    pub(super) fn mark_external(
         &mut self,
         buffer: BufferId,
         change: ExternalChange,

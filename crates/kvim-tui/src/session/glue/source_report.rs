@@ -71,17 +71,20 @@ impl Session {
         outcome: Result<&ReloadOutcome, &OpenError>,
     ) {
         let result = match outcome {
+            // The lines of a growth arrive with the end of its load.
             Ok(
-                ReloadOutcome::Followed(_) | ReloadOutcome::Merged(_) | ReloadOutcome::Unsettled,
+                ReloadOutcome::Followed(_)
+                | ReloadOutcome::Merged(_)
+                | ReloadOutcome::Unsettled
+                | ReloadOutcome::Grown(_),
             ) => {
                 return;
             }
             Ok(ReloadOutcome::Unchanged | ReloadOutcome::Loaded(_)) => {
                 SourceReportResult::Unchanged
             }
-            Ok(ReloadOutcome::Conflict | ReloadOutcome::Missing) | Err(_) => {
-                SourceReportResult::Failed
-            }
+            Ok(ReloadOutcome::Conflict | ReloadOutcome::Missing | ReloadOutcome::Untrusted)
+            | Err(_) => SourceReportResult::Failed,
         };
         let Some(path) = self
             .buffers
