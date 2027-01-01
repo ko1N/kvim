@@ -595,6 +595,7 @@ fn an_open_request_builds_one_buffer_and_a_save_request_writes_it() {
         expected: file.identity,
         intent: file::SaveIntent::Checked,
         snapshot: file.text.clone(),
+        large: None,
         files: FileSettings::default(),
         state_directory: None,
     })
@@ -642,6 +643,7 @@ fn the_undo_history_persists_only_under_a_given_state_directory() {
             expected: file.identity,
             intent: file::SaveIntent::Checked,
             snapshot: file.text.clone(),
+            large: None,
             files: FileSettings::default(),
             state_directory,
         })
@@ -733,6 +735,7 @@ fn a_save_that_changes_nothing_keeps_every_byte_and_ends_the_last_line() {
             expected: file.identity,
             intent: file::SaveIntent::Checked,
             snapshot: file.text.clone(),
+            large: None,
             files: FileSettings::default(),
             state_directory: None,
         })
@@ -1251,6 +1254,7 @@ fn every_state_file_is_closed_to_other_users() {
         expected: loaded.identity,
         intent: file::SaveIntent::Checked,
         snapshot,
+        large: None,
         files,
         state_directory: Some(state.clone()),
     })

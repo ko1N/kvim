@@ -9,6 +9,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use tokio_util::sync::CancellationToken;
+
 use kvim_core::{
     BufferRevision, LineDifference, TextBuffer, ThreeWayMerge, line_difference, merge_three_way,
 };
@@ -21,10 +23,11 @@ use super::buffer::BufferId;
 use super::file::{self, FileChange, FileIdentity, FileTarget, OpenError, SaveError};
 use super::recovery::{RecoveryHandle, RecoveryScan};
 use super::undo_file::{self, UndoFileError, UndoRecord};
-use crate::file::{LoadProgress, LoadedFile, SaveIntent, WriteNotice};
+use crate::file::{Body, LargeBody, LoadProgress, LoadedFile, SaveIntent, WriteNotice};
 use crate::named::real_path;
 use crate::open::close_state_directory;
-use crate::paged::{LargeFile, open_large};
+use crate::paged::{IndexOutcome, LargeFile, WorkerPages, open_large};
+use crate::paged::{LargeChange, LargeCheck, LargeSave, LargeSaved, open_large_target};
 
 /// The path of one open or one save, as the caller means it.
 ///
@@ -103,8 +106,11 @@ pub struct SaveRequest {
     pub expected: Option<FileIdentity>,
     /// Which refusals the save passes over.
     pub intent: SaveIntent,
-    /// The buffer copy that produces the persistent undo file.
+    /// The buffer copy that produces the persistent undo file. The save of a
+    /// large buffer writes its pieces.
     pub snapshot: TextBuffer,
+    /// The file side of a large buffer. `content` is empty then.
+    pub large: Option<LargeSave>,
     /// The load and save policy of this editor.
     pub files: FileSettings,
     /// The state directory that the caller injects. Without it, the save writes
@@ -137,8 +143,11 @@ pub struct SaveAsRequest {
     /// Which refusals the save passes over. [`SaveIntent::Force`] also
     /// replaces a file that exists.
     pub intent: SaveIntent,
-    /// The buffer copy that produces the persistent undo file.
+    /// The buffer copy that produces the persistent undo file. The save of a
+    /// large buffer writes its pieces.
     pub snapshot: TextBuffer,
+    /// The file side of a large buffer. `content` is empty then.
+    pub large: Option<LargeSave>,
     /// The load and save policy of this editor.
     pub files: FileSettings,
     /// The state directory that the caller injects.
@@ -196,6 +205,9 @@ pub enum ReloadTrigger {
     Compare(Option<FileIdentity>),
     /// Read the file whatever its identity holds, because the user asked.
     Read,
+    /// Compare the file of a large buffer with its open file, and read no
+    /// text. See `docs/large-files.md`.
+    Large(LargeCheck),
 }
 
 /// One buffer that a reload request checks against its file.
@@ -280,6 +292,11 @@ pub enum ReloadOutcome {
     Conflict,
     /// The file no longer lies at the path of the buffer.
     Missing,
+    /// The file of a large buffer grew. The index pass reads the new part.
+    Grown(FileIdentity),
+    /// The file of a large buffer changed in place or became shorter, and the
+    /// buffer cannot follow it. Its pages can hold other bytes now.
+    Untrusted,
 }
 
 /// The outside change of one clean buffer, computed against its snapshot.
@@ -360,8 +377,10 @@ pub struct SavedBuffer {
     pub target: FileTarget,
     /// The observed state of the new file.
     pub identity: FileIdentity,
-    /// The exact content written to the file.
+    /// The exact content written to the file. It is empty for a large buffer.
     pub content: String,
+    /// The new file of a large buffer.
+    pub large: Option<LargeSaved>,
     /// The number of bytes that the save wrote.
     pub bytes: u64,
     /// The number of lines in the saved snapshot.
@@ -481,6 +500,20 @@ impl ReloadTarget {
             ReloadTrigger::Refresh { recorded, .. }
             | ReloadTrigger::Merge { recorded, .. }
             | ReloadTrigger::Compare(recorded) => FileIdentity::compare(recorded, current),
+            ReloadTrigger::Large(ref check) => {
+                return match (check.classify(current), check.modified) {
+                    (LargeChange::Unchanged, _) => Ok(ReloadOutcome::Unchanged),
+                    (LargeChange::Missing, _) => Ok(ReloadOutcome::Missing),
+                    (LargeChange::Grown(identity), _) => Ok(ReloadOutcome::Grown(identity)),
+                    (LargeChange::Replaced, true) => Ok(ReloadOutcome::Conflict),
+                    (LargeChange::Replaced | LargeChange::InPlace, false) => self
+                        .read_again(files, state_directory)
+                        .map(ReloadOutcome::Loaded),
+                    (LargeChange::InPlace, true) | (LargeChange::Shrunk, _) => {
+                        Ok(ReloadOutcome::Untrusted)
+                    }
+                };
+            }
         };
         match (change, &self.trigger) {
             (FileChange::Unchanged, _) => Ok(ReloadOutcome::Unchanged),
@@ -506,15 +539,39 @@ impl ReloadTarget {
                     None => ReloadOutcome::Unsettled,
                 })
             }
-            (FileChange::Changed, ReloadTrigger::Read) => {
-                let loaded = self.target.load_target(files)?;
-                let opened = opened(loaded, files, state_directory, RecoveryLookup::Skip)?;
-                if opened.target != self.target {
-                    return Err(OpenError::Confinement(WorktreeConfinementError::Replaced));
-                }
-                Ok(ReloadOutcome::Loaded(opened))
-            }
+            (FileChange::Changed, ReloadTrigger::Read) => self
+                .read_again(files, state_directory)
+                .map(ReloadOutcome::Loaded),
+            (_, ReloadTrigger::Large(_)) => unreachable!("the check of a large buffer returned"),
         }
+    }
+
+    /// Reads the file of the target as an open does. A file above the
+    /// threshold opens with the paged storage.
+    fn read_again(
+        &self,
+        files: &FileSettings,
+        state_directory: Option<&Path>,
+    ) -> Result<OpenedFile, OpenError> {
+        let loaded = match self.target.load_target(files) {
+            Err(OpenError::TooLarge { .. }) => {
+                let (text, identity, large) = open_large_target(&self.target, state_directory)?;
+                let text = restore_large_undo(text, &self.target, &large, files, state_directory);
+                return Ok(OpenedFile {
+                    target: self.target.clone(),
+                    text,
+                    identity: Some(identity),
+                    recovery: None,
+                    large: Some(Box::new(large)),
+                });
+            }
+            loaded => loaded?,
+        };
+        let opened = opened(loaded, files, state_directory, RecoveryLookup::Skip)?;
+        if opened.target != self.target {
+            return Err(OpenError::Confinement(WorktreeConfinementError::Replaced));
+        }
+        Ok(opened)
     }
 
     /// Reads the changed file of a buffer and returns its text and identity.
@@ -559,6 +616,8 @@ impl OpenRequest {
             Err(OpenError::TooLarge { .. }) => {
                 let (target, text, identity, large) =
                     open_large(&self.root, &self.path, self.state_directory.as_deref())?;
+                let state = self.state_directory.as_deref();
+                let text = restore_large_undo(text, &target, &large, &self.files, state);
                 let recovery = claim_recovery(
                     &target,
                     &self.files,
@@ -616,6 +675,35 @@ fn claim_recovery(
             let handle = RecoveryHandle::new(state.to_path_buf(), target.as_path().to_path_buf());
             let scan = handle.claim();
             Box::new(OpenedRecovery { handle, scan })
+        })
+}
+
+/// Returns the large buffer with its persistent undo history, where one is
+/// usable and the open ended the load. A longer load restores it at its end.
+fn restore_large_undo(
+    text: TextBuffer,
+    target: &FileTarget,
+    large: &LargeFile,
+    files: &FileSettings,
+    state_directory: Option<&Path>,
+) -> TextBuffer {
+    let complete = matches!(large.end, Some(IndexOutcome::Complete { .. }));
+    let (Some(state_directory), Some(paged)) = (
+        state_directory.filter(|_| files.undo_file && complete),
+        text.paged_text(),
+    ) else {
+        return text;
+    };
+    let pages = WorkerPages::new(
+        Arc::clone(&large.file),
+        paged.index().clone(),
+        Some(Arc::clone(&large.pages)),
+        CancellationToken::new(),
+    );
+    let undo_path = undo_file::undo_file_path(state_directory, target);
+    undo_file::restore_large_record(&undo_path, &text.with_page_source(Arc::new(pages)))
+        .map_or(text, |restored| {
+            restored.with_page_source(Arc::clone(&large.pages) as _)
         })
 }
 
@@ -703,6 +791,7 @@ fn write_as(request: SaveAsRequest) -> SaveAs {
             expected,
             intent: request.intent,
             snapshot: request.snapshot,
+            large: request.large,
             files: request.files,
             state_directory: request.state_directory,
             notice: request.notice,
@@ -755,8 +844,25 @@ enum UndoFile {
 }
 
 fn write_recorded(request: SaveRequest, undo: UndoFile) -> DurableOutcome<SavedBuffer, SaveError> {
+    let large = request
+        .snapshot
+        .paged_text()
+        .zip(request.large.as_ref())
+        .map(|(text, save)| LargeBody::new(text, save, &request.notice));
+    let body = large
+        .as_ref()
+        .map_or(Body::Text(&request.content), Body::Large);
+    let undo_directory = request
+        .state_directory
+        .as_deref()
+        .filter(|_| request.files.undo_file && undo == UndoFile::Write);
+    // The steps of a large buffer read the old file, which a write in place
+    // replaces. So their texts are read in front of the save.
+    let large_undo = undo_directory
+        .filter(|_| large.is_some())
+        .map(|_| UndoRecord::capture_large(&request.snapshot));
     let saved = match request.target.save_noting(
-        &request.content,
+        body,
         request.expected,
         request.intent,
         &request.files,
@@ -767,26 +873,38 @@ fn write_recorded(request: SaveRequest, undo: UndoFile) -> DurableOutcome<SavedB
         DurableOutcome::Indeterminate(report) => return DurableOutcome::Indeterminate(report),
         DurableOutcome::Committed(saved) => saved,
     };
-    let undo_warning = request
-        .state_directory
-        .as_deref()
-        .filter(|_| request.files.undo_file && undo == UndoFile::Write)
-        .and_then(|state_directory| {
-            close_state_directory(state_directory);
-            // The undo file is an accelerator, not part of the save. A failure
-            // here leaves the saved file correct, and the caller reports it.
-            undo_file::write_record(
-                &undo_file::undo_file_path(state_directory, &saved.target),
+    let bytes = match &large {
+        Some(_) => saved.identity.len_bytes,
+        None => request.content.len() as u64,
+    };
+    let large = large.and_then(LargeBody::finish);
+    let undo_warning = undo_directory.and_then(|state_directory| {
+        close_state_directory(state_directory);
+        let undo_path = undo_file::undo_file_path(state_directory, &saved.target);
+        // The undo file is an accelerator, not part of the save. A failure
+        // here leaves the saved file correct, and the caller reports it.
+        match (&large, large_undo) {
+            (Some(new), Some(record)) => {
+                // A write in place ended the history of the buffer.
+                let record = record.ok().filter(|_| !new.in_place);
+                let record = record.unwrap_or_else(UndoRecord::empty);
+                undo_file::write_large_record(&undo_path, &record, &new.index).err()
+            }
+            (None, None) => undo_file::write_record(
+                &undo_path,
                 &UndoRecord::capture(&request.snapshot),
                 &request.content,
             )
-            .err()
-        });
-    let bytes = request.content.len() as u64;
+            .err(),
+            // The save returned no new file, so no record describes it.
+            _ => None,
+        }
+    });
     DurableOutcome::Committed(SavedBuffer {
         target: saved.target,
         identity: saved.identity,
         content: request.content,
+        large,
         bytes,
         lines: request.snapshot.line_count(),
         revision: request.revision,

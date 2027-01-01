@@ -70,26 +70,34 @@ pub(crate) fn open_large(
         FilePath::Named(_) => {
             let absolute = path.absolute(root);
             let target = FileTarget::of_real_path(root, real_path(&absolute)?)?;
-            let opened = match target.contained() {
-                Some((root, relative)) => open_at(
-                    root.directory(),
-                    relative.as_path(),
-                    &target,
-                    state_directory,
-                )?,
-                None => {
-                    let real = target.as_path();
-                    let (Some(directory), Some(name)) = (real.parent(), real.file_name()) else {
-                        return Err(OpenError::Named(NamedPathError::Directory));
-                    };
-                    let (directory, _) = open_outside(directory).map_err(OpenError::Read)?;
-                    open_at(&directory, Path::new(name), &target, state_directory)?
-                }
-            };
+            let opened = open_large_target(&target, state_directory)?;
             if real_path(&absolute)? != target.as_path() {
                 return Err(OpenError::Named(NamedPathError::Replaced));
             }
             Ok((target, opened.0, opened.1, opened.2))
+        }
+    }
+}
+
+/// Opens the large file of one validated target again, as a reload does.
+pub(crate) fn open_large_target(
+    target: &FileTarget,
+    state_directory: Option<&Path>,
+) -> Result<(TextBuffer, FileIdentity, LargeFile), OpenError> {
+    match target.contained() {
+        Some((root, relative)) => open_at(
+            root.directory(),
+            relative.as_path(),
+            target,
+            state_directory,
+        ),
+        None => {
+            let real = target.as_path();
+            let (Some(directory), Some(name)) = (real.parent(), real.file_name()) else {
+                return Err(OpenError::Named(NamedPathError::Directory));
+            };
+            let (directory, _) = open_outside(directory).map_err(OpenError::Read)?;
+            open_at(&directory, Path::new(name), target, state_directory)
         }
     }
 }

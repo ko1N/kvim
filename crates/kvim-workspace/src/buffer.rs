@@ -6,12 +6,14 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use kvim_core::{BufferRevision, EditError, EditTransaction, TextBuffer, ThreeWayMerge};
 use kvim_path::WorktreeRoot;
 
 use super::file::{FileIdentity, FileTarget, render_content};
 use super::mutation::{BufferPathUpdate, OpenBuffer};
+use super::paged::LargeSaved;
 use super::recovery::RecoveryBaseline;
 
 /// The name of a buffer that holds no file.
@@ -357,6 +359,43 @@ impl FileBuffer {
         SaveApplyOutcome::Current
     }
 
+    /// Applies the file state from one successful save of a large buffer.
+    ///
+    /// The target and the file identity always advance to the written file.
+    /// While the live text still has `saved_revision`, it then reads the new
+    /// file through the page cache of `saved`, and it is clean. The undo
+    /// history stays, except behind a write into the old file itself.
+    pub fn apply_large_save(
+        &mut self,
+        target: FileTarget,
+        identity: FileIdentity,
+        saved_revision: BufferRevision,
+        saved: &LargeSaved,
+    ) -> SaveApplyOutcome {
+        self.name = display_name(target.as_path());
+        self.path = Some(target.as_path().to_path_buf());
+        self.target = Some(target);
+        self.identity = Some(identity);
+        self.external = None;
+        self.open_conflict = false;
+        self.recovery_baseline = RecoveryBaseline::large(&identity, &saved.index);
+        let current = self.text.revision() == saved_revision;
+        let Some(paged) = self.text.paged_text_mut().filter(|_| current) else {
+            self.history_baseline = HistoryBaseline::Invalidated;
+            // No state of the buffer holds the saved text, so its recovery
+            // record has no text to store its changes from.
+            self.recovery_base = None;
+            return SaveApplyOutcome::Stale;
+        };
+        paged.replace_file(saved.index.clone(), Arc::clone(&saved.pages) as _);
+        if saved.in_place {
+            paged.forget_history();
+        }
+        self.history_baseline = HistoryBaseline::Current;
+        self.recovery_base = Some(self.text.snapshot());
+        SaveApplyOutcome::Current
+    }
+
     /// Replaces the buffer with the text that its file holds now.
     ///
     /// The buffer identity, the path, and the name stay, because the reload
@@ -368,12 +407,31 @@ impl FileBuffer {
         self.text.advance_replacement(text);
         self.identity = identity;
         self.history_baseline = HistoryBaseline::Current;
-        self.recovery_baseline = self.identity.map_or(RecoveryBaseline::Missing, |_| {
-            RecoveryBaseline::saved(&loaded_content(&self.text))
-        });
+        // A large buffer stores its changes from its text at the baseline,
+        // and it has no merge base.
+        self.recovery_baseline = match (self.identity, self.text.paged_text()) {
+            (None, _) => RecoveryBaseline::Missing,
+            (Some(identity), Some(paged)) => RecoveryBaseline::large(&identity, paged.index()),
+            (Some(_), None) => RecoveryBaseline::saved(&loaded_content(&self.text)),
+        };
+        let large = self.text.is_large();
+        self.recovery_base = (large && self.identity.is_some()).then(|| self.text.snapshot());
         self.external = None;
-        self.base = Some(self.text.snapshot());
+        self.base = (!large).then(|| self.text.snapshot());
         self.open_conflict = false;
+    }
+
+    /// Records the state of the file of a large buffer that only grew.
+    ///
+    /// The index pass appends the new part to the text, and no piece of the
+    /// buffer changes. So the unsaved changes and the undo history stay.
+    pub fn follow_growth(&mut self, identity: FileIdentity) {
+        self.identity = Some(identity);
+        self.external = None;
+        if let Some(paged) = self.text.paged_text() {
+            // The recovery record names the size of the file that it fits.
+            self.recovery_baseline = RecoveryBaseline::large(&identity, paged.index());
+        }
     }
 
     /// Applies one outside change of the file to this clean buffer.

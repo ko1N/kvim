@@ -437,7 +437,8 @@ fn a_worker_reads_a_resident_page_without_the_file_and_stops_when_cancelled() {
     // The resident page holds other bytes than the file, so the read shows
     // which one answered.
     let resident = Arc::new(ResidentPages::new(PAGE_CACHE_BYTES));
-    resident.insert(PageNumber::new(0), Arc::from(&b"resident"[..]));
+    let held = vec![b'r'; PAGE_BYTES];
+    resident.insert(PageNumber::new(0), Arc::from(&held[..]));
     let cancellation = CancellationToken::new();
     let pages = WorkerPages::new(
         Arc::clone(&file),
@@ -445,10 +446,19 @@ fn a_worker_reads_a_resident_page_without_the_file_and_stops_when_cancelled() {
         Some(resident),
         cancellation.clone(),
     );
-    assert_eq!(
-        pages.page(PageNumber::new(0)).as_deref(),
-        Ok(&b"resident"[..])
+    assert!(pages.page(PageNumber::new(0)).as_deref() == Ok(&held[..]));
+    // A resident page of another length is an older state of a last page
+    // that the file grew behind, so the file answers.
+    let short = Arc::new(ResidentPages::new(PAGE_CACHE_BYTES));
+    short.insert(PageNumber::new(0), Arc::from(&b"resident"[..]));
+    let reading = WorkerPages::new(
+        Arc::clone(&file),
+        index.clone(),
+        Some(short),
+        cancellation.clone(),
     );
+    let read = reading.page(PageNumber::new(0)).unwrap();
+    assert!(read[..] == text.as_bytes()[..PAGE_BYTES]);
     let from_file = pages.page(PageNumber::new(1)).unwrap();
     assert_eq!(&from_file[..], &text.as_bytes()[PAGE_BYTES..2 * PAGE_BYTES]);
     assert_eq!(pages.failure(), None);

@@ -7,6 +7,8 @@ use std::sync::Arc;
 use cap_std::fs as cap_fs;
 use cap_std::fs::{Dir, FileExt as _};
 use kvim_core::{FileOffset, PageNumber};
+#[cfg(target_os = "linux")]
+use rustix::fs::copy_file_range;
 use thiserror::Error;
 
 use crate::file::{FileIdentity, FileNode};
@@ -146,6 +148,40 @@ impl PagedFile {
             }
         }
         Ok(filled)
+    }
+
+    /// Copies `len` bytes at `offset` to the write position of `out` inside
+    /// the system, and returns the copied bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal of the system. A system without such a copy
+    /// returns [`io::ErrorKind::Unsupported`], and the caller copies the
+    /// bytes itself.
+    pub(crate) fn copy_range_to(
+        &self,
+        offset: u64,
+        len: u64,
+        out: &cap_fs::File,
+    ) -> io::Result<usize> {
+        #[cfg(target_os = "linux")]
+        {
+            let mut offset = offset;
+            let len = usize::try_from(len).unwrap_or(usize::MAX);
+            Ok(copy_file_range(
+                &self.file,
+                Some(&mut offset),
+                out,
+                None,
+                len,
+            )?)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            // macOS has no call that copies a part of a file.
+            let _ = (offset, len, out);
+            Err(io::ErrorKind::Unsupported.into())
+        }
     }
 
     /// Reads one page and compares it with the length and the checksum that

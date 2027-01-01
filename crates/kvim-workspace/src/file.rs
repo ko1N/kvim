@@ -18,8 +18,8 @@ use std::io::{self, Write};
 use std::os::unix::fs::{PermissionsExt as _, fchown};
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use cap_std::fs::{MetadataExt as _, OpenOptionsExt as _};
@@ -237,6 +237,9 @@ pub enum SaveError {
     /// The temporary file or the target file could not be written.
     #[error("the file could not be written")]
     Write(#[source] io::Error),
+    /// The user stopped the save before it replaced the file.
+    #[error("the save was stopped; the file is unchanged")]
+    Stopped,
     /// The temporary file could not replace the target file.
     #[error("the temporary file could not replace the target")]
     Replace(#[source] io::Error),
@@ -582,13 +585,14 @@ impl FileTarget {
         state_directory: Option<&Path>,
     ) -> DurableOutcome<SavedFile, SaveError> {
         let notice = WriteNotice::default();
-        self.save_noting(content, expected, intent, files, state_directory, &notice)
+        let body = Body::Text(content);
+        self.save_noting(body, expected, intent, files, state_directory, &notice)
     }
 
     /// [`FileTarget::save`], which also reports to the notice of the caller.
     pub(crate) fn save_noting(
         &self,
-        content: &str,
+        content: Body<'_>,
         expected: Option<FileIdentity>,
         intent: SaveIntent,
         files: &FileSettings,
@@ -615,7 +619,7 @@ impl FileTarget {
 
     fn save_inner(
         &self,
-        content: &str,
+        content: Body<'_>,
         expected: Option<FileIdentity>,
         intent: SaveIntent,
         files: &FileSettings,
@@ -656,6 +660,7 @@ impl FileTarget {
             }
             SaveIntent::Force => current,
         };
+        content.check_space(&parent)?;
         let job = Job {
             target: self,
             proof: &proof,
@@ -869,90 +874,6 @@ pub struct SavedFile {
     pub identity: FileIdentity,
 }
 
-/// What the worker of one write tells a caller that no longer waits for it.
-///
-/// The worker fills the backup copy before it changes the target, and it fills
-/// the end when the write is over. A caller that gives up a write can therefore
-/// name the copy and learn whether the write finished (D-024). Two values are
-/// equal when they belong to one write.
-#[derive(Clone, Debug, Default)]
-pub struct WriteNotice(Arc<WriteFacts>);
-
-#[derive(Debug, Default)]
-struct WriteFacts {
-    backup: OnceLock<PathBuf>,
-    end: OnceLock<WriteEnd>,
-    stop: AtomicBool,
-}
-
-/// How one write ended.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WriteEnd {
-    /// The target holds the requested text.
-    Committed,
-    /// The target holds what it held before.
-    NotWritten,
-    /// Nothing proves what the target holds.
-    Unknown,
-}
-
-impl WriteNotice {
-    /// Returns the path of the backup copy, when the write made one.
-    #[must_use]
-    pub fn backup(&self) -> Option<&Path> {
-        self.0.backup.get().map(PathBuf::as_path)
-    }
-
-    /// Records the backup copy, as the write in place does.
-    #[doc(hidden)]
-    pub fn record_backup(&self, path: PathBuf) {
-        let _first = self.0.backup.set(path);
-    }
-
-    /// Returns how the write ended, or `None` while it runs or before it starts.
-    #[must_use]
-    pub fn end(&self) -> Option<WriteEnd> {
-        self.0.end.get().copied()
-    }
-
-    /// Asks the worker to stop before the change reaches its commit point.
-    ///
-    /// A worker that never checks the flag ignores it, and a worker past its
-    /// commit point finishes the change.
-    pub fn stop(&self) {
-        self.0.stop.store(true, Ordering::Release);
-    }
-
-    /// Reports whether a caller asked the worker to stop.
-    #[must_use]
-    pub fn stop_requested(&self) -> bool {
-        self.0.stop.load(Ordering::Acquire)
-    }
-
-    /// Records that the request ended before it wrote.
-    pub(crate) fn not_written(&self) {
-        let _first = self.0.end.set(WriteEnd::NotWritten);
-    }
-
-    /// Records the first end of the write.
-    pub(crate) fn finish<T, E>(&self, outcome: &DurableOutcome<T, E>) {
-        let end = match outcome {
-            DurableOutcome::Committed(_) => WriteEnd::Committed,
-            DurableOutcome::Unchanged(_) => WriteEnd::NotWritten,
-            DurableOutcome::Indeterminate(_) => WriteEnd::Unknown,
-        };
-        let _first = self.0.end.set(end);
-    }
-}
-
-impl PartialEq for WriteNotice {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for WriteNotice {}
-
 enum SaveFailure {
     Unchanged(SaveError),
     Indeterminate {
@@ -988,7 +909,7 @@ struct Job<'a> {
     proof: &'a Proof,
     directory: &'a cap_fs::Dir,
     name: &'a OsStr,
-    content: &'a str,
+    content: Body<'a>,
     existing: Option<&'a cap_fs::Metadata>,
     expected: Option<FileIdentity>,
     intent: SaveIntent,
@@ -1050,6 +971,7 @@ impl Job<'_> {
                 return Ok(Replacement::NeedsInPlace);
             }
             write_temporary(&mut file, self.content, self.existing, new_mode)?;
+            self.content.staged(self.directory, Path::new(&temporary))?;
             self.revalidate()?;
             self.directory
                 .rename(&temporary, self.directory, self.name)
@@ -1083,6 +1005,9 @@ impl Job<'_> {
     /// stops.
     fn write_in_place(&self, backup: Backup) -> Result<(), SaveFailure> {
         self.revalidate()?;
+        if let Body::Large(large) = self.content {
+            return self.write_large_in_place(large);
+        }
         let copy = match (backup, self.existing) {
             (Backup::Keep, Some(_)) => match self.keep_backup() {
                 Ok(copy) => Some(copy),
@@ -1270,7 +1195,7 @@ impl Job<'_> {
             recovery: Vec::new(),
         };
         file.set_len(0).map_err(partial)?;
-        let bytes = self.content.as_bytes();
+        let bytes = self.content.text().as_bytes();
         let split = bytes.len().min(1);
         file.write_all(&bytes[..split]).map_err(partial)?;
         fail_at(FailurePoint::SaveDirectPartial).map_err(partial)?;
@@ -1428,12 +1353,11 @@ fn set_mode(file: &cap_fs::File, mode: u32) -> io::Result<()> {
 /// Writes the staged file, gives it its target mode, and flushes it.
 fn write_temporary(
     file: &mut cap_fs::File,
-    content: &str,
+    content: Body<'_>,
     existing: Option<&cap_fs::Metadata>,
     new_mode: u32,
 ) -> Result<(), SaveError> {
-    file.write_all(content.as_bytes())
-        .map_err(SaveError::Write)?;
+    content.write(file)?;
     // The write clears the set-user-ID bit, so the mode comes after it.
     set_mode(
         file,
@@ -1518,8 +1442,12 @@ pub fn render_content(buffer: &TextBuffer) -> TextRead<String> {
     buffer.file_content()
 }
 
+mod large;
+mod notice;
 mod read;
 
+pub(crate) use large::{Body, LargeBody};
+pub use notice::{WriteEnd, WriteNotice};
 pub use read::LoadProgress;
 use read::{Content, read_content};
 

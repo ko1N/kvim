@@ -18,7 +18,8 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use kvim_core::{
-    NotResident, RecordedChange, RecordedStep, TextBuffer, TextRead, UNDO_HISTORY_ENTRIES_MAX,
+    NotResident, PageIndex, RecordedChange, RecordedStep, TextBuffer, TextRead,
+    UNDO_HISTORY_ENTRIES_MAX,
 };
 use kvim_settings::LARGE_FILE_BYTES;
 
@@ -73,6 +74,12 @@ pub struct UndoRecord {
 }
 
 impl UndoRecord {
+    /// Returns the record of no step. Its write removes the undo file.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self { steps: Vec::new() }
+    }
+
     /// Reads the undo chain below the current state of one buffer.
     ///
     /// The record keeps the newest steps whose encoded texts sum to the
@@ -364,6 +371,17 @@ pub fn write_record(
     record: &UndoRecord,
     content: &str,
 ) -> Result<(), UndoFileError> {
+    let (len_bytes, hash) = (content.len() as u64, content_hash(content.as_bytes()));
+    write_record_for(undo_path, record, len_bytes, hash)
+}
+
+/// Writes one record for the saved content of a given length and hash.
+fn write_record_for(
+    undo_path: &Path,
+    record: &UndoRecord,
+    len_bytes: u64,
+    saved_hash: u64,
+) -> Result<(), UndoFileError> {
     let write_failed = |source| UndoFileError::Write {
         path: undo_path.to_path_buf(),
         source,
@@ -374,7 +392,7 @@ pub fn write_record(
             _ => Ok(()),
         };
     }
-    let bytes = record.encode(content);
+    let bytes = record.encode_for(len_bytes, saved_hash);
     let Some(directory) = undo_path.parent() else {
         return Err(UndoFileError::NoDirectory {
             path: undo_path.to_path_buf(),
@@ -385,6 +403,72 @@ pub fn write_record(
         source,
     })?;
     replace_private_file(undo_path, &bytes).map_err(write_failed)
+}
+
+/// Returns the hash that names the content of one large file in its undo
+/// file: the hash of the checksums of its pages.
+///
+/// The streamed save builds the page index of the new file, and the next open
+/// builds or reads the same index. So neither side reads the file for it.
+///
+/// # Examples
+///
+/// ```
+/// use kvim_core::{PageIndex, PageNumber, PageSummary};
+/// use kvim_workspace::page_index_hash;
+///
+/// let index_of = |checksum| {
+///     let mut index = PageIndex::new();
+///     index
+///         .extend(PageNumber::new(0), [PageSummary::scan(b"one\n", checksum)])
+///         .expect("the page starts the index");
+///     index
+/// };
+/// assert_eq!(page_index_hash(&index_of(1)), page_index_hash(&index_of(1)));
+/// assert_ne!(page_index_hash(&index_of(1)), page_index_hash(&index_of(2)));
+/// ```
+#[must_use]
+pub fn page_index_hash(index: &PageIndex) -> u64 {
+    let mut checksums = Vec::with_capacity(index.page_count() as usize * 8);
+    for page in index.iter() {
+        checksums.extend_from_slice(&page.checksum.to_le_bytes());
+    }
+    content_hash(&checksums)
+}
+
+/// Writes the undo record of one saved large file.
+///
+/// `record` holds the steps below the saved text, which the worker captured
+/// in front of the save, and `index` is the page index of the written file.
+///
+/// # Errors
+///
+/// Returns [`UndoFileError`] when the state directory or the file cannot be
+/// written.
+pub fn write_large_record(
+    undo_path: &Path,
+    record: &UndoRecord,
+    index: &PageIndex,
+) -> Result<(), UndoFileError> {
+    write_record_for(
+        undo_path,
+        record,
+        index.len_bytes().get(),
+        page_index_hash(index),
+    )
+}
+
+/// Returns one loaded large buffer with the undo history of its undo file.
+///
+/// Every failure returns `None`, as for a whole file. `text` reads its pages
+/// on the worker that calls this, and its load must be complete.
+#[must_use]
+pub fn restore_large_record(undo_path: &Path, text: &TextBuffer) -> Option<TextBuffer> {
+    let paged = text.paged_text().filter(|paged| !paged.is_loading())?;
+    let bytes = read_bounded(undo_path, UNDO_FILE_READ_BYTES).ok()?;
+    let index = paged.index();
+    let record = UndoRecord::decode_for(&bytes, index.len_bytes().get(), page_index_hash(index))?;
+    record.restore_large(text).ok().flatten()
 }
 
 /// Writes one length-prefixed text.

@@ -101,10 +101,10 @@ pub use mutation::{
 };
 #[cfg(feature = "services")]
 pub use paged::{
-    INDEX_BATCH_PAGES, IndexBatch, IndexChunk, IndexEnd, IndexOutcome, IndexRequest, LargeFile,
-    PAGE_CACHE_BYTES, PAGE_INDEX_VERSION, PageReadError, PageRequest, PageResult, PageWant,
-    PagedFile, ResidentPages, WorkerPages, page_checksum, page_index_path, read_page_index,
-    write_page_index,
+    INDEX_BATCH_PAGES, IndexBatch, IndexChunk, IndexEnd, IndexOutcome, IndexRequest, LargeChange,
+    LargeCheck, LargeFile, LargeSave, LargeSaved, PAGE_CACHE_BYTES, PAGE_INDEX_VERSION,
+    PageReadError, PageRequest, PageResult, PageWant, PagedFile, ResidentPages, WorkerPages,
+    page_checksum, page_index_path, read_page_index, write_page_index,
 };
 #[cfg(feature = "services")]
 pub use picker::{
@@ -144,7 +144,8 @@ pub use tree::{
 pub use tree_request::{MutateRequest, WorkspaceRequest, WorkspaceResult};
 #[cfg(feature = "services")]
 pub use undo_file::{
-    UNDO_FILE_VERSION, UndoFileError, UndoRecord, read_record, undo_file_path, write_record,
+    UNDO_FILE_VERSION, UndoFileError, UndoRecord, page_index_hash, read_record,
+    restore_large_record, undo_file_path, write_large_record, write_record,
 };
 #[cfg(feature = "services")]
 pub use walk::{IGNORE_FILE_BYTES_MAX, WalkOutcome, walk_files};

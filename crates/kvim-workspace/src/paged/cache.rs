@@ -211,11 +211,14 @@ impl WorkerPages {
         if self.cancellation.is_cancelled() {
             return Err(PageReadError::Cancelled);
         }
-        if let Some(bytes) = self
+        // A last page that the file grew behind is longer now. The cache
+        // still holds its old bytes until this read replaces them.
+        let len = self.index.page_len(page);
+        let held = self
             .resident
             .as_ref()
-            .and_then(|resident| resident.page(page).ok())
-        {
+            .and_then(|resident| resident.page(page).ok());
+        if let Some(bytes) = held.filter(|bytes| bytes.len() == len) {
             return Ok(bytes);
         }
         let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);

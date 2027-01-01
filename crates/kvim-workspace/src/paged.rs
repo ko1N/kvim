@@ -16,6 +16,9 @@
 //!   the event loop. [`WorkerPages`] is the page source of a worker.
 //! - [`LargeFile`] is the file side of one buffer, as the open of the file lane
 //!   returns it.
+//! - [`LargeSave`] is the file side of a streamed save, and [`LargeSaved`] is
+//!   the new file that the buffer reads behind it.
+//! - [`LargeCheck`] names the outside change of the file of a large buffer.
 //! - [`write_page_index`] and [`read_page_index`] keep the index for the next
 //!   open.
 
@@ -23,6 +26,8 @@ mod cache;
 mod file;
 mod index_pass;
 mod open;
+mod outside;
+mod save;
 mod service;
 mod stored_index;
 
@@ -32,6 +37,9 @@ pub use index_pass::{
     INDEX_BATCH_PAGES, IndexBatch, IndexChunk, IndexEnd, IndexOutcome, IndexRequest,
 };
 pub use open::LargeFile;
-pub(crate) use open::open_large;
+pub(crate) use open::{open_large, open_large_target};
+pub use outside::{LargeChange, LargeCheck};
+pub use save::{LargeSave, LargeSaved};
+pub(crate) use save::{require_free_space, view_pages, write_pieces};
 pub use service::{PageRequest, PageResult, PageWant};
 pub use stored_index::{PAGE_INDEX_VERSION, page_index_path, read_page_index, write_page_index};
