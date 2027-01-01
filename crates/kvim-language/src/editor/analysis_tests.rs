@@ -1,4 +1,8 @@
 //! Tests of the highlight walk over the lines that the windows show.
+#![expect(
+    clippy::single_range_in_vec_init,
+    reason = "a list of one line range is the input of one window"
+)]
 
 use super::*;
 
@@ -61,17 +65,20 @@ fn a_walk_of_the_shown_lines_equals_those_lines_of_the_complete_walk() {
     assert_eq!(shown.highlights(), expect(&windows).as_slice());
 
     // A scroll walks the kept tree over the new lines.
+    let later = [100..130];
     let scrolled = shown
-        .showing([100..130], &mut highlighter, &cancellation)
+        .showing(later.clone(), &mut highlighter, &cancellation)
         .expect("the walk reads the kept tree");
     assert_eq!(scrolled.revision(), shown.revision());
-    assert_eq!(scrolled.highlights(), expect(&[100..130]).as_slice());
+    assert_eq!(scrolled.highlights(), expect(&later).as_slice());
 
     // The walk asks the token, so a cancelled scroll stops.
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     assert_eq!(
-        shown.showing([0..5], &mut highlighter, &cancelled).err(),
+        shown
+            .showing([0..5], &mut highlighter, &cancelled)
+            .err(),
         Some(AnalysisError::Cancelled)
     );
 }
