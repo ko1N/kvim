@@ -163,18 +163,6 @@ pub enum OpenError {
     /// The path names a device, a socket, or another special file.
     #[error("the path is not a regular file")]
     UnsupportedKind,
-    /// The file is above the large-file threshold, and no paged storage opens it yet.
-    #[error(
-        "{} is more than the {} that one buffer holds",
-        size_text(*.bytes),
-        size_text(*.max_bytes)
-    )]
-    TooLarge {
-        /// The size of the rejected file, in bytes.
-        bytes: u64,
-        /// The configured maximum size, in bytes.
-        max_bytes: u64,
-    },
     /// The file holds bytes that are not UTF-8 text.
     #[error("the file is not UTF-8 text at byte {valid_up_to}")]
     NotUtf8 {
@@ -245,6 +233,30 @@ pub enum SaveError {
     Replace(#[source] io::Error),
 }
 
+/// Why the read of a file as one text gave no text.
+#[derive(Debug, Error)]
+pub enum LoadRefusal {
+    /// The file holds more bytes than the large-file threshold. The paged
+    /// storage opens it, so this value is no failure of an open (D-046).
+    #[error("the file is above the large-file threshold")]
+    Large,
+    /// The file did not open.
+    #[error(transparent)]
+    Open(#[from] OpenError),
+}
+
+impl From<WorktreeConfinementError> for LoadRefusal {
+    fn from(error: WorktreeConfinementError) -> Self {
+        Self::Open(error.into())
+    }
+}
+
+impl From<NamedPathError> for LoadRefusal {
+    fn from(error: NamedPathError) -> Self {
+        Self::Open(error.into())
+    }
+}
+
 impl From<NamedPathError> for OpenError {
     fn from(error: NamedPathError) -> Self {
         match error {
@@ -276,22 +288,6 @@ pub enum SaveIntent {
     /// mode of the file. It also writes in place without a backup copy when
     /// no backup copy can be made, as Neovim does.
     Force,
-}
-
-/// Returns one size in the largest unit that keeps it at one or more.
-///
-/// The value rounds up to one decimal place, so a size above a bound never
-/// reads like the bound.
-fn size_text(bytes: u64) -> String {
-    let units = [(1_u64 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")];
-    let Some((unit, name)) = units.into_iter().find(|(unit, _)| bytes >= *unit) else {
-        return format!("{bytes} bytes");
-    };
-    let tenths = (u128::from(bytes) * 10).div_ceil(u128::from(unit));
-    match tenths % 10 {
-        0 => format!("{} {name}", tenths / 10),
-        rest => format!("{}.{rest} {name}", tenths / 10),
-    }
 }
 
 /// One file that the worker read.
@@ -433,13 +429,14 @@ impl Hash for FileTarget {
 ///
 /// # Errors
 ///
-/// Returns [`OpenError`] for a directory, a special file, an oversized file, a
-/// file that is not UTF-8 text, and an unreadable file.
+/// Returns [`LoadRefusal::Large`] for a file above the threshold, which the
+/// paged storage opens. Returns [`OpenError`] for a directory, a special file,
+/// a file that is not UTF-8 text, and an unreadable file.
 pub fn load(
     root: &Arc<WorktreeRoot>,
     path: &WorktreeRelativePath,
     files: &FileSettings,
-) -> Result<LoadedFile, OpenError> {
+) -> Result<LoadedFile, LoadRefusal> {
     load_reporting(root, path, files, &LoadProgress::default())
 }
 
@@ -453,7 +450,7 @@ pub fn load_reporting(
     path: &WorktreeRelativePath,
     files: &FileSettings,
     progress: &LoadProgress,
-) -> Result<LoadedFile, OpenError> {
+) -> Result<LoadedFile, LoadRefusal> {
     let resolved = root.resolve(path)?;
     let target = FileTarget::resolved(Arc::clone(root), resolved.path().clone());
     let opened = (root.directory(), resolved.path().as_path());
@@ -464,7 +461,7 @@ pub fn load_reporting(
         None
     };
     root.revalidate(path, &resolved)?;
-    loaded(target, opened, content)
+    Ok(loaded(target, opened, content)?)
 }
 
 /// Reads the file that a path leads to, also outside the root.
@@ -480,7 +477,7 @@ pub fn load_named(
     root: &Arc<WorktreeRoot>,
     path: &Path,
     files: &FileSettings,
-) -> Result<LoadedFile, OpenError> {
+) -> Result<LoadedFile, LoadRefusal> {
     load_named_reporting(root, path, files, &LoadProgress::default())
 }
 
@@ -494,7 +491,7 @@ pub fn load_named_reporting(
     path: &Path,
     files: &FileSettings,
     progress: &LoadProgress,
-) -> Result<LoadedFile, OpenError> {
+) -> Result<LoadedFile, LoadRefusal> {
     let target = FileTarget::of_real_path(root, real_path(path)?)?;
     read_target(target, files, progress, || {
         real_path(path).map_err(OpenError::from)
@@ -503,7 +500,7 @@ pub fn load_named_reporting(
 
 impl FileTarget {
     /// Reads the file of one stored target again.
-    pub(crate) fn load_target(&self, files: &FileSettings) -> Result<LoadedFile, OpenError> {
+    pub(crate) fn load_target(&self, files: &FileSettings) -> Result<LoadedFile, LoadRefusal> {
         match self.contained() {
             Some((root, relative)) => load(root, relative, files),
             None => read_target(self.clone(), files, &LoadProgress::default(), || {
@@ -797,7 +794,7 @@ fn read_target(
     files: &FileSettings,
     progress: &LoadProgress,
     resolve_again: impl Fn() -> Result<PathBuf, OpenError>,
-) -> Result<LoadedFile, OpenError> {
+) -> Result<LoadedFile, LoadRefusal> {
     let outside;
     let opened: Option<(&cap_fs::Dir, &Path)> = match &target.place {
         Place::Inside { root, relative } => Some((root.directory(), relative.as_path())),
@@ -808,22 +805,22 @@ fn read_target(
             }
             // A missing directory holds no file, as for a contained path.
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(OpenError::Read(error)),
+            Err(error) => return Err(OpenError::Read(error).into()),
         },
     };
     let content = match opened {
         Some((directory, name)) => match directory.symlink_metadata(name) {
             Ok(_) => Some(read_content(directory, name, files, progress)?),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(OpenError::Read(error)),
+            Err(error) => return Err(OpenError::Read(error).into()),
         },
         None => None,
     };
     if resolve_again()? != target.absolute {
-        return Err(OpenError::Named(NamedPathError::Replaced));
+        return Err(OpenError::Named(NamedPathError::Replaced).into());
     }
     match opened {
-        Some(opened) => loaded(target.clone(), opened, content),
+        Some(opened) => Ok(loaded(target.clone(), opened, content)?),
         None => Ok(LoadedFile {
             text: String::new(),
             target,

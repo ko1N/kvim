@@ -1,5 +1,6 @@
 //! Tests for the resolution of a named path and for the files outside the root.
 
+use crate::LoadRefusal;
 use std::fs;
 use std::os::unix::fs::symlink;
 
@@ -79,7 +80,7 @@ fn every_name_of_one_file_gives_one_target() {
     assert_eq!(open("../ws/in.txt"), inside);
     assert!(matches!(
         load_named(&root, &root.as_path().join(".."), &FileSettings::default()),
-        Err(OpenError::Directory)
+        Err(LoadRefusal::Open(OpenError::Directory))
     ));
 }
 

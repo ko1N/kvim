@@ -15,7 +15,7 @@ use kvim_core::PAGE_BYTES;
 use kvim_path::WorktreeConfinementError;
 use kvim_settings::FileSettings;
 
-use super::{FileIdentity, OpenError};
+use super::{FileIdentity, LoadRefusal, OpenError};
 use crate::open::{OpenRefusal, open_regular};
 
 /// The bytes of one regular file and the state that they were read in.
@@ -84,7 +84,7 @@ pub(super) fn read_content(
     path: &Path,
     files: &FileSettings,
     progress: &LoadProgress,
-) -> Result<Content, OpenError> {
+) -> Result<Content, LoadRefusal> {
     let (mut file, metadata) = open_regular(directory, path, cap_fs::OpenOptions::new().read(true))
         .map_err(|refusal| match refusal {
             OpenRefusal::Directory => OpenError::Directory,
@@ -95,13 +95,10 @@ pub(super) fn read_content(
             }
             OpenRefusal::Io(error) => OpenError::Read(error),
         })?;
-    // Reject the size before the read, so an oversized file never enters memory.
+    // Refuse the size before the read, so a large file never enters memory.
     let size = metadata.len();
     if size > files.large_file_bytes {
-        return Err(OpenError::TooLarge {
-            bytes: size,
-            max_bytes: files.large_file_bytes,
-        });
+        return Err(LoadRefusal::Large);
     }
 
     // The read stops one byte above the threshold, so a file that grows
@@ -115,27 +112,20 @@ pub(super) fn read_content(
             Ok(0) => break,
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(OpenError::Read(error)),
+            Err(error) => return Err(OpenError::Read(error).into()),
         };
         bytes.extend_from_slice(&page[..read]);
         progress.record(bytes.len() as u64, size);
     }
     if bytes.len() as u64 > files.large_file_bytes {
-        return Err(OpenError::TooLarge {
-            bytes: file
-                .metadata()
-                .map_err(OpenError::Read)?
-                .len()
-                .max(bytes.len() as u64),
-            max_bytes: files.large_file_bytes,
-        });
+        return Err(LoadRefusal::Large);
     }
     progress.record(size, size);
     let identity = FileIdentity::from_metadata(&metadata);
     let descriptor_identity =
         FileIdentity::from_metadata(&file.metadata().map_err(OpenError::Read)?);
     if descriptor_identity != identity {
-        return Err(OpenError::Confinement(WorktreeConfinementError::Replaced));
+        return Err(OpenError::Confinement(WorktreeConfinementError::Replaced).into());
     }
     Ok((bytes, identity))
 }

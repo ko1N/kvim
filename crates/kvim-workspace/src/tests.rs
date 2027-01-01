@@ -14,7 +14,7 @@ use kvim_settings::FileSettings;
 
 use super::buffer::{Buffers, FileBuffer};
 use super::durable::{DurableOutcome, FailurePoint, directory_synced, inject_failure};
-use super::file::{self, FileTarget, LoadProgress, OpenError, SaveError};
+use super::file::{self, FileTarget, LoadProgress, LoadRefusal, OpenError, SaveError};
 use super::recovery::{
     RecoveryBaseline, RecoveryRecord, recovery_record_path, write_recovery_record,
 };
@@ -48,7 +48,11 @@ fn load_path(
     path: &Path,
     settings: &FileSettings,
 ) -> Result<file::LoadedFile, OpenError> {
-    file::load(root, &relative(directory, path), settings)
+    match file::load(root, &relative(directory, path), settings) {
+        Ok(loaded) => Ok(loaded),
+        Err(LoadRefusal::Open(error)) => Err(error),
+        Err(LoadRefusal::Large) => panic!("the file is above the threshold"),
+    }
 }
 
 /// Replaces one character range of a buffer as one transaction.
@@ -125,11 +129,8 @@ fn a_load_rejects_every_unsupported_file() {
     };
     let large = directory.write("large.rs", "123456");
     assert!(matches!(
-        load_path(&root, &directory, &large, &small),
-        Err(OpenError::TooLarge {
-            bytes: 6,
-            max_bytes: 4
-        })
+        file::load(&root, &relative(&directory, &large), &small),
+        Err(LoadRefusal::Large)
     ));
 
     #[cfg(unix)]
@@ -430,7 +431,10 @@ fn a_failed_save_keeps_the_original_file() {
         &relative(&directory, &target),
         &FileSettings::default(),
     );
-    assert!(matches!(failure, Err(OpenError::Confinement(_))));
+    assert!(matches!(
+        failure,
+        Err(LoadRefusal::Open(OpenError::Confinement(_)))
+    ));
     assert_eq!(
         fs::read_to_string(&blocker).expect("the file exists"),
         "not a directory\n"

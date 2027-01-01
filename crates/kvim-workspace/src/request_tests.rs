@@ -207,5 +207,42 @@ fn a_file_whose_identity_differs_from_the_check_gives_no_result() {
         .read_settled(loaded.identity, &FileSettings::default())
         .expect("the file reads");
 
-    assert!(read.is_none());
+    assert!(matches!(read, Settled::Changing));
+}
+
+#[test]
+fn a_file_that_grew_above_the_threshold_opens_again_or_is_a_conflict() {
+    let directory = TempDir::new("reload-above");
+    directory.file("a.rs", "one\n");
+    let loaded = load_name(&directory, "a.rs");
+    directory.file("a.rs", "one\ntwo\nthree\n");
+    let files = FileSettings {
+        large_file_bytes: 8,
+        ..FileSettings::default()
+    };
+    let check = |trigger| {
+        ReloadTarget {
+            buffer: BufferId::new(1),
+            target: loaded.target.clone(),
+            trigger,
+        }
+        .check(&files, None)
+        .expect("the check reads the path")
+    };
+
+    // No line difference of a large file exists, so a clean buffer opens it.
+    let ReloadOutcome::Loaded(opened) = check(refresh(&loaded, loaded.identity)) else {
+        panic!("the clean buffer opens the large file");
+    };
+    assert!(opened.large.is_some());
+    assert!(opened.text.is_large());
+
+    // A merge reads the whole text, so unsaved changes keep the buffer.
+    let text = TextBuffer::from_text("ONE\n");
+    let merge = ReloadTrigger::Merge {
+        recorded: loaded.identity,
+        base: TextBuffer::from_text(&loaded.text),
+        text,
+    };
+    assert!(matches!(check(merge), ReloadOutcome::Conflict));
 }

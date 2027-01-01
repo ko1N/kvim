@@ -68,35 +68,18 @@ fn names(directory: &TempDir) -> Vec<String> {
 }
 
 #[test]
-fn a_size_reads_in_its_largest_unit_and_rounds_up() {
-    let cases = [
-        (9, "9 bytes"),
-        (1024, "1 KiB"),
-        (4 << 20, "4 MiB"),
-        ((4 << 20) + 1, "4.1 MiB"),
-        (5 << 29, "2.5 GiB"),
-    ];
-    for (bytes, expected) in cases {
-        assert_eq!(size_text(bytes), expected, "{bytes}");
-    }
-}
-
-#[test]
-fn an_oversized_file_reports_both_sizes() {
+fn a_file_above_the_threshold_is_refused_as_large_without_a_read() {
     let directory = TempDir::new("too-large");
     fs::File::create(directory.join("big"))
         .and_then(|file| file.set_len(21 << 20))
         .expect("the directory is writable");
-    let error = load(
+    let refusal = load(
         &root_of(&directory),
         &WorktreeRelativePath::new("big").expect("the name is relative"),
         &FileSettings::default(),
     )
-    .expect_err("the file is above the bound");
-    assert_eq!(
-        error.to_string(),
-        "21 MiB is more than the 20 MiB that one buffer holds"
-    );
+    .expect_err("the file is above the threshold");
+    assert!(matches!(refusal, LoadRefusal::Large));
 }
 
 #[test]
@@ -472,7 +455,10 @@ fn a_named_pipe_blocks_neither_a_load_nor_a_save() {
             )
         });
 
-        assert!(matches!(opened, Err(OpenError::UnsupportedKind)));
+        assert!(matches!(
+            opened,
+            Err(LoadRefusal::Open(OpenError::UnsupportedKind))
+        ));
         assert!(matches!(
             saved,
             DurableOutcome::Unchanged(SaveError::UnsupportedKind)

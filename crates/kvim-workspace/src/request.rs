@@ -20,7 +20,7 @@ use kvim_settings::FileSettings;
 use crate::durable::DurableOutcome;
 
 use super::buffer::BufferId;
-use super::file::{self, FileChange, FileIdentity, FileTarget, OpenError, SaveError};
+use super::file::{self, FileChange, FileIdentity, FileTarget, LoadRefusal, OpenError, SaveError};
 use super::recovery::{RecoveryHandle, RecoveryScan};
 use super::undo_file::{self, UndoFileError, UndoRecord};
 use crate::file::{Body, LargeBody, LoadProgress, LoadedFile, SaveIntent, WriteNotice};
@@ -521,22 +521,29 @@ impl ReloadTarget {
             (FileChange::Changed, ReloadTrigger::Compare(_)) => Ok(ReloadOutcome::Conflict),
             (FileChange::Changed, ReloadTrigger::Refresh { text, .. }) => {
                 Ok(match self.read_settled(current, files)? {
-                    Some((file, identity)) => ReloadOutcome::Followed(OutsideChange {
+                    Settled::Read(file, identity) => ReloadOutcome::Followed(OutsideChange {
                         difference: line_difference(text, &file),
                         file,
                         identity,
                     }),
-                    None => ReloadOutcome::Unsettled,
+                    Settled::Changing => ReloadOutcome::Unsettled,
+                    // The file grew above the threshold. No line difference of a
+                    // large file exists, so the clean buffer opens it again.
+                    Settled::Large => {
+                        ReloadOutcome::Loaded(self.read_again(files, state_directory)?)
+                    }
                 })
             }
             (FileChange::Changed, ReloadTrigger::Merge { base, text, .. }) => {
                 Ok(match self.read_settled(current, files)? {
-                    Some((file, identity)) => ReloadOutcome::Merged(MergedChange {
+                    Settled::Read(file, identity) => ReloadOutcome::Merged(MergedChange {
                         merge: merge_three_way(base, text, &file),
                         file,
                         identity,
                     }),
-                    None => ReloadOutcome::Unsettled,
+                    Settled::Changing => ReloadOutcome::Unsettled,
+                    // A merge reads the whole text, which a large file has not.
+                    Settled::Large => ReloadOutcome::Conflict,
                 })
             }
             (FileChange::Changed, ReloadTrigger::Read) => self
@@ -554,7 +561,7 @@ impl ReloadTarget {
         state_directory: Option<&Path>,
     ) -> Result<OpenedFile, OpenError> {
         let loaded = match self.target.load_target(files) {
-            Err(OpenError::TooLarge { .. }) => {
+            Err(LoadRefusal::Large) => {
                 let (text, identity, large) = open_large_target(&self.target, state_directory)?;
                 let text = restore_large_undo(text, &self.target, &large, files, state_directory);
                 return Ok(OpenedFile {
@@ -565,7 +572,8 @@ impl ReloadTarget {
                     large: Some(Box::new(large)),
                 });
             }
-            loaded => loaded?,
+            Err(LoadRefusal::Open(error)) => return Err(error),
+            Ok(loaded) => loaded,
         };
         let opened = opened(loaded, files, state_directory, RecoveryLookup::Skip)?;
         if opened.target != self.target {
@@ -578,22 +586,39 @@ impl ReloadTarget {
     ///
     /// The file identity before the read, during it, and after it must agree.
     /// A difference means that a writer still works on the file, so the read
-    /// gives `None`, and the next burst checks the file again.
+    /// gives `Changing`, and the next burst checks the file again.
     fn read_settled(
         &self,
         before: Option<FileIdentity>,
         files: &FileSettings,
-    ) -> Result<Option<(TextBuffer, Option<FileIdentity>)>, OpenError> {
-        let loaded = self.target.load_target(files)?;
+    ) -> Result<Settled, OpenError> {
+        let loaded = match self.target.load_target(files) {
+            Err(LoadRefusal::Large) => return Ok(Settled::Large),
+            Err(LoadRefusal::Open(error)) => return Err(error),
+            Ok(loaded) => loaded,
+        };
         if loaded.target != self.target {
             return Err(OpenError::Confinement(WorktreeConfinementError::Replaced));
         }
         let after = self.target.identity()?;
         if before != loaded.identity || after != loaded.identity {
-            return Ok(None);
+            return Ok(Settled::Changing);
         }
-        Ok(Some((TextBuffer::from_text(&loaded.text), loaded.identity)))
+        Ok(Settled::Read(
+            TextBuffer::from_text(&loaded.text),
+            loaded.identity,
+        ))
     }
+}
+
+/// What the read of the changed file of a whole buffer found.
+enum Settled {
+    /// The text of the file and the state that the read observed.
+    Read(TextBuffer, Option<FileIdentity>),
+    /// A writer still works on the file.
+    Changing,
+    /// The file is above the large-file threshold now.
+    Large,
 }
 
 impl OpenRequest {
@@ -613,7 +638,7 @@ impl OpenRequest {
         let loaded = match loaded {
             // A file above the threshold opens with the paged storage. Its
             // recovery record stores changes only (D-046).
-            Err(OpenError::TooLarge { .. }) => {
+            Err(LoadRefusal::Large) => {
                 let (target, text, identity, large) =
                     open_large(&self.root, &self.path, self.state_directory.as_deref())?;
                 let state = self.state_directory.as_deref();
@@ -632,7 +657,8 @@ impl OpenRequest {
                     large: Some(Box::new(large)),
                 });
             }
-            loaded => loaded?,
+            Err(LoadRefusal::Open(error)) => return Err(error),
+            Ok(loaded) => loaded,
         };
         opened(
             loaded,
