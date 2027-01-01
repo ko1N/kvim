@@ -4516,9 +4516,14 @@ impl From<TuiGeometryError> for WorktreeGeometryError {
 }
 
 mod idle;
+mod large_file;
 mod recovery_refused;
 mod source_change;
 
+pub use large_file::{
+    BufferLoad, BufferStorage, BufferText, BufferTextOutcome, BufferTextRange, BufferTextRefusal,
+    BufferTextRequestId, BufferTextState, WholeTextServices,
+};
 pub use recovery_refused::WorktreeRecoveryRefused;
 
 pub use source_change::{

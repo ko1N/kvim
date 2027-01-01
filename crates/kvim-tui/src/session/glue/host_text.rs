@@ -40,6 +40,7 @@ impl Session {
             bytes: u64::try_from(text.logical_len_bytes()).unwrap_or(u64::MAX),
             lines: text.line_count(),
             services,
+            save_percent: self.large.save_percent(buffer),
         }
     }
 

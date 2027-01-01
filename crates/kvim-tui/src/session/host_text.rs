@@ -69,6 +69,8 @@ pub struct HostTextState {
     pub lines: usize,
     /// Whether the services that read the whole text run.
     pub services: HostServices,
+    /// The written part of a running save of a large buffer, in percent.
+    pub save_percent: Option<u8>,
 }
 
 /// The part of the active buffer that a host reads.
