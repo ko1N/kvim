@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use kvim_core::LONG_LINE_CHARS;
 use kvim_ui::WindowId;
 use kvim_workspace::{BufferId, IndexOutcome, LargeFile, page_index_path};
 
@@ -94,13 +95,17 @@ impl Session {
             let Some(paged) = text.paged_text() else {
                 continue;
             };
-            let lines = self.visible_lines(buffer);
+            let lines = self.visible_text(buffer);
             // The last line of a running load waits for the load, not for a page.
             let readable = text.line_count() - usize::from(paged.is_loading());
-            let resident = lines.iter().all(|lines| {
-                (lines.start..lines.end.min(readable)).all(|line| {
-                    text.line_index(line)
-                        .is_ok_and(|line| paged.line_len_chars(line).is_ok())
+            let resident = lines.iter().all(|visible| {
+                (visible.lines.start..visible.lines.end.min(readable)).all(|line| {
+                    text.line_index(line).is_ok_and(|line| {
+                        paged.line_len_chars(line).is_ok_and(|len| {
+                            len <= LONG_LINE_CHARS
+                                || paged.line_part(line, visible.columns.clone()).is_ok()
+                        })
+                    })
                 })
             });
             if resident {

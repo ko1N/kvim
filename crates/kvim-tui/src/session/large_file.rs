@@ -15,7 +15,6 @@
 //! ([`LoadWait`]), and `Ctrl-C` stops that wait (D-023).
 
 use std::collections::BTreeMap;
-use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -23,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use kvim_core::{
     BufferGeneration, BufferRevision, PAGE_BYTES, PageIndex, PageNumber, PageSource, TextBuffer,
-    TextRead,
+    TextRead, VisibleText,
 };
 use kvim_ui::WindowId;
 use kvim_workspace::{
@@ -105,7 +104,7 @@ impl LargeAccess {
         text: &mut TextBuffer,
         cancellation: &CancellationToken,
         run: impl FnOnce(&mut TextBuffer) -> T,
-        lines: impl FnOnce(&T, &TextBuffer) -> Vec<Range<usize>>,
+        lines: impl FnOnce(&T, &TextBuffer) -> Vec<VisibleText>,
     ) -> (T, Option<ReadPages>) {
         let recorder = self.attach(text, cancellation);
         let value = run(text);
@@ -117,7 +116,7 @@ impl LargeAccess {
         let read = text.paged_text().is_none_or(|paged| {
             wanted
                 .into_iter()
-                .all(|lines| paged.read_around(lines).is_ok())
+                .all(|visible| paged.read_around(&visible).is_ok())
         });
         let pages = recorder
             .record
@@ -176,7 +175,7 @@ pub(crate) struct IndexJob {
 pub(crate) struct PinKey {
     buffer: BufferId,
     revision: BufferRevision,
-    lines: Vec<Range<usize>>,
+    lines: Vec<VisibleText>,
 }
 
 /// One read of the pages that the windows of one buffer show.
@@ -487,7 +486,7 @@ impl LargeFiles {
         &mut self,
         buffer: BufferId,
         text: &TextBuffer,
-        lines: Vec<Range<usize>>,
+        lines: Vec<VisibleText>,
     ) -> Option<PinJob> {
         if self.pins_running.is_some() {
             return None;

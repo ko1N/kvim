@@ -4,7 +4,7 @@
 use std::mem;
 use std::ops::Range;
 
-use kvim_core::TextBuffer;
+use kvim_core::{TextBuffer, VisibleText};
 use kvim_editor::{CommandOutcome, EditContext, EditingState, Registers};
 use kvim_workspace::BufferId;
 
@@ -59,7 +59,7 @@ impl Session {
             debug_assert!(false, "the focused window is always a leaf of the tree");
             return Some(CommandOutcome::Unhandled);
         };
-        let pins = self.visible_lines(buffer);
+        let pins = self.visible_text(buffer);
         let language_indent_width = self.language_indent_width(buffer);
         let search = self.search.active.as_ref().map(|search| &search.query);
         let Some(file) = self.buffers.get_mut(buffer) else {
@@ -69,7 +69,8 @@ impl Session {
         // The tree move reads the text as it was before the change. The
         // snapshot shares the rope, so it costs no text memory.
         let before = file.text().snapshot();
-        file.text_mut().pin_lines(pins.clone());
+        file.text_mut()
+            .pin_lines(pins.iter().map(|visible| visible.lines.clone()));
         let text = file.text_mut();
         if !text.is_large() && text.is_resident(0..text.line_count()) {
             // The windows show the complete text, so no read can fail and the
@@ -187,6 +188,37 @@ impl Session {
                     .saturating_add(usize::from(viewport.height_rows().get()))
                     .max(view.cursor().line().get() + 1);
                 first..end
+            })
+            .collect()
+    }
+
+    /// Returns the lines of one buffer that its windows show, with the source
+    /// columns that each window shows of them.
+    ///
+    /// The columns hold the cursor too, so a command on the cursor line
+    /// reads resident text (`docs/large-files.md`).
+    pub(in crate::session) fn visible_text(&self, buffer: BufferId) -> Vec<VisibleText> {
+        self.windows
+            .window_ids()
+            .into_iter()
+            .filter(|window| self.windows.buffer(*window) == Some(buffer))
+            .filter_map(|window| self.windows.state(window))
+            .map(|view| {
+                let viewport = view.viewport();
+                let first = viewport.first_line().min(view.cursor().line().get());
+                let end = viewport
+                    .first_line()
+                    .saturating_add(usize::from(viewport.height_rows().get()))
+                    .max(view.cursor().line().get() + 1);
+                let left = viewport.left_column().min(view.cursor().column().get());
+                let right = viewport
+                    .left_column()
+                    .saturating_add(usize::from(viewport.width_cells().get()))
+                    .max(view.cursor().column().get() + 1);
+                VisibleText {
+                    lines: first..end,
+                    columns: left..right,
+                }
             })
             .collect()
     }

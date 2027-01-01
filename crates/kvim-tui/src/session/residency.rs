@@ -13,11 +13,10 @@
 //! [`FarCommands`] owns the one run of the session.
 
 use std::num::{NonZeroU8, NonZeroU32};
-use std::ops::Range;
 
 use tokio_util::sync::CancellationToken;
 
-use kvim_core::{BufferRevision, EditTransaction, TextBuffer, TextRead};
+use kvim_core::{BufferRevision, EditTransaction, TextBuffer, TextRead, VisibleText};
 use kvim_editor::{
     AutoIndent, CommandOutcome, EditContext, EditingState, PendingOperator, Registers, SearchQuery,
     WindowState,
@@ -147,7 +146,7 @@ pub(crate) struct FarContext {
     pub(crate) search: Option<SearchQuery>,
     pub(crate) language_indent_width: Option<NonZeroU8>,
     /// The file of a large buffer, and the lines of its other windows.
-    pub(crate) large: Option<(LargeAccess, Vec<Range<usize>>)>,
+    pub(crate) large: Option<(LargeAccess, Vec<VisibleText>)>,
 }
 
 /// The state that one far command starts from.
@@ -239,7 +238,7 @@ impl FarCommandJob {
                 },
                 view,
             );
-            (run, text.reached_load_end(), near_lines(view))
+            (run, text.reached_load_end(), near_text(view))
         };
         let ((run, load_end, _), pages) = match large {
             // A large buffer reads each page from its file. The pages of the
@@ -260,14 +259,19 @@ impl FarCommandJob {
     }
 }
 
-/// Returns the lines that a view can show around its cursor.
+/// Returns the text that a view can show around its cursor.
 ///
-/// The view moves to its cursor behind a command, so these lines hold each
-/// row that it then shows.
-pub(crate) fn near_lines(view: &WindowState) -> Range<usize> {
-    let rows = usize::from(view.viewport().height_rows().get());
-    let line = view.cursor().line().get();
-    line.saturating_sub(rows)..line.saturating_add(rows).saturating_add(1)
+/// The view moves to its cursor behind a command, so these lines and columns
+/// hold each cell that it then shows.
+pub(crate) fn near_text(view: &WindowState) -> VisibleText {
+    let viewport = view.viewport();
+    let rows = usize::from(viewport.height_rows().get());
+    let cells = usize::from(viewport.width_cells().get());
+    let (line, column) = (view.cursor().line().get(), view.cursor().column().get());
+    VisibleText {
+        lines: line.saturating_sub(rows)..line.saturating_add(rows).saturating_add(1),
+        columns: column.saturating_sub(cells)..column.saturating_add(cells).saturating_add(1),
+    }
 }
 
 /// The far command that the session waits for.
