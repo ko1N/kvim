@@ -8,7 +8,7 @@
 use std::num::NonZeroU16;
 use std::slice;
 
-use kvim_core::{LineSplice, TextBuffer, TextRead};
+use kvim_core::{LineIndex, LineSplice, TextBuffer, TextRead};
 use kvim_settings::DisplaySettings;
 
 use super::cursor::{ColumnLimit, Cursor};
@@ -141,6 +141,32 @@ impl WindowState {
         Self {
             viewport: self.viewport.resized(height_rows, width_cells),
             ..self
+        }
+    }
+
+    /// Returns the state with its positions at or in front of the line `last`.
+    ///
+    /// It reads no text. A text that replaced another one can be shorter, and
+    /// its lines can lie on pages that are not resident yet. A cursor behind
+    /// `last` then moves to the start of `last`, and its selection ends.
+    #[must_use]
+    pub fn clamped_to_line(self, last: LineIndex) -> Self {
+        if self.cursor.line() <= last {
+            let first_line = self.viewport.first_line().min(last.get());
+            return Self {
+                anchor: self.anchor.filter(|anchor| anchor.line <= last),
+                viewport: self.viewport.with_first_line(first_line),
+                ..self
+            };
+        }
+        let first_line = self.viewport.first_line().min(last.get());
+        Self {
+            cursor: Cursor::at_line_start(last),
+            anchor: None,
+            viewport: self
+                .viewport
+                .with_first_line(first_line)
+                .with_left_column(0),
         }
     }
 

@@ -132,6 +132,19 @@ impl Cursor {
         preferred: PreferredColumn::Column(0),
     };
 
+    /// Places the cursor on the first column of one line.
+    ///
+    /// Column zero exists in every line, so the value needs no text of the
+    /// line. A window whose lines are not resident clamps its cursor with it.
+    #[must_use]
+    pub const fn at_line_start(line: LineIndex) -> Self {
+        Self {
+            line,
+            column: SourceColumn::FIRST,
+            preferred: PreferredColumn::Column(0),
+        }
+    }
+
     /// Places the cursor on the first character of the buffer.
     pub fn at_buffer_start(buffer: &TextBuffer, limit: ColumnLimit) -> TextRead<Self> {
         Self::clamped(buffer, 0, 0, limit)
