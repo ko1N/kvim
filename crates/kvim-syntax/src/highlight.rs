@@ -14,7 +14,7 @@
 //! `crates/kvim-syntax/examples/highlight.rs` is the dedicated example of this
 //! feature. It highlights one Rust fragment and prints the role of each range.
 
-use core::fmt;
+use core::{fmt, iter};
 use std::collections::HashSet;
 use std::ops::{ControlFlow, Range};
 
@@ -698,7 +698,7 @@ impl Window {
             return None;
         }
         let bytes = source.as_bytes();
-        let mut starts = core::iter::once(0).chain(
+        let mut starts = iter::once(0).chain(
             bytes
                 .iter()
                 .enumerate()

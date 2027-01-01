@@ -11,23 +11,28 @@
 //! editor also needs the syntax tree for the indent query and for the reuse
 //! input of the next parse.
 
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
+use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
-use tree_sitter::{Node, ParseOptions, ParseState, Parser, Tree};
+use tree_sitter::{InputEdit, Node, ParseOptions, ParseState, Parser, Point, Tree};
 
-use kvim_syntax::{Grammar, SyntaxHighlighter};
+use kvim_core::{CharPosition, TextBuffer, TextChange, TextRead};
+use kvim_syntax::{Grammar, HighlightSpan, LanguageCatalogEntry, SyntaxHighlighter};
 
 use super::LanguageAdapter;
 use super::{
     Analysis, AnalysisError, AnalysisInput, IndentLevel, IndentRule, IndentScope, IndentSpan,
+    SyntaxTree,
 };
 
 /// Parses one buffer version and collects its highlight spans.
 ///
 /// The parse reuses the moved tree of the previous version when the caller
 /// supplies one, so a small change does not reparse the complete buffer. The
-/// highlight walk reads the same tree and parses nothing.
+/// highlight walk reads the same tree and parses nothing. An input that names
+/// the lines of its windows walks the query over those lines alone, so an edit
+/// of a large text costs no walk of the complete tree.
 ///
 /// The caller owns `highlighter`, which keeps the compiled query of each
 /// language that it served. One analysis runs at a time, so one highlighter
@@ -53,10 +58,214 @@ where
     }
     // The highlighter reads the tree of the parse above, so one analysis
     // parses one time, and a small change parses only what it touched.
-    let highlighted = highlighter
-        .highlight_tree(entry, &tree, source, &|| cancellation.is_cancelled())
-        .map_err(AnalysisError::from)?;
-    Ok(input.analysis(tree, highlighted.spans().to_vec(), adapter.indent_rule()))
+    let lines = input.lines.clone();
+    let highlights = walk(
+        entry,
+        &tree,
+        source,
+        lines.as_deref(),
+        highlighter,
+        cancellation,
+    )?;
+    Ok(Analysis {
+        revision: input.revision,
+        source: Arc::clone(&input.source),
+        tree: SyntaxTree(tree),
+        highlights,
+        indent: adapter.indent_rule(),
+        catalog: entry,
+        lines,
+    })
+}
+
+/// Walks the highlight query over the complete tree, or over merged lines.
+fn walk(
+    entry: &'static LanguageCatalogEntry,
+    tree: &Tree,
+    source: &str,
+    lines: Option<&[Range<usize>]>,
+    highlighter: &mut SyntaxHighlighter,
+    cancellation: &CancellationToken,
+) -> Result<Vec<HighlightSpan>, AnalysisError> {
+    let signal = || cancellation.is_cancelled();
+    let Some(lines) = lines else {
+        let highlighted = highlighter.highlight_tree(entry, tree, source, &signal)?;
+        return Ok(highlighted.spans().to_vec());
+    };
+    let mut spans = Vec::new();
+    // The ranges ascend and never touch, so the spans ascend too.
+    for range in lines {
+        let line = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+        let shown = line(range.start)..line(range.end);
+        let highlighted = highlighter.highlight_tree_lines(entry, tree, source, shown, &signal)?;
+        spans.extend_from_slice(highlighted.spans());
+    }
+    Ok(spans)
+}
+
+/// Sorts line ranges, drops the empty ones, and joins the ones that touch.
+///
+/// Each open window adds one range, so the windows bound the list.
+fn merged(lines: impl IntoIterator<Item = Range<usize>>) -> Vec<Range<usize>> {
+    let mut ranges: Vec<Range<usize>> = lines
+        .into_iter()
+        .filter(|range| range.start < range.end)
+        .collect();
+    ranges.sort_by_key(|range| range.start);
+    let mut joined: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        match joined.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => joined.push(range),
+        }
+    }
+    joined
+}
+
+impl AnalysisInput {
+    /// Restricts the highlight walk to the lines that the windows show.
+    ///
+    /// Each range names zero-based lines, the end excluded. The spans of the
+    /// result cover exactly these lines and equal the same lines of a walk
+    /// over the complete tree. The parse still reads the complete text,
+    /// because the tree serves the indent query and the next parse.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[cfg(feature = "grammar-rust")] {
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    ///
+    /// use kvim_core::TextBuffer;
+    /// use kvim_language::{AnalysisInput, LanguageRegistry, SyntaxHighlighter};
+    /// use tokio_util::sync::CancellationToken;
+    ///
+    /// let registry = LanguageRegistry::first_release();
+    /// let adapter = registry.adapter(Path::new("main.rs")).expect("the feature bundles Rust");
+    /// let buffer = TextBuffer::from_text("fn one() {}\nfn two() {}\nfn three() {}\n");
+    /// let input = AnalysisInput::new(buffer.revision(), Arc::from(buffer.to_string()))
+    ///     .showing([1..2]);
+    /// let mut highlighter = SyntaxHighlighter::new();
+    /// let cancellation = CancellationToken::new();
+    /// let analysis = adapter
+    ///     .analyze(&input, &mut highlighter, &cancellation)
+    ///     .expect("the source is valid Rust");
+    /// assert!(analysis.highlights().iter().all(|span| span.line == 1));
+    /// assert!(analysis.covers(&[1..2]));
+    /// assert!(!analysis.covers(&[2..3]));
+    ///
+    /// // A scroll walks the kept tree over the new lines and parses nothing.
+    /// let scrolled = analysis
+    ///     .showing([2..3], &mut highlighter, &cancellation)
+    ///     .expect("the walk reads the kept tree");
+    /// assert!(scrolled.highlights().iter().all(|span| span.line == 2));
+    /// assert!(scrolled.covers(&[2..3]));
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn showing(mut self, lines: impl IntoIterator<Item = Range<usize>>) -> Self {
+        self.lines = Some(merged(lines));
+        self
+    }
+
+    /// Returns the reuse tree of one input.
+    fn previous_tree(&self) -> Option<&Tree> {
+        self.previous.as_ref().map(|previous| &previous.0)
+    }
+}
+
+impl Analysis {
+    /// Returns the merged lines that the spans cover, or `None` when they
+    /// cover the complete text.
+    #[must_use]
+    pub fn shown_lines(&self) -> Option<&[Range<usize>]> {
+        self.lines.as_deref()
+    }
+
+    /// Reports whether the spans cover every one of the named lines.
+    #[must_use]
+    pub fn covers(&self, lines: &[Range<usize>]) -> bool {
+        let Some(shown) = self.lines.as_deref() else {
+            return true;
+        };
+        merged(lines.iter().cloned()).iter().all(|wanted| {
+            shown
+                .iter()
+                .any(|range| range.start <= wanted.start && wanted.end <= range.end)
+        })
+    }
+
+    /// Walks the kept tree over other lines of the same revision.
+    ///
+    /// The call parses nothing, so a scroll pays for the lines that it shows.
+    /// The result keeps the revision, the tree, and the indent rule of this
+    /// analysis, and its spans cover `lines` alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AnalysisError`] for a cancelled walk and for a malformed span.
+    pub fn showing(
+        &self,
+        lines: impl IntoIterator<Item = Range<usize>>,
+        highlighter: &mut SyntaxHighlighter,
+        cancellation: &CancellationToken,
+    ) -> Result<Self, AnalysisError> {
+        let lines = merged(lines);
+        let highlights = walk(
+            self.catalog,
+            &self.tree.0,
+            &self.source,
+            Some(&lines),
+            highlighter,
+            cancellation,
+        )?;
+        Ok(Self {
+            revision: self.revision,
+            source: Arc::clone(&self.source),
+            tree: self.tree.clone(),
+            highlights,
+            indent: self.indent,
+            catalog: self.catalog,
+            lines: Some(lines),
+        })
+    }
+}
+
+/// Converts one change into the edit that moves the tree.
+pub(super) fn input_edit(before: &TextBuffer, change: &TextChange) -> TextRead<InputEdit> {
+    let start = change.range().start();
+    let end = change.range().end();
+    let start_byte = before.char_to_byte(start)?.get();
+    let start_position = point(before, start)?;
+    let replacement = change.replacement();
+    Ok(InputEdit {
+        start_byte,
+        old_end_byte: before.char_to_byte(end)?.get(),
+        new_end_byte: start_byte + replacement.len(),
+        start_position,
+        old_end_position: point(before, end)?,
+        new_end_position: advanced(start_position, replacement),
+    })
+}
+
+/// Returns the row and the byte column of one character position.
+fn point(buffer: &TextBuffer, position: CharPosition) -> TextRead<Point> {
+    let line = buffer.char_to_line(position)?;
+    let line_start = buffer.char_to_byte(buffer.line_start(line)?)?.get();
+    let column = buffer.char_to_byte(position)?.get() - line_start;
+    Ok(Point::new(line.get(), column))
+}
+
+/// Returns the position that follows inserted text.
+fn advanced(start: Point, text: &str) -> Point {
+    match text.rfind('\n') {
+        Some(index) => Point::new(
+            start.row + text.bytes().filter(|byte| *byte == b'\n').count(),
+            text.len() - index - 1,
+        ),
+        None => Point::new(start.row, start.column + text.len()),
+    }
 }
 
 /// Parses the source with the grammar of one adapter.
@@ -216,3 +425,7 @@ fn closes_scope(rule: IndentRule, rest: &str) -> bool {
     rest.trim_start_matches([' ', '\t'])
         .starts_with(rule.closing_delimiters)
 }
+
+#[cfg(test)]
+#[path = "analysis_tests.rs"]
+mod tests;

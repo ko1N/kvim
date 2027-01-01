@@ -91,13 +91,13 @@ use std::num::NonZeroU8;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
+use std::ops::Range;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
-use tree_sitter::{InputEdit, Point, Tree};
 
-use kvim_core::{
-    BufferRevision, BufferVersion, CharPosition, EditTransaction, TextBuffer, TextChange, TextRead,
-};
+use tree_sitter::Tree;
+
+use kvim_core::{BufferRevision, BufferVersion, EditTransaction, TextBuffer, TextRead};
 
 mod analysis;
 #[cfg(feature = "grammar-asm")]
@@ -562,7 +562,7 @@ impl SyntaxTree {
         // The changes ascend, so the edits run backward. Every remaining change
         // then keeps the coordinates that the tree still holds.
         for change in tx.changes().iter().rev() {
-            self.0.edit(&input_edit(before, change)?);
+            self.0.edit(&analysis::input_edit(before, change)?);
         }
         Ok(self)
     }
@@ -580,6 +580,8 @@ pub struct AnalysisInput {
     revision: BufferRevision,
     source: Arc<str>,
     previous: Option<SyntaxTree>,
+    /// The merged lines that the highlight walk visits, or `None` for all.
+    lines: Option<Vec<Range<usize>>>,
 }
 
 impl AnalysisInput {
@@ -590,6 +592,7 @@ impl AnalysisInput {
             revision: revision.into(),
             source,
             previous: None,
+            lines: None,
         }
     }
 
@@ -634,6 +637,10 @@ pub struct Analysis {
     /// The result carries the rule, so an indent query needs no adapter lookup
     /// and no language of its own.
     indent: IndentRule,
+    /// The grammar and the query of the tree, for a walk of other lines.
+    catalog: &'static LanguageCatalogEntry,
+    /// The merged lines that the spans cover, or `None` for all.
+    lines: Option<Vec<Range<usize>>>,
 }
 
 impl Analysis {
@@ -1283,59 +1290,5 @@ impl BufferSyntax {
             return None;
         }
         analysis.indent_level(byte).ok()
-    }
-}
-
-impl AnalysisInput {
-    /// Builds one analysis result from parsed parts.
-    fn analysis(&self, tree: Tree, highlights: Vec<HighlightSpan>, indent: IndentRule) -> Analysis {
-        Analysis {
-            revision: self.revision,
-            source: Arc::clone(&self.source),
-            tree: SyntaxTree(tree),
-            highlights,
-            indent,
-        }
-    }
-
-    /// Returns the reuse tree of one input.
-    fn previous_tree(&self) -> Option<&Tree> {
-        self.previous.as_ref().map(|previous| &previous.0)
-    }
-}
-
-/// Converts one change into the edit that moves the tree.
-fn input_edit(before: &TextBuffer, change: &TextChange) -> TextRead<InputEdit> {
-    let start = change.range().start();
-    let end = change.range().end();
-    let start_byte = before.char_to_byte(start)?.get();
-    let start_position = point(before, start)?;
-    let replacement = change.replacement();
-    Ok(InputEdit {
-        start_byte,
-        old_end_byte: before.char_to_byte(end)?.get(),
-        new_end_byte: start_byte + replacement.len(),
-        start_position,
-        old_end_position: point(before, end)?,
-        new_end_position: advanced(start_position, replacement),
-    })
-}
-
-/// Returns the row and the byte column of one character position.
-fn point(buffer: &TextBuffer, position: CharPosition) -> TextRead<Point> {
-    let line = buffer.char_to_line(position)?;
-    let line_start = buffer.char_to_byte(buffer.line_start(line)?)?.get();
-    let column = buffer.char_to_byte(position)?.get() - line_start;
-    Ok(Point::new(line.get(), column))
-}
-
-/// Returns the position that follows inserted text.
-fn advanced(start: Point, text: &str) -> Point {
-    match text.rfind('\n') {
-        Some(index) => Point::new(
-            start.row + text.bytes().filter(|byte| *byte == b'\n').count(),
-            text.len() - index - 1,
-        ),
-        None => Point::new(start.row, start.column + text.len()),
     }
 }
