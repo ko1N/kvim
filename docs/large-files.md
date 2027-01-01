@@ -76,6 +76,14 @@ A file can hold one line of many GiB. No part of kvim reads a complete line for 
 - `$`, `0`, `f`, and `w` on such a line read pages as every other command does. A far target runs on a worker.
 - The line input measures only the part that it draws. Its cost does not depend on the length of the line.
 
+A long line holds more than 65,535 characters. A short line reads and aligns as a whole, as today.
+
+- A row of a long line reads one character for each cell from its horizontal place. A combining mark takes no cell, so many marks can end the row early.
+- A long line shows no colors and no diagnostic underline. Both count bytes from the line start, which the row does not read.
+- The pages of a window hold each short line. Of a long line they hold its start, its visible columns, and its end, with one page on each side.
+- A step over the clusters of a long line reads 32 characters beyond the clusters that it passes.
+  A cluster longer than that can split. The Stream-Safe Text Format of Unicode (UAX #15) allows 31 characters.
+
 ### Search
 
 - A frame colors the matches of the visible lines, as today.
@@ -285,6 +293,8 @@ Every setting lives in `EditorSettings`. The page size and the cache size are co
 | Undo file texts | `T` | The same rule as one text in memory. |
 | Recovery log | none | Structure: the changes since the last save. A save removes it. |
 | Line with colors | 65,535 characters | The widest row that a terminal reports. |
+| Long line | above 65,535 characters | The same anchor. A row reads only its visible part. |
+| Characters of one cluster in a long line | 32 | The Stream-Safe Text Format of Unicode (UAX #15): a base and 30 marks. |
 | Jobs of one buffer | one running and one waiting of each kind | Structure. |
 | Open descriptors | none | The system refuses, and kvim shows the cause. |
 | Rows of a list, bytes of a float, output of a process | none | Structure: what the user reached; the pipe stops the process. |

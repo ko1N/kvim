@@ -1238,6 +1238,10 @@ visible or completely outside the viewport. The cursor therefore always
 stays inside the supplied row, including at the start and end of the text. A
 caret notation is also completely visible or completely outside.
 
+The painter walks back from the cursor to the left edge and forward to the
+right edge. So it measures only the cells that it draws, and its cost does not
+depend on the text length.
+
 The painter rejects an empty area, an area whose height is not one row, and an
 area outside the supplied buffer. It validates all content and geometry before
 it changes the buffer. Every error therefore leaves the buffer unchanged. The

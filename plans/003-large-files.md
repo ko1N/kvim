@@ -180,12 +180,19 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   A large buffer reports no lone carriage return: the list of positions does not fit a large file, and no protocol reads one.
   A buffer whose load ended early is read-only.
 
-- [ ] Slice 13: Draw and measure long lines by their visible part
+- [x] Slice 13: Draw and measure long lines by their visible part
   Goal: A window keeps its horizontal place as a character. The renderer and the line input measure only what they draw.
   Acceptance: A line of 1 GiB scrolls sideways and edits without a read of the complete line. The row scan and the line input cost no longer depend on the line length.
   Verification: Render tests and unit tests of the line input; one test with a page source that counts its reads.
   Depends on: 11
   Parallel: yes with 12 - the renderer
+  Done. `LONG_LINE_CHARS` (65,535) splits short and long lines. `TextBuffer::line_part` reads the columns of one line.
+  `ShownLine` of `kvim-tui` is the row of the renderer, the cursor cell, and the pointer. A search marks the visible part.
+  `VisibleText` adds the visible columns to the pins. `PagedText::read_around` reads the start, the columns, and the end of a long line.
+  The cluster steps of `grapheme.rs` read 32 characters beyond the clusters they pass, so `h`, `l`, `x`, and typing stay local.
+  `LineInput` walks back from the cursor and measures no other cell.
+  A long line shows no colors and no diagnostic underline. `kvim-embed` still reads whole lines; slice 24 owns the host.
+  The tests use lines of 4 MiB with counting page sources. No terminal run with a line of 1 GiB took place.
 
 - [ ] Slice 14: Save a large file
   Goal: The file lane streams the pieces into a staged file, renames it, and returns the new index. The buffer then holds one piece.
