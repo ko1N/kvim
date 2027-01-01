@@ -215,3 +215,46 @@ fn a_text_and_a_prefix_above_the_former_bounds_clip_at_the_field_width() {
     assert_eq!(cursor, Position::new(7, 0));
     assert_eq!(row(&target, area), "pppppppx");
 }
+
+#[test]
+fn the_visible_start_walks_back_from_the_cursor_only() {
+    // Five cells fit before the cursor cell of a field of six cells.
+    assert_eq!(
+        visible_start("> ", "abc", 6),
+        VisibleStart {
+            prefix: 0,
+            text: 0,
+            cells: 5
+        }
+    );
+    assert_eq!(
+        visible_start("> ", "abcd", 6),
+        VisibleStart {
+            prefix: 1,
+            text: 0,
+            cells: 5
+        }
+    );
+    // A wide character is visible completely or not at all.
+    assert_eq!(
+        visible_start("> ", "a\u{4e2d}\u{4e2d}\u{4e2d}", 6),
+        VisibleStart {
+            prefix: 2,
+            text: 4,
+            cells: 4
+        }
+    );
+}
+
+#[test]
+fn a_text_of_many_mebibytes_paints_the_cells_around_the_cursor() {
+    let text = format!("{}tail{}", "a".repeat(8 << 20), "b".repeat(8 << 20));
+    let cursor = (8 << 20) + 4;
+    let area = Rect::new(0, 0, 8, 1);
+    let mut target = Buffer::empty(area);
+
+    let position = LineInput::render(&mut target, area, ": ", &text, cursor, styles())
+        .expect("the field is valid");
+    assert_eq!(position, Position::new(7, 0));
+    assert_eq!(row(&target, area), "aaatailb");
+}

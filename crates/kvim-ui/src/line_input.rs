@@ -162,15 +162,13 @@ impl LineInput {
         validate_cursor(text, cursor_offset)?;
         validate_area(area, *target.area())?;
 
-        let cursor_cells = text_width(prefix).saturating_add(text_width(&text[..cursor_offset]));
-        let cells_before = visible_cells_before_cursor(prefix, &text[..cursor_offset], area.width);
-        let scroll_cells = cursor_cells.saturating_sub(cells_before);
+        let start = visible_start(prefix, &text[..cursor_offset], area.width);
 
         clear_area(target, area, styles.field);
-        paint_visible(target, area, prefix, text, scroll_cells, styles);
+        paint_visible(target, area, prefix, text, start, styles);
 
         let cursor_x = area.x.saturating_add(
-            u16::try_from(cells_before).expect("the visible width is below the u16 row width"),
+            u16::try_from(start.cells).expect("the visible width is below the u16 row width"),
         );
         debug_assert!(
             cursor_x < area.right(),
@@ -208,17 +206,47 @@ fn validate_area(area: Rect, buffer: Rect) -> Result<(), LineInputError> {
     Ok(())
 }
 
-fn visible_cells_before_cursor(prefix: &str, before_cursor: &str, width: u16) -> usize {
+/// The first visible character of the field and the cells before the cursor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct VisibleStart {
+    /// The byte offset of the first visible prefix character. The prefix
+    /// length hides the complete prefix.
+    prefix: usize,
+    /// The byte offset of the first visible text character.
+    text: usize,
+    /// The cells between the first visible character and the cursor.
+    cells: usize,
+}
+
+/// Returns the start of the largest suffix before the cursor that leaves one
+/// cell for the terminal cursor.
+///
+/// The walk goes back from the cursor and stops at the left edge, so it reads
+/// only the characters that the field draws, on a text of any length.
+fn visible_start(prefix: &str, before_cursor: &str, width: u16) -> VisibleStart {
     let available = usize::from(width.saturating_sub(1));
-    let mut visible = 0_usize;
-    for value in prefix.chars().chain(before_cursor.chars()).rev() {
+    let mut start = VisibleStart {
+        prefix: prefix.len(),
+        text: before_cursor.len(),
+        cells: 0,
+    };
+    for (offset, value) in before_cursor.char_indices().rev() {
         let cells = char_width(value);
-        if visible.saturating_add(cells) > available {
-            break;
+        if start.cells.saturating_add(cells) > available {
+            return start;
         }
-        visible += cells;
+        start.cells += cells;
+        start.text = offset;
     }
-    visible
+    for (offset, value) in prefix.char_indices().rev() {
+        let cells = char_width(value);
+        if start.cells.saturating_add(cells) > available {
+            return start;
+        }
+        start.cells += cells;
+        start.prefix = offset;
+    }
+    start
 }
 
 fn clear_area(target: &mut Buffer, area: Rect, style: Style) {
@@ -236,11 +264,10 @@ fn paint_visible(
     area: Rect,
     prefix: &str,
     text: &str,
-    scroll_cells: usize,
+    start: VisibleStart,
     styles: LineInputStyles,
 ) {
-    let (prefix_start, prefix_skip) = byte_offset_after_cells(prefix, scroll_cells);
-    let prefix_visible = shown_within(&prefix[prefix_start..], usize::from(area.width));
+    let prefix_visible = shown_within(&prefix[start.prefix..], usize::from(area.width));
     let prefix_width = text_width(&prefix_visible);
     if !prefix_visible.is_empty() {
         target.set_stringn(
@@ -252,8 +279,11 @@ fn paint_visible(
         );
     }
 
-    let text_skip = scroll_cells.saturating_sub(prefix_skip);
-    let (text_start, _) = byte_offset_after_cells(text, text_skip);
+    let text_start = if start.prefix < prefix.len() {
+        0
+    } else {
+        start.text
+    };
     let text_x = area
         .x
         .saturating_add(u16::try_from(prefix_width).unwrap_or(area.width));
@@ -296,17 +326,6 @@ fn push_shown(shown: &mut String, value: char) {
         }
         value => shown.push(value),
     }
-}
-
-fn byte_offset_after_cells(text: &str, cells: usize) -> (usize, usize) {
-    let mut skipped = 0_usize;
-    for (offset, value) in text.char_indices() {
-        if skipped >= cells {
-            return (offset, skipped);
-        }
-        skipped = skipped.saturating_add(char_width(value));
-    }
-    (text.len(), skipped)
 }
 
 fn text_width(text: &str) -> usize {
