@@ -167,12 +167,18 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   The terminal run: 10.9 GiB show at once and load in 12 seconds with 14 MiB of memory. `G`, `:N`, and a search wait and arrive.
   A large buffer has no save, no recovery record, no undo file, and no reload yet. Slices 14 to 16 add them.
 
-- [ ] Slice 12: Edit a large file
+- [x] Slice 12: Edit a large file
   Goal: Transactions, undo, redo, registers, and dot-repeat work on the paged storage. Until this slice a large file is read-only.
   Acceptance: An edit before the end of the load keeps working while the buffer grows. A delete above the threshold works and fills no register, with a message. The change marks move with the edits.
   Verification: Session tests for edits during the load, for undo, and for the register rule.
   Depends on: 11
   Parallel: no - the session
+  Done. `paged_edit.rs` holds the undo steps, the open step, the line and text splices, and the draft of a compound command.
+  A seeded test applies equal edits to a rope buffer and a large buffer and compares each splice and each history move.
+  An edit at the loaded end returns `EditError::LoadingEnd`, and the command waits for the load as `G` does.
+  A text above the register limit gives a mark and no register value. The delete works, and a message says so.
+  A large buffer reports no lone carriage return: the list of positions does not fit a large file, and no protocol reads one.
+  A buffer whose load ended early is read-only.
 
 - [ ] Slice 13: Draw and measure long lines by their visible part
   Goal: A window keeps its horizontal place as a character. The renderer and the line input measure only what they draw.
