@@ -154,12 +154,18 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   Done. `write_page_index` and `read_page_index` keep the index below `kvim/page-index` of the state directory.
   A hit costs one read of the last page for its checksum, and no index pass. Slice 11 calls both from the file lane.
 
-- [ ] Slice 11: Open and show a large file
+- [x] Slice 11: Open and show a large file
   Goal: A file above the threshold opens with the paged storage. The view shows at once, the buffer grows with the index, and the winbar shows the progress.
   Acceptance: Every motion and search works in the loaded part. `G` waits for the load with the notice, and `Ctrl-C` stops it. Each window pins its pages before its view changes. No frame reads a file. The opening notice names the features that are off.
   Verification: Session tests with a page source of the test, and one terminal run with a file of 10 GiB.
   Depends on: 4, 9
   Parallel: no - the session
+  Done. `TextBuffer::paged` puts `PagedText` behind the buffer interface. `session/large_file.rs` owns the files, the loads, and the pages.
+  The index pass runs in parts: `IndexRequest::run_chunk` reads one batch, and the loop starts the next part.
+  A read of the last loaded line waits for the load. A far command brings the pages of its view, and `PinJob` reads every other view.
+  Each page keeps a line table, so a line read costs no scan of the page.
+  The terminal run: 10.9 GiB show at once and load in 12 seconds with 14 MiB of memory. `G`, `:N`, and a search wait and arrive.
+  A large buffer has no save, no recovery record, no undo file, and no reload yet. Slices 14 to 16 add them.
 
 - [ ] Slice 12: Edit a large file
   Goal: Transactions, undo, redo, registers, and dot-repeat work on the paged storage. Until this slice a large file is read-only.
