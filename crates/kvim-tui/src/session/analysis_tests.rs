@@ -16,6 +16,7 @@ fn a_buffer_without_a_path_needs_no_analysis_job() {
     let mut cx = AnalysisCx {
         buffers: &buffers,
         active,
+        shown: Vec::new(),
         picker: None,
     };
     assert!(state.take_request(&mut cx).is_none());
@@ -54,6 +55,7 @@ fn a_deadline_marks_the_revision_as_failed_so_no_job_repeats() {
     let mut cx = AnalysisCx {
         buffers: &buffers,
         active,
+        shown: Vec::new(),
         picker: None,
     };
     assert_eq!(state.fail(&mut cx), Redraw::Skipped, "nothing was painted");
@@ -80,6 +82,7 @@ fn a_cancelled_result_clears_the_slot_and_reaches_the_log() {
     let mut cx = AnalysisCx {
         buffers: &buffers,
         active,
+        shown: Vec::new(),
         picker: None,
     };
     let result = AnalysisResult {

@@ -217,12 +217,14 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   Depends on: 11
   Parallel: yes with 18
 
-- [ ] Slice 20: Restrict the highlight query walk to the visible lines
+- [x] Slice 20: Restrict the highlight query walk to the visible lines
   Goal: An analysis of a whole file walks the highlight query over the lines that the windows show.
   Acceptance: An edit in a file near the threshold costs no walk of the complete tree. The spans of the visible lines are equal to a complete walk.
   Verification: A test that compares both walks for each bundled grammar.
   Depends on: 5
   Parallel: yes - `kvim-syntax` and `kvim-language`
+  Done. `highlight_tree_lines` walks one line range, `AnalysisInput::showing` and `Analysis::showing` carry the lines, and the session walks its windows with one screen on each side.
+  A scroll past the walked lines sends a walk of the kept tree without a parse. The session wiring in `kvim-tui` was needed for the goal.
 
 ### Lists and floats
 

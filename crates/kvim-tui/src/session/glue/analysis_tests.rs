@@ -119,3 +119,37 @@ fn a_buffer_without_an_adapter_needs_no_analysis_and_stays_editable() {
     press_code(&mut session, KeyCode::Esc);
     assert_eq!(session.buffer().to_string(), "more plain text\n");
 }
+
+#[test]
+fn an_analysis_walks_the_shown_lines_and_a_scroll_walks_the_kept_tree() {
+    let text: String = (0..300)
+        .map(|index| format!("fn f{index}() {{}}\n"))
+        .collect();
+    let (_directory, mut session) = opened("main.rs", &text);
+    resize(&mut session, 80, 20);
+    assert_eq!(run_analysis(&mut session), Redraw::Needed);
+    let last_line = |session: &Session| {
+        session
+            .visible()
+            .highlights(session.active())
+            .iter()
+            .map(|span| span.line)
+            .max()
+            .expect("the shown lines carry spans")
+    };
+    assert!(
+        last_line(&session) < 60,
+        "the walk visits the shown lines and one screen below them"
+    );
+    assert!(
+        session.take_analysis_request().is_none(),
+        "the walked lines cover the window"
+    );
+
+    // A jump to the end leaves the walked lines, so a walk of the same
+    // revision colors the new lines.
+    press(&mut session, 'G');
+    assert_eq!(run_analysis(&mut session), Redraw::Needed);
+    assert_eq!(last_line(&session), 299);
+    assert!(session.take_analysis_request().is_none());
+}

@@ -5,6 +5,7 @@
 //! version is rejected. See `docs/language-services.md`.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync;
 use std::sync::{Arc, Mutex};
 
@@ -89,15 +90,14 @@ impl AnalysisTarget {
 /// A buffer job carries a snapshot of the buffer, which shares the text and
 /// copies nothing. The worker builds the one string that the parser reads, so
 /// an edit never copies the complete text on the terminal event loop.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the value holds one snapshot and moves once into its request, so the size gap costs one copy"
-)]
 pub(super) enum AnalysisSource {
     /// The snapshot of one buffer revision.
     Buffer(TextBuffer),
     /// The bounded text of one picker preview.
     Preview(String),
+    /// The accepted analysis of the current revision, whose kept tree a
+    /// scroll walks over other lines without a parse.
+    Walk(Analysis),
 }
 
 /// One analysis job that the bounded worker service runs.
@@ -112,6 +112,8 @@ pub struct AnalysisRequest {
     revision: BufferRevision,
     /// The moved tree of the previous buffer version, if the session holds it.
     reuse: Option<SyntaxTree>,
+    /// The lines that the highlight walk visits, or `None` for all of them.
+    lines: Option<Vec<Range<usize>>>,
     /// The highlighter that the session owns.
     ///
     /// One analysis runs at a time, so the jobs share one highlighter and every
@@ -137,18 +139,28 @@ impl AnalysisRequest {
     /// so a superseded job stops as early as the parser allows.
     #[must_use]
     pub fn run(self, cancellation: &CancellationToken) -> AnalysisResult {
+        let mut highlighter = self
+            .highlighter
+            .lock()
+            .unwrap_or_else(sync::PoisonError::into_inner);
         let source: Arc<str> = match self.source {
             AnalysisSource::Buffer(text) => Arc::from(text.to_string()),
             AnalysisSource::Preview(text) => Arc::from(text),
+            AnalysisSource::Walk(accepted) => {
+                let lines = self.lines.unwrap_or_default();
+                return AnalysisResult {
+                    target: self.target,
+                    outcome: accepted.showing(lines, &mut highlighter, cancellation),
+                };
+            }
         };
         let mut input = AnalysisInput::new(self.revision, source);
         if let Some(tree) = self.reuse {
             input = input.reusing(tree);
         }
-        let mut highlighter = self
-            .highlighter
-            .lock()
-            .unwrap_or_else(sync::PoisonError::into_inner);
+        if let Some(lines) = self.lines {
+            input = input.showing(lines);
+        }
         AnalysisResult {
             target: self.target,
             outcome: self.adapter.analyze(&input, &mut highlighter, cancellation),
@@ -189,12 +201,34 @@ impl BufferAnalysis {
     }
 }
 
+/// Returns the lines that one buffer analysis walks for the shown lines.
+///
+/// The walk adds one screen above and one below each window, so a scroll of
+/// less than a screen keeps its colors while the next walk runs. A buffer that
+/// no window shows walks the complete tree.
+fn walked_lines(shown: &[Range<usize>]) -> Option<Vec<Range<usize>>> {
+    if shown.is_empty() {
+        return None;
+    }
+    Some(
+        shown
+            .iter()
+            .map(|range| {
+                let height = range.end - range.start;
+                range.start.saturating_sub(height)..range.end.saturating_add(height)
+            })
+            .collect(),
+    )
+}
+
 /// What one analysis call reads and may update outside the analysis state.
 pub(super) struct AnalysisCx<'a> {
     /// The loaded buffers, which supply the text of a buffer job.
     pub(super) buffers: &'a Buffers,
     /// The buffer that the focused window shows.
     pub(super) active: BufferId,
+    /// The lines of that buffer that its windows show.
+    pub(super) shown: Vec<Range<usize>>,
     /// The open picker, which supplies and receives the preview highlight.
     pub(super) picker: Option<&'a mut PickerState>,
 }
@@ -282,6 +316,7 @@ impl AnalysisState {
             source: AnalysisSource::Preview(source),
             revision: BufferRevision::default(),
             reuse: None,
+            lines: None,
             highlighter: Arc::clone(&self.highlighter),
         })
     }
@@ -311,13 +346,30 @@ impl AnalysisState {
             return None;
         }
         let entry = self.buffers.entry(buffer).or_default();
-        if entry
+        if entry.failed == Some(revision) {
+            return None;
+        }
+        let lines = walked_lines(&cx.shown);
+        if let Some(accepted) = entry
             .syntax
             .analysis()
-            .is_some_and(|analysis| analysis.revision() == revision)
-            || entry.failed == Some(revision)
+            .filter(|analysis| analysis.revision() == revision)
         {
-            return None;
+            // The text is current. A scroll past the walked lines walks the
+            // kept tree again and parses nothing.
+            if accepted.covers(&cx.shown) {
+                return None;
+            }
+            self.pending = Some(target.clone());
+            return Some(AnalysisRequest {
+                target,
+                adapter,
+                source: AnalysisSource::Walk(accepted.clone()),
+                revision,
+                reuse: None,
+                lines,
+                highlighter: Arc::clone(&self.highlighter),
+            });
         }
         let reuse = entry
             .reuse
@@ -332,6 +384,7 @@ impl AnalysisState {
             source: AnalysisSource::Buffer(file.text().snapshot()),
             revision,
             reuse,
+            lines,
             highlighter: Arc::clone(&self.highlighter),
         })
     }

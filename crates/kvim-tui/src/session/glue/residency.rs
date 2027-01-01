@@ -154,7 +154,7 @@ impl Session {
     /// Returns the lines of one buffer that its windows show.
     ///
     /// `TextBuffer::pin_lines` adds one page on each side of each range.
-    fn visible_lines(&self, buffer: BufferId) -> Vec<Range<usize>> {
+    pub(in crate::session) fn visible_lines(&self, buffer: BufferId) -> Vec<Range<usize>> {
         self.windows
             .window_ids()
             .into_iter()

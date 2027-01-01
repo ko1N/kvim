@@ -34,6 +34,7 @@ impl Session {
         let mut cx = AnalysisCx {
             buffers: &self.buffers,
             active,
+            shown: self.visible_lines(active),
             picker: self.picker.open.as_mut(),
         };
         self.analysis.take_request(&mut cx)
@@ -50,6 +51,7 @@ impl Session {
         let mut cx = AnalysisCx {
             buffers: &self.buffers,
             active,
+            shown: self.visible_lines(active),
             picker: self.picker.open.as_mut(),
         };
         self.analysis.apply_result(result, &mut cx, &mut self.out)
@@ -73,6 +75,7 @@ impl Session {
         let mut cx = AnalysisCx {
             buffers: &self.buffers,
             active,
+            shown: self.visible_lines(active),
             picker: self.picker.open.as_mut(),
         };
         self.analysis.fail(&mut cx)

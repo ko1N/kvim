@@ -507,8 +507,14 @@ synchronous highlighter directly.
 
 The standalone language adapter reparses buffer content incrementally after an
 edit transaction, so a small change does not reparse the complete buffer. The
-highlight of that analysis reads the same tree through `highlight_tree`, so one
-analysis parses one time. The query walk still visits the complete tree.
+highlight of that analysis reads the same tree through `highlight_tree_lines`,
+so one analysis parses one time. The query walk visits only the lines that the
+windows show, with one screen above and one below each window. So an edit of a
+file near the large-file threshold costs no walk of the complete tree. The spans
+of those lines equal the same lines of a complete walk, and a test compares both
+walks for each bundled grammar. A scroll past the walked lines walks the kept
+tree of the same revision again and parses nothing. A picker preview still
+walks its complete text.
 
 A failed analysis of one buffer revision is final. The editor shows that
 revision as plain text and asks again only after the text changed. A cancelled
