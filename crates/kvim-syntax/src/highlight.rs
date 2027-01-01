@@ -16,7 +16,7 @@
 
 use core::fmt;
 use std::collections::HashSet;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 
 use tree_sitter::{
     Node, ParseOptions, ParseState, Parser, Query, QueryCaptures, QueryCursor, StreamingIterator,
@@ -298,7 +298,72 @@ impl SyntaxHighlighter {
         let errors = collect_errors(tree, source);
 
         let query = self.query(entry)?;
-        let spans = collect_spans(query, tree, source, cancellation)?;
+        let spans = collect_spans(query, tree, source, Window::whole(source), cancellation)?;
+
+        Ok(Highlighted { spans, errors })
+    }
+
+    /// Highlights the lines of one range of a fragment that the caller parsed.
+    ///
+    /// The query walk visits only the nodes that touch the range, so an editor
+    /// that shows a few screens of a large text pays for those screens and not
+    /// for the complete tree. The spans and the syntax errors are exactly the
+    /// ones of [`SyntaxHighlighter::highlight_tree`] whose line lies in
+    /// `lines`. A range past the last line answers no span. `tree` must be the
+    /// tree of `source` in the grammar of `entry`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[cfg(feature = "grammar-rust")] {
+    /// use kvim_syntax::{NeverCancelled, SyntaxHighlighter};
+    ///
+    /// let entry = kvim_syntax::language("rust").expect("the feature bundles Rust");
+    /// let source = "fn one() {}\nfn two() {}\nfn three() {}\n";
+    /// let mut parser = tree_sitter::Parser::new();
+    /// parser
+    ///     .set_language(&(entry.grammar().language)())
+    ///     .expect("the grammar loads");
+    /// let tree = parser.parse(source, None).expect("the parser returns a tree");
+    ///
+    /// let mut highlighter = SyntaxHighlighter::new();
+    /// let shown = highlighter
+    ///     .highlight_tree_lines(entry, &tree, source, 1..2, &NeverCancelled)
+    ///     .expect("the fragment stays inside every bound");
+    /// let whole = highlighter
+    ///     .highlight_tree(entry, &tree, source, &NeverCancelled)
+    ///     .expect("the fragment stays inside every bound");
+    /// let second: Vec<_> = whole.spans().iter().filter(|span| span.line == 1).copied().collect();
+    /// assert_eq!(shown.spans(), second.as_slice());
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HighlightFailure`] as [`SyntaxHighlighter::highlight_tree`]
+    /// does.
+    pub fn highlight_tree_lines(
+        &mut self,
+        entry: &'static LanguageCatalogEntry,
+        tree: &Tree,
+        source: &str,
+        lines: Range<u32>,
+        cancellation: &dyn CancellationSignal,
+    ) -> Result<Highlighted, HighlightFailure> {
+        if cancellation.is_cancelled() {
+            return Err(HighlightFailure::Cancelled);
+        }
+        if tree.root_node().end_byte() > source.len() {
+            return Err(HighlightFailure::MalformedRanges);
+        }
+        let Some(window) = Window::of_lines(source, lines.clone()) else {
+            return Ok(Highlighted::default());
+        };
+        let mut errors = collect_errors(tree, source);
+        errors.retain(|error| lines.contains(&error.line));
+
+        let query = self.query(entry)?;
+        let spans = collect_spans(query, tree, source, window, cancellation)?;
 
         Ok(Highlighted { spans, errors })
     }
@@ -509,15 +574,20 @@ impl<'tree> CaptureStream<'_, 'tree, '_, '_> {
 /// wins, and the other captures of a replaced match leave the walk. These
 /// rules are the rules of `tree-sitter-highlight`, whose walk this function
 /// replaced, because that crate parses the text again for each request.
+///
+/// The walk paints only the bytes of `window`. The query cursor visits only
+/// the nodes that touch it, so a window of a few lines costs a few lines.
 fn collect_spans(
     query: &Query,
     tree: &Tree,
     source: &str,
+    window: Window,
     cancellation: &dyn CancellationSignal,
 ) -> Result<Vec<HighlightSpan>, HighlightFailure> {
     let names = query.capture_names();
     let bytes = source.as_bytes();
     let mut cursor = QueryCursor::new();
+    cursor.set_byte_range(window.start..window.end);
     let mut stream = CaptureStream {
         captures: cursor.captures(query, tree.root_node(), bytes),
         replaced: HashSet::new(),
@@ -529,14 +599,24 @@ fn collect_spans(
         names,
         spans: Vec::new(),
         active: Vec::new(),
-        lines: LineCursor::default(),
-        painted: 0,
+        lines: LineCursor {
+            position: window.start,
+            line: window.line,
+            line_start: window.start,
+        },
+        painted: window.start,
+        limit: window.end,
     };
     loop {
         if cancellation.is_cancelled() {
             return Err(HighlightFailure::Cancelled);
         }
-        let Some(next) = stream.peek() else {
+        // A capture that starts at the end of the window paints nothing
+        // inside it, so the walk ends as if no capture were left.
+        let Some(next) = stream
+            .peek()
+            .filter(|next| next.node.start_byte() < window.end)
+        else {
             // No capture is left, so each active capture ends in turn.
             let Some(end) = walk.active.last().map(|(end, _)| *end) else {
                 break;
@@ -581,6 +661,62 @@ struct SpanWalk<'a> {
     lines: LineCursor,
     /// The byte offset up to which the walk painted the fragment.
     painted: usize,
+    /// The byte offset after the last byte that the walk paints.
+    limit: usize,
+}
+
+/// The bytes of a fragment that one walk paints.
+#[derive(Clone, Copy, Debug)]
+struct Window {
+    /// The first byte, which starts a line.
+    start: usize,
+    /// The byte after the last painted byte.
+    end: usize,
+    /// The zero-based line that starts at [`Window::start`].
+    line: usize,
+}
+
+impl Window {
+    /// Returns the window of the complete fragment.
+    const fn whole(source: &str) -> Self {
+        Self {
+            start: 0,
+            end: source.len(),
+            line: 0,
+        }
+    }
+
+    /// Returns the window of one line range, or `None` for an empty range and
+    /// for a range that starts past the last line.
+    ///
+    /// The scan counts the line ends up to the end of the range, which costs
+    /// far less than the query walk over the nodes before the range.
+    fn of_lines(source: &str, lines: Range<u32>) -> Option<Self> {
+        let first = usize::try_from(lines.start).ok()?;
+        let after = usize::try_from(lines.end).ok()?;
+        if first >= after {
+            return None;
+        }
+        let bytes = source.as_bytes();
+        let mut starts = core::iter::once(0).chain(
+            bytes
+                .iter()
+                .enumerate()
+                .filter(|(_, byte)| **byte == b'\n')
+                .map(|(index, _)| index + 1),
+        );
+        let start = starts.nth(first)?;
+        if start >= bytes.len() && first > 0 {
+            // The text ends with a line end, and the line after it is empty.
+            return None;
+        }
+        let end = starts.nth(after - first - 1).unwrap_or(bytes.len());
+        Some(Self {
+            start,
+            end,
+            line: first,
+        })
+    }
 }
 
 impl SpanWalk<'_> {
@@ -593,6 +729,7 @@ impl SpanWalk<'_> {
         if end > self.bytes.len() {
             return Err(HighlightFailure::MalformedRanges);
         }
+        let end = end.min(self.limit);
         if self.painted >= end {
             return Ok(());
         }

@@ -220,3 +220,54 @@ fn a_highlight_of_a_parsed_tree_equals_the_highlight_of_the_text() {
         Err(HighlightFailure::Cancelled)
     );
 }
+
+#[test]
+fn a_walk_of_some_lines_equals_those_lines_of_the_complete_walk_for_every_bundled_grammar() {
+    let mut highlighter = SyntaxHighlighter::new();
+    for entry in bundled() {
+        let source = sample(entry.id());
+        let tree = parse(entry, source, &NeverCancelled).expect("the parser returns a tree");
+        let whole = highlighter
+            .highlight_tree(entry, &tree, source, &NeverCancelled)
+            .expect("the sample is highlighted");
+        let line_count = u32::try_from(source.lines().count()).expect("the sample is small");
+        // Every window of one, two, and five lines, and one past the end.
+        for width in [1, 2, 5] {
+            for first in 0..=line_count {
+                let lines = first..first + width;
+                let shown = highlighter
+                    .highlight_tree_lines(entry, &tree, source, lines.clone(), &NeverCancelled)
+                    .expect("the window is highlighted");
+                let expected: Vec<HighlightSpan> = whole
+                    .spans()
+                    .iter()
+                    .filter(|span| lines.contains(&span.line))
+                    .copied()
+                    .collect();
+                assert_eq!(
+                    joined(shown.spans()),
+                    joined(&expected),
+                    "{}: the spans of the lines {lines:?}",
+                    entry.id()
+                );
+                let errors: Vec<SyntaxError> = whole
+                    .errors()
+                    .iter()
+                    .filter(|error| lines.contains(&error.line))
+                    .copied()
+                    .collect();
+                assert_eq!(shown.errors(), errors.as_slice());
+            }
+        }
+    }
+}
+
+#[test]
+fn an_empty_line_range_answers_no_span() {
+    assert!(Window::of_lines("a\nb\n", 1..1).is_none());
+    assert!(Window::of_lines("a\nb\n", 2..3).is_none());
+    let window = Window::of_lines("a\nb\nc", 1..2).expect("the second line exists");
+    assert_eq!((window.start, window.end, window.line), (2, 4, 1));
+    let last = Window::of_lines("a\nb\nc", 2..9).expect("the third line exists");
+    assert_eq!((last.start, last.end, last.line), (4, 5, 2));
+}
