@@ -82,5 +82,11 @@ pub use document_text::DocumentText;
 pub use editor::*;
 #[cfg(feature = "editor-services")]
 pub use whole_text::{LargeTextCause, LargeTextRefusal, WholeTextService, whole_text_service};
+#[cfg(feature = "editor-services")]
+mod line_colors;
+#[cfg(feature = "editor-services")]
+pub use line_colors::{
+    ColorEngine, ColorFacts, LineColorRequest, LineColors, LineStates, line_syntax,
+};
 #[cfg(all(test, feature = "editor-services", feature = "all-grammars"))]
 mod tests;

@@ -28,6 +28,10 @@ editor-services = [
   "dep:tree-sitter",
 ]
 
+# Colors a large file, and a whole file whose first analysis is late, with
+# the `syntect` line engine of `kvim-syntax` (D-046).
+engine-syntect = ["editor-services", "kvim-syntax/engine-syntect"]
+
 # Publishes the deterministic mock language server of the `mock` module.
 #
 # The editor wiring tests of `kvim-tui` drive the same mock as the protocol

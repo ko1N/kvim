@@ -129,6 +129,7 @@ the icon table.
 | Format on save | Enabled |
 | Atomic save | Enabled |
 | Large-file threshold (`files.large_file_bytes`) | 20 MiB |
+| Large-file colors (`files.large_file_colors`) | Enabled |
 
 The threshold and the maximum recovery record text remain raw in
 `FileSettings` so settings overrides can replace them before realization.

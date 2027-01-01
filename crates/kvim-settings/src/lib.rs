@@ -478,6 +478,9 @@ pub struct FileSettings {
     pub recovery_enabled: bool,
     /// The largest file that kvim loads into a buffer, in bytes.
     pub large_file_bytes: u64,
+    /// Color a large file with the `syntect` line engine
+    /// (`docs/large-files.md`).
+    pub large_file_colors: bool,
 }
 
 impl Default for FileSettings {
@@ -488,6 +491,7 @@ impl Default for FileSettings {
             atomic_save: true,
             recovery_enabled: true,
             large_file_bytes: LARGE_FILE_BYTES,
+            large_file_colors: true,
         }
     }
 }
