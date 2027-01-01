@@ -35,7 +35,6 @@ fn open(directory: &TempDir, path: FilePath, state: bool) -> Result<OpenedFile, 
         // Every file of these tests is above the threshold.
         files: FileSettings {
             large_file_bytes: 1024,
-            recovery_max_bytes: 1024,
             ..FileSettings::default()
         },
         state_directory: state.then(|| directory.path.join("state")),
