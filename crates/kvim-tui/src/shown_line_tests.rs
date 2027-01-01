@@ -1,6 +1,6 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
-use std::collections::BTreeSet;
 use std::sync::Mutex;
 
 use ratatui::buffer::Buffer as CellBuffer;
@@ -32,7 +32,10 @@ impl Counting {
 
 impl PageSource for Counting {
     fn page(&self, page: PageNumber) -> TextRead<Arc<[u8]>> {
-        self.reads.lock().expect("no test thread panics").insert(page.get());
+        self.reads
+            .lock()
+            .expect("no test thread panics")
+            .insert(page.get());
         self.pages.page(page)
     }
 }
@@ -70,9 +73,15 @@ fn line(buffer: &TextBuffer, index: usize) -> LineIndex {
 fn a_short_line_reads_completely_and_aligns_its_tabs_from_its_start() {
     let buffer = TextBuffer::from_text("a\tb\tc\n");
     let shown = ShownLine::read(&buffer, line(&buffer, 0), 2, 4).expect("the line is resident");
-    assert_eq!((shown.text.as_str(), shown.origin, shown.is_part()), ("a\tb\tc", 0, false));
+    assert_eq!(
+        (shown.text.as_str(), shown.origin, shown.is_part()),
+        ("a\tb\tc", 0, false)
+    );
     let first_cell = terminal_column(&shown.text, 4, 2);
-    assert_eq!(shown.layout(4, 2, 4), layout_row(&shown.text, 4, first_cell, 4));
+    assert_eq!(
+        shown.layout(4, 2, 4),
+        layout_row(&shown.text, 4, first_cell, 4)
+    );
     assert_eq!(shown.cell_of(4, 2, 3), Some(1));
     assert_eq!(shown.cell_of(4, 2, 1), None);
 }
@@ -88,7 +97,19 @@ fn a_long_line_reads_its_visible_part_and_aligns_a_tab_from_the_first_visible_ch
     let row = shown.layout(4, left, 8);
     // The tab at the left edge takes a whole tab stop from that character.
     let columns: Vec<usize> = row.iter().map(|cell| cell.column).collect();
-    assert_eq!(columns, [left, left, left, left, left + 1, left + 2, left + 3, left + 4]);
+    assert_eq!(
+        columns,
+        [
+            left,
+            left,
+            left,
+            left,
+            left + 1,
+            left + 2,
+            left + 3,
+            left + 4
+        ]
+    );
     assert_eq!(shown.cell_of(4, left, left + 2), Some(5));
     assert_eq!(shown.cell_of(4, left, left + 9), Some(usize::MAX));
 }
@@ -135,13 +156,22 @@ fn a_window_draws_a_line_of_many_pages_from_the_pages_of_its_visible_part() {
     let reads = source.take();
     assert!(reads.len() <= 4, "the frame read the pages {reads:?}");
 
-    let expected: String = text.lines().nth(1).expect("the long line").chars().skip(left).take(8).collect();
+    let expected: String = text
+        .lines()
+        .nth(1)
+        .expect("the long line")
+        .chars()
+        .skip(left)
+        .take(8)
+        .collect();
     let row: String = (0..area.width)
         .filter_map(|x| target.cell((x, 2)).map(|cell| cell.symbol().to_owned()))
         .collect();
     assert!(row.contains(&expected), "{row:?} holds {expected:?}");
     let shown = ShownLine::read(&buffer, line(&buffer, 1), left, 40).expect("resident");
-    let cells = shown.cell_of(4, left, left + 3).expect("the cursor is visible");
+    let cells = shown
+        .cell_of(4, left, left + 3)
+        .expect("the cursor is visible");
     assert_eq!(position.map(|position| position.y), Some(2));
     assert!(position.is_some_and(|position: Position| usize::from(position.x) >= cells));
 }

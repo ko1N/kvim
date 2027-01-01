@@ -19,9 +19,9 @@ use kvim_settings::{DisplaySettings, SearchSettings, SignColumn};
 use kvim_workspace::ExternalChange;
 
 use super::cells::RowCell;
-use super::shown_line::ShownLine;
 use super::changes::{ChangeKind, ChangeRange, kind_of};
 use super::commit_marks::LineMarks;
+use super::shown_line::ShownLine;
 use super::theme::{Theme, ThemeRole};
 
 /// The number of rows that the winbar of one window occupies.

@@ -408,7 +408,11 @@ fn a_line_of_many_pages_scrolls_sideways_and_edits_on_the_loop() {
     assert!(session.input_wait().is_none());
     // The view reads the pages of its visible part, and no other page.
     run_large_work(&mut session, 0);
-    assert!(frame_text(&session).contains("abEND"), "{}", frame_text(&session));
+    assert!(
+        frame_text(&session).contains("abEND"),
+        "{}",
+        frame_text(&session)
+    );
 
     type_keys(&mut session, "dl");
     assert!(session.take_far_command_job().is_none());

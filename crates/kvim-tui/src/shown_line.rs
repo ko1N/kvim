@@ -57,7 +57,12 @@ impl ShownLine {
     /// Lays out the row of `width` cells from the source column `left_column`.
     ///
     /// Each cell names its source column in the complete line.
-    pub(super) fn layout(&self, tab_width: usize, left_column: usize, width: usize) -> Vec<RowCell> {
+    pub(super) fn layout(
+        &self,
+        tab_width: usize,
+        left_column: usize,
+        width: usize,
+    ) -> Vec<RowCell> {
         let skip = left_column.saturating_sub(self.origin);
         let first_cell = terminal_column(&self.text, tab_width, skip);
         let mut row = layout_row(&self.text, tab_width, first_cell, width);
@@ -71,7 +76,12 @@ impl ShownLine {
     /// `None` when the column lies left of the row.
     ///
     /// A column of a long line behind the read part lies right of the row.
-    pub(super) fn cell_of(&self, tab_width: usize, left_column: usize, column: usize) -> Option<usize> {
+    pub(super) fn cell_of(
+        &self,
+        tab_width: usize,
+        left_column: usize,
+        column: usize,
+    ) -> Option<usize> {
         let first = left_column.checked_sub(self.origin)?;
         let column = column.checked_sub(self.origin)?;
         if column < first {

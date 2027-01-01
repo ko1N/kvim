@@ -59,12 +59,18 @@ fn a_part_of_a_long_line_reads_the_pages_of_its_columns_only() {
     assert_eq!(part.map(|part| part.chars().count()), Ok(80));
     let read = taken(&source);
     assert!(read.len() <= 3, "{read:?}");
-    assert!(!read.contains(&64), "the read of the part needs no line end");
+    assert!(
+        !read.contains(&64),
+        "the read of the part needs no line end"
+    );
 
     // The end of the line keeps no part of its terminator, and a column
     // behind the end reads nothing.
     let len = 32 * PAGE_BYTES;
-    assert_eq!(paged.line_part(line, len - 2..len + 5).as_deref(), Ok("\u{e9}\u{e9}"));
+    assert_eq!(
+        paged.line_part(line, len - 2..len + 5).as_deref(),
+        Ok("\u{e9}\u{e9}")
+    );
     assert_eq!(paged.line_part(line, len..len + 5).as_deref(), Ok(""));
     assert_eq!(paged.line_part(line, len + 1..len + 5).as_deref(), Ok(""));
     let last = LineIndex::from_validated(2);
@@ -93,16 +99,28 @@ fn the_pages_of_a_window_hold_short_lines_and_the_shown_part_of_a_long_line() {
     let pinned = MemoryPages::new(text.as_bytes());
     let only: Vec<(u64, Arc<[u8]>)> = read
         .iter()
-        .map(|page| (*page, pinned.page(PageNumber::new(*page)).expect("the page exists")))
+        .map(|page| {
+            (
+                *page,
+                pinned
+                    .page(PageNumber::new(*page))
+                    .expect("the page exists"),
+            )
+        })
         .collect();
     let mut resident = paged.clone();
     resident.set_page_source(Arc::new(Only(only)));
     assert_eq!(resident.line_len_chars(line), Ok(32 * PAGE_BYTES));
     assert_eq!(
-        resident.line_part(line, middle..middle + 80).map(|part| part.len()),
+        resident
+            .line_part(line, middle..middle + 80)
+            .map(|part| part.len()),
         Ok(160)
     );
-    assert_eq!(resident.line_text(LineIndex::from_validated(2)).as_deref(), Ok("tail"));
+    assert_eq!(
+        resident.line_text(LineIndex::from_validated(2)).as_deref(),
+        Ok("tail")
+    );
 }
 
 /// A source that holds the listed pages alone.

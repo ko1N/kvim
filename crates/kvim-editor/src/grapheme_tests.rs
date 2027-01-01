@@ -96,7 +96,10 @@ mod long_line {
 
     impl PageSource for Recording {
         fn page(&self, page: PageNumber) -> TextRead<Arc<[u8]>> {
-            self.read.lock().expect("no test thread panics").insert(page.get());
+            self.read
+                .lock()
+                .expect("no test thread panics")
+                .insert(page.get());
             self.pages.page(page)
         }
     }
@@ -117,7 +120,10 @@ mod long_line {
         assert_eq!(column_right(&buffer, line, column, 1), Ok(column + 2));
         assert_eq!(column_right(&buffer, line, column, 2), Ok(column + 3));
         assert_eq!(column_left(&buffer, line, column + 2, 2), Ok(column - 1));
-        assert_eq!(boundary_at_or_after(&buffer, line, column + 1), Ok(column + 2));
+        assert_eq!(
+            boundary_at_or_after(&buffer, line, column + 1),
+            Ok(column + 2)
+        );
     }
 
     #[test]
@@ -138,7 +144,9 @@ mod long_line {
         let settings = EditorSettings::default();
         let mut registers = Registers::default();
         let middle = 24 * PAGE_BYTES;
-        state.move_to(&buffer, &mut view, 1, middle).expect("the pages are in memory");
+        state
+            .move_to(&buffer, &mut view, 1, middle)
+            .expect("the pages are in memory");
         let mut context = EditContext {
             buffer: &mut buffer,
             settings: &settings,
@@ -147,7 +155,9 @@ mod long_line {
             registers: &mut registers,
         };
         for command in [Command::MoveRight, Command::MoveRight, Command::MoveLeft] {
-            let _ = state.apply(&mut context, &mut view, command, None).expect("in memory");
+            let _ = state
+                .apply(&mut context, &mut view, command, None)
+                .expect("in memory");
         }
         // `x` deletes the cluster under the cursor.
         let delete = PendingOperator {
@@ -155,21 +165,39 @@ mod long_line {
             count: None,
         };
         let _ = state
-            .apply_operator(&mut context, &mut view, delete, Command::MoveRight, None, None)
+            .apply_operator(
+                &mut context,
+                &mut view,
+                delete,
+                Command::MoveRight,
+                None,
+                None,
+            )
             .expect("in memory");
-        state.enter_mode(context.buffer, &mut view, Mode::Insert).expect("in memory");
-        let _ = state.insert_text(&mut context, &mut view, "ab").expect("in memory");
-        let _ = state.delete_backward(&mut context, &mut view).expect("in memory");
+        state
+            .enter_mode(context.buffer, &mut view, Mode::Insert)
+            .expect("in memory");
+        let _ = state
+            .insert_text(&mut context, &mut view, "ab")
+            .expect("in memory");
+        let _ = state
+            .delete_backward(&mut context, &mut view)
+            .expect("in memory");
         let _ = state
             .apply(&mut context, &mut view, Command::ReturnToNormal, None)
             .expect("in memory");
-        let _ = state.apply(&mut context, &mut view, Command::Undo, None).expect("in memory");
+        let _ = state
+            .apply(&mut context, &mut view, Command::Undo, None)
+            .expect("in memory");
 
         let read = std::mem::take(&mut *source.read.lock().expect("no panic"));
         // The line holds pages 0 to 64. Its middle part costs pages 23 to 25.
         let far: Vec<&u64> = read.iter().filter(|page| (3..20).contains(*page)).collect();
         assert!(far.is_empty(), "the commands read the pages {read:?}");
-        assert_eq!(buffer.line_len_chars(buffer.line_index(1).expect("the line")), Ok(48 * PAGE_BYTES - 1));
+        assert_eq!(
+            buffer.line_len_chars(buffer.line_index(1).expect("the line")),
+            Ok(48 * PAGE_BYTES - 1)
+        );
         assert_eq!(view.cursor().line().get(), 1);
     }
 }
