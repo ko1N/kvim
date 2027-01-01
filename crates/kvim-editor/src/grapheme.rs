@@ -6,10 +6,13 @@
 //! of its line. A combining mark therefore never parts from its letter, and one
 //! step and one delete both take the whole cluster. See `docs/text-model.md`.
 //!
-//! Every function reads one line. The file settings bound one buffer, so they
-//! bound one line, and an ASCII line needs no segmentation at all.
+//! Every function reads one line, and an ASCII line needs no segmentation at
+//! all. Of a long line it reads only the characters around the column, so a
+//! step costs the same on a line of any length (`docs/large-files.md`).
 
-use kvim_core::{LineIndex, TextBuffer, TextRead};
+use std::ops::Range;
+
+use kvim_core::{LONG_LINE_CHARS, LineIndex, TextBuffer, TextRead};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Returns the largest cluster boundary at or before `column`.
@@ -22,11 +25,15 @@ pub(super) fn snapped_column(
     line: LineIndex,
     column: usize,
 ) -> TextRead<usize> {
-    if column == 0 || buffer.line_is_ascii(line)? {
+    if column == 0 {
         return Ok(column);
     }
-    let text = buffer.line_text(line)?;
-    Ok(boundary_at(&text, cluster_index(&text, column)))
+    let start = column.saturating_sub(CLUSTER_CHARS);
+    let Some((text, origin)) = segment(buffer, line, start..column + CLUSTER_CHARS)? else {
+        return Ok(column);
+    };
+    let column = column - origin;
+    Ok(origin + boundary_at(&text, cluster_index(&text, column)))
 }
 
 /// Returns the smallest cluster boundary at or after `column`.
@@ -44,6 +51,32 @@ pub(super) fn boundary_at_or_after(
     } else {
         column_right(buffer, line, start, 1)?
     })
+}
+
+/// The characters of one cluster that the scan of a long line expects at most.
+///
+/// Anchor: the Stream-Safe Text Format of Unicode (UAX #15) allows 30 marks
+/// after a base character, so a cluster of a base and its marks holds 31.
+const CLUSTER_CHARS: usize = 32;
+
+/// Returns the text that a cluster walk over `columns` of one line segments,
+/// with the column of its first character, or `None` for ASCII text.
+///
+/// A short line gives its complete text, so its clusters start at the line
+/// start. A long line gives the characters of `columns` alone.
+fn segment(
+    buffer: &TextBuffer,
+    line: LineIndex,
+    columns: Range<usize>,
+) -> TextRead<Option<(String, usize)>> {
+    if buffer.line_len_chars(line)? <= LONG_LINE_CHARS {
+        if buffer.line_is_ascii(line)? {
+            return Ok(None);
+        }
+        return Ok(Some((buffer.line_text(line)?, 0)));
+    }
+    let text = buffer.line_part(line, columns.clone())?;
+    Ok((!text.is_ascii()).then_some((text, columns.start)))
 }
 
 /// Returns the clusters of one line in order.
@@ -73,12 +106,13 @@ pub(super) fn column_left(
     column: usize,
     count: usize,
 ) -> TextRead<usize> {
-    if buffer.line_is_ascii(line)? {
+    let reach = count.saturating_add(1).saturating_mul(CLUSTER_CHARS);
+    let start = column.saturating_sub(reach);
+    let Some((text, origin)) = segment(buffer, line, start..column + CLUSTER_CHARS)? else {
         return Ok(column.saturating_sub(count));
-    }
-    let text = buffer.line_text(line)?;
-    let index = cluster_index(&text, column);
-    Ok(boundary_at(&text, index.saturating_sub(count)))
+    };
+    let index = cluster_index(&text, column - origin);
+    Ok(origin + boundary_at(&text, index.saturating_sub(count)))
 }
 
 /// Returns the column `count` clusters after `column`.
@@ -92,12 +126,13 @@ pub(super) fn column_right(
     column: usize,
     count: usize,
 ) -> TextRead<usize> {
-    if buffer.line_is_ascii(line)? {
+    let reach = count.saturating_add(1).saturating_mul(CLUSTER_CHARS);
+    let start = column.saturating_sub(CLUSTER_CHARS);
+    let Some((text, origin)) = segment(buffer, line, start..column.saturating_add(reach))? else {
         return Ok(column.saturating_add(count));
-    }
-    let text = buffer.line_text(line)?;
-    let index = cluster_index(&text, column);
-    Ok(boundary_at(&text, index.saturating_add(count)))
+    };
+    let index = cluster_index(&text, column - origin);
+    Ok(origin + boundary_at(&text, index.saturating_add(count)))
 }
 
 /// Returns the number of complete clusters before `column`.
