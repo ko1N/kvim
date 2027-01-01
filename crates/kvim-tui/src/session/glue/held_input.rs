@@ -35,6 +35,9 @@ impl Session {
         ) {
             return Some(InputWait::ClipboardPaste);
         }
+        if self.far_command_runs() {
+            return Some(InputWait::FarCommand);
+        }
         // The read of a `:q!` discard can wait behind another file operation.
         if !self.files.discards.is_empty() {
             return Some(InputWait::FileLoad);

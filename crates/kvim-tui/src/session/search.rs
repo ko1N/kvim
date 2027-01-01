@@ -3,12 +3,7 @@
 //! The unit keeps no list of matches, so an edit costs no search work. See
 //! `docs/responsiveness.md`.
 
-use kvim_core::NotResident;
-use kvim_core::TextBuffer;
-use kvim_editor::{
-    CommandContext, CommandOutcome, EditingState, SearchDirection, SearchQuery, WindowState,
-};
-use kvim_settings::EditorSettings;
+use kvim_editor::{SearchDirection, SearchQuery};
 
 use super::messages::MessageLevel;
 use super::out::Sinks;
@@ -44,34 +39,6 @@ impl SearchState {
                 None
             }
         }
-    }
-
-    /// Runs one valid query from the cursor of one window and remembers it.
-    ///
-    /// The search moves the cursor to the first match. A query that finds no
-    /// match reports it on the message line and leaves the cursor in place.
-    pub(super) fn run(
-        &mut self,
-        query: SearchQuery,
-        editing: &mut EditingState,
-        buffer: &TextBuffer,
-        settings: &EditorSettings,
-        window: &mut WindowState,
-        out: &mut Sinks,
-    ) -> Redraw {
-        let context = CommandContext {
-            buffer,
-            settings,
-            search: Some(&query),
-        };
-        let outcome = editing.search(&context, window, &query);
-        self.active = Some(ActiveSearch { query });
-        match outcome {
-            Ok(CommandOutcome::SearchMissed) => out.message("no match", MessageLevel::Warning),
-            Ok(_) => {}
-            Err(NotResident) => return out.not_resident(),
-        }
-        Redraw::Needed
     }
 
     /// Ends the active search.

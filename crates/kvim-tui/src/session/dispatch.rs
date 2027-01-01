@@ -31,11 +31,14 @@ impl Session {
         // owner takes its target.
         if let Some(operator) = operator {
             let cleared = self.clear_message();
-            let outcome = self.edit(|editing, context, window| {
-                editing.apply_operator(context, window, operator, command, count, register)
-            });
-            self.sync_context();
-            return self.report(outcome).or(cleared);
+            return self
+                .run_request(EditRequest::Operator {
+                    operator,
+                    target: command,
+                    count,
+                    register,
+                })
+                .or(cleared);
         }
         // An open question and an open prompt line own the input, exactly as
         // they do for one resolved key. See `docs/input-actions.md`.

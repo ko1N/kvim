@@ -18,7 +18,7 @@ use kvim_ui::{DialogKey, WindowId};
 use kvim_workspace::{BufferId, FileBuffer, FileTarget};
 
 use super::Session;
-use super::messages::MessageLevel;
+use super::residency::{EditRequest, EditRun};
 use super::types::Redraw;
 use crate::embed::{EditorAccess, Refusal};
 use crate::finding_moves::Replaced;
@@ -52,11 +52,12 @@ impl Session {
         let Ok(auto) = self.auto_indent(command) else {
             return self.out.not_resident();
         };
-        let outcome = self.edit(|editing, context, window| {
-            editing.apply_indented_with_register(context, window, command, count, auto, register)
-        });
-        self.sync_context();
-        self.report(outcome)
+        self.run_request(EditRequest::Command {
+            command,
+            count,
+            auto,
+            register,
+        })
     }
 
     /// Points the session at the buffer of the focused window.
@@ -213,14 +214,7 @@ impl Session {
             .path()
             .and_then(|path| self.analysis.languages.adapter(path).ok())
             .and_then(|adapter| adapter.comment().line_token());
-        let outcome =
-            self.edit(|editing, context, window| editing.toggle_comment(context, window, comment));
-        self.sync_context();
-        if outcome == CommandOutcome::Unhandled {
-            self.set_message(NO_COMMENT_TOKEN_NOTE, MessageLevel::Warning);
-            return Redraw::Needed;
-        }
-        self.report(outcome)
+        self.run_request(EditRequest::ToggleComment(comment))
     }
 
     /// Returns the number of cells that one indent level takes in the active
@@ -231,7 +225,7 @@ impl Session {
     /// comment token. A buffer that no adapter serves answers `None`, so the
     /// settings width applies. `EditorSettings` owns the resolution order. See
     /// `docs/settings.md`.
-    fn language_indent_width(&self, buffer: BufferId) -> Option<NonZeroU8> {
+    pub(in crate::session) fn language_indent_width(&self, buffer: BufferId) -> Option<NonZeroU8> {
         self.buffers
             .get(buffer)
             .and_then(FileBuffer::path)
@@ -241,6 +235,10 @@ impl Session {
 
     /// Runs one change against the buffer, the registers, and the focused
     /// viewport.
+    ///
+    /// The change runs in place and reads every line. Its caller built it from
+    /// text that the loop already holds, such as one transaction. A command of
+    /// the user goes through `run_request`, which can leave for a worker.
     ///
     /// The viewport travels out of the window tree and back in one place, so no
     /// caller can lose a scroll position.
@@ -305,12 +303,33 @@ impl Session {
             language_indent_width,
             registers: &mut self.registers,
         };
-        // No buffer of the session holds pins, so the command reads every line.
+        // The text of a loaded buffer holds no pin, so the change reads every
+        // line. Only a command of the focused window runs on a pinned copy.
         let Ok(result) = change(editing, &mut context, state) else {
+            debug_assert!(false, "a text without pins reads every line");
             return CommandOutcome::Unhandled;
         };
-        let outcome = result.outcome();
-        let applied = result.transaction();
+        let run = EditRun {
+            outcome: result.outcome(),
+            transaction: result.transaction().cloned(),
+        };
+        self.finish_edit(buffer, owner, &before, *state, &run)
+    }
+
+    /// Moves everything that follows the text of one buffer over one run.
+    ///
+    /// `before` is the text in front of the run, and the buffer already holds
+    /// the text behind it. `owner` receives `view`, the view that the run left.
+    pub(in crate::session) fn finish_edit(
+        &mut self,
+        buffer: BufferId,
+        owner: Option<WindowId>,
+        before: &TextBuffer,
+        view: WindowState,
+        run: &EditRun,
+    ) -> CommandOutcome {
+        let outcome = run.outcome;
+        let applied = run.transaction.as_ref();
         // Every text change passes one access gate before it reaches this
         // point, so a view-only editor produces no transaction at all. See
         // `docs/embedding.md`.
@@ -318,17 +337,20 @@ impl Session {
             self.env.access == EditorAccess::ReadWrite || applied.is_none(),
             "view-only access refuses every text change before the buffer sees it"
         );
-        let after = context.buffer.revision();
-        self.advance_syntax(buffer, &before, after, applied);
-        self.synchronize_language(buffer, &before, after, applied);
+        let Some(after) = self.buffers.get(buffer).map(|file| file.text().revision()) else {
+            debug_assert!(false, "the caller names a loaded buffer");
+            return CommandOutcome::Unhandled;
+        };
+        self.advance_syntax(buffer, before, after, applied);
+        self.synchronize_language(buffer, before, after, applied);
         if let Some(slot) = owner.and_then(|window| self.windows.state_mut(window)) {
-            *slot = *state;
+            *slot = view;
         }
         if after != before.revision() {
             if buffer == self.active() && self.source_presentation_is_active() {
                 self.source.presentation = None;
             }
-            self.move_findings(buffer, &before);
+            self.move_findings(buffer, before);
             self.move_incoming(buffer);
             self.text_changed(buffer, owner);
             self.queue_recovery_checkpoint(buffer);
@@ -400,10 +422,7 @@ impl Session {
         if self.editing.mode() != Mode::Insert {
             return Redraw::Skipped;
         }
-        let text = text.to_owned();
-        let outcome =
-            self.edit(|editing, context, window| editing.insert_text(context, window, &text));
-        self.report(outcome)
+        self.run_request(EditRequest::InsertText(text.to_owned()))
     }
 
     /// Opens a line break at the cursor.
@@ -421,17 +440,12 @@ impl Session {
             return self.out.not_resident();
         };
         let auto = self.indent_level(byte.get());
-        let outcome = self.edit(|editing, context, window| {
-            editing.insert_line_break_indented(context, window, auto)
-        });
-        self.report(outcome)
+        self.run_request(EditRequest::LineBreak(auto))
     }
 
     /// Removes the character before the cursor.
     pub(super) fn delete_character_before(&mut self) -> Redraw {
-        let outcome =
-            self.edit(|editing, context, window| editing.delete_backward(context, window));
-        self.report(outcome)
+        self.run_request(EditRequest::DeleteBackward)
     }
 
     /// Removes the word before the cursor.
@@ -439,9 +453,7 @@ impl Session {
     /// The delete also removes the blanks between the cursor and that word, so
     /// `Ctrl-W` matches Vim, readline, and every terminal shell.
     pub(super) fn delete_word_before(&mut self) -> Redraw {
-        let outcome =
-            self.edit(|editing, context, window| editing.delete_word_backward(context, window));
-        self.report(outcome)
+        self.run_request(EditRequest::DeleteWordBackward)
     }
 
     /// Inserts one indent step.
@@ -458,9 +470,7 @@ impl Session {
         } else {
             "\t".to_owned()
         };
-        let outcome =
-            self.edit(|editing, context, window| editing.insert_text(context, window, &text));
-        self.report(outcome)
+        self.run_request(EditRequest::InsertText(text))
     }
 }
 

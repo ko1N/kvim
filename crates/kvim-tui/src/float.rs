@@ -7,8 +7,8 @@
 
 use std::cell::Cell;
 
-use kvim_language::{Diagnostic, DiagnosticSeverity, MarkupDocument, MarkupKind, MarkupText};
 use kvim_input::Command;
+use kvim_language::{Diagnostic, DiagnosticSeverity, MarkupDocument, MarkupKind, MarkupText};
 
 use super::language::DiagnosticSource;
 

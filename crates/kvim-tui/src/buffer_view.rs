@@ -902,8 +902,11 @@ impl WindowView<'_> {
     /// its line forward. The highlight marks the bracket under the cursor alone, so
     /// the character at the cursor decides whether a pair exists at all.
     ///
-    /// A bracket outside the visible lines contributes no cell, so a partner far
-    /// from the viewport costs no paint work.
+    /// A bracket outside the visible lines contributes no cell. The search reads
+    /// the resident text alone: the visible lines and one page on each side. A
+    /// partner beyond that text marks no bracket, so a frame never scans far
+    /// text. The `%` motion finds such a partner on a worker. See
+    /// `docs/large-files.md`.
     fn bracket_cells(&self, rows: u16) -> TextRead<Vec<BracketCell>> {
         if self.brackets == BracketHighlight::Hidden {
             return Ok(Vec::new());
@@ -920,10 +923,12 @@ impl WindowView<'_> {
         {
             return Ok(Vec::new());
         }
-        let Some(matched) = matching_bracket(buffer, cursor)? else {
+        let last_line = self.first_line.saturating_add(usize::from(rows));
+        let mut resident = buffer.draft();
+        resident.pin_lines(Some(self.first_line..last_line));
+        let Ok(Some(matched)) = matching_bracket(&resident, cursor) else {
             return Ok(Vec::new());
         };
-        let last_line = self.first_line.saturating_add(usize::from(rows));
         let mut cells = Vec::with_capacity(2);
         for position in [cursor, matched] {
             let line = buffer.char_to_line(position)?.get();

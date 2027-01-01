@@ -24,6 +24,7 @@ mod pointer;
 mod prompt;
 mod recovery;
 mod reload;
+mod residency;
 mod save;
 mod search;
 mod sidebar;

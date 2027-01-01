@@ -10,7 +10,8 @@ use kvim_runtime::{PublicationGate, Runtime, RuntimeError};
 use kvim_workspace::{GitStatusFailure, GitUnavailable};
 
 use super::super::session::{Redraw, Session};
-use super::{COMMIT_DIFFERENCE_SLOT, COMMIT_TEXT_SLOT, EditorWork, GIT_SLOT, WorkResult};
+use super::slots::{COMMIT_DIFFERENCE_SLOT, COMMIT_TEXT_SLOT, GIT_SLOT};
+use super::{EditorWork, WorkResult};
 
 /// Hands the queued Git status read to the bounded process service.
 ///

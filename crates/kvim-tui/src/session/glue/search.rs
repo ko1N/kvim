@@ -5,6 +5,7 @@ use kvim_editor::SearchDirection;
 
 use crate::session::Session;
 use crate::session::messages::MessageLevel;
+use crate::session::residency::EditRequest;
 use crate::session::search::SearchState;
 use crate::session::types::Redraw;
 use crate::tree::TreeMatchOutcome;
@@ -21,27 +22,9 @@ impl Session {
         // match records the line that the cursor already holds, which the list
         // folds into the entry that names it.
         self.record_jump();
-        let Some(active) = self.buffers.get(self.active()) else {
-            debug_assert!(false, "the session always keeps the active buffer loaded");
-            return Redraw::Skipped;
-        };
-        let window = self.windows.focused_window();
-        let Some(mut state) = self.windows.state(window) else {
-            debug_assert!(false, "the layout always keeps the focused window visible");
-            return Redraw::Needed;
-        };
-        let redraw = self.search.run(
-            query,
-            &mut self.editing,
-            active.text(),
-            &self.env.settings,
-            &mut state,
-            &mut self.out,
-        );
-        if let Some(slot) = self.windows.state_mut(window) {
-            *slot = state;
-        }
-        redraw
+        // A match outside the resident text leaves the loop with the search.
+        self.run_request(EditRequest::Search(query))
+            .or(Redraw::Needed)
     }
 
     /// Ends the active buffer search.

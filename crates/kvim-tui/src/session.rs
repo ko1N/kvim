@@ -152,6 +152,8 @@ pub struct Session {
     clipboard: ClipboardState,
     /// The input that waits behind a paste (D-017).
     hold: InputHold,
+    /// The command that a worker runs over text that is not resident.
+    far: FarCommands,
     resolver: Resolver,
     /// The language adapters, the highlighter, and the analysis of every buffer.
     analysis: AnalysisState,
@@ -225,6 +227,7 @@ mod recovery;
 mod recovery_decision;
 mod recovery_question;
 mod reduction;
+mod residency;
 mod which_key;
 use self::env::Env;
 use self::out::Sinks;
@@ -275,6 +278,8 @@ pub use recovery::{
     RecoveryOutcome, RecoveryRefused, RecoveryStatus,
 };
 pub(crate) use recovery::{RecoveryLane, RecoverySubmissionFailure};
+pub(crate) use residency::FarCommandResult;
+use residency::{EditRequest, FarCommands};
 use search::SearchState;
 use sidebar::SidebarState;
 #[cfg(test)]

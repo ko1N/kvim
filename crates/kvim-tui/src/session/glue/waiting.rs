@@ -85,6 +85,9 @@ impl Session {
             // A plain save makes no input wait, so the key keeps its binding.
             return holds.then_some(redraw.or(Redraw::Needed));
         }
+        if self.stop_far_command() {
+            return Some(Redraw::Needed);
+        }
         if self.paste_reads_the_clipboard() {
             let _paste = self.clipboard.activity.finish();
             self.stopped_work.push(StoppedWork::Clipboard);
@@ -582,6 +585,9 @@ impl Session {
             } else {
                 text
             });
+        }
+        if let Some(notice) = self.far_command_notice() {
+            return Some(notice);
         }
         if self.paste_reads_the_clipboard() {
             return Some("reading the clipboard; Ctrl-C stops waiting".to_owned());

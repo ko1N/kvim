@@ -76,12 +76,17 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   An action of the session that no worker serves yet ends with one report, and a frame ends at a window whose text is not resident.
   A memory editor of `kvim-embed` pins no line, so its reads cannot fail.
 
-- [ ] Slice 4: Run a command that needs far text on a worker
+- [x] Slice 4: Run a command that needs far text on a worker
   Goal: The session runs a command on a copy. With `NotResident` it holds the input and runs the same command on a worker over a snapshot. `Ctrl-C` stops it.
   Acceptance: A pair jump, a text object, a counted motion, and `n` over far text leave the loop (gate G-1). The result applies only to the same revision. The wait notice names the command. No command applies twice.
   Verification: Session tests for each command with a far target, for `Ctrl-C`, and for held input; one seeded random session run.
   Depends on: 3
   Parallel: no - the session
+  Done. `session/residency.rs` holds the command as a value and the one far run, and `FAR_COMMAND_SLOT` is its slot.
+  A command of the focused window runs on pinned copies, and a text that the windows show completely needs no copy.
+  Gate G-1 is met: the pair jump, the text object, the counted motion, `/`, and `n` leave the loop. The frame marks a bracket pair inside the resident text only.
+  The text of a loaded buffer holds no pin between commands. So a change that the session builds itself still reads in place: a paste after its clipboard read, a format answer, a restored change, and the end of an Insert session.
+  A result for a changed state runs the command once more (`FAR_COMMAND_RUNS_MAX`).
 
 - [ ] Slice 5: Replace the file bound by the threshold
   Goal: `files.large_file_bytes` replaces `files.max_file_bytes`. `BufferBytesMax` ends. Each value that followed the file bound follows the threshold. A whole file up to the threshold loads with progress.

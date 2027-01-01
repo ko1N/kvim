@@ -88,6 +88,7 @@ impl Session {
             registers: Registers::default(),
             clipboard: ClipboardState::default(),
             hold: InputHold::default(),
+            far: FarCommands::default(),
             resolver: Resolver::new(registry, settings.input),
             analysis: AnalysisState::new(),
             recovery: RecoveryState::default(),

@@ -35,6 +35,10 @@ pub(crate) const HELD_INPUT_FULL_NOTE: &str =
 pub(crate) const HELD_FILE_FULL_NOTE: &str =
     "the file operation is not finished; kvim ignores further keys until it ends";
 
+/// The message of an input that the full queue ignores behind a far command.
+pub(crate) const HELD_FAR_FULL_NOTE: &str =
+    "the command is not finished; kvim ignores further keys until it ends";
+
 /// The operation that new input waits for (D-017).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum InputWait {
@@ -47,6 +51,8 @@ pub(super) enum InputWait {
     ClosingSave,
     /// A change of the file tree runs, or waits for an earlier operation.
     TreeChange,
+    /// A command runs on a worker over text that is not resident.
+    FarCommand,
 }
 
 /// One input that waits for the operation before it.
@@ -158,6 +164,7 @@ impl InputHold {
             Some(InputWait::FileLoad | InputWait::ClosingSave | InputWait::TreeChange) => {
                 HELD_FILE_FULL_NOTE
             }
+            Some(InputWait::FarCommand) => HELD_FAR_FULL_NOTE,
             Some(InputWait::ClipboardPaste) | None => HELD_INPUT_FULL_NOTE,
         };
         out.message(note, MessageLevel::Warning);

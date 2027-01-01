@@ -46,14 +46,20 @@ use super::clipboard::{command_failure, refused_submission};
 use super::embed::EditorInstanceId;
 use super::language::{LanguageRequest, dispatch_request};
 use super::session::{
-    AnalysisResult, CommitDifferenceResult, CommitTextResult, CompletionDone, FileRequestFailure,
-    HELD_INPUTS_MAX, HostProbeFailure, JOB_ANALYSIS, JOB_OBSOLETE, JOB_REFUSED, JOB_WALK,
-    MessageLevel, RecoveryLane, RecoverySubmissionFailure, Redraw, Session, StoppedWork,
+    AnalysisResult, CommitDifferenceResult, CommitTextResult, CompletionDone, FarCommandResult,
+    FileRequestFailure, HELD_INPUTS_MAX, HostProbeFailure, JOB_ANALYSIS, JOB_OBSOLETE, JOB_REFUSED,
+    JOB_WALK, MessageLevel, RecoveryLane, RecoverySubmissionFailure, Redraw, Session, StoppedWork,
 };
 use git::{git_failure, submit_commit_work, submit_git_work};
 #[cfg(test)]
 use pickers::PICKER_DISPATCH_MAX;
 use pickers::{picker_failure, submit_completion_work, submit_picker_work};
+use residency::submit_far_command;
+use slots::{
+    ANALYSIS_SLOT, CLIPBOARD_SLOT, COMMIT_DIFFERENCE_SLOT, COMMIT_TEXT_SLOT, COMPLETION_RANK_SLOT,
+    COMPLETION_SLOT, DIAGNOSTICS_SLOT, FAR_COMMAND_SLOT, FILE_SLOT, FORMAT_SLOT, GIT_SLOT,
+    PICKER_SLOT, PREVIEW_SLOT, WORKSPACE_SLOT,
+};
 
 /// One completed background operation of one editor instance.
 ///
@@ -690,78 +696,6 @@ fn recovery_workers() -> usize {
 /// Anchor: slot count (D-022).
 const RECOVERY_PROCESS_CAPACITY: usize = 1;
 
-/// The publication slot of every file operation.
-///
-/// The editor runs one file operation at a time, so one slot holds every open
-/// and every save. A newer request cancels the older request in this slot.
-const FILE_SLOT: RequestSlot = RequestSlot::new(1);
-
-/// The publication slot of every buffer analysis.
-///
-/// One slot holds the analysis of the active buffer, so a newer buffer version
-/// cancels the parse of the version that it replaced.
-const ANALYSIS_SLOT: RequestSlot = RequestSlot::new(2);
-
-/// The publication slot of every workspace operation.
-///
-/// The file tree runs one directory read or one mutation at a time, so one slot
-/// holds every workspace operation.
-const WORKSPACE_SLOT: RequestSlot = RequestSlot::new(3);
-
-/// The publication slot of the candidates of the open picker.
-///
-/// A newer query cancels the search that it replaces, so the obsolete `rg`
-/// process stops and its result never reaches the screen.
-const PICKER_SLOT: RequestSlot = RequestSlot::new(4);
-
-/// The publication slot of the preview of the open picker.
-///
-/// A newer selection cancels the preview that it replaces.
-const PREVIEW_SLOT: RequestSlot = RequestSlot::new(5);
-
-/// The publication slot of every system clipboard command.
-///
-/// The session runs one clipboard operation at a time, so one slot holds every
-/// write and every read. A newer operation cancels the command that it
-/// replaces. See `docs/clipboard.md`.
-const CLIPBOARD_SLOT: RequestSlot = RequestSlot::new(6);
-
-/// The publication slot of the Git status of the workspace.
-///
-/// The file tree runs one status read at a time. A newer trigger waits for the
-/// read that runs and starts its own read after it. See `docs/git.md`.
-const GIT_SLOT: RequestSlot = RequestSlot::new(7);
-
-/// The publication slot of the external formatter of one buffer.
-///
-/// A save waits for its formatter answer, and the session starts no second
-/// format while one runs, so one slot holds every formatter run. See `docs/language-services.md`.
-const FORMAT_SLOT: RequestSlot = RequestSlot::new(8);
-
-/// The publication slot of the workspace walk of the command-line completion.
-///
-/// One open command line asks for one walk, so a newer command line cancels the
-/// walk of the line that it replaces and the gate rejects the obsolete result.
-/// See `docs/files.md`.
-const COMPLETION_SLOT: RequestSlot = RequestSlot::new(9);
-
-/// The publication slot of the rank of the walked files for one completion key.
-///
-/// A newer key cancels the older rank, and the gate rejects its answer.
-const COMPLETION_RANK_SLOT: RequestSlot = RequestSlot::new(13);
-
-/// The publication slot of the host probe of the `:diagnostics` command.
-///
-/// One command starts one probe, and the session starts no second probe while
-/// one runs, so one slot holds every host report. See `docs/architecture.md`.
-const DIAGNOSTICS_SLOT: RequestSlot = RequestSlot::new(10);
-
-/// The publication slots of the commit marks: the read of one committed text
-/// and the difference of one buffer revision. The session starts one job of
-/// each kind at a time (`docs/changes.md`).
-const COMMIT_TEXT_SLOT: RequestSlot = RequestSlot::new(11);
-const COMMIT_DIFFERENCE_SLOT: RequestSlot = RequestSlot::new(12);
-
 /// The kind of work that owns one publication slot of the main lane.
 ///
 /// A failure names no result, so its slot alone decides which owner takes it.
@@ -780,6 +714,7 @@ enum SlotOwner {
     HostReport,
     CommitText,
     CommitDifference,
+    FarCommand,
 }
 
 impl SlotOwner {
@@ -798,6 +733,7 @@ impl SlotOwner {
             DIAGNOSTICS_SLOT => Some(Self::HostReport),
             COMMIT_TEXT_SLOT => Some(Self::CommitText),
             COMMIT_DIFFERENCE_SLOT => Some(Self::CommitDifference),
+            FAR_COMMAND_SLOT => Some(Self::FarCommand),
             _ => None,
         }
     }
@@ -856,6 +792,8 @@ enum WorkResult {
     Format(Result<Option<FormattedDocument>, FormatterFailure>),
     /// One host probe finished and produced the report as plain text.
     HostReport(String),
+    /// One command over text that is not resident finished.
+    FarCommand(Box<FarCommandResult>),
 }
 
 impl WorkResult {
@@ -874,6 +812,7 @@ impl WorkResult {
             Self::CommitDifference(_) => "commit difference",
             Self::Format(_) => "format",
             Self::HostReport(_) => "host report",
+            Self::FarCommand(_) => "far command",
         }
     }
 }
@@ -1047,6 +986,7 @@ fn stop_work(editor: &mut Session, gate: &PublicationGate) {
             StoppedWork::Format => gate.cancel_slot(FORMAT_SLOT),
             StoppedWork::Clipboard => gate.cancel_slot(CLIPBOARD_SLOT),
             StoppedWork::HostProbe => gate.cancel_slot(DIAGNOSTICS_SLOT),
+            StoppedWork::FarCommand => gate.cancel_slot(FAR_COMMAND_SLOT),
         }
     }
 }
@@ -1076,6 +1016,7 @@ fn submit_background_work(
         .or(submit_commit_work(editor, spawner, gate))
         .or(submit_format_work(editor, spawner, gate))
         .or(submit_host_work(editor, spawner, gate))
+        .or(submit_far_command(editor, spawner, gate))
 }
 
 /// Hands the queued formatter run to the bounded process service.
@@ -1424,6 +1365,7 @@ fn publish_result(editor: &mut Session, result: WorkResult) -> Redraw {
         WorkResult::CommitDifference(result) => editor.apply_commit_difference(result),
         WorkResult::Format(result) => editor.apply_format_result(result),
         WorkResult::HostReport(report) => editor.apply_host_report(&report),
+        WorkResult::FarCommand(result) => editor.apply_far_command_result(*result),
     }
 }
 
@@ -1476,6 +1418,8 @@ fn abandon(editor: &mut Session, owner: SlotOwner, error: &RuntimeError) -> Redr
         // The user asked for the host report, so a probe that fails, times out,
         // or is cancelled opens no buffer and reports the outcome.
         SlotOwner::HostReport => editor.abandon_host_request(host_failure(error)),
+        // The command changed nothing, so the user gives it again.
+        SlotOwner::FarCommand => editor.abandon_far_command(),
         // A walk that fails, times out, or is cancelled leaves the command line
         // without a path list. The user still types the path in full, so the
         // editor keeps nothing to clear and reports nothing. The log names the
@@ -1514,6 +1458,8 @@ fn complete_recovery(
 mod git;
 mod idle;
 mod pickers;
+mod residency;
+mod slots;
 #[cfg(test)]
 #[path = "driver_tests.rs"]
 mod tests;

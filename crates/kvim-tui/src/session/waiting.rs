@@ -35,6 +35,8 @@ pub(crate) enum StoppedWork {
     Clipboard,
     /// The probe of the `:diagnostics` report.
     HostProbe,
+    /// The command that a worker runs over text that is not resident.
+    FarCommand,
 }
 
 /// Whether something still waits for a running save.

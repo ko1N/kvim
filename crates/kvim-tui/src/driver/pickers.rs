@@ -10,9 +10,8 @@ use kvim_workspace::{PickerSlot, RIPGREP_PART_BYTES};
 use super::super::picker::PickerFailure;
 use super::super::session::CompletionWork;
 use super::super::session::{Redraw, Session};
-use super::{
-    COMPLETION_RANK_SLOT, COMPLETION_SLOT, EditorWork, PICKER_SLOT, PREVIEW_SLOT, WorkResult,
-};
+use super::slots::{COMPLETION_RANK_SLOT, COMPLETION_SLOT, PICKER_SLOT, PREVIEW_SLOT};
+use super::{EditorWork, WorkResult};
 
 /// The picker requests that one loop iteration submits.
 ///
