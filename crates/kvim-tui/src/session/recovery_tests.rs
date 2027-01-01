@@ -52,7 +52,15 @@ fn state(directory: &Path) -> RecoveryState {
 
 /// Queues the checkpoint of one buffer.
 fn queue(state: &mut RecoveryState, env: &Env, buffers: &Buffers, out: &mut Sinks, id: BufferId) {
-    state.queue_checkpoint(id, &mut RecoveryCx { env, buffers, out });
+    state.queue_checkpoint(
+        id,
+        &mut RecoveryCx {
+            env,
+            buffers,
+            out,
+            large: &LargeFiles::default(),
+        },
+    );
 }
 
 /// Returns the change that the lane of one buffer waits to write.
@@ -136,6 +144,7 @@ fn a_job_is_taken_once_and_runs_until_its_result() {
         env: &env,
         buffers: &buffers,
         out: &mut out,
+        large: &LargeFiles::default(),
     };
     let step = state
         .apply(job.run(), &mut cx)
@@ -160,6 +169,7 @@ fn a_saturated_submission_returns_the_job_and_reports_once() {
             env: &env,
             buffers: &buffers,
             out: &mut out,
+            large: &LargeFiles::default(),
         };
         let redraw = state.refuse(job, RecoverySubmissionFailure::Saturated, &mut cx);
         assert_eq!(redraw, Redraw::Skipped);
@@ -189,6 +199,7 @@ fn a_failed_job_pauses_its_lane_until_a_newer_request() {
         env: &env,
         buffers: &buffers,
         out: &mut out,
+        large: &LargeFiles::default(),
     };
     let redraw = state.fail(job.lane(), "passed its deadline", &mut cx);
     assert_eq!(redraw, Redraw::Skipped);
@@ -219,6 +230,7 @@ fn a_newer_delete_runs_at_once_after_a_failed_job() {
         env: &env,
         buffers: &buffers,
         out: &mut out,
+        large: &LargeFiles::default(),
     };
     let _ = state.fail(job.lane(), "passed its deadline", &mut cx);
 
@@ -283,6 +295,7 @@ fn a_result_of_another_editor_or_of_no_running_job_changes_nothing() {
         env: &env,
         buffers: &buffers,
         out: &mut out,
+        large: &LargeFiles::default(),
     };
 
     let foreign = result(EditorInstanceId::allocate(), lane);
@@ -314,6 +327,7 @@ fn an_unprotected_result_warns_once_and_a_failed_change_keeps_the_step() {
                 env: &env,
                 buffers: &buffers,
                 out: &mut out,
+                large: &LargeFiles::default(),
             },
         )
         .expect("the result belongs to the running job");
@@ -337,6 +351,7 @@ fn an_unprotected_result_warns_once_and_a_failed_change_keeps_the_step() {
                 env: &env,
                 buffers: &buffers,
                 out: &mut out,
+                large: &LargeFiles::default(),
             },
         )
         .expect("the result belongs to the running job");
@@ -365,6 +380,7 @@ fn a_scan_that_finds_nothing_says_so_and_a_closed_lane_goes() {
                 env: &env,
                 buffers: &buffers,
                 out: &mut out,
+                large: &LargeFiles::default(),
             },
         )
         .expect("the result belongs to the running job");
@@ -393,6 +409,7 @@ fn a_recover_request_queues_a_scan_and_a_question_needs_a_listing() {
             env: &env,
             buffers: &buffers,
             out: &mut out,
+            large: &LargeFiles::default(),
         },
     );
     assert_eq!(redraw, Redraw::Needed);
@@ -412,6 +429,7 @@ fn a_recover_request_queues_a_scan_and_a_question_needs_a_listing() {
             env: &env,
             buffers: &buffers,
             out: &mut out,
+            large: &LargeFiles::default(),
         },
     );
     assert_eq!(redraw, Redraw::Needed);
@@ -443,6 +461,7 @@ fn a_decision_needs_its_own_editor_a_listed_record_and_a_lane() {
         env: &env,
         buffers: &buffers,
         out: &mut out,
+        large: &LargeFiles::default(),
     };
 
     assert_eq!(
@@ -504,6 +523,7 @@ fn an_open_without_a_claim_publishes_nothing_and_an_unprotected_one_warns() {
         env: &env,
         buffers: &buffers,
         out: &mut out,
+        large: &LargeFiles::default(),
     };
 
     assert!(!state.publish(id, None, &mut cx), "no claim, no report");

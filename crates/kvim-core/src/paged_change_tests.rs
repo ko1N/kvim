@@ -15,9 +15,12 @@ fn loaded(text: &str) -> PagedText {
 fn replace(text: &mut PagedText, start: usize, end: usize, inserted: &str) {
     let at = CharPosition::from_validated(start);
     let range = CharRange::new(at, CharPosition::from_validated(end)).unwrap();
-    text.apply(&EditTransaction::single(at, TextChange::replace(range, inserted)))
-        .unwrap()
-        .unwrap();
+    text.apply(&EditTransaction::single(
+        at,
+        TextChange::replace(range, inserted),
+    ))
+    .unwrap()
+    .unwrap();
 }
 
 /// Checks that the older text with its changed range replaced by the range of

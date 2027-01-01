@@ -1,10 +1,7 @@
 use std::fs;
 use std::sync::Arc;
 
-use kvim_core::{
-    BufferGeneration, BufferVersion, LineEnding, MemoryPages, PAGE_BYTES,
-    PagedText,
-};
+use kvim_core::{BufferGeneration, BufferVersion, LineEnding, MemoryPages, PAGE_BYTES, PagedText};
 use kvim_path::{WorktreeRelativePath, WorktreeRoot};
 use kvim_settings::FileSettings;
 
@@ -50,8 +47,11 @@ fn replace(text: &mut TextBuffer, start: usize, end: usize, inserted: &str) {
     let at = text.char_position(start).expect("the start exists");
     let range = CharRange::new(at, text.char_position(end).expect("the end exists"))
         .expect("the range ascends");
-    text.apply(EditTransaction::single(at, TextChange::replace(range, inserted)))
-        .expect("the pages are in memory");
+    text.apply(EditTransaction::single(
+        at,
+        TextChange::replace(range, inserted),
+    ))
+    .expect("the pages are in memory");
 }
 
 fn revision(version: u64) -> BufferRevision {
@@ -89,7 +89,10 @@ fn checkpoints_of_a_large_text_append_changes_that_replay_over_the_file() {
     let checkpoint = RecoveryText::large(&target, baseline(), &text, &base).expect("UTF-8");
     committed(handle.write(&checkpoint));
     let size = fs::metadata(&path).expect("the record exists").len();
-    assert!(size < 512, "the record holds changes only, here {size} bytes");
+    assert!(
+        size < 512,
+        "the record holds changes only, here {size} bytes"
+    );
 
     let record = read_recovery_record(&path, &target).expect("the record is valid");
     assert!(record.is_large());
@@ -116,14 +119,17 @@ fn a_damaged_tail_of_a_large_record_keeps_the_changes_before_it() {
         RecoveredChange::new(revision(1), 0, "a".into(), "b".into()),
         RecoveredChange::new(revision(2), 1, " ".into(), "-".into()),
     ];
-    let record = RecoveryRecord::large(&target, baseline(), revision(0), changes.clone())
-        .expect("UTF-8");
+    let record =
+        RecoveryRecord::large(&target, baseline(), revision(0), changes.clone()).expect("UTF-8");
     let bytes = record.encode();
     let read = RecoveryRecord::decode(&bytes[..bytes.len() - 3], &target).expect("valid");
     assert_eq!(read.changes(), &changes[..1]);
     assert_eq!(read.revision(), revision(1));
     let read = RecoveryRecord::decode(&bytes, &target).expect("valid");
-    assert_eq!((read.changes(), read.baseline()), (&changes[..], &baseline()));
+    assert_eq!(
+        (read.changes(), read.baseline()),
+        (&changes[..], &baseline())
+    );
 }
 
 #[test]
@@ -146,7 +152,12 @@ fn a_change_over_other_text_keeps_the_lines_of_the_user_as_a_conflict() {
 #[test]
 fn a_change_behind_the_end_of_the_file_replaces_its_last_line() {
     let mut text = TextBuffer::from_text("short\n");
-    let changes = [RecoveredChange::new(revision(1), 40, "x".into(), "tail".into())];
+    let changes = [RecoveredChange::new(
+        revision(1),
+        40,
+        "x".into(),
+        "tail".into(),
+    )];
     let replay = replay_large_changes(&mut text, &changes).expect("in memory");
     assert_eq!(text.to_string(), "shorttail\n");
     assert_eq!(replay.conflicts.len(), 1);

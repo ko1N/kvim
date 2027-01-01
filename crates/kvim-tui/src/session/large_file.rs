@@ -30,6 +30,7 @@ use kvim_workspace::{
     WorkerPages, write_page_index,
 };
 
+use crate::session::large_restore::{LargeRestores, RestoreJob, RestoreResult};
 use crate::session::line_colors::{LineColorJob, LineColorResult};
 use crate::session::residency::EditRequest;
 
@@ -107,6 +108,25 @@ impl LargeAccess {
             paged.set_page_source(Arc::clone(&recorder) as Arc<dyn PageSource>);
         }
         recorder
+    }
+
+    /// Returns a copy of `text` that reads each page from the file, for a
+    /// recovery checkpoint on a worker.
+    pub(crate) fn worker_text(
+        &self,
+        text: &TextBuffer,
+        cancellation: &CancellationToken,
+    ) -> TextBuffer {
+        let index = text
+            .paged_text()
+            .map(|paged| paged.index().clone())
+            .unwrap_or_default();
+        text.with_page_source(Arc::new(WorkerPages::new(
+            Arc::clone(&self.file),
+            index,
+            Some(Arc::clone(&self.pages)),
+            cancellation.clone(),
+        )))
     }
 
     /// Gives `text` the page source of the event loop again.
@@ -216,6 +236,9 @@ pub(crate) enum LargeJob {
     /// The line-engine colors of the visible lines. A whole file whose first
     /// analysis is late takes the same job.
     Colors(Box<LineColorJob>),
+    /// The restore of a recovery record over the present file. It shares
+    /// the slot of the page reads.
+    Restore(Box<RestoreJob>),
 }
 
 /// The slot of one kind of [`LargeJob`]. Each kind runs one job at a time.
@@ -240,6 +263,7 @@ pub(crate) enum LargeResult {
         pages: Option<ReadPages>,
     },
     Colors(Box<LineColorResult>),
+    Restore(Box<RestoreResult>),
 }
 
 impl LargeJob {
@@ -285,6 +309,7 @@ impl LargeJob {
                 LargeResult::Pins { key, pages }
             }
             Self::Colors(job) => LargeResult::Colors(Box::new(job.run(cancellation))),
+            Self::Restore(job) => LargeResult::Restore(Box::new(job.run(cancellation))),
         }
     }
 
@@ -294,6 +319,7 @@ impl LargeJob {
             Self::Index(_) => LargeSlot::Index,
             Self::Pins(_) => LargeSlot::Pages,
             Self::Colors(_) => LargeSlot::Colors,
+            Self::Restore(_) => LargeSlot::Pages,
         }
     }
 }
@@ -319,6 +345,8 @@ struct LargeBuffer {
     load: LoadState,
     /// Whether the buffer refuses each edit.
     read_only: bool,
+    /// The cancel signal of the recovery checkpoints, which a close gives.
+    closed: CancellationToken,
     /// The lines whose pages the cache pins, or whose read failed.
     pinned: Option<PinKey>,
 }
@@ -336,6 +364,9 @@ pub(crate) struct LargeFiles {
     pins_running: Option<PinKey>,
     /// The command that waits for a load.
     wait: Option<LoadWait>,
+    /// The restores of recovery records. Their jobs share the slot of the
+    /// page reads.
+    pub(crate) restores: LargeRestores,
 }
 
 /// What the end of one part of an index pass means for its buffer.
@@ -374,6 +405,7 @@ impl LargeFiles {
                 store,
                 load,
                 read_only,
+                closed: CancellationToken::new(),
                 pinned: None,
             },
         );
@@ -383,10 +415,22 @@ impl LargeFiles {
     pub(crate) fn remove(&mut self, buffer: BufferId) {
         if let Some(large) = self.buffers.remove(&buffer) {
             large.access.closed.cancel();
+            large.closed.cancel();
         }
         if self.wait.as_ref().is_some_and(|wait| wait.buffer == buffer) {
             self.wait = None;
         }
+    }
+
+    /// Returns a copy of the text of one large buffer that a recovery
+    /// checkpoint reads on a worker. A close of the buffer stops its reads.
+    pub(crate) fn checkpoint_text(
+        &self,
+        buffer: BufferId,
+        text: &TextBuffer,
+    ) -> Option<TextBuffer> {
+        let large = self.buffers.get(&buffer)?;
+        Some(large.access.worker_text(text, &large.closed))
     }
 
     /// Returns the file of one large buffer for a worker.
@@ -530,7 +574,7 @@ impl LargeFiles {
         text: &TextBuffer,
         lines: Vec<VisibleText>,
     ) -> Option<PinJob> {
-        if self.pins_running.is_some() {
+        if self.pins_running.is_some() || self.restores.runs() {
             return None;
         }
         let large = self.buffers.get(&buffer)?;
@@ -554,6 +598,26 @@ impl LargeFiles {
     /// Ends the pin job whose worker gave no result.
     pub(crate) fn abandon_pin_job(&mut self) {
         self.pins_running = None;
+        self.restores.again(None);
+    }
+
+    /// Returns the job of a restore whose buffer loaded completely, while no
+    /// page read runs. `lines_of` names the lines of the windows.
+    pub(crate) fn take_restore_job(
+        &mut self,
+        text_of: impl Fn(BufferId) -> Option<(TextBuffer, Vec<VisibleText>)>,
+    ) -> Option<RestoreJob> {
+        if self.pins_running.is_some() {
+            return None;
+        }
+        let buffers = &self.buffers;
+        self.restores.take_job(|buffer| {
+            let large = buffers
+                .get(&buffer)
+                .filter(|large| large.load == LoadState::Complete)?;
+            let (text, lines) = text_of(buffer)?;
+            Some((text, large.access.clone(), lines))
+        })
     }
 
     /// Takes the pages of one pin job into the cache and pins them.

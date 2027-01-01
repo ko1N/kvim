@@ -48,10 +48,10 @@ use kvim_tui::__private::{
     IconRole as TuiIconRole, InputRequest as TuiInputRequest, ListMotion as TuiListMotion,
     PublishedEvent as TuiPublishedEvent, RecoveryDecision as TuiRecoveryDecision,
     RecoveryDecisionError as TuiRecoveryDecisionError, RecoveryIdentity as TuiRecoveryIdentity,
-    RecoveryOutcome as TuiRecoveryOutcome, RecoveryRefused as TuiRecoveryRefused,
-    RecoveryStatus as TuiRecoveryStatus, Redraw as TuiRedraw, Reduction as TuiReduction,
-    ReductionOutcome as TuiReductionOutcome, Refusal as TuiRefusal, RunState as TuiRunState,
-    SourceAnnotation as TuiSourceAnnotation, SourcePresentation as TuiSourcePresentation,
+    RecoveryOutcome as TuiRecoveryOutcome, RecoveryStatus as TuiRecoveryStatus,
+    Redraw as TuiRedraw, Reduction as TuiReduction, ReductionOutcome as TuiReductionOutcome,
+    Refusal as TuiRefusal, RunState as TuiRunState, SourceAnnotation as TuiSourceAnnotation,
+    SourcePresentation as TuiSourcePresentation,
     SourcePresentationRefusal as TuiSourcePresentationRefusal, TerminalEvent as TuiTerminalEvent,
     UnconfirmedWrite as TuiUnconfirmedWrite,
 };
@@ -1895,23 +1895,6 @@ pub enum WorktreeRecoveryOutcome {
     Discarded,
     /// The record stays and remains listed.
     Deferred,
-}
-
-/// Why the file work of an accepted recovery decision changed nothing.
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
-pub enum WorktreeRecoveryRefused {
-    /// A living editor holds the record.
-    #[error("the recovery record belongs to a running editor")]
-    Held,
-    /// The record no longer exists.
-    #[error("the recovery record no longer exists")]
-    Gone,
-    /// The buffer closed before the record could be restored.
-    #[error("the buffer of the recovery record closed")]
-    BufferClosed,
-    /// A file operation failed. The editor log names it.
-    #[error("the recovery record could not be changed")]
-    Failed,
 }
 
 /// Why a recovery decision was not accepted.
@@ -4463,10 +4446,7 @@ fn convert_published(published: TuiPublishedEvent) -> WorktreeEvent {
                 Ok(TuiRecoveryOutcome::Restored) => Ok(WorktreeRecoveryOutcome::Restored),
                 Ok(TuiRecoveryOutcome::Discarded) => Ok(WorktreeRecoveryOutcome::Discarded),
                 Ok(TuiRecoveryOutcome::Deferred) => Ok(WorktreeRecoveryOutcome::Deferred),
-                Err(TuiRecoveryRefused::Held) => Err(WorktreeRecoveryRefused::Held),
-                Err(TuiRecoveryRefused::Gone) => Err(WorktreeRecoveryRefused::Gone),
-                Err(TuiRecoveryRefused::BufferClosed) => Err(WorktreeRecoveryRefused::BufferClosed),
-                Err(TuiRecoveryRefused::Failed) => Err(WorktreeRecoveryRefused::Failed),
+                Err(refused) => Err(refused.into()),
             },
         },
         TuiEditorEvent::FileActivated { path } => WorktreeEvent::FileActivated { path },
@@ -4536,7 +4516,10 @@ impl From<TuiGeometryError> for WorktreeGeometryError {
 }
 
 mod idle;
+mod recovery_refused;
 mod source_change;
+
+pub use recovery_refused::WorktreeRecoveryRefused;
 
 pub use source_change::{
     ChangeSource, ChangeSourceError, FollowState, SOURCE_LABEL_BYTES_MAX, SourceChange,

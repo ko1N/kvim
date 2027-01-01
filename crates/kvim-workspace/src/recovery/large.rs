@@ -166,8 +166,8 @@ pub struct LargeReplay {
 /// Replays the changes of a large record over `text`, oldest first.
 ///
 /// Each change applies as one transaction. A caller runs the replay on a
-/// snapshot and applies [`TextBuffer::applied_transaction`] to the buffer as
-/// one undo step. A worker runs it, because it reads the pages of each change.
+/// [`TextBuffer::draft`] and applies [`TextBuffer::applied_transaction`] to the
+/// buffer as one undo step. A worker runs it, because it reads the pages of each change.
 ///
 /// # Errors
 ///
@@ -267,12 +267,16 @@ fn replay_one(text: &mut TextBuffer, change: &RecoveredChange) -> TextRead<Optio
         )
     };
     let first_line = text.char_to_line(position(start)?)?.get();
-    let removed = text.range_text(CharRange::new(position(start)?, position(end)?).map_err(|_| NotResident)?)?;
+    let removed = text
+        .range_text(CharRange::new(position(start)?, position(end)?).map_err(|_| NotResident)?)?;
     let removed_breaks = removed.matches('\n').count();
     let inserted_breaks = inserted.matches('\n').count();
     let at = position(start)?;
     let range = CharRange::new(at, position(end)?).map_err(|_| NotResident)?;
-    match text.apply(EditTransaction::single(at, TextChange::replace(range, inserted))) {
+    match text.apply(EditTransaction::single(
+        at,
+        TextChange::replace(range, inserted),
+    )) {
         Ok(_) => {}
         Err(EditError::NotResident) => return Err(NotResident),
         Err(_) => return Ok(None),
@@ -294,7 +298,8 @@ fn shift_conflicts(conflicts: &mut [MergeConflict], step: &Step) {
     let moved = |line: usize| line.saturating_add_signed(step.delta);
     for conflict in conflicts {
         if step.last_line < conflict.buffer.start {
-            conflict.buffer = LineSpan::new(moved(conflict.buffer.start), moved(conflict.buffer.end));
+            conflict.buffer =
+                LineSpan::new(moved(conflict.buffer.start), moved(conflict.buffer.end));
         } else if step.last_line < conflict.buffer.end.max(conflict.buffer.start + 1) {
             let end = moved(conflict.buffer.end).max(conflict.buffer.start);
             conflict.buffer = LineSpan::new(conflict.buffer.start, end);

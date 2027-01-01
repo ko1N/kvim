@@ -21,6 +21,7 @@ use kvim_workspace::{
 
 use super::effect::{Effects, Step as EffectStep};
 use super::env::Env;
+use super::large_file::LargeFiles;
 use super::out::Sinks;
 use super::{MessageLevel, Redraw};
 use crate::embed::{EditorInstanceId, EventReservation};
@@ -400,6 +401,9 @@ pub enum RecoveryRefused {
     Gone,
     /// The buffer closed before the record could be restored.
     BufferClosed,
+    /// The record holds the changes of a large file, whose file is gone or
+    /// did not load completely. The changes need the file text (D-046).
+    BaselineChanged,
     /// A file operation failed.
     Failed,
 }
@@ -454,6 +458,8 @@ pub(super) struct RecoveryCx<'a> {
     pub(super) buffers: &'a Buffers,
     /// Where the lanes report.
     pub(super) out: &'a mut Sinks,
+    /// The files of the large buffers, whose checkpoints read pages.
+    pub(super) large: &'a LargeFiles,
 }
 
 /// What the recovery state needs from the coordinator after one job.
@@ -506,13 +512,25 @@ impl RecoveryState {
         else {
             return;
         };
-        if file.text().is_large() {
-            // The record of a large file stores changes, which it cannot yet.
+        if cx.large.restores.holds(buffer) {
+            // The adopted record keeps its changes until the restore ends.
             return;
         }
         let change = if file.is_modified() {
             // The snapshot shares the text, and the worker finds the change.
-            match RecoveryText::new(target, file.recovery_baseline().clone(), file.text()) {
+            // A large file reads the pages of its change there (D-046).
+            let baseline = file.recovery_baseline().clone();
+            let record = match file.recovery_base() {
+                Some(base) => {
+                    let Some(text) = cx.large.checkpoint_text(buffer, file.text()) else {
+                        return;
+                    };
+                    RecoveryText::large(target, baseline, &text, base)
+                }
+                None if file.text().is_large() => return,
+                None => RecoveryText::new(target, baseline, file.text()),
+            };
+            match record {
                 Ok(record) => Change::Write(Box::new(record)),
                 Err(error) => {
                     record_error(cx.out, &error);

@@ -10,8 +10,8 @@ use std::io;
 use std::mem;
 
 use kvim_workspace::{
-    BufferId, Buffers, FileBuffer, OpenedRecovery, Protection, RecoveryHandle, RecoveryRefusal,
-    RecoveryScan,
+    BufferId, Buffers, FileBuffer, OpenedRecovery, Protection, RecoveryBaseline, RecoveryHandle,
+    RecoveryRefusal, RecoveryScan,
 };
 
 use super::effect::{Effects, Step as EffectStep};
@@ -278,6 +278,25 @@ impl RecoveryState {
             cx.out.reduction.events.request_redraw();
             return Ok(());
         }
+        if decision == RecoveryDecision::Restore && refuses_large(candidate, identity, cx) {
+            cx.out.reduction.events.commit(
+                slot,
+                EditorEvent::RecoveryDecided {
+                    identity: identity.clone(),
+                    outcome: Err(RecoveryRefused::BaselineChanged),
+                },
+            );
+            let name = file_name(cx.buffers, identity);
+            cx.out.message(
+                format!(
+                    "the recovery record of {name} holds changes of a large file that is gone \
+                     or did not load completely; the record is kept"
+                ),
+                MessageLevel::Warning,
+            );
+            cx.out.reduction.events.request_redraw();
+            return Ok(());
+        }
         candidate.deciding = Some(slot);
         lane.request(Step {
             decision: Some(Deciding {
@@ -351,6 +370,18 @@ impl RecoveryState {
     /// text of the buffer.
     pub(super) fn finish_restore(&mut self, identity: &RecoveryIdentity, cx: &mut RecoveryCx<'_>) {
         self.settle(identity, Ok(RecoveryOutcome::Restored), cx);
+        self.end_round(identity.buffer, false);
+    }
+
+    /// Publishes the refusal of a restore that the coordinator could not
+    /// complete after the file work of its decision.
+    pub(super) fn refuse_restore(
+        &mut self,
+        identity: &RecoveryIdentity,
+        refused: RecoveryRefused,
+        cx: &mut RecoveryCx<'_>,
+    ) {
+        self.settle(identity, Err(refused), cx);
         self.end_round(identity.buffer, false);
     }
 
@@ -432,6 +463,18 @@ impl RecoveryState {
 }
 
 /// Returns the file name that a message about one record shows.
+/// Reports whether a restore of a large record must be refused: its changes
+/// need the file that they started from, and the file is gone or its load
+/// ended early (D-046).
+fn refuses_large(candidate: &Candidate, identity: &RecoveryIdentity, cx: &RecoveryCx<'_>) -> bool {
+    candidate.listed.record().is_large()
+        && (cx.large.is_read_only(identity.buffer)
+            || cx
+                .buffers
+                .get(identity.buffer)
+                .is_none_or(|file| *file.recovery_baseline() == RecoveryBaseline::Missing))
+}
+
 fn file_name(buffers: &Buffers, identity: &RecoveryIdentity) -> String {
     match buffers.get(identity.buffer) {
         Some(file) => file.name().to_owned(),

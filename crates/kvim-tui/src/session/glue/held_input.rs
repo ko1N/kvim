@@ -38,6 +38,9 @@ impl Session {
         if self.far_command_runs() {
             return Some(InputWait::FarCommand);
         }
+        if self.large.restores.runs() {
+            return Some(InputWait::Restore);
+        }
         // The read of a `:q!` discard can wait behind another file operation.
         if !self.files.discards.is_empty() {
             return Some(InputWait::FileLoad);

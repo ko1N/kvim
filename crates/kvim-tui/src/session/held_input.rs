@@ -53,6 +53,8 @@ pub(super) enum InputWait {
     TreeChange,
     /// A command runs on a worker over text that is not resident.
     FarCommand,
+    /// A worker replays the recovered changes of a large file.
+    Restore,
 }
 
 /// One input that waits for the operation before it.
@@ -164,7 +166,7 @@ impl InputHold {
             Some(InputWait::FileLoad | InputWait::ClosingSave | InputWait::TreeChange) => {
                 HELD_FILE_FULL_NOTE
             }
-            Some(InputWait::FarCommand) => HELD_FAR_FULL_NOTE,
+            Some(InputWait::FarCommand | InputWait::Restore) => HELD_FAR_FULL_NOTE,
             Some(InputWait::ClipboardPaste) | None => HELD_INPUT_FULL_NOTE,
         };
         out.message(note, MessageLevel::Warning);

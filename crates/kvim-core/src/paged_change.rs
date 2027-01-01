@@ -104,13 +104,12 @@ impl PagedText {
         let old_chars = older.len_chars();
         let new_chars = self.len_chars();
         if self.state.no_line || older.state.no_line {
-            return (self.state.no_line != older.state.no_line || old_chars != new_chars).then_some(
-                ChangedRange {
+            return (self.state.no_line != older.state.no_line || old_chars != new_chars)
+                .then_some(ChangedRange {
                     start: 0,
                     removed_chars: old_chars,
                     inserted_chars: new_chars,
-                },
-            );
+                });
         }
         let old = older.spans();
         let new = self.spans();

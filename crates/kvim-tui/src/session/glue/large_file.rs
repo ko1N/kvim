@@ -82,6 +82,10 @@ impl Session {
     /// view comes here: the rows without a page show no text until the read
     /// returns. No frame reads the file.
     pub(crate) fn take_large_pin_job(&mut self) -> Option<LargeJob> {
+        // A restore shares the slot of the page reads, and it goes first.
+        if let Some(job) = self.take_large_restore_job() {
+            return Some(job);
+        }
         let shown: BTreeSet<BufferId> = self
             .windows
             .window_ids()
@@ -124,6 +128,7 @@ impl Session {
         match result {
             LargeResult::Pins { key, pages } => self.apply_pins(key, pages.is_some(), pages),
             LargeResult::Colors(result) => self.apply_line_colors(*result),
+            LargeResult::Restore(result) => self.apply_large_restore(*result),
             LargeResult::Index {
                 buffer,
                 generation,
@@ -239,9 +244,10 @@ impl Session {
     /// its load: the next part never starts, and a result applies nothing.
     pub(in crate::session) fn forget_large_file(&mut self, buffer: BufferId) {
         self.large.remove(buffer);
+        self.forget_large_restore(buffer);
     }
 }
 
 #[cfg(test)]
 #[path = "large_file_tests.rs"]
-mod tests;
+pub(in crate::session) mod tests;

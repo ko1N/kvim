@@ -399,12 +399,9 @@ impl OwnName {
         text: &RecoveryText,
         base: &TextBuffer,
     ) -> DurableOutcome<(), RecoveryError> {
-        let logged = self
-            .logged
-            .as_mut()
-            .filter(|logged| {
-                matches!(self.content, Content::Written(_)) && logged.baseline == *text.baseline()
-            });
+        let logged = self.logged.as_mut().filter(|logged| {
+            matches!(self.content, Content::Written(_)) && logged.baseline == *text.baseline()
+        });
         let older = logged.as_ref().map_or(base, |logged| &logged.text);
         let Ok(change) = large::change_between(older, &text.text) else {
             return DurableOutcome::Unchanged(RecoveryError::NotResident);

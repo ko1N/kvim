@@ -22,13 +22,14 @@ use super::super::{MessageLevel, Redraw, RunState, Session};
 
 impl Session {
     /// Builds the context that the recovery lanes work in.
-    fn recovery_parts(&mut self) -> (&mut RecoveryState, RecoveryCx<'_>) {
+    pub(in crate::session) fn recovery_parts(&mut self) -> (&mut RecoveryState, RecoveryCx<'_>) {
         (
             &mut self.recovery,
             RecoveryCx {
                 env: &self.env,
                 buffers: &self.buffers,
                 out: &mut self.out,
+                large: &self.large,
             },
         )
     }
@@ -125,6 +126,9 @@ impl Session {
     /// Applies one effect of the recovery state at once.
     fn apply_recovery_effect(&mut self, effect: RecoveryEffect) -> Redraw {
         match effect {
+            RecoveryEffect::Restore { identity, record } if record.is_large() => {
+                self.restore_large_recovery(identity, &record)
+            }
             RecoveryEffect::Restore { identity, record } => {
                 self.restore_recovery(identity.buffer, &record);
                 let (state, mut cx) = self.recovery_parts();
@@ -272,6 +276,15 @@ impl Session {
         file.text_mut()
             .apply(transaction)
             .expect("the worker listed only text inside this buffer's bound");
+        self.after_restored_text(buffer, "u brings the disk text back");
+    }
+
+    /// Resets what followed the old text of a buffer whose recovered text
+    /// replaced it, and takes its first checkpoint.
+    pub(in crate::session) fn after_restored_text(&mut self, buffer: BufferId, note: &str) {
+        let Some(file) = self.buffers.get_mut(buffer) else {
+            return;
+        };
         // The record may start from another file state, so the buffer merges
         // nothing until its next save or reload (D-020).
         file.forget_base();
@@ -292,7 +305,7 @@ impl Session {
         self.queue_recovery_checkpoint(buffer);
         if let Some(file) = self.buffers.get(buffer) {
             let message = format!(
-                "the unsaved changes of {} were restored; u brings the disk text back",
+                "the unsaved changes of {} were restored; {note}",
                 file.name()
             );
             self.set_message(message, MessageLevel::Warning);

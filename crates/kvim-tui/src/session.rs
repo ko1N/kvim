@@ -223,6 +223,7 @@ mod language_ops;
 mod language_state;
 mod language_wait;
 mod large_file;
+mod large_restore;
 mod line_colors;
 mod messages;
 mod out;
