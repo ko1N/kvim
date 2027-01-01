@@ -150,6 +150,17 @@ A language server needs the complete text in one `didOpen` message. So a large f
 A whole file keeps its servers, also when it is far larger than 4 MiB today.
 `LSP_DOCUMENT_BYTES_MAX` becomes `T`. The formatter follows the same rule.
 
+- The rule reads the present size of the buffer (D-046). A large file whose load runs counts as above `T`.
+- `whole_text_service` of `kvim-language` decides for the server, the formatter, the commit marks, and the merge.
+  A refusal is the typed value `LargeTextRefusal`.
+- A buffer that grows above `T` closes its server document and drops its findings. One message names the services that end.
+- A buffer that shrinks to `T` starts its servers and opens the document again. One message says so.
+- A question to the server of such a buffer shows the refusal. A save skips the formatter and writes the text.
+- A buffer above `T` with unsaved lines gets no merge. kvim marks the outside change and asks at `:w` (D-009).
+- The loop builds no complete text. A server open, a replacement, and a formatter run carry a `DocumentText` snapshot.
+  The language session or the process service builds the text on a blocking thread.
+- A large buffer within `T` reads its pages for that build on the worker. The close of the buffer stops the reads.
+
 ## Architecture
 
 ### The Text Model

@@ -232,12 +232,20 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   Depends on: 11, 17
   Parallel: no - the analysis path
 
-- [ ] Slice 19: Turn off the services that need the whole text
+- [x] Slice 19: Turn off the services that need the whole text
   Goal: A large file gets no language server, no formatter, and no commit marks. A whole file keeps them up to the threshold.
   Acceptance: Each refusal is typed and shows one message. `LSP_DOCUMENT_BYTES_MAX` follows the threshold. A formatter run and a server open build their text on a worker.
   Verification: Language and session tests for each refusal and for a file just below the threshold.
   Depends on: 11
   Parallel: yes with 18
+  Done. `whole_text_service` applies the present-size rule, and `LargeTextRefusal` is its typed refusal.
+  The session unit `whole_text.rs` keeps the buffers above the threshold, so each crossing shows one message.
+  A growth closes the server document, and a shrink starts the servers and opens it again.
+  `DocumentText` carries a snapshot, and a blocking thread builds it. `ProcessInput` builds the input of a formatter run.
+  A large buffer within the threshold reads its pages through `LargeAccess::worker_copy`, and its commit difference reads them into a rope.
+  A save above the threshold skips the formatter without a message, because the crossing message already names it.
+  The merge rule turns a merge into a compare. The reload of a large buffer stays with slice 16.
+  Slice 18 can use `whole_text_service` for the analysis gate, which this slice leaves on `is_large()`.
 
 - [x] Slice 20: Restrict the highlight query walk to the visible lines
   Goal: An analysis of a whole file walks the highlight query over the lines that the windows show.
