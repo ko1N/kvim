@@ -16,7 +16,7 @@ use kvim_lsp::{LSP_DOCUMENT_BYTES_MAX, LSP_MESSAGE_BYTES_MAX};
 use kvim_path::{WORKTREE_PATH_BYTES_MAX, WORKTREE_PATH_COMPONENTS_MAX};
 use kvim_runtime::{RuntimeLimits, WATCH_BLOCKING_THREADS, parallelism};
 use kvim_settings::{LARGE_FILE_BYTES, PENDING_KEYS_MAX, RECOVERY_BYTES_MAX};
-use kvim_workspace::{IGNORE_FILE_BYTES_MAX, RECOVERY_RECORD_BYTES_MAX, UNDO_FILE_BYTES_MAX};
+use kvim_workspace::{IGNORE_FILE_BYTES_MAX, RECOVERY_RECORD_BYTES_MAX};
 
 /// The bytes that one escaped byte of a document takes in a JSON string, at
 /// most: `\u00XX`.
@@ -35,12 +35,8 @@ fn one_text_bound_holds_for_every_owner_of_one_text() {
     // A copy holds a whole file and the two bytes of one CRLF line ending.
     assert_eq!(COPIED_TEXT_BYTES_MAX as u64, LARGE_FILE_BYTES + 2);
     assert_eq!(REGISTER_BYTES_MAX, COPIED_TEXT_BYTES_MAX);
-    // A formatter writes the text of one whole file to each stream, and an
-    // undo file keeps the text of one whole file and its changes.
+    // A formatter writes the text of one whole file to each stream.
     assert_eq!(FORMATTER_OUTPUT_BYTES_MAX as u64, LARGE_FILE_BYTES);
-    const {
-        assert!(UNDO_FILE_BYTES_MAX >= LARGE_FILE_BYTES);
-    }
 }
 
 #[test]

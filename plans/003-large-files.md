@@ -108,12 +108,15 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   Depends on: 5
   Parallel: yes with 7 - `recovery.rs`
 
-- [ ] Slice 7: Store only changes in the undo file
+- [x] Slice 7: Store only changes in the undo file
   Goal: The undo file holds the hash of the saved text and a chain of changes with both texts. The three `UNDO_FILE_*` values end.
   Acceptance: Undo after a restart reaches each kept step. The chain keeps the newest steps inside the text bound. A file of the old version is ignored.
   Verification: Undo file tests for the walk, the bound, and each invalidation rule.
   Depends on: 5
   Parallel: yes with 6 - `undo_file.rs`
+  Done. Format version 2 holds the content hash and the steps, each with both texts and an FNV-1a checksum.
+  `TextBuffer::applied_steps` reads the steps and `TextBuffer::with_history` walks them back from the saved text.
+  The read bound is the header and `T`; a step with its framing counts against `T`. The diagnostics row shows the undo steps.
 
 ### The paged storage
 

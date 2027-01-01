@@ -1,22 +1,24 @@
 //! The persistent undo file.
 //!
 //! kvim writes one undo file for each saved buffer, so undo history survives a
-//! restart. The file records the text states below the saved state as a base
-//! text and a chain of forward changes. Loading replays that chain, so the
-//! restored history uses the same transactions as a live editing session.
+//! restart. The file holds the hash of the saved text and the chain of undo
+//! steps below it, each with its removed and its inserted texts. It holds no
+//! base text: loading walks the chain backward from the saved text and replays
+//! it, so the restored history uses the same transactions as a live session.
 //!
 //! The format holds no redo history above the saved state, because kvim writes
 //! the file at save time and the saved state is then the newest state.
 //!
-//! `docs/files.md` owns the location, the version field, and the invalidation
-//! rule. Keep both in agreement.
+//! `docs/large-files.md` owns the rule (D-046) and `docs/files.md` owns the
+//! location, the format, and the invalidation rule. Keep them in agreement.
 
 use std::fs;
 use std::io;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use kvim_core::{CharRange, EditTransaction, LineEnding, TextBuffer, TextChange};
+use kvim_core::{RecordedChange, RecordedStep, TextBuffer, UNDO_HISTORY_ENTRIES_MAX};
+use kvim_settings::LARGE_FILE_BYTES;
 
 use super::file::FileTarget;
 use super::hash::content_hash;
@@ -28,29 +30,31 @@ const UNDO_FILE_MAGIC: [u8; 8] = *b"KVIMUNDO";
 /// The format version in the undo file header.
 ///
 /// A file with another version is not readable, so kvim ignores it.
-pub const UNDO_FILE_VERSION: u32 = 1;
+pub const UNDO_FILE_VERSION: u32 = 2;
 
-/// The largest number of undo steps that one undo file keeps.
-///
-/// Each step costs one complete text comparison when kvim writes the file, so
-/// the bound also bounds the save cost. The remaining steps stay in memory for
-/// the running session.
-///
-/// Anchor: temporary until an undo file that stores edits (D-022).
-pub const UNDO_FILE_STEPS_MAX: usize = 64;
+/// The bytes of the header: magic, version, content length, content hash, and
+/// step count.
+const HEADER_BYTES: usize = 8 + 4 + 8 + 8 + 8;
 
-/// The largest amount of replacement text that one undo file keeps.
-///
-/// Anchor: temporary until an undo file that stores edits (D-022).
-pub const UNDO_FILE_CHANGE_BYTES_MAX: usize = 1024 * 1024;
+/// The fixed bytes of one step: cursor, line flags, change count, checksum.
+const STEP_BYTES: usize = 8 + 1 + 8 + 8;
 
-/// The largest undo file that kvim reads or writes, in bytes.
+/// The fixed bytes of one change: start and the lengths of both texts.
+const CHANGE_BYTES: usize = 8 + 8 + 8;
+
+/// The largest encoded size of the steps of one undo file.
 ///
-/// The value holds one base text of the maximum file size and the bounded
-/// change chain above it.
-///
-/// Anchor: temporary until an undo file that stores edits (D-022).
-pub const UNDO_FILE_BYTES_MAX: u64 = 40 * 1024 * 1024;
+/// Anchor: equal to `LARGE_FILE_BYTES`, the rule of one text in memory (D-046).
+const STEPS_BYTES_MAX: usize = LARGE_FILE_BYTES as usize;
+
+/// The largest undo file that kvim reads: the header and the bounded steps.
+const UNDO_FILE_READ_BYTES: u64 = (HEADER_BYTES + STEPS_BYTES_MAX) as u64;
+
+/// The line flag of the text before a step.
+const LINES_BEFORE: u8 = 1;
+
+/// The line flag of the text after a step.
+const LINES_AFTER: u8 = 2;
 
 /// The directory name that holds every undo file.
 const UNDO_DIRECTORY: &str = "kvim/undo";
@@ -58,71 +62,36 @@ const UNDO_DIRECTORY: &str = "kvim/undo";
 /// The file extension of one undo file.
 const UNDO_FILE_EXTENSION: &str = "kvu";
 
-/// One recorded transaction of the undo chain.
-///
-/// The change replaces `removed_chars` characters at `start` with `inserted`.
-/// The positions count characters, so a replay can never split a character.
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct UndoStep {
-    cursor_before: usize,
-    start: usize,
-    removed_chars: usize,
-    inserted: String,
-}
-
 /// The undo history of one buffer in a form that survives a restart.
 ///
-/// The base text is the oldest state that the record keeps. The steps lead from
-/// that base text to the saved file content, in application order.
+/// The steps lead to the saved file content, oldest first.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UndoRecord {
-    base: String,
-    steps: Vec<UndoStep>,
+    steps: Vec<RecordedStep>,
 }
 
 impl UndoRecord {
     /// Reads the undo chain below the current state of one buffer.
     ///
-    /// The walk uses a copy of the buffer, so the live buffer keeps its history
-    /// position. The walk stops at [`UNDO_FILE_STEPS_MAX`] steps or at
-    /// [`UNDO_FILE_CHANGE_BYTES_MAX`] of replacement text.
+    /// The record keeps the newest steps whose encoded texts sum to the
+    /// large-file threshold at most. An older step and a step above that sum
+    /// stay in memory for the session only. The read copies no text of the
+    /// buffer itself.
     #[must_use]
     pub fn capture(buffer: &TextBuffer) -> Self {
-        let mut history = buffer.clone();
-        // The walk reads each complete state, so the copy holds every line.
-        history.pin_all();
-        let content = |history: &TextBuffer| {
-            history
-                .file_content()
-                .expect("every line of the copy is resident")
-        };
-        let mut newer = history.to_string();
-        // The base keeps an empty text for a state without a line, so a
-        // restored undo to it writes no byte again.
-        let mut base = content(&history);
         let mut steps = Vec::new();
         let mut bytes = 0;
-        while steps.len() < UNDO_FILE_STEPS_MAX {
-            let Some(cursor) = history.undo() else {
-                break;
-            };
-            let older = history.to_string();
-            let (start, removed_chars, inserted) = derive_change(&older, &newer);
-            bytes += inserted.len();
-            if bytes > UNDO_FILE_CHANGE_BYTES_MAX {
+        for step in buffer.applied_steps().rev() {
+            let size = STEP_BYTES + step.change_count() * CHANGE_BYTES + step.text_bytes();
+            bytes += size;
+            if bytes > STEPS_BYTES_MAX || step.change_count() == 0 {
                 break;
             }
-            steps.push(UndoStep {
-                cursor_before: cursor.get(),
-                start,
-                removed_chars,
-                inserted,
-            });
-            newer = older;
-            base = content(&history);
+            steps.push(step.to_recorded());
         }
+        debug_assert!(steps.len() <= UNDO_HISTORY_ENTRIES_MAX);
         steps.reverse();
-        Self { base, steps }
+        Self { steps }
     }
 
     /// Reports whether the record holds no undo step.
@@ -148,13 +117,21 @@ impl UndoRecord {
         bytes.extend_from_slice(&UNDO_FILE_VERSION.to_le_bytes());
         bytes.extend_from_slice(&(content.len() as u64).to_le_bytes());
         bytes.extend_from_slice(&content_hash(content.as_bytes()).to_le_bytes());
-        write_text(&mut bytes, &self.base);
         bytes.extend_from_slice(&(self.steps.len() as u64).to_le_bytes());
         for step in &self.steps {
+            let start = bytes.len();
             bytes.extend_from_slice(&(step.cursor_before as u64).to_le_bytes());
-            bytes.extend_from_slice(&(step.start as u64).to_le_bytes());
-            bytes.extend_from_slice(&(step.removed_chars as u64).to_le_bytes());
-            write_text(&mut bytes, &step.inserted);
+            let flags = if step.lines_before { LINES_BEFORE } else { 0 }
+                | if step.lines_after { LINES_AFTER } else { 0 };
+            bytes.push(flags);
+            bytes.extend_from_slice(&(step.changes.len() as u64).to_le_bytes());
+            for change in &step.changes {
+                bytes.extend_from_slice(&(change.start as u64).to_le_bytes());
+                write_text(&mut bytes, &change.removed);
+                write_text(&mut bytes, &change.inserted);
+            }
+            let checksum = content_hash(&bytes[start..]);
+            bytes.extend_from_slice(&checksum.to_le_bytes());
         }
         bytes
     }
@@ -162,10 +139,13 @@ impl UndoRecord {
     /// Reads one record that belongs to the given file content.
     ///
     /// Returns `None` for another magic value, another version, another
-    /// content, a malformed body, or a body above the bounds. An ignored undo
-    /// file is not a failure.
+    /// content, a failed step checksum, a malformed body, or a body above the
+    /// bounds. An ignored undo file is not a failure.
     #[must_use]
     pub fn decode(bytes: &[u8], content: &str) -> Option<Self> {
+        if bytes.len() as u64 > UNDO_FILE_READ_BYTES {
+            return None;
+        }
         let mut reader = Reader::new(bytes);
         if reader.take(UNDO_FILE_MAGIC.len())? != UNDO_FILE_MAGIC {
             return None;
@@ -180,67 +160,65 @@ impl UndoRecord {
         {
             return None;
         }
-        let base = reader.text()?;
         let count = usize::try_from(reader.u64()?).ok()?;
-        if count > UNDO_FILE_STEPS_MAX {
+        if count > UNDO_HISTORY_ENTRIES_MAX {
             return None;
         }
         let mut steps = Vec::with_capacity(count);
-        let mut change_bytes = 0;
         for _ in 0..count {
-            let cursor_before = usize::try_from(reader.u64()?).ok()?;
-            let start = usize::try_from(reader.u64()?).ok()?;
-            let removed_chars = usize::try_from(reader.u64()?).ok()?;
-            let inserted = reader.text()?;
-            change_bytes += inserted.len();
-            if change_bytes > UNDO_FILE_CHANGE_BYTES_MAX {
-                return None;
-            }
-            steps.push(UndoStep {
-                cursor_before,
-                start,
-                removed_chars,
-                inserted,
-            });
+            steps.push(read_step(&mut reader)?);
         }
         if !reader.is_finished() {
             return None;
         }
-        Some(Self { base, steps })
+        Some(Self { steps })
     }
 
     /// Builds one buffer that holds the file content and this undo history.
     ///
-    /// Returns `None` when the replay does not reproduce the file content
-    /// exactly. That check protects the buffer against a stale or damaged
+    /// Returns `None` when a step does not match the text that the backward
+    /// walk reaches. That check protects the buffer against a stale or damaged
     /// record that passed the header check.
     #[must_use]
     pub fn restore(&self, content: &str) -> Option<TextBuffer> {
-        // The buffer detects its line ending from the base text, so a base text
-        // with another line ending would save the file with the wrong
-        // terminator.
-        if LineEnding::detect(&self.base) != LineEnding::detect(content) {
-            return None;
-        }
-        let mut buffer = TextBuffer::from_text(&self.base);
-        for step in &self.steps {
-            let cursor = buffer.char_position(step.cursor_before).ok()?;
-            let start = buffer.char_position(step.start).ok()?;
-            let end = buffer
-                .char_position(step.start.checked_add(step.removed_chars)?)
-                .ok()?;
-            let range = CharRange::new(start, end).ok()?;
-            let change = TextChange::replace(range, step.inserted.clone());
-            buffer.apply(EditTransaction::single(cursor, change)).ok()?;
-        }
-        let file = TextBuffer::from_text(content);
-        if buffer.to_string() != file.to_string() {
-            return None;
-        }
-        buffer.adopt_load_state(&file);
-        buffer.mark_saved();
-        Some(buffer)
+        TextBuffer::with_history(content, &self.steps)
     }
+}
+
+/// Reads one step and checks its checksum.
+fn read_step(reader: &mut Reader<'_>) -> Option<RecordedStep> {
+    let start = reader.at;
+    let cursor_before = usize::try_from(reader.u64()?).ok()?;
+    let flags = reader.take(1)?[0];
+    if flags & !(LINES_BEFORE | LINES_AFTER) != 0 {
+        return None;
+    }
+    let count = usize::try_from(reader.u64()?).ok()?;
+    // Each change takes its fixed bytes, so the rest of the body bounds the count.
+    if count == 0 || count > reader.remaining() / CHANGE_BYTES {
+        return None;
+    }
+    let mut changes = Vec::with_capacity(count);
+    for _ in 0..count {
+        let start = usize::try_from(reader.u64()?).ok()?;
+        let removed = reader.text()?;
+        let inserted = reader.text()?;
+        changes.push(RecordedChange {
+            start,
+            removed,
+            inserted,
+        });
+    }
+    let checksum = content_hash(&reader.bytes[start..reader.at]);
+    if reader.u64()? != checksum {
+        return None;
+    }
+    Some(RecordedStep {
+        cursor_before,
+        lines_before: flags & LINES_BEFORE != 0,
+        lines_after: flags & LINES_AFTER != 0,
+        changes,
+    })
 }
 
 /// Returns the undo file of one target path under an injected state directory.
@@ -263,7 +241,7 @@ pub fn undo_file_path(state: &Path, target: &FileTarget) -> PathBuf {
 /// invalidated undo file must never fail the open.
 #[must_use]
 pub fn read_record(undo_path: &Path, content: &str) -> Option<UndoRecord> {
-    let bytes = read_bounded(undo_path, UNDO_FILE_BYTES_MAX).ok()?;
+    let bytes = read_bounded(undo_path, UNDO_FILE_READ_BYTES).ok()?;
     UndoRecord::decode(&bytes, content)
 }
 
@@ -273,16 +251,6 @@ pub fn read_record(undo_path: &Path, content: &str) -> Option<UndoRecord> {
 /// in-memory undo history, and the next restart cannot restore it.
 #[derive(Debug, thiserror::Error)]
 pub enum UndoFileError {
-    /// The encoded record is above [`UNDO_FILE_BYTES_MAX`].
-    #[error("cannot write the undo file: the record has {bytes} bytes, above {limit} ({path})")]
-    TooLarge {
-        /// The undo file that the write targeted.
-        path: PathBuf,
-        /// The size of the encoded record.
-        bytes: u64,
-        /// The limit that the record passed.
-        limit: u64,
-    },
     /// The undo file path has no parent directory.
     #[error("cannot write the undo file: the path has no directory ({path})")]
     NoDirectory {
@@ -317,8 +285,8 @@ pub enum UndoFileError {
 ///
 /// # Errors
 ///
-/// Returns [`UndoFileError`] when the record is too large, or when the state
-/// directory or the file cannot be written.
+/// Returns [`UndoFileError`] when the state directory or the file cannot be
+/// written.
 pub fn write_record(
     undo_path: &Path,
     record: &UndoRecord,
@@ -335,13 +303,6 @@ pub fn write_record(
         };
     }
     let bytes = record.encode(content);
-    if bytes.len() as u64 > UNDO_FILE_BYTES_MAX {
-        return Err(UndoFileError::TooLarge {
-            path: undo_path.to_path_buf(),
-            bytes: bytes.len() as u64,
-            limit: UNDO_FILE_BYTES_MAX,
-        });
-    }
     let Some(directory) = undo_path.parent() else {
         return Err(UndoFileError::NoDirectory {
             path: undo_path.to_path_buf(),
@@ -352,47 +313,6 @@ pub fn write_record(
         source,
     })?;
     replace_private_file(undo_path, &bytes).map_err(write_failed)
-}
-
-/// Returns the change that leads from the older text to the newer text.
-///
-/// The change replaces the characters between the common prefix and the common
-/// suffix, so one recorded transaction stays small.
-fn derive_change(older: &str, newer: &str) -> (usize, usize, String) {
-    let prefix = common_prefix_bytes(older, newer);
-    let suffix = common_suffix_bytes(&older[prefix..], &newer[prefix..]);
-    let removed = &older[prefix..older.len() - suffix];
-    let inserted = &newer[prefix..newer.len() - suffix];
-    (
-        older[..prefix].chars().count(),
-        removed.chars().count(),
-        inserted.to_owned(),
-    )
-}
-
-/// Returns the length of the shared start of two texts, in bytes.
-fn common_prefix_bytes(left: &str, right: &str) -> usize {
-    let mut shared = 0;
-    for ((index, value), other) in left.char_indices().zip(right.chars()) {
-        if value != other {
-            return index;
-        }
-        shared = index + value.len_utf8();
-    }
-    shared
-}
-
-/// Returns the length of the shared end of two texts, in bytes.
-fn common_suffix_bytes(left: &str, right: &str) -> usize {
-    let mut shared = 0;
-    let mut left_chars = left.chars().rev();
-    let mut right_chars = right.chars().rev();
-    loop {
-        match (left_chars.next(), right_chars.next()) {
-            (Some(value), Some(other)) if value == other => shared += value.len_utf8(),
-            _ => return shared,
-        }
-    }
 }
 
 /// Writes one length-prefixed text.
@@ -417,6 +337,11 @@ impl<'a> Reader<'a> {
         self.at == self.bytes.len()
     }
 
+    /// Returns the number of bytes after the read position.
+    const fn remaining(&self) -> usize {
+        self.bytes.len() - self.at
+    }
+
     /// Takes the next `count` bytes, or `None` past the end.
     fn take(&mut self, count: usize) -> Option<&'a [u8]> {
         let end = self.at.checked_add(count)?;
@@ -435,10 +360,12 @@ impl<'a> Reader<'a> {
 
     /// Takes one length-prefixed UTF-8 text.
     fn text(&mut self) -> Option<String> {
+        // The take below fails for a length past the end of the body.
         let len = usize::try_from(self.u64()?).ok()?;
-        if len as u64 > UNDO_FILE_BYTES_MAX {
-            return None;
-        }
         String::from_utf8(self.take(len)?.to_vec()).ok()
     }
 }
+
+#[cfg(test)]
+#[path = "undo_file_tests.rs"]
+mod tests;

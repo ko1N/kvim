@@ -23,7 +23,7 @@ use super::request::{
     ReloadTarget, ReloadTrigger, SaveRequest,
 };
 use super::temp::TempDir;
-use super::undo_file::{self, UNDO_FILE_STEPS_MAX, UndoFileError, UndoRecord};
+use super::undo_file::{self, UndoFileError, UndoRecord};
 
 /// Returns one buffer with the given text.
 fn buffer(text: &str) -> TextBuffer {
@@ -843,16 +843,6 @@ fn a_buffer_without_history_records_no_undo_step() {
 }
 
 #[test]
-fn the_undo_record_bounds_its_step_count() {
-    let mut text = buffer("");
-    for index in 0..UNDO_FILE_STEPS_MAX + 10 {
-        let end = text.len_chars();
-        edit(&mut text, end, end, &format!("line {index}\n"));
-    }
-    assert_eq!(UndoRecord::capture(&text).len(), UNDO_FILE_STEPS_MAX);
-}
-
-#[test]
 fn every_invalid_undo_file_is_ignored() {
     let mut text = buffer("one\n");
     edit(&mut text, 0, 0, "zero\n");
@@ -904,11 +894,11 @@ fn a_record_that_replays_into_other_text_is_ignored() {
         "the matching content restores the history"
     );
 
-    // A record whose replay reaches other text must not reach a buffer, even
-    // when a caller skips the header check.
+    // A record whose steps do not match the text must not reach a buffer,
+    // even when a caller skips the header check.
     assert!(
-        record.restore("zero\none\ntwo\n").is_none(),
-        "the replay must reproduce the file content exactly"
+        record.restore("xero\none\n").is_none(),
+        "the backward walk must find each inserted text"
     );
 }
 

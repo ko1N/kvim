@@ -143,8 +143,7 @@ pub use tree::{
 pub use tree_request::{MutateRequest, WorkspaceRequest, WorkspaceResult};
 #[cfg(feature = "services")]
 pub use undo_file::{
-    UNDO_FILE_BYTES_MAX, UNDO_FILE_CHANGE_BYTES_MAX, UNDO_FILE_STEPS_MAX, UNDO_FILE_VERSION,
-    UndoFileError, UndoRecord, read_record, undo_file_path, write_record,
+    UNDO_FILE_VERSION, UndoFileError, UndoRecord, read_record, undo_file_path, write_record,
 };
 #[cfg(feature = "services")]
 pub use walk::{IGNORE_FILE_BYTES_MAX, WalkOutcome, walk_files};

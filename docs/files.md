@@ -690,8 +690,7 @@ meaning and opens another file.
 
 ## Persistent Undo Files
 
-[`large-files.md`](large-files.md#state-files) owns the target format, which stores changes only (D-046).
-The format and the bounds below are temporary.
+[`large-files.md`](large-files.md#state-files) owns the rule: the undo file stores changes only (D-046).
 
 kvim writes a persistent undo file for each saved buffer, so undo history
 survives a restart.
@@ -743,14 +742,26 @@ The undo file is a binary file with a fixed header:
 | 8-11 | the format version, an unsigned 32-bit value |
 | 12-19 | the length of the saved content, in bytes |
 | 20-27 | the FNV-1a 64-bit hash of the saved content |
+| 28-35 | the number of steps |
 
-The body holds one base text and a chain of changes above it. The base text is
-the oldest state that the record keeps. Each change replaces one character
-range with one text and records the cursor position before the change. Loading
-replays the chain, so the restored history uses the same transactions as a live
-editing session.
+The steps follow, oldest first. The last step leads to the saved content. The
+file holds no base text. Each step holds:
 
-The current format version is 1. Every value is little-endian.
+| Field | Size |
+|---|---|
+| the cursor position before the step, in characters | 8 bytes |
+| the line flags: 1 for a line before the step, 2 for a line after it | 1 byte |
+| the number of changes | 8 bytes |
+| each change: its start in characters, the removed text, and the inserted text | 24 bytes and both texts |
+| the FNV-1a 64-bit hash of the step bytes above | 8 bytes |
+
+Each text is its length in bytes and its UTF-8 bytes.
+
+The changes of one step ascend and never overlap, as the changes of one edit
+transaction do. Loading walks the chain backward from the saved content and then
+replays it. The restored history uses the same transactions as a live session.
+
+The current format version is 2. Every value is little-endian.
 
 The record holds no redo history above the saved state. At save time kvim writes
 the file, and the saved state is the newest state.
@@ -764,20 +775,24 @@ kvim ignores an undo file when any of these is true:
 - the recorded content length differs from the loaded file,
 - the recorded content hash differs from the loaded file,
 - the body is truncated, malformed, or above the bounds below,
-- the replay of the chain does not reproduce the loaded file content exactly.
+- the hash of a step differs from its bytes,
+- the backward walk misses the inserted text of a step,
+- the replay does not reproduce the loaded file content exactly.
 
 The last rule is the final check. It protects the buffer against a damaged
 record that passed the header check.
 
 ### Bounds
 
-| Bound | Value | Rationale |
+| Bound | Value | Anchor |
 |---|---|---|
-| Steps in one undo file | 64 | Each step costs one text comparison at save time, so the bound also bounds the save cost. |
-| Replacement text in one undo file | 1 MiB | One undo file keeps the recent changes, not a complete edit history. |
-| Undo file size | 8 MiB | The value holds one base text of the maximum file size and the bounded chain above it. |
+| Steps in one undo file | 1,000 | `UNDO_HISTORY_ENTRIES_MAX`, the Neovim `undolevels` value. |
+| Encoded steps of one undo file | `T`, 20 MiB | The rule of one text in memory (D-046). |
+| Undo file size | the header and `T` | Structure. |
 
-The remaining undo steps stay in memory for the running session. See
+kvim writes the newest steps whose encoded bytes sum to `T` at most. The walk
+stops at the first step above that sum. The older steps stay in memory for the
+running session. See
 [`text-model.md`](text-model.md) for the memory bounds of the history.
 
 An unreadable, unsupported, or invalidated undo file is not an error. kvim

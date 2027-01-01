@@ -19,10 +19,10 @@
 use std::path::PathBuf;
 
 use kvim_clipboard::{ClipboardSelection, DisplaySession, program_on_path};
-use kvim_core::COPIED_TEXT_BYTES_MAX;
+use kvim_core::{COPIED_TEXT_BYTES_MAX, UNDO_HISTORY_ENTRIES_MAX};
 use kvim_language::{LanguageAdapter, LanguageRegistry, LspError, WorkspaceRoot};
 use kvim_settings::{COUNT_MAX, LARGE_FILE_BYTES, PENDING_KEYS_MAX};
-use kvim_workspace::{GIT_PROGRAM, RIPGREP_PROGRAM, UNDO_FILE_STEPS_MAX};
+use kvim_workspace::{GIT_PROGRAM, RIPGREP_PROGRAM};
 
 /// The name of the buffer that holds one host report.
 pub(super) const HOST_BUFFER_NAME: &str = "[Diagnostics]";
@@ -382,8 +382,8 @@ impl HostFacts {
             &format!("{COPIED_TEXT_BYTES_MAX} bytes"),
         ));
         text.push_str(&report_row(
-            "undo file steps",
-            &UNDO_FILE_STEPS_MAX.to_string(),
+            "undo steps",
+            &UNDO_HISTORY_ENTRIES_MAX.to_string(),
         ));
         text.push_str(&report_row("command count", &COUNT_MAX.to_string()));
         text.push_str(&report_row("pending keys", &PENDING_KEYS_MAX.to_string()));
