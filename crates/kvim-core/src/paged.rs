@@ -243,24 +243,6 @@ impl PagedText {
         self.load_steps += steps;
     }
 
-    /// Reads the text of some lines and one page on each side of them.
-    ///
-    /// A page source that records its reads then holds each page that a
-    /// window of these lines pins.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`NotResident`] when the source cannot return a page.
-    pub fn read_around(&self, lines: Range<usize>) -> TextRead<()> {
-        let count = self.line_count();
-        let first = lines.start.min(count);
-        let end = lines.end.clamp(first, count);
-        let page = super::residency::PAGE_BYTES as u64;
-        let from = self.prefix_at_line(first)?.bytes.saturating_sub(page);
-        let to = (self.prefix_at_line(end)?.bytes + page).min(self.total().bytes);
-        self.read(from..to).map(drop)
-    }
-
     /// Reports whether the index still grows.
     #[must_use]
     pub const fn is_loading(&self) -> bool {
@@ -387,7 +369,7 @@ impl PagedText {
         [file, ending]
     }
 
-    fn total(&self) -> Sums {
+    pub(super) fn total(&self) -> Sums {
         self.tail(&self.state)
             .iter()
             .flatten()
@@ -441,7 +423,7 @@ impl PagedText {
     }
 
     /// Returns the sums of the text in front of a line.
-    fn prefix_at_line(&self, line: usize) -> TextRead<Sums> {
+    pub(super) fn prefix_at_line(&self, line: usize) -> TextRead<Sums> {
         if line == 0 {
             return Ok(Sums::default());
         }
@@ -472,7 +454,7 @@ impl PagedText {
         Ok(out)
     }
 
-    fn read_text(&self, range: Range<u64>) -> TextRead<String> {
+    pub(super) fn read_text(&self, range: Range<u64>) -> TextRead<String> {
         // Bytes that are no text are the bytes of another file state.
         String::from_utf8(self.read(range)?).map_err(|_| NotResident)
     }

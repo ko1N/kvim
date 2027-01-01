@@ -21,6 +21,29 @@ use super::buffer::LineSplice;
 /// memory pages of the supported systems (`docs/large-files.md`).
 pub const PAGE_BYTES: usize = 64 * 1024;
 
+/// The number of characters above which a line is a long line.
+///
+/// A frame reads only the visible part of a long line, and a tab in it aligns
+/// from the first visible character. A shorter line reads and aligns as a
+/// whole. The pages of a window hold each short line completely.
+///
+/// Anchor: the widest row that a terminal reports, the same bound as a line
+/// with colors (`docs/large-files.md`).
+pub const LONG_LINE_CHARS: usize = 65_535;
+
+/// The lines of one window and the source columns that it shows of them.
+///
+/// The pages of a window hold each short line completely. Of a long line they
+/// hold its start, its end, and the visible columns, each with one page on each
+/// side. See [`LONG_LINE_CHARS`].
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct VisibleText {
+    /// The visible lines.
+    pub lines: Range<usize>,
+    /// The visible source columns of each line.
+    pub columns: Range<usize>,
+}
+
 /// A read reached text that is not resident.
 ///
 /// No text is lost. The owner of the buffer repeats the read on a worker, where

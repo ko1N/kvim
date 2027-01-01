@@ -326,6 +326,38 @@ impl TextBuffer {
         Ok(self.line_slice(line)?.into())
     }
 
+    /// Returns the characters of `columns` of one line, without its
+    /// terminator.
+    ///
+    /// A column behind the line end reads nothing, so the result can be
+    /// shorter than the range. A frame reads the visible part of a long line
+    /// with it, and the paged storage then reads no other page of the line.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NotResident`](crate::NotResident) when the text of the range
+    /// is not resident.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kvim_core::TextBuffer;
+    ///
+    /// let buffer = TextBuffer::from_text("one two\r\nthree\r\n");
+    /// let line = buffer.line_index(0).expect("the first line exists");
+    /// assert_eq!(buffer.line_part(line, 4..100).as_deref(), Ok("two"));
+    /// assert_eq!(buffer.line_part(line, 8..100).as_deref(), Ok(""));
+    /// ```
+    pub fn line_part(&self, line: LineIndex, columns: Range<usize>) -> TextRead<String> {
+        if let Some(paged) = self.paged_lines(line) {
+            return paged?.line_part(line, columns);
+        }
+        let slice = self.line_slice(line)?;
+        let len = slice.len_chars();
+        let start = columns.start.min(len);
+        Ok(slice.slice(start..columns.end.clamp(start, len)).into())
+    }
+
     /// Returns the number of characters in one line, without its terminator.
     ///
     /// # Errors
