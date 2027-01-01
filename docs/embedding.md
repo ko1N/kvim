@@ -121,7 +121,9 @@ already has an unfinished decision, or a full event queue. The file work runs on
 a worker, so the result arrives as `WorktreeEvent::RecoveryDecided { id, outcome
 }`. The outcome is a `WorktreeRecoveryOutcome` or a `WorktreeRecoveryRefused`.
 The reason is one of these: a running editor holds the record, the record is
-gone, the buffer closed, or a file operation failed. Restore is one undoable
+gone, the buffer closed, or a file operation failed.
+A record of a large file refuses Restore with `BaselineChanged` when its file is
+gone or did not load completely. Restore is one undoable
 replacement for each status, and the restored record becomes the record of the
 editor. Discard deletes only the addressed record and keeps the buffer text.
 Defer keeps both values, and the candidate stays listed (D-018, D-019,

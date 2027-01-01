@@ -854,12 +854,22 @@ failed append away. A failure leaves the old current record usable when the
 durable outcome proves that the write did not commit. An interrupted or invalid
 record never replaces live buffer text.
 
-A large file gets the same log with no start text (D-046). Its replay runs over
-the file. Over a changed file, Restore merges the changes as follow mode does.
-A change whose replaced text still matches applies. Each other change becomes a
-conflict range that keeps the user's lines. A large file whose file is
-gone refuses Restore with a typed refusal. Every whole file restores for each
-status.
+A large file gets the same log with an empty start text (D-046). Its baseline
+is `Large`: the file size, the device and file number, and the checksum of the
+first page. The open reads no other page, so the status of the question compares
+these values. An entry of a large file names its start as a character position.
+The first checkpoint writes the change from the text of the open. The worker
+finds each change from the shared pieces of the two states and reads no other
+page.
+
+Restore of a large file waits for the complete load, and input waits while the
+worker replays the log. The changes apply as one undo step. A change whose
+replaced text still matches applies. Each other change replaces the lines around
+its position with the user's text. Those lines become a conflict range in the
+`Conflict` role, as a merge of follow mode marks them. A large file whose file
+is gone, or whose load ended early, refuses Restore with `BaselineChanged`. The
+record then stays. While a restore waits, the buffer writes no checkpoint, so the
+adopted record keeps its changes. Every whole file restores for each status.
 
 ### Lock Files
 

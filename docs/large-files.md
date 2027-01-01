@@ -244,7 +244,8 @@ The cost is the read interface. Each text read of `kvim-core` returns a result, 
 Both state files store changes only, for both storages.
 
 - **Recovery record.** It holds the baseline, the path, and an appended log of transactions.
-  The baseline of a whole file is its length and hash, as today. The baseline of a large file is its identity and the checksum of the index.
+  The baseline of a whole file is its length and hash, as today. The baseline of a large file is its identity and the checksum of its first page.
+  The open reads only that page, and the replay checks each replaced text.
   Each checkpoint appends the new transactions and synchronizes. A save or a clean buffer removes the record.
   The record of a whole file starts with the text of its first checkpoint, so a restart replays the log without the file.
   A file whose baseline differs gets the present recovery question, and Restore works for each status (D-012).
@@ -343,6 +344,10 @@ So it runs pure Rust and loads no theme. Its speed is 0.2 to 3 MiB each second, 
 - **Disk space after a save.** The old file stays open for undo and holds its space. A user sees less free space than expected.
 - **Growth detection.** A program that rewrites the tail and then appends looks like growth until a page fails its checksum.
 - **`syntect`.** The advisory, the speed, the missing syntaxes, and the wrong colors after a jump (see The Color Engine Crate).
+- **Large changes in the state files.** A change that removes or restores most of a large file carries that text.
+  The recovery record then holds it, and a checkpoint and a restore hold it in memory once.
+- **A merge by position.** A restore over a changed large file checks each change at its own position.
+  A file that gained lines above a change turns that change into a conflict.
 - **The public interface.** `max_file_bytes` and `TooLarge` end. Maschine is the known host.
 
 ## Platform Notes

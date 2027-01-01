@@ -201,12 +201,17 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   Depends on: 12
   Parallel: no - the save path
 
-- [ ] Slice 15: Recover and persist the changes of a large file
+- [x] Slice 15: Recover and persist the changes of a large file
   Goal: The change store is the recovery log. The undo file keeps the steps whose texts fit.
   Acceptance: A stopped kvim restores every change of a large file. The baseline is the identity and the index checksum. A step above the bound stays in memory only.
   Verification: Recovery and undo file tests for the paged storage.
   Depends on: 6, 7, 12
   Parallel: yes with 14
+  Done. The baseline `Large` holds the size, the file number, and the checksum of the first page, because the open reads only that page.
+  `PagedText::changed_since` finds a change from the shared pieces, and the record appends it with both texts at a character position.
+  `replay_large_changes` replays the log on a worker after the load. A change over other text keeps the user's lines as a `Conflict` range.
+  A gone file or an early end of the load refuses Restore with `BaselineChanged`, and the record stays.
+  `UndoRecord::capture_large`, `encode_for`, and `restore_large` keep the steps that fit `T`. Slice 14 writes and reads them at the save and the open.
 
 - [ ] Slice 16: Handle an outside change of a large file
   Goal: Growth continues the index and marks the new lines as incoming. Every other change follows the table of the design.

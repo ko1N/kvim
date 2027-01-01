@@ -989,6 +989,10 @@ patch release must not intentionally break a documented public facade.
     A host that set the field drops it.
   - `kvim_lsp`: `LSP_DOCUMENT_BYTES_MAX` is 20 MiB.
   - `kvim_embed`: `MemoryEditorError::Text` is removed. `MemoryEditor::open` takes a text of any size.
+- Slice 15 of the large-file plan adds `WorktreeRecoveryRefused::BaselineChanged` and
+  `kvim_tui::RecoveryRefused::BaselineChanged`. A restore of a large record without its
+  file refuses with it. `kvim_workspace::RecoveryBaseline` adds `Large`. A host that
+  matches either enum adds the arm (D-046).
 
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays
