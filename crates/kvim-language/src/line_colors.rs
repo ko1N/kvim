@@ -14,7 +14,7 @@
 //! The job reads lines through the fallible buffer interface, so the owner runs
 //! it on a worker over a snapshot whose reads succeed. A build without the
 //! feature `engine-syntect` names no line syntax, so the rule never selects the
-//! line engine there.
+//! line engine there. See `examples/visible_line_colors.rs` for the workflow.
 
 use std::collections::BTreeMap;
 use std::mem;
