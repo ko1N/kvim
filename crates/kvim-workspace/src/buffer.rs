@@ -157,10 +157,13 @@ impl FileBuffer {
     pub fn loaded(text: TextBuffer, target: FileTarget, identity: Option<FileIdentity>) -> Self {
         let path = target.as_path().to_path_buf();
         let name = display_name(&path);
-        let recovery_baseline = identity.map_or(RecoveryBaseline::Missing, |_| {
+        // A large buffer has no recovery record and no merge base: both need
+        // the complete text.
+        let whole = identity.filter(|_| !text.is_large());
+        let recovery_baseline = whole.map_or(RecoveryBaseline::Missing, |_| {
             RecoveryBaseline::saved(&loaded_content(&text))
         });
-        let base = Some(text.snapshot());
+        let base = (!text.is_large()).then(|| text.snapshot());
         Self {
             text,
             path: Some(path),

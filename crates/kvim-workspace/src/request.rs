@@ -24,6 +24,7 @@ use super::undo_file::{self, UndoFileError, UndoRecord};
 use crate::file::{LoadProgress, LoadedFile, SaveIntent, WriteNotice};
 use crate::named::real_path;
 use crate::open::close_state_directory;
+use crate::paged::{LargeFile, open_large};
 
 /// The path of one open or one save, as the caller means it.
 ///
@@ -244,6 +245,8 @@ pub struct OpenedFile {
     pub identity: Option<FileIdentity>,
     /// The recovery name and the undecided records of the file.
     pub recovery: Option<Box<OpenedRecovery>>,
+    /// The file side of a large file, whose `text` holds the paged storage.
+    pub large: Option<Box<LargeFile>>,
 }
 
 /// The crash-recovery state that one open established.
@@ -541,14 +544,31 @@ impl OpenRequest {
     fn open(&self) -> Result<OpenedFile, OpenError> {
         let loaded = match &self.path {
             FilePath::Contained(path) => {
-                file::load_reporting(&self.root, path, &self.files, &self.progress)?
+                file::load_reporting(&self.root, path, &self.files, &self.progress)
             }
             FilePath::Named(_) => file::load_named_reporting(
                 &self.root,
                 &self.path.absolute(&self.root),
                 &self.files,
                 &self.progress,
-            )?,
+            ),
+        };
+        let loaded = match loaded {
+            // A file above the threshold opens with the paged storage. Its
+            // recovery record and its undo file store changes only, which the
+            // state files do not hold yet.
+            Err(OpenError::TooLarge { .. }) => {
+                let (target, text, identity, large) =
+                    open_large(&self.root, &self.path, self.state_directory.as_deref())?;
+                return Ok(OpenedFile {
+                    target,
+                    text,
+                    identity: Some(identity),
+                    recovery: None,
+                    large: Some(Box::new(large)),
+                });
+            }
+            loaded => loaded?,
         };
         opened(
             loaded,
@@ -581,6 +601,7 @@ fn opened(
         text,
         identity: loaded.identity,
         recovery,
+        large: None,
     })
 }
 

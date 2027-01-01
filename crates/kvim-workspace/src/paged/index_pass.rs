@@ -169,7 +169,81 @@ impl Carry {
     }
 }
 
+/// One part of an index pass: the batches that one worker run read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IndexChunk {
+    /// The batches in file order.
+    pub batches: Vec<IndexBatch>,
+    /// The end of the pass, or `None` while pages behind the chunk wait for
+    /// the next run.
+    pub end: Option<IndexEnd>,
+}
+
 impl IndexRequest {
+    /// Runs one part of the pass: one batch, and the rest of the file when
+    /// that batch reaches its end.
+    ///
+    /// The event loop applies the chunk and starts the next one at the page
+    /// behind it. So the buffer grows in steps, one worker run holds one
+    /// batch, and no queue of batches exists. The call blocks. Run it on a
+    /// worker only.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    ///
+    /// use cap_std::ambient_authority;
+    /// use cap_std::fs::Dir;
+    /// use kvim_core::{BufferGeneration, PageIndex, PageNumber};
+    /// use kvim_workspace::{BufferId, IndexRequest, PagedFile};
+    /// use tokio_util::sync::CancellationToken;
+    ///
+    /// let directory = Dir::open_ambient_dir("/var/log", ambient_authority())?;
+    /// let (file, _) = PagedFile::open(&directory, Path::new("syslog"))?;
+    /// let file = Arc::new(file);
+    /// let mut index = PageIndex::new();
+    /// loop {
+    ///     let request = IndexRequest {
+    ///         buffer: BufferId::new(1),
+    ///         generation: BufferGeneration::default(),
+    ///         file: Arc::clone(&file),
+    ///         first: PageNumber::new(index.page_count()),
+    ///     };
+    ///     let chunk = request.run_chunk(&CancellationToken::new());
+    ///     for batch in chunk.batches {
+    ///         index.extend(batch.first, batch.summaries).expect("the batches ascend");
+    ///     }
+    ///     if chunk.end.is_some() {
+    ///         break;
+    ///     }
+    /// }
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn run_chunk(self, cancellation: &CancellationToken) -> IndexChunk {
+        let mut batches = Vec::new();
+        let mut more = false;
+        let end = self.run(cancellation, |batch| {
+            // A batch with a short last page is the end of the file. The
+            // pass itself decides there, so the chunk never ends on it.
+            more = batch.summaries.len() == INDEX_BATCH_PAGES
+                && batch.read_bytes
+                    == (batch.first.get() + INDEX_BATCH_PAGES as u64) * PAGE_BYTES as u64;
+            batches.push(batch);
+            if more {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        IndexChunk {
+            batches,
+            end: (!more).then_some(end),
+        }
+    }
+
     /// Runs the pass and hands each batch to `report`.
     ///
     /// `report` returns [`ControlFlow::Break`] when its receiver is gone, and

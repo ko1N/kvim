@@ -174,7 +174,8 @@ impl PagedText {
             Ok(staged) => staged,
             Err(error) => return Ok(Err(error)),
         };
-        let (forward, backward) = self.splices_between(&self.state, &staged.state, &staged.changes)?;
+        let (forward, backward) =
+            self.splices_between(&self.state, &staged.state, &staged.changes)?;
         let step = Step {
             before: self.state.clone(),
             after: staged.state.clone(),
@@ -213,11 +214,16 @@ impl PagedText {
             Ok(staged) => staged,
             Err(error) => return Ok(Err(error)),
         };
-        let (forward, backward) = self.splices_between(&self.state, &staged.state, &staged.changes)?;
+        let (forward, backward) =
+            self.splices_between(&self.state, &staged.state, &staged.changes)?;
         let serial = match open {
             Some(id) => {
                 // The step now leads from its first state to the new one.
-                let newest = self.edits.history.back().expect("an open step is the newest");
+                let newest = self
+                    .edits
+                    .history
+                    .back()
+                    .expect("an open step is the newest");
                 let mut changes = newest.changes.clone();
                 compose(&mut changes, staged.changes.clone(), Kept::Counts);
                 let (step_forward, step_backward) =
@@ -264,7 +270,9 @@ impl PagedText {
     /// Makes one staged transaction the text.
     fn publish(&mut self, transaction: &EditTransaction, staged: Staged, lines: Vec<LineSplice>) {
         if let Some(draft) = &mut self.edits.draft {
-            draft.cursor_before.get_or_insert(transaction.cursor_before());
+            draft
+                .cursor_before
+                .get_or_insert(transaction.cursor_before());
             let texts = staged
                 .changes
                 .iter()

@@ -46,7 +46,10 @@ fn a_large_buffer_reads_as_the_rope_reads() {
         let position = rope.char_position(position).expect("the position exists");
         assert_eq!(rope.char_to_line(position), large.char_to_line(position));
         assert_eq!(rope.char_to_byte(position), large.char_to_byte(position));
-        assert_eq!(rope.char_to_column(position), large.char_to_column(position));
+        assert_eq!(
+            rope.char_to_column(position),
+            large.char_to_column(position)
+        );
     }
     assert_eq!(large.to_string(), rope.to_string());
     assert_eq!(large.snapshot().text(), rope.text());
@@ -67,7 +70,10 @@ fn edits_undo_and_redo_report_the_same_splices() {
     ];
     for (start, end, text) in edits {
         let transaction = replace(&rope, start, end, text);
-        assert_eq!(rope.apply(transaction.clone()).is_ok(), large.apply(transaction).is_ok());
+        assert_eq!(
+            rope.apply(transaction.clone()).is_ok(),
+            large.apply(transaction).is_ok()
+        );
         assert_same(&rope, &large);
     }
     for _ in 0..edits.len() {
@@ -91,7 +97,15 @@ fn seeded_edits_keep_both_storages_equal() {
             .wrapping_add(1_442_695_040_888_963_407);
         (seed >> 33) as usize % bound.max(1)
     };
-    let texts = ["", "x", "\n", "ab\ncd\n", "long \u{e9} text", "\r\n", "q\n\n"];
+    let texts = [
+        "",
+        "x",
+        "\n",
+        "ab\ncd\n",
+        "long \u{e9} text",
+        "\r\n",
+        "q\n\n",
+    ];
     let (mut rope, mut large) = pair("alpha\nbeta\ngamma\ndelta\n");
     let (mut rope_step, mut large_step) = (None, None);
     for round in 0..600 {
@@ -109,7 +123,10 @@ fn seeded_edits_keep_both_storages_equal() {
                     large_step = large.apply_step(transaction, large_step).ok();
                     assert_eq!(rope_step.is_some(), large_step.is_some());
                 } else {
-                    assert_eq!(rope.apply(transaction.clone()).is_ok(), large.apply(transaction).is_ok());
+                    assert_eq!(
+                        rope.apply(transaction.clone()).is_ok(),
+                        large.apply(transaction).is_ok()
+                    );
                 }
             }
         }
@@ -201,7 +218,10 @@ fn the_last_line_of_a_running_load_waits_for_the_load() {
     assert!(!copy.reached_load_end());
     let end = copy.len_chars();
     let rope = TextBuffer::from_text(text);
-    assert_eq!(copy.apply(replace(&rope, end, end, "x\n")), Err(EditError::LoadingEnd));
+    assert_eq!(
+        copy.apply(replace(&rope, end, end, "x\n")),
+        Err(EditError::LoadingEnd)
+    );
     assert!(copy.reached_load_end());
     // An edit in front of the end works while the load runs.
     assert!(copy.apply(replace(&rope, 0, 0, "x")).is_ok());
@@ -241,7 +261,10 @@ fn a_far_read_and_a_far_edit_report_text_that_is_not_resident() {
 
     let rope = TextBuffer::from_text(&text);
     let at = large.len_chars() - 3;
-    assert_eq!(large.apply(replace(&rope, at, at, "x")), Err(EditError::NotResident));
+    assert_eq!(
+        large.apply(replace(&rope, at, at, "x")),
+        Err(EditError::NotResident)
+    );
     // A worker reads each page, and the result keeps the undo history.
     let mut worker = large.with_page_source(Arc::new(pages));
     assert!(worker.apply(replace(&rope, at, at, "x")).is_ok());

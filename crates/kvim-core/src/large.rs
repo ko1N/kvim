@@ -98,10 +98,7 @@ impl TextBuffer {
         Some(Ok(paged))
     }
 
-    fn paged_edit<T>(
-        &self,
-        result: TextRead<Result<T, PagedEditError>>,
-    ) -> Result<T, EditError> {
+    fn paged_edit<T>(&self, result: TextRead<Result<T, PagedEditError>>) -> Result<T, EditError> {
         match result {
             Err(NotResident) => Err(EditError::NotResident),
             Ok(Err(error)) => {
