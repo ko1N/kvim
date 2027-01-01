@@ -304,7 +304,7 @@ pub struct TextBuffer {
     lone_carriage_returns: Vec<CharPosition>,
     generation: BufferGeneration,
     version: BufferVersion,
-    history: UndoHistory,
+    pub(super) history: UndoHistory,
     /// The lines that the last transaction, undo, or redo removed and inserted.
     /// It holds one entry for each change, so the text of the change bounds it.
     line_splices: Vec<LineSplice>,

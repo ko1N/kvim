@@ -1,4 +1,5 @@
-//! Loads text into a buffer, applies one edit transaction, and undoes it.
+//! Loads text into a buffer, applies one edit transaction, undoes it, and
+//! rebuilds the history from its recorded steps, as after a restart.
 //!
 //! This is the whole text-model workflow of `kvim-core`: a caller hands text
 //! to [`TextBuffer::from_text`], describes a change as an
@@ -10,7 +11,7 @@
 
 use std::error::Error;
 
-use kvim_core::{CharRange, EditTransaction, TextBuffer, TextChange};
+use kvim_core::{CharRange, EditTransaction, RecordedStep, TextBuffer, TextChange};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut buffer = TextBuffer::from_text("let x = 1;\n");
@@ -35,5 +36,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     // One redo applies it again.
     assert!(buffer.redo().is_some());
     assert_eq!(buffer.to_string(), "let x = 42;\n");
+
+    // The recorded steps and the saved text rebuild the history, with no copy
+    // of the older text.
+    let steps: Vec<RecordedStep> = buffer
+        .applied_steps()
+        .map(|step| step.to_recorded())
+        .collect();
+    let mut restored =
+        TextBuffer::with_history("let x = 42;\n", &steps).ok_or("the steps match the text")?;
+    assert_eq!(restored.undo(), Some(start));
+    assert_eq!(restored.to_string(), "let x = 1;\n");
     Ok(())
 }

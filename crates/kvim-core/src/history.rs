@@ -257,6 +257,13 @@ impl UndoHistory {
         Some(combined)
     }
 
+    /// Returns the applied steps below the position, oldest first.
+    pub(super) fn applied(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = &AppliedTransaction> + ExactSizeIterator {
+        self.entries.iter().take(self.position).map(Arc::as_ref)
+    }
+
     /// Moves one step back and returns the transaction to reverse.
     pub(super) fn step_back(&mut self) -> Option<&AppliedTransaction> {
         self.position = self.position.checked_sub(1)?;
