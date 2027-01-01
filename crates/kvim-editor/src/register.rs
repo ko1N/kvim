@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::error;
 use std::fmt;
+use std::mem;
 use std::sync::Arc;
 
 use kvim_core::{COPIED_TEXT_BYTES_MAX, LineEnding};
@@ -91,6 +92,9 @@ pub struct RegisterValue {
     /// The text is shared, so a copy of the registers costs no text memory.
     text: Arc<str>,
     shape: RegisterShape,
+    /// Whether the value stands for a text above [`REGISTER_BYTES_MAX`]. A
+    /// register never stores such a value.
+    oversized: bool,
 }
 
 impl RegisterValue {
@@ -117,6 +121,7 @@ impl RegisterValue {
         Ok(Self {
             text: text.into(),
             shape,
+            oversized: false,
         })
     }
 
@@ -132,6 +137,7 @@ impl RegisterValue {
         Self {
             text: text.into(),
             shape,
+            oversized: false,
         }
     }
 
@@ -174,6 +180,18 @@ impl RegisterValue {
     /// the limit.
     pub fn blockwise(lines: &[String]) -> Result<Self, RegisterValueError> {
         Self::new(lines.join("\n"), RegisterShape::Blockwise)
+    }
+
+    /// Returns the mark of a text that is larger than a register holds.
+    ///
+    /// A command over such a text still changes the buffer. A write of the
+    /// mark keeps the register, and [`Registers::take_skipped`] reports it.
+    pub(crate) fn oversized() -> Self {
+        Self {
+            text: Arc::from(""),
+            shape: RegisterShape::Characterwise,
+            oversized: true,
+        }
     }
 
     /// Returns the stored text.
@@ -333,6 +351,8 @@ pub struct Registers {
     unnamed: Option<RegisterValue>,
     named: BTreeMap<char, RegisterValue>,
     revision: u64,
+    /// Whether a command met a text that is larger than a register holds.
+    skipped: bool,
 }
 
 impl Registers {
@@ -379,6 +399,14 @@ impl Registers {
         })
     }
 
+    /// Reports once whether a command met a text above the register limit.
+    ///
+    /// Such a command changes the text and fills no register
+    /// (`docs/large-files.md`). The owner shows a message for it.
+    pub fn take_skipped(&mut self) -> bool {
+        mem::take(&mut self.skipped)
+    }
+
     /// Writes the value that one resolved register name selects.
     ///
     /// A write to `_` discards the value, which is what the black-hole register
@@ -386,6 +414,10 @@ impl Registers {
     /// name replaces the stored value.
     ///
     pub fn write(&mut self, register: Option<char>, value: RegisterValue) {
+        if value.oversized {
+            self.skipped = true;
+            return;
+        }
         match RegisterTarget::of(register) {
             RegisterTarget::Unnamed => self.set_unnamed(value),
             RegisterTarget::Named(name) => {

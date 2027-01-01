@@ -200,17 +200,8 @@ pub(super) enum BlockEdge {
     Right,
 }
 
-/// Returns the text of complete lines, with the ending of each line.
-pub(super) fn lines_text(
-    buffer: &TextBuffer,
-    first: LineIndex,
-    last: LineIndex,
-) -> TextRead<String> {
-    buffer.range_text(whole_lines_range(buffer, first, last)?)
-}
-
 /// Returns the range of complete lines, with the ending of each line.
-fn whole_lines_range(
+pub(super) fn whole_lines_range(
     buffer: &TextBuffer,
     first: LineIndex,
     last: LineIndex,

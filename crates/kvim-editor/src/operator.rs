@@ -12,10 +12,10 @@ use kvim_input::{Command, Operator};
 
 use super::cursor::Cursor;
 use super::edit::{
-    CursorTarget, EditPlan, NextMode, line_content_range, lines_text, linewise_delete_range,
-    selection_lines,
+    CursorTarget, EditPlan, NextMode, line_content_range, linewise_delete_range, selection_lines,
+    whole_lines_range,
 };
-use super::register::RegisterValue;
+use super::register::{REGISTER_BYTES_MAX, RegisterValue, RegisterValueError};
 use super::selection::Selection;
 use super::span::{self, LineBreak};
 
@@ -212,6 +212,26 @@ fn starts_in_indent(buffer: &TextBuffer, position: CharPosition) -> TextRead<boo
         .all(char::is_whitespace))
 }
 
+/// Returns the length of one range of the text, in bytes.
+fn byte_len(buffer: &TextBuffer, range: CharRange) -> TextRead<usize> {
+    Ok(buffer.char_to_byte(range.end())?.get() - buffer.char_to_byte(range.start())?.get())
+}
+
+/// Returns the register value of one range of the text.
+///
+/// A range above the register limit gives the mark of such a text, and no
+/// byte of it is read. So a delete of any size works and fills no register.
+fn value_of(
+    buffer: &TextBuffer,
+    range: CharRange,
+    shape: impl FnOnce(String) -> Result<RegisterValue, RegisterValueError>,
+) -> TextRead<RegisterValue> {
+    if byte_len(buffer, range)? > REGISTER_BYTES_MAX {
+        return Ok(RegisterValue::oversized());
+    }
+    Ok(shape(buffer.range_text(range)?).unwrap_or_else(|_| RegisterValue::oversized()))
+}
+
 /// Builds the complete change candidate of one operator over one range.
 ///
 /// The plan holds the transaction, the register value, the cursor result, and
@@ -245,7 +265,7 @@ fn plan_characterwise(
 ) -> TextRead<EditPlan> {
     // An empty range writes no register, so it keeps the clipboard.
     let value = if range.len_chars() > 0 {
-        Some(RegisterValue::characterwise(buffer.range_text(range)?).expect("the value is bounded"))
+        Some(value_of(buffer, range, RegisterValue::characterwise)?)
     } else {
         None
     };
@@ -280,8 +300,8 @@ fn plan_linewise(
     first: LineIndex,
     last: LineIndex,
 ) -> TextRead<EditPlan> {
-    let value =
-        RegisterValue::linewise(lines_text(buffer, first, last)?).expect("the value is bounded");
+    let lines = whole_lines_range(buffer, first, last)?;
+    let value = value_of(buffer, lines, RegisterValue::linewise)?;
     // A delete or a change of a buffer without a line removes nothing, so it
     // keeps the register.
     let empty = buffer.logical_len_bytes() == 0;
@@ -354,6 +374,7 @@ fn plan_block(
     right: usize,
 ) -> TextRead<EditPlan> {
     let mut pieces = Vec::new();
+    let mut held = 0;
     let mut changes = Vec::new();
     for index in first_line.get()..=last_line.get() {
         let line = buffer
@@ -373,13 +394,21 @@ fn plan_block(
             .char_position(buffer.line_start(line)?.get() + columns.end)
             .expect("the right edge clamps to the line length");
         let range = CharRange::new(start, end).expect("the left edge precedes the right edge");
-        pieces.push(buffer.range_text(range)?);
+        // A block above the register limit keeps no text of its lines.
+        held += byte_len(buffer, range)?;
+        if held <= REGISTER_BYTES_MAX {
+            pieces.push(buffer.range_text(range)?);
+        }
         if range.len_chars() > 0 {
             changes.push(TextChange::delete(range));
         }
     }
 
-    let value = RegisterValue::blockwise(&pieces).expect("the value is bounded");
+    let value = if held <= REGISTER_BYTES_MAX {
+        RegisterValue::blockwise(&pieces).unwrap_or_else(|_| RegisterValue::oversized())
+    } else {
+        RegisterValue::oversized()
+    };
     let transaction = match operator {
         Operator::Yank => None,
         // A block larger than the transaction bound applies no change, so the
