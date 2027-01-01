@@ -394,3 +394,32 @@ fn a_delete_above_the_register_limit_works_and_fills_no_register() {
     assert_eq!(session.buffer().line_count(), lines);
     assert_eq!(first_line(&session), "000000000");
 }
+
+#[test]
+fn a_line_of_many_pages_scrolls_sideways_and_edits_on_the_loop() {
+    let line = format!("{}END", "ab".repeat(32 * PAGE_BYTES));
+    let (_directory, mut session) = open_large(format!("head\n{line}\ntail\n").as_bytes());
+    run_large_work(&mut session, usize::MAX);
+    assert_eq!(load(&session), Some(LoadState::Complete));
+
+    type_keys(&mut session, "j$");
+    assert_eq!(session.cursor().column().get(), line.len() - 1);
+    assert!(session.take_far_command_job().is_none());
+    assert!(session.input_wait().is_none());
+    // The view reads the pages of its visible part, and no other page.
+    run_large_work(&mut session, 0);
+    assert!(frame_text(&session).contains("abEND"), "{}", frame_text(&session));
+
+    type_keys(&mut session, "dl");
+    assert!(session.take_far_command_job().is_none());
+    let frame = frame_text(&session);
+    assert!(frame.contains("abEN") && !frame.contains("END"), "{frame}");
+    let buffer = session.buffer();
+    let long = buffer.line_index(1).expect("the long line exists");
+    assert_eq!(buffer.line_len_chars(long), Ok(line.len() - 1));
+
+    press(&mut session, '0');
+    run_large_work(&mut session, 0);
+    assert!(frame_text(&session).contains("ababab"));
+    assert!(session.take_far_command_job().is_none());
+}
