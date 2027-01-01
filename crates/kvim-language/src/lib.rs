@@ -81,9 +81,9 @@ pub use document_text::DocumentText;
 #[cfg(feature = "editor-services")]
 pub use editor::*;
 #[cfg(feature = "editor-services")]
-pub use whole_text::{LargeTextCause, LargeTextRefusal, WholeTextService, whole_text_service};
-#[cfg(feature = "editor-services")]
 pub use kvim_syntax::HighlightFailure;
+#[cfg(feature = "editor-services")]
+pub use whole_text::{LargeTextCause, LargeTextRefusal, WholeTextService, whole_text_service};
 #[cfg(feature = "editor-services")]
 mod line_colors;
 #[cfg(feature = "editor-services")]
