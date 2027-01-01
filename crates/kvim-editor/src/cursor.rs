@@ -107,8 +107,7 @@ impl PreferredColumn {
 /// use kvim_editor::{ColumnLimit, Cursor};
 /// use kvim_settings::FileSettings;
 ///
-/// let buffer = TextBuffer::from_text("alpha\nx\n", kvim_core::BufferBytesMax::default())
-///     .expect("the text is small");
+/// let buffer = TextBuffer::from_text("alpha\nx\n");
 /// // The column clamps to the second line, which holds one character.
 /// let cursor = Cursor::clamped(&buffer, 1, 4, ColumnLimit::LastCharacter).unwrap();
 /// assert_eq!(cursor.line().get(), 1);

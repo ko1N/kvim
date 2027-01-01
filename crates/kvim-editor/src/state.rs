@@ -169,7 +169,7 @@ pub enum CommandOutcome {
     /// The command names a search or a bracket jump, but no query is active and
     /// no match exists.
     SearchMissed,
-    /// The result would pass the buffer byte limit, so the command changed
+    /// The command would add more text than one change holds, so it changed
     /// nothing.
     Rejected,
     /// The result would pass the register byte limit, so the command changed
@@ -230,8 +230,7 @@ enum Commits {
 /// use kvim_input::{Command, Mode};
 /// use kvim_settings::{EditorSettings, FileSettings};
 ///
-/// let mut buffer = TextBuffer::from_text("alpha beta\ngamma\n", kvim_core::BufferBytesMax::default())
-///     .expect("the text is small");
+/// let mut buffer = TextBuffer::from_text("alpha beta\ngamma\n");
 /// let settings = EditorSettings::default();
 /// let mut registers = Registers::default();
 /// let mut context = EditContext {
@@ -502,8 +501,7 @@ impl EditingState {
     /// use kvim_input::Command;
     /// use kvim_settings::{EditorSettings, FileSettings};
     ///
-    /// let mut buffer = TextBuffer::from_text("alpha\nbeta\n", kvim_core::BufferBytesMax::default())
-    ///     .expect("the text is small");
+    /// let mut buffer = TextBuffer::from_text("alpha\nbeta\n");
     /// let settings = EditorSettings::default();
     /// let mut registers = Registers::default();
     /// let mut context = EditContext {
@@ -771,11 +769,9 @@ impl EditingState {
     /// a block insert shows it at once, and the end of the session writes it
     /// into the other rows.
     ///
-    /// The text has no limit of its own (D-022), as in Neovim (D-007). The
-    /// buffer byte limit refuses a text that the buffer cannot hold: the call
+    /// One text holds at most the large-file threshold (D-046). A longer text
     /// returns [`CommandOutcome::Rejected`] and changes nothing. A CRLF buffer
-    /// rewrites each `\n` of the supplied text to `\r\n`, and the buffer
-    /// limit applies after that rewrite.
+    /// rewrites each `\n` of the supplied text to `\r\n`.
     pub fn insert_text(
         &mut self,
         context: &mut EditContext<'_>,
@@ -785,6 +781,8 @@ impl EditingState {
         self.applied = None;
         let outcome = if text.is_empty() {
             CommandOutcome::Applied
+        } else if text.len() as u64 > edit::ADDED_TEXT_BYTES_MAX {
+            CommandOutcome::Rejected
         } else {
             self.type_action(
                 context,
@@ -1783,7 +1781,6 @@ impl EditingState {
                     changed = true;
                     self.applied = Some(recorded);
                 }
-                Err(EditError::TooLarge { .. }) => return Ok(CommandOutcome::Rejected),
                 Err(error) => debug_assert!(
                     false,
                     "the editor builds every range from the current buffer: {error}"

@@ -19,7 +19,7 @@ use super::cursor::{ColumnLimit, Cursor};
 use super::grapheme;
 use super::motion;
 use super::operator::OperatorRange;
-use super::register::RegisterValue;
+use super::register::{REGISTER_BYTES_MAX, RegisterValue};
 use super::selection::Selection;
 use super::span;
 use super::state::BlockRows;
@@ -31,6 +31,15 @@ pub(super) use paste::{
 };
 
 const CASE_MAPPER: CaseMapperBorrowed<'static> = CaseMapper::new();
+
+/// The largest text that one command adds to a buffer, in bytes.
+///
+/// A count can repeat typed text or a block row any number of times. The
+/// command refuses before it builds a text above this value.
+///
+/// Anchor: one text in memory holds at most the threshold of 20 MiB (D-046),
+/// as one register value does. The text of a buffer itself has no limit.
+pub(super) const ADDED_TEXT_BYTES_MAX: u64 = REGISTER_BYTES_MAX as u64;
 
 /// The mode that the editor holds after one plan commits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -287,8 +296,7 @@ pub(super) fn selection_lines(
 /// use kvim_editor::{MoveDirection, Selection, selection_move_indent_line};
 /// use kvim_settings::FileSettings;
 ///
-/// let buffer = TextBuffer::from_text("struct Foo {\n}\nfield: u8,\n", kvim_core::BufferBytesMax::default())
-///     .expect("the text is small");
+/// let buffer = TextBuffer::from_text("struct Foo {\n}\nfield: u8,\n");
 /// let line = |index| buffer.line_index(index).expect("the line exists");
 /// let one_line = |index| Selection::Linewise {
 ///     first: line(index),
@@ -677,8 +685,8 @@ pub(super) fn plan_insert_text(
 ///
 /// `offset` is the distance of the insert column from the block edge of the
 /// first row. `I` skips a row that ends before the block, and `A` pads it with
-/// blanks. The result is `None` when the rows pass the buffer byte limit or the
-/// transaction bound, so the caller never writes a part of the block.
+/// blanks. The result is `None` when the text of the rows passes
+/// [`ADDED_TEXT_BYTES_MAX`], so the caller never writes a part of the block.
 pub(super) fn plan_block_rows(
     buffer: &TextBuffer,
     cursor: Cursor,
@@ -688,8 +696,8 @@ pub(super) fn plan_block_rows(
 ) -> TextRead<Option<EditPlan>> {
     let text = buffer.line_ending().ending_lines(text);
     let mut changes = Vec::new();
-    // The bound stops the plan before it allocates text that no buffer holds.
-    let mut bytes = buffer.logical_len_bytes() as u64;
+    // The bound stops the plan before it allocates more than one text holds.
+    let mut bytes = 0_u64;
     for index in block.first_line + 1..=block.last_line.min(buffer.line_count() - 1) {
         let line = line_at(buffer, index);
         let len_chars = buffer.line_len_chars(line)?;
@@ -704,7 +712,7 @@ pub(super) fn plan_block_rows(
             }
         };
         bytes = bytes.saturating_add((padding + text.len()) as u64);
-        if bytes > buffer.bytes_max().get() {
+        if bytes > ADDED_TEXT_BYTES_MAX {
             return Ok(None);
         }
         let at = position(buffer, buffer.line_start(line)?.get() + column);

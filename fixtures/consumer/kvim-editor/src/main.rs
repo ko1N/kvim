@@ -1,6 +1,6 @@
 use std::num::NonZeroU16;
 
-use kvim_core::{BufferBytesMax, TextBuffer};
+use kvim_core::TextBuffer;
 use kvim_editor::{
     CommandOutcome, EditContext, EditingState, Operator, PendingOperator, Registers, Viewport,
     WindowState,
@@ -9,8 +9,7 @@ use kvim_input::Command;
 use kvim_settings::EditorSettings;
 
 fn main() {
-    let mut buffer = TextBuffer::from_text("alpha beta\n", BufferBytesMax::default())
-        .expect("the supplied text is bounded");
+    let mut buffer = TextBuffer::from_text("alpha beta\n");
     let settings = EditorSettings::default();
     let mut registers = Registers::default();
     let mut context = EditContext {

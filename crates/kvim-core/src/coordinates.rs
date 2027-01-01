@@ -62,10 +62,9 @@ pub enum CoordinateError {
 /// # Examples
 ///
 /// ```
-/// use kvim_core::{BufferBytesMax, TextBuffer};
+/// use kvim_core::TextBuffer;
 ///
-/// let buffer = TextBuffer::from_text("hé", BufferBytesMax::default())
-///     .expect("the text is small");
+/// let buffer = TextBuffer::from_text("hé");
 /// assert_eq!(buffer.byte_offset(3).unwrap().expect("3 ends the text").get(), 3);
 /// assert!(buffer.byte_offset(2).unwrap().is_err());
 /// ```
@@ -93,10 +92,9 @@ impl ByteOffset {
 /// # Examples
 ///
 /// ```
-/// use kvim_core::{BufferBytesMax, TextBuffer};
+/// use kvim_core::TextBuffer;
 ///
-/// let buffer = TextBuffer::from_text("hé", BufferBytesMax::default())
-///     .expect("the text is small");
+/// let buffer = TextBuffer::from_text("hé");
 /// let position = buffer.char_position(2).expect("2 ends the text");
 /// assert_eq!(position.get(), 2);
 /// assert_eq!(buffer.char_to_byte(position).unwrap().get(), 3);
@@ -124,10 +122,9 @@ impl CharPosition {
 /// # Examples
 ///
 /// ```
-/// use kvim_core::{BufferBytesMax, TextBuffer};
+/// use kvim_core::TextBuffer;
 ///
-/// let buffer = TextBuffer::from_text("one\ntwo\n", BufferBytesMax::default())
-///     .expect("the text is small");
+/// let buffer = TextBuffer::from_text("one\ntwo\n");
 /// assert_eq!(buffer.line_count(), 2);
 /// assert_eq!(buffer.line_index(1).expect("the last line exists").get(), 1);
 /// // The final line ending terminates the last line, so no line follows it.
@@ -163,10 +160,9 @@ impl LineIndex {
 /// # Examples
 ///
 /// ```
-/// use kvim_core::{BufferBytesMax, TextBuffer};
+/// use kvim_core::TextBuffer;
 ///
-/// let buffer = TextBuffer::from_text("héllo\nworld\n", BufferBytesMax::default())
-///     .expect("the text is small");
+/// let buffer = TextBuffer::from_text("héllo\nworld\n");
 /// let line = buffer.line_index(0).expect("the first line exists");
 /// assert_eq!(buffer.source_column(line, 5).unwrap().expect("the line holds 5 characters").get(), 5);
 /// assert!(buffer.source_column(line, 6).unwrap().is_err());

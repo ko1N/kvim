@@ -30,8 +30,7 @@ struct Session {
 
 impl Session {
     fn new(text: &str) -> Self {
-        let buffer = TextBuffer::from_text(text, kvim_core::BufferBytesMax::default())
-            .expect("the test text is small");
+        let buffer = TextBuffer::from_text(text);
         Self {
             buffer,
             settings: EditorSettings::default(),
@@ -294,19 +293,8 @@ fn command_results_expose_only_the_current_incremental_effect() {
     assert!(applied.transaction().is_none());
 }
 
-/// Returns a session whose buffer holds at most `bytes_max` bytes.
-fn bounded_session(text: &str, bytes_max: u64) -> Session {
-    let mut session = Session::new(text);
-    session.buffer = TextBuffer::from_text(
-        text,
-        kvim_core::BufferBytesMax::new(bytes_max).expect("the test bound is valid"),
-    )
-    .expect("the test text fits the bound");
-    session
-}
-
 #[test]
-fn an_insert_has_no_bound_but_the_buffer_bound() {
+fn an_insert_has_no_bound() {
     // The earlier cap of 64 KiB refused this text.
     let text = "x".repeat(64 * 1024 + 1);
     let mut session = Session::new("\n");
@@ -314,14 +302,6 @@ fn an_insert_has_no_bound_but_the_buffer_bound() {
     let inserted = session.insert_text_result(&text);
     assert_eq!(inserted.outcome(), CommandOutcome::Changed);
     assert_eq!(session.text(), format!("{text}\n"));
-
-    let mut session = bounded_session("ab\n", 8);
-    session.enter_insert();
-    assert_eq!(session.insert_text("12345"), CommandOutcome::Changed);
-    let rejected = session.insert_text_result("6");
-    assert_eq!(rejected.outcome(), CommandOutcome::Rejected);
-    assert!(rejected.transaction().is_none());
-    assert_eq!(session.text(), "12345ab\n");
 }
 
 #[test]
@@ -349,18 +329,6 @@ fn a_shift_keeps_an_indent_wider_than_the_earlier_cap() {
         CommandOutcome::Changed
     );
     assert_eq!(session.text(), format!("{}a\n", " ".repeat(304)));
-}
-
-#[test]
-fn a_shift_past_the_buffer_bound_is_refused_and_changes_nothing() {
-    let mut session = bounded_session("a\nb\n", 8);
-    session.apply(Command::EnterVisualLine, None);
-    session.apply(Command::MoveDown, None);
-    assert_eq!(
-        session.apply(Command::ShiftSelectionRight, None),
-        CommandOutcome::Rejected
-    );
-    assert_eq!(session.text(), "a\nb\n");
 }
 
 #[test]
@@ -2788,9 +2756,10 @@ fn y_yanks_to_the_line_end_and_complete_lines_in_the_visual_modes() {
 
 #[test]
 fn a_yank_of_a_complete_full_buffer_fits_a_register() {
-    let bytes_max = kvim_core::BufferBytesMax::default();
-    // The text bound counts the line ending that the buffer adds.
-    let text = "a".repeat(bytes_max.get() as usize - 1);
+    // A whole file holds at most the threshold, and the buffer adds the line
+    // ending that the file lacks.
+    let bytes_max = REGISTER_BYTES_MAX - 2;
+    let text = "a".repeat(bytes_max - 1);
     let mut session = Session::new(&text);
     session.run(&[
         Command::EnterVisualLine,
@@ -2798,8 +2767,8 @@ fn a_yank_of_a_complete_full_buffer_fits_a_register() {
         Command::YankSelection,
     ]);
     assert_eq!(
-        session.register().map(|(text, _)| text.len() as u64),
-        Some(bytes_max.get())
+        session.register().map(|(text, _)| text.len()),
+        Some(bytes_max)
     );
 }
 
@@ -2821,7 +2790,7 @@ fn a_result_above_the_register_bound_is_refused_as_a_whole() {
     // A wide block row that every other row would have to match.
     let mut wide = Session::new("a\n");
     let mut rows = vec![String::new(); 1_000];
-    rows[0] = "x".repeat(10_000);
+    rows[0] = "x".repeat(30_000);
     wide.registers
         .set_unnamed(RegisterValue::blockwise(&rows).expect("the value is bounded"));
     assert_eq!(
@@ -2869,22 +2838,4 @@ fn a_huge_count_of_a_put_refuses_at_once() {
 
     assert_eq!(outcome, CommandOutcome::RegisterRejected);
     assert_eq!(session.text(), "abc\n");
-}
-
-#[test]
-fn a_put_that_passes_the_buffer_limit_names_the_buffer() {
-    let line = "y".repeat(2 * 1024 * 1024);
-    let mut session = Session::new(&format!("{line}\n"));
-    set_register(
-        &mut session,
-        RegisterValue::characterwise("X".repeat(3 * 1024 * 1024)).expect("the value is bounded"),
-    );
-    let outcome = session.apply(Command::PasteAfter, None);
-
-    assert_eq!(
-        outcome,
-        CommandOutcome::Rejected,
-        "the register accepts the text"
-    );
-    assert_eq!(session.text().len(), 2 * 1024 * 1024 + 1);
 }

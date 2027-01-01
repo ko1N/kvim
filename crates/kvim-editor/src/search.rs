@@ -75,8 +75,7 @@ enum MatchCase {
 /// use kvim_editor::{SearchDirection, SearchQuery};
 /// use kvim_settings::{CaseSensitivity, SearchSettings};
 ///
-/// let buffer = TextBuffer::from_text("foo\nFoo\n", kvim_core::BufferBytesMax::default())
-///     .expect("the text is small");
+/// let buffer = TextBuffer::from_text("foo\nFoo\n");
 ///
 /// // The default rule compares the case, as `/` does in Neovim.
 /// let query = SearchQuery::new("foo", SearchDirection::Forward)
@@ -187,8 +186,7 @@ impl SearchQuery {
     /// use kvim_editor::{SearchDirection, SearchQuery};
     /// use kvim_settings::SearchSettings;
     ///
-    /// let buffer = TextBuffer::from_text("one\nfoo foo\n", kvim_core::BufferBytesMax::default())
-    ///     .expect("the text is small");
+    /// let buffer = TextBuffer::from_text("one\nfoo foo\n");
     /// let query = SearchQuery::new("foo", SearchDirection::Forward)
     ///     .expect("the query holds one short line");
     /// let line = buffer.line_index(1).expect("the second line exists");

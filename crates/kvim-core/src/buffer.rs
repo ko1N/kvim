@@ -24,75 +24,15 @@ use super::history::{
 use super::residency::Resident;
 use super::transaction::{CharRange, EditTransaction, TextChange, TransactionError};
 
-/// The default and largest supported text-buffer size, in bytes.
-///
-/// Anchor: temporary (D-026).
-pub const BUFFER_BYTES_MAX: u64 = 4 * 1024 * 1024;
-
 /// The largest text that kvim copies out of a buffer, in bytes.
 ///
 /// One register value and one clipboard transfer hold at most this much. It is
-/// the text bound of a buffer and the two bytes of one CRLF line ending, so a
-/// yank of a complete buffer always fits.
-pub const COPIED_TEXT_BYTES_MAX: usize = BUFFER_BYTES_MAX as usize + 2;
-// The text bound fits the address space of every supported target.
-const _: () = assert!(BUFFER_BYTES_MAX < usize::MAX as u64 - 2);
-
-/// A validated persistent limit for logical file-content bytes.
+/// the large-file threshold and the two bytes of one CRLF line ending, so a
+/// yank of a complete whole file always fits.
 ///
-/// The limit includes the synthetic final line terminator that [`TextBuffer`]
-/// keeps when the file had none.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct BufferBytesMax(u64);
-
-impl BufferBytesMax {
-    /// Creates a buffer byte limit.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BufferBytesMaxError`] when `bytes` is zero or exceeds
-    /// [`BUFFER_BYTES_MAX`].
-    pub const fn new(bytes: u64) -> Result<Self, BufferBytesMaxError> {
-        if bytes == 0 || bytes > BUFFER_BYTES_MAX {
-            return Err(BufferBytesMaxError { bytes });
-        }
-        Ok(Self(bytes))
-    }
-
-    /// Returns the limit in bytes.
-    #[must_use]
-    #[inline]
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-}
-
-impl Default for BufferBytesMax {
-    fn default() -> Self {
-        Self(BUFFER_BYTES_MAX)
-    }
-}
-
-/// A rejected text-buffer byte limit.
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
-#[error("the buffer byte limit {bytes} must be between 1 and {BUFFER_BYTES_MAX}")]
-pub struct BufferBytesMaxError {
-    /// The rejected limit, in bytes.
-    pub bytes: u64,
-}
-
-/// A rejected buffer load.
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
-pub enum LoadError {
-    /// The text is larger than the configured maximum file size.
-    #[error("the text holds {bytes} bytes; the limit is {max_bytes} bytes")]
-    TooLarge {
-        /// The size of the rejected text, in bytes.
-        bytes: u64,
-        /// The configured maximum size, in bytes.
-        max_bytes: u64,
-    },
-}
+/// Anchor: the threshold of 20 MiB (D-046), which `kvim-settings` holds as
+/// `LARGE_FILE_BYTES`. A test of the relations keeps both values equal.
+pub const COPIED_TEXT_BYTES_MAX: usize = 20 * 1024 * 1024 + 2;
 
 /// A rejected edit transaction.
 ///
@@ -121,14 +61,6 @@ pub enum EditError {
     /// The resulting buffer would not end in a line terminator.
     #[error("the edit would remove the final line terminator")]
     MissingFinalLineTerminator,
-    /// The resulting buffer would exceed its persistent byte limit.
-    #[error("the edit would produce {bytes} bytes; the limit is {max_bytes} bytes")]
-    TooLarge {
-        /// The size of the rejected result, in bytes.
-        bytes: u64,
-        /// The persistent buffer limit, in bytes.
-        max_bytes: u64,
-    },
 }
 
 /// The number of complete text replacements that one loaded buffer applied.
@@ -340,10 +272,9 @@ pub(super) enum BufferLines {
 /// # Examples
 ///
 /// ```
-/// use kvim_core::{BufferBytesMax, EditTransaction, TextBuffer, TextChange};
+/// use kvim_core::{EditTransaction, TextBuffer, TextChange};
 ///
-/// let mut buffer = TextBuffer::from_text("fn main() {}\n", BufferBytesMax::default())
-///     .expect("the text is small");
+/// let mut buffer = TextBuffer::from_text("fn main() {}\n");
 /// assert!(!buffer.is_modified());
 ///
 /// let cursor = buffer.char_position(0).expect("the position exists");
@@ -371,12 +302,11 @@ pub struct TextBuffer {
     /// ascending order. The load reads the complete text for it one time. Each
     /// later change updates it from the changed ranges alone.
     lone_carriage_returns: Vec<CharPosition>,
-    bytes_max: BufferBytesMax,
     generation: BufferGeneration,
     version: BufferVersion,
     history: UndoHistory,
     /// The lines that the last transaction, undo, or redo removed and inserted.
-    /// It holds one entry for each change, so the buffer bound covers it.
+    /// It holds one entry for each change, so the text of the change bounds it.
     line_splices: Vec<LineSplice>,
     /// The ranges that the last transaction, undo, or redo replaced, with the
     /// same bound.
@@ -440,25 +370,20 @@ impl TextBuffer {
     /// the buffer text always ends with a line ending, and a save writes it.
     /// Empty text loads as a buffer that holds no line.
     ///
-    /// # Errors
-    ///
-    /// Returns [`LoadError::TooLarge`] when the text that a save writes exceeds
-    /// `bytes_max`. That includes an added last line ending.
+    /// The buffer has no byte limit of its own. The owner of a file decides by
+    /// the file size which storage holds it. See `docs/large-files.md`.
     ///
     /// # Examples
     ///
     /// ```
-    /// use kvim_core::{BufferBytesMax, LoadError, TextBuffer};
+    /// use kvim_core::TextBuffer;
     ///
-    /// let bytes_max = BufferBytesMax::new(5).expect("the limit is valid");
-    /// let buffer = TextBuffer::from_text("four", bytes_max).expect("five bytes fit");
-    /// assert_eq!(buffer.file_content().unwrap(), "four\n");
-    /// assert_eq!(
-    ///     TextBuffer::from_text("hello", bytes_max).unwrap_err(),
-    ///     LoadError::TooLarge { bytes: 6, max_bytes: 5 },
-    /// );
+    /// let buffer = TextBuffer::from_text("four");
+    /// assert_eq!(buffer.file_content().as_deref(), Ok("four\n"));
+    /// assert_eq!(TextBuffer::from_text("").file_content().as_deref(), Ok(""));
     /// ```
-    pub fn from_text(text: &str, bytes_max: BufferBytesMax) -> Result<Self, LoadError> {
+    #[must_use]
+    pub fn from_text(text: &str) -> Self {
         assert_rope_line_ends();
         let line_ending = LineEnding::detect(text);
         let lines = if text.is_empty() {
@@ -468,34 +393,25 @@ impl TextBuffer {
         };
         let added_line_ending =
             (lines == BufferLines::Held && !text.ends_with('\n')).then_some(line_ending);
-        let added_bytes = added_line_ending.map_or(0, |ending| ending.as_str().len());
-        let bytes = text.len().saturating_add(added_bytes) as u64;
-        if bytes > bytes_max.get() {
-            return Err(LoadError::TooLarge {
-                bytes,
-                max_bytes: bytes_max.get(),
-            });
-        }
 
         let mut rope = Rope::from_str(text);
         if !text.ends_with('\n') {
             rope.insert(rope.len_chars(), line_ending.as_str());
         }
         let lone_carriage_returns = lone_carriage_returns_of(&rope);
-        Ok(Self {
+        Self {
             rope,
             line_ending,
             added_line_ending,
             lines,
             lone_carriage_returns,
-            bytes_max,
             generation: BufferGeneration::default(),
             version: BufferVersion(0),
             history: UndoHistory::new(),
             line_splices: Vec::new(),
             text_splices: Vec::new(),
             resident: Resident::All,
-        })
+        }
     }
 
     /// Returns the line ending that the load added to the last line.
@@ -516,12 +432,6 @@ impl TextBuffer {
         self.line_ending = file.line_ending;
         self.added_line_ending = file.added_line_ending;
         self.lines = file.lines;
-    }
-
-    /// Returns the persistent logical file-content byte limit of this buffer.
-    #[must_use]
-    pub const fn bytes_max(&self) -> BufferBytesMax {
-        self.bytes_max
     }
 
     /// Returns the internal buffer length, in bytes.
@@ -558,12 +468,11 @@ impl TextBuffer {
     /// # Examples
     ///
     /// ```
-    /// use kvim_core::{BufferBytesMax, TextBuffer};
+    /// use kvim_core::TextBuffer;
     ///
-    /// let limit = BufferBytesMax::default();
-    /// assert_eq!(TextBuffer::from_text("one\ntwo\n", limit).unwrap().line_count(), 2);
-    /// assert_eq!(TextBuffer::from_text("one\ntwo", limit).unwrap().line_count(), 2);
-    /// assert_eq!(TextBuffer::from_text("", limit).unwrap().line_count(), 1);
+    /// assert_eq!(TextBuffer::from_text("one\ntwo\n").line_count(), 2);
+    /// assert_eq!(TextBuffer::from_text("one\ntwo").line_count(), 2);
+    /// assert_eq!(TextBuffer::from_text("").line_count(), 1);
     /// ```
     #[must_use]
     pub fn line_count(&self) -> usize {
@@ -594,10 +503,6 @@ impl TextBuffer {
     /// limit.
     pub fn advance_replacement(&mut self, mut replacement: Self) {
         assert_eq!(
-            replacement.bytes_max, self.bytes_max,
-            "a replacement must preserve the persistent byte limit"
-        );
-        assert_eq!(
             replacement.generation,
             BufferGeneration::default(),
             "a replacement must be newly loaded and must not carry another buffer generation"
@@ -625,10 +530,9 @@ impl TextBuffer {
     /// # Examples
     ///
     /// ```
-    /// use kvim_core::{BufferBytesMax, EditTransaction, TextBuffer, TextChange};
+    /// use kvim_core::{EditTransaction, TextBuffer, TextChange};
     ///
-    /// let mut buffer = TextBuffer::from_text("alpha\n", BufferBytesMax::default())
-    ///     .expect("the text is small");
+    /// let mut buffer = TextBuffer::from_text("alpha\n");
     /// let before = buffer.snapshot();
     ///
     /// let cursor = buffer.char_position(0).expect("the position exists");
@@ -647,7 +551,6 @@ impl TextBuffer {
             added_line_ending: self.added_line_ending,
             lines: self.lines,
             lone_carriage_returns: self.lone_carriage_returns.clone(),
-            bytes_max: self.bytes_max,
             generation: self.generation,
             version: self.version,
             history: UndoHistory::new(),
@@ -682,9 +585,8 @@ impl TextBuffer {
     /// # Errors
     ///
     /// Returns [`EditError`] when a range or the recorded cursor falls outside
-    /// the current buffer, when the result has no final line terminator, or
-    /// when the result exceeds the persistent byte limit. The buffer stays
-    /// unchanged in each case.
+    /// the current buffer, or when the result has no final line terminator.
+    /// The buffer stays unchanged in each case.
     pub fn apply(&mut self, transaction: EditTransaction) -> Result<BufferVersion, EditError> {
         let entry = self.apply_text(transaction)?;
         self.history.push(entry);
@@ -706,10 +608,9 @@ impl TextBuffer {
     /// # Examples
     ///
     /// ```
-    /// use kvim_core::{BufferBytesMax, EditTransaction, TextBuffer, TextChange};
+    /// use kvim_core::{EditTransaction, TextBuffer, TextChange};
     ///
-    /// let mut buffer = TextBuffer::from_text("\n", BufferBytesMax::default())
-    ///     .expect("the text is small");
+    /// let mut buffer = TextBuffer::from_text("\n");
     /// let mut step = None;
     /// for (at, text) in [(0, "a"), (1, "b")] {
     ///     let at = buffer.char_position(at).expect("the position exists");
@@ -851,17 +752,6 @@ impl TextBuffer {
             lines_after == BufferLines::Held || staged_rope.len_lines() == 2,
             "a transaction that removes every line leaves one line ending"
         );
-        let resulting_bytes = match lines_after {
-            BufferLines::NoLine => 0,
-            BufferLines::Held => staged_rope.len_bytes() as u64,
-        };
-        if resulting_bytes > self.bytes_max.get() {
-            return Err(EditError::TooLarge {
-                bytes: resulting_bytes,
-                max_bytes: self.bytes_max.get(),
-            });
-        }
-
         self.line_splices = line_splices(
             &staged_rope,
             entry

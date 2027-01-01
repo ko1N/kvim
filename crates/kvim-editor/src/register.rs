@@ -19,7 +19,7 @@ use kvim_core::{COPIED_TEXT_BYTES_MAX, LineEnding};
 /// A repeat or an append that would pass it is refused, and the editor reports
 /// the refusal.
 ///
-/// Anchor: equal to `COPIED_TEXT_BYTES_MAX` (D-026).
+/// Anchor: equal to `COPIED_TEXT_BYTES_MAX`, the threshold of 20 MiB (D-046).
 pub const REGISTER_BYTES_MAX: usize = COPIED_TEXT_BYTES_MAX;
 
 /// The largest number of named registers that one session holds.

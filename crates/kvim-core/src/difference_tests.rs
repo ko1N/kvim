@@ -1,8 +1,7 @@
 use super::*;
-use crate::BufferBytesMax;
 
 pub(crate) fn buffer(text: &str) -> TextBuffer {
-    TextBuffer::from_text(text, BufferBytesMax::default()).expect("the test text is small")
+    TextBuffer::from_text(text)
 }
 
 fn hunk(old: (usize, usize), new: (usize, usize)) -> LineHunk {

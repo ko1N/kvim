@@ -171,8 +171,7 @@ pub enum TextObjectKind {
 /// use kvim_input::Command;
 /// use kvim_settings::FileSettings;
 ///
-/// let buffer = TextBuffer::from_text("call(alpha)\n", kvim_core::BufferBytesMax::default())
-///     .expect("the text is small");
+/// let buffer = TextBuffer::from_text("call(alpha)\n");
 /// let cursor = Cursor::clamped(&buffer, 0, 6, ColumnLimit::LastCharacter).unwrap();
 ///
 /// let object = TextObject::of_command(Command::SelectInnerParen)
@@ -433,9 +432,9 @@ impl CharReader<'_> {
 
     /// Scans backward for the open delimiter that no closer inside the run matched.
     ///
-    /// The scan has no limit of its own (D-022): it stops at the first character
-    /// of the buffer, so the buffer bound covers it. A pair that does not open
-    /// names no object.
+    /// The scan has no limit (D-022): it stops at the first character of the
+    /// buffer. A scan that leaves the resident text ends with `NotResident` and
+    /// runs on a worker. A pair that does not open names no object.
     pub(super) fn scan_backward(
         &mut self,
         from: usize,
@@ -465,9 +464,9 @@ impl CharReader<'_> {
 
     /// Scans forward for the close delimiter that no opener inside the run matched.
     ///
-    /// The scan has no limit of its own (D-022): it stops at the last character of
-    /// the buffer, so the buffer bound covers it. A pair that does not close names
-    /// no object.
+    /// The scan has no limit (D-022): it stops at the last character of the
+    /// buffer. A scan that leaves the resident text ends with `NotResident` and
+    /// runs on a worker. A pair that does not close names no object.
     pub(super) fn scan_forward(
         &mut self,
         len_chars: usize,

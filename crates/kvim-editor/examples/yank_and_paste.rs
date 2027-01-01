@@ -9,7 +9,7 @@
 use std::error::Error;
 use std::num::NonZeroU16;
 
-use kvim_core::{BufferBytesMax, TextBuffer};
+use kvim_core::TextBuffer;
 use kvim_editor::{
     CommandOutcome, EditContext, EditingState, RegisterShape, Registers, Viewport, WindowState,
 };
@@ -17,10 +17,7 @@ use kvim_input::Command;
 use kvim_settings::EditorSettings;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut buffer = TextBuffer::from_text(
-        "fn main() {\n    let value = 1;\n}\n",
-        BufferBytesMax::default(),
-    )?;
+    let mut buffer = TextBuffer::from_text("fn main() {\n    let value = 1;\n}\n");
     let settings = EditorSettings::default();
     let mut registers = Registers::default();
     let mut context = EditContext {

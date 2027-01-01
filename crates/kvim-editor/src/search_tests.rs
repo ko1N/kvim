@@ -3,11 +3,10 @@
 
 use super::*;
 
-use kvim_core::BufferBytesMax;
 use kvim_settings::CaseSensitivity;
 
 fn buffer(text: &str) -> TextBuffer {
-    TextBuffer::from_text(text, BufferBytesMax::default()).expect("the test text is small")
+    TextBuffer::from_text(text)
 }
 
 fn query(text: &str) -> SearchQuery {

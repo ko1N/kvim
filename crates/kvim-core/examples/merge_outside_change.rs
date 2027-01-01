@@ -9,14 +9,12 @@
 
 use std::error::Error;
 
-use kvim_core::{BufferBytesMax, TextBuffer, line_difference, merge_three_way};
+use kvim_core::{TextBuffer, line_difference, merge_three_way};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let limit = BufferBytesMax::default();
-
     // A clean buffer: the difference applies as one transaction.
-    let mut buffer = TextBuffer::from_text("one\ntwo\nthree\n", limit)?;
-    let file = TextBuffer::from_text("one\n2\nthree\nfour\n", limit)?;
+    let mut buffer = TextBuffer::from_text("one\ntwo\nthree\n");
+    let file = TextBuffer::from_text("one\n2\nthree\nfour\n");
     let difference = line_difference(&buffer, &file);
     for hunk in difference.hunks() {
         println!("hunk {:?}: {:?} -> {:?}", hunk.kind(), hunk.old, hunk.new);
@@ -30,9 +28,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // A modified buffer: the outside part merges, and a conflict keeps the
     // lines of the user.
-    let base = TextBuffer::from_text("a\nb\nc\nd\n", limit)?;
-    let mut buffer = TextBuffer::from_text("A\nb\nc\nd\n", limit)?;
-    let file = TextBuffer::from_text("x\nb\nc\nD\n", limit)?;
+    let base = TextBuffer::from_text("a\nb\nc\nd\n");
+    let mut buffer = TextBuffer::from_text("A\nb\nc\nd\n");
+    let file = TextBuffer::from_text("x\nb\nc\nD\n");
     let merge = merge_three_way(&base, &buffer, &file);
     if let Some(transaction) = merge.transaction() {
         buffer.apply(transaction.clone())?;

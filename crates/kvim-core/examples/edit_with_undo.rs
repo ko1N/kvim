@@ -1,7 +1,7 @@
 //! Loads text into a buffer, applies one edit transaction, and undoes it.
 //!
 //! This is the whole text-model workflow of `kvim-core`: a caller hands text
-//! and a byte limit to [`TextBuffer::from_text`], describes a change as an
+//! to [`TextBuffer::from_text`], describes a change as an
 //! [`EditTransaction`], and reads the text and the cursor that one undo restores.
 //! The crate does no input or output, so the example only asserts and prints
 //! the resulting text.
@@ -10,10 +10,10 @@
 
 use std::error::Error;
 
-use kvim_core::{BufferBytesMax, CharRange, EditTransaction, TextBuffer, TextChange};
+use kvim_core::{CharRange, EditTransaction, TextBuffer, TextChange};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut buffer = TextBuffer::from_text("let x = 1;\n", BufferBytesMax::default())?;
+    let mut buffer = TextBuffer::from_text("let x = 1;\n");
 
     // Replace the character at column 8 with `42`. The positions are validated
     // character positions, not byte offsets.

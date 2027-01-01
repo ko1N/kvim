@@ -1,12 +1,12 @@
 //! Behavior tests for the buffer, its coordinates, and its bounded history.
 
 use super::{
-    BufferBytesMax, CharRange, CoordinateError, EditError, EditTransaction, LineEnding, LineSplice,
-    LoadError, TextBuffer, TextChange, TextSplice, UNDO_HISTORY_ENTRIES_MAX,
+    CharRange, CoordinateError, EditError, EditTransaction, LineEnding, LineSplice, TextBuffer,
+    TextChange, TextSplice, UNDO_HISTORY_ENTRIES_MAX,
 };
 
 fn buffer(text: &str) -> TextBuffer {
-    TextBuffer::from_text(text, BufferBytesMax::default()).expect("the test text is small")
+    TextBuffer::from_text(text)
 }
 
 fn range(buffer: &TextBuffer, start: usize, end: usize) -> CharRange {
@@ -75,8 +75,7 @@ fn one_transaction_changes_several_lines_and_reverses_as_one_step() {
 fn a_rejected_transaction_leaves_the_buffer_unchanged() {
     let mut buffer = buffer("abc");
     let short = buffer.char_position(3).expect("the position exists");
-    let long = TextBuffer::from_text("abcdefgh", BufferBytesMax::default())
-        .expect("the text is small")
+    let long = TextBuffer::from_text("abcdefgh")
         .char_position(8)
         .expect("the position exists");
     let change = TextChange::delete(CharRange::new(short, long).expect("the range ascends"));
@@ -441,71 +440,6 @@ fn deleting_or_replacing_the_final_terminator_is_rejected_atomically() {
 }
 
 #[test]
-fn edits_enforce_the_persistent_byte_limit_atomically() {
-    let limit = BufferBytesMax::new(8).expect("the test limit is valid");
-    let mut buffer = TextBuffer::from_text("abc\n", limit).expect("the text fits");
-    let cursor = buffer.char_position(3).expect("the cursor exists");
-
-    buffer
-        .apply(EditTransaction::single(
-            cursor,
-            TextChange::insert(cursor, "é"),
-        ))
-        .expect("the exact byte limit is accepted");
-    assert_eq!(buffer.len_bytes(), 6);
-    let version = buffer.version();
-    buffer.mark_saved();
-
-    assert_eq!(
-        buffer.apply(EditTransaction::single(
-            cursor,
-            TextChange::insert(cursor, "漢"),
-        )),
-        Err(EditError::TooLarge {
-            bytes: 9,
-            max_bytes: 8,
-        })
-    );
-    assert_eq!(buffer.to_string(), "abcé\n");
-    assert_eq!(buffer.version(), version);
-    assert!(!buffer.is_modified());
-
-    assert_eq!(buffer.undo(), Some(cursor));
-    assert_eq!(buffer.to_string(), "abc\n");
-    assert!(buffer.logical_len_bytes() <= buffer.bytes_max().get() as usize);
-    assert!(buffer.redo().is_some());
-    assert_eq!(buffer.to_string(), "abcé\n");
-    assert!(buffer.logical_len_bytes() <= buffer.bytes_max().get() as usize);
-}
-
-#[test]
-fn replacements_and_multiple_changes_use_the_complete_result_size() {
-    let limit = BufferBytesMax::new(8).expect("the test limit is valid");
-    let mut buffer = TextBuffer::from_text("abcdef\n", limit).expect("the text fits");
-    let cursor = buffer.char_position(0).expect("the cursor exists");
-    let changes = vec![
-        TextChange::replace(range(&buffer, 0, 3), "é"),
-        TextChange::replace(range(&buffer, 4, 6), "xyzq"),
-    ];
-    buffer
-        .apply(EditTransaction::new(cursor, changes).expect("the changes ascend"))
-        .expect("all removals and replacements produce exactly eight bytes");
-    assert_eq!(buffer.to_string(), "édxyzq\n");
-    assert_eq!(buffer.len_bytes(), 8);
-
-    let before = buffer.snapshot();
-    assert_eq!(before.bytes_max(), limit);
-    let changes = vec![
-        TextChange::insert(buffer.char_position(0).expect("the position exists"), "x"),
-        TextChange::delete(range(&buffer, 2, 3)),
-    ];
-    buffer
-        .apply(EditTransaction::new(cursor, changes).expect("the changes ascend"))
-        .expect("one inserted byte and one removed byte preserve the limit");
-    assert_eq!(buffer.len_bytes(), 8);
-}
-
-#[test]
 fn undo_and_redo_walk_the_history_in_both_directions() {
     let mut buffer = buffer("");
     replace(&mut buffer, 0, 0, "one");
@@ -603,23 +537,6 @@ fn the_history_keeps_every_step_whatever_the_bytes_of_its_text() {
         undone += 1;
     }
     assert_eq!(undone, 20);
-}
-
-#[test]
-fn an_oversized_text_never_becomes_a_buffer() {
-    let limit = BufferBytesMax::new(8).expect("the test limit is valid");
-    // The bound counts the line ending that a save adds.
-    let exact = TextBuffer::from_text("1234567", limit).expect("eight bytes fit");
-    assert_eq!(exact.logical_len_bytes(), 8);
-
-    assert_eq!(
-        TextBuffer::from_text("12345678", limit).unwrap_err(),
-        LoadError::TooLarge {
-            bytes: 9,
-            max_bytes: 8,
-        }
-    );
-    assert!(TextBuffer::from_text("1234567\n", limit).is_ok());
 }
 
 #[test]
@@ -896,4 +813,24 @@ fn a_copy_of_a_buffer_shares_its_history_and_changes_alone() {
     assert_eq!(original.to_string(), "one\n");
     original.redo();
     assert_eq!(original.to_string(), "aone\n");
+}
+
+#[test]
+fn a_buffer_has_no_byte_limit_of_its_own() {
+    // The owner of a file decides by the file size which storage holds it.
+    let line = "0123456789abcdef\n";
+    let mut buffer = TextBuffer::from_text(&line.repeat(1024));
+    let cursor = buffer.char_position(0).expect("the cursor exists");
+    let pasted = line.repeat(64 * 1024);
+
+    buffer
+        .apply(EditTransaction::single(
+            cursor,
+            TextChange::insert(cursor, &pasted),
+        ))
+        .expect("the position fits the buffer");
+
+    assert_eq!(buffer.logical_len_bytes(), 65 * 1024 * line.len());
+    assert_eq!(buffer.undo(), Some(cursor));
+    assert_eq!(buffer.logical_len_bytes(), 1024 * line.len());
 }

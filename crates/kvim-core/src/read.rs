@@ -24,11 +24,10 @@ impl TextBuffer {
     /// # Examples
     ///
     /// ```
-    /// use kvim_core::{BufferBytesMax, NotResident, PAGE_BYTES, TextBuffer};
+    /// use kvim_core::{NotResident, PAGE_BYTES, TextBuffer};
     ///
     /// let text = "line\n".repeat(PAGE_BYTES);
-    /// let mut buffer = TextBuffer::from_text(&text, BufferBytesMax::default())
-    ///     .expect("the text is small");
+    /// let mut buffer = TextBuffer::from_text(&text);
     /// buffer.pin_lines(Some(0..40));
     ///
     /// let near = buffer.line_index(41).expect("the line exists");
@@ -278,10 +277,9 @@ impl TextBuffer {
     /// # Examples
     ///
     /// ```
-    /// use kvim_core::{BufferBytesMax, TextBuffer};
+    /// use kvim_core::TextBuffer;
     ///
-    /// let buffer = TextBuffer::from_text("one\r\ntwo\r\n", BufferBytesMax::default())
-    ///     .expect("the text is small");
+    /// let buffer = TextBuffer::from_text("one\r\ntwo\r\n");
     /// let line = buffer.line_index(0).expect("the first line exists");
     /// assert_eq!(buffer.line_text(line).as_deref(), Ok("one"));
     /// ```
@@ -315,10 +313,9 @@ impl TextBuffer {
     /// # Examples
     ///
     /// ```
-    /// use kvim_core::{BufferBytesMax, TextBuffer};
+    /// use kvim_core::TextBuffer;
     ///
-    /// let buffer = TextBuffer::from_text("one\ntw\u{f6}\n", BufferBytesMax::default())
-    ///     .expect("the text is small");
+    /// let buffer = TextBuffer::from_text("one\ntw\u{f6}\n");
     /// let first = buffer.line_index(0).expect("the first line exists");
     /// let second = buffer.line_index(1).expect("the second line exists");
     /// assert_eq!(buffer.line_is_ascii(first), Ok(true));

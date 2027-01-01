@@ -1,7 +1,6 @@
-use kvim_core::{BufferBytesMax, TextBuffer};
+use kvim_core::TextBuffer;
 
 fn main() {
-    let buffer = TextBuffer::from_text("outside workspace\n", BufferBytesMax::default())
-        .expect("the supplied text is bounded");
+    let buffer = TextBuffer::from_text("outside workspace\n");
     assert_eq!(buffer.to_string(), "outside workspace\n");
 }

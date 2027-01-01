@@ -6,7 +6,7 @@
 
 use std::num::{NonZeroU16, NonZeroU32};
 
-use kvim_core::{BufferBytesMax, TextBuffer};
+use kvim_core::TextBuffer;
 use kvim_input::{Command, Mode, Operator, PendingOperator};
 use kvim_settings::EditorSettings;
 
@@ -25,8 +25,7 @@ impl Editor {
         let rows = NonZeroU16::new(24).expect("24 is not zero");
         let cells = NonZeroU16::new(80).expect("80 is not zero");
         Self {
-            buffer: TextBuffer::from_text(text, BufferBytesMax::default())
-                .expect("the test text is small"),
+            buffer: TextBuffer::from_text(text),
             settings: EditorSettings::default(),
             registers: Registers::default(),
             window: WindowState::new(Viewport::new(rows, cells)),
@@ -661,47 +660,6 @@ fn a_pointer_move_removes_the_unused_indent_of_the_line_that_it_leaves() {
     let (mut context, state, window) = editor.context();
     state.leave_buffer(&mut context, window).unwrap();
     assert_eq!(editor.shown().0, "    ab\n\ncd");
-}
-
-#[test]
-fn a_change_that_passes_the_byte_limit_changes_nothing() {
-    let mut editor = Editor::new("x\n");
-    editor.buffer =
-        TextBuffer::from_text("x\n", BufferBytesMax::new(32).expect("the limit is valid"))
-            .expect("the text is small");
-
-    // The typed text fits, and ten times that text does not.
-    assert_eq!(editor.keys("9iabcd"), CommandOutcome::Changed);
-    assert_eq!(editor.keys("<Esc>"), CommandOutcome::Rejected);
-    assert_eq!(editor.shown(), ("abcdx".to_owned(), (1, 4)));
-    assert_eq!(editor.state.mode(), Mode::Normal);
-
-    assert_eq!(editor.keys("20."), CommandOutcome::Rejected);
-    assert_eq!(editor.shown(), ("abcdx".to_owned(), (1, 4)));
-
-    // A block insert writes no row when one row cannot take the text.
-    let mut editor = Editor::new("x\n");
-    editor.buffer = TextBuffer::from_text(
-        "a\nb\nc\n",
-        BufferBytesMax::new(32).expect("the limit is valid"),
-    )
-    .expect("the text is small");
-    editor.keys("<C-V>jjIabcdefghij");
-    assert_eq!(editor.keys("<Esc>"), CommandOutcome::Rejected);
-    assert_eq!(editor.shown().0, "abcdefghija\nb\nc");
-}
-
-#[test]
-fn input_past_the_record_bound_is_not_repeated() {
-    let mut editor = Editor::new("x\n");
-    editor.buffer =
-        TextBuffer::from_text("x\n", BufferBytesMax::new(8).expect("the limit is valid"))
-            .expect("the text is small");
-
-    // Each `Ctrl-W` counts one byte beside the words that it removed again.
-    editor.keys("iabc <C-W>abc <C-W>a<Esc>");
-    assert_eq!(editor.keys("."), CommandOutcome::Rejected);
-    assert_eq!(editor.shown().0, "ax");
 }
 
 #[test]

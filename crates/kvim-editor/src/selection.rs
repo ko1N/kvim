@@ -35,8 +35,7 @@ pub struct AnchorPoint {
 /// use kvim_input::Mode;
 /// use kvim_settings::FileSettings;
 ///
-/// let buffer = TextBuffer::from_text("alpha\n", kvim_core::BufferBytesMax::default())
-///     .expect("the text is small");
+/// let buffer = TextBuffer::from_text("alpha\n");
 /// let start = buffer.char_position(0).expect("the position exists");
 ///
 /// assert_eq!(ModeState::Normal.mode(), Mode::Normal);
@@ -167,8 +166,7 @@ impl ModeState {
 /// use kvim_editor::{ColumnLimit, Cursor, ModeState, Selection};
 /// use kvim_settings::FileSettings;
 ///
-/// let buffer = TextBuffer::from_text("alpha\nbeta\n", kvim_core::BufferBytesMax::default())
-///     .expect("the text is small");
+/// let buffer = TextBuffer::from_text("alpha\nbeta\n");
 /// let anchor = buffer.line_index(0).expect("the first line exists");
 /// let cursor = Cursor::clamped(&buffer, 1, 0, ColumnLimit::LastCharacter).unwrap();
 ///

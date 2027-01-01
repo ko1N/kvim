@@ -1,9 +1,8 @@
 use super::{CharRange, EditTransaction, TextChange, TransactionError};
-use crate::{BufferBytesMax, CharPosition, TextBuffer};
+use crate::{CharPosition, TextBuffer};
 
 fn positions(text: &str, wanted: &[usize]) -> Vec<CharPosition> {
-    let buffer =
-        TextBuffer::from_text(text, BufferBytesMax::default()).expect("the test text is small");
+    let buffer = TextBuffer::from_text(text);
     wanted
         .iter()
         .map(|position| {
@@ -85,8 +84,7 @@ fn two_insertions_at_one_position_stay_valid() {
 fn a_transaction_holds_more_changes_than_the_earlier_cap() {
     // The earlier cap of 4,096 changes refused an edit of more lines (TXT-12).
     let lines = 5_000;
-    let mut buffer = TextBuffer::from_text(&"a\n".repeat(lines), BufferBytesMax::default())
-        .expect("the test text is small");
+    let mut buffer = TextBuffer::from_text(&"a\n".repeat(lines));
     let cursor = buffer.char_position(0).expect("the position exists");
     let changes = (0..lines)
         .map(|line| {

@@ -127,11 +127,10 @@ impl LineDifference {
 /// # Examples
 ///
 /// ```
-/// use kvim_core::{BufferBytesMax, HunkKind, TextBuffer, line_difference};
+/// use kvim_core::{HunkKind, TextBuffer, line_difference};
 ///
-/// let limit = BufferBytesMax::default();
-/// let mut buffer = TextBuffer::from_text("one\ntwo\nthree\n", limit).expect("small");
-/// let file = TextBuffer::from_text("one\r\n2\r\nthree\r\nfour\r\n", limit).expect("small");
+/// let mut buffer = TextBuffer::from_text("one\ntwo\nthree\n");
+/// let file = TextBuffer::from_text("one\r\n2\r\nthree\r\nfour\r\n");
 ///
 /// let difference = line_difference(&buffer, &file);
 /// let kinds: Vec<_> = difference.hunks().iter().map(|hunk| hunk.kind()).collect();

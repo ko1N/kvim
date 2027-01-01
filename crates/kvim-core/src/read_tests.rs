@@ -1,10 +1,10 @@
 use super::*;
-use crate::{BufferBytesMax, EditTransaction, NotResident, TextChange};
+use crate::{EditTransaction, NotResident, TextChange};
 
 /// A text of `lines` lines of ten bytes each.
 fn buffer(lines: usize) -> TextBuffer {
     let text: String = (0..lines).map(|line| format!("{line:09}\n")).collect();
-    TextBuffer::from_text(&text, BufferBytesMax::default()).expect("the text is small")
+    TextBuffer::from_text(&text)
 }
 
 /// The lines of one page of the test text.

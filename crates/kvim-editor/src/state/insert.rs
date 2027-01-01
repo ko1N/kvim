@@ -15,7 +15,7 @@ use kvim_core::{BufferRevision, EditTransaction, LineIndex, TextBuffer, TextRead
 use kvim_input::{Command, Mode, PendingOperator};
 
 use super::super::cursor::{ColumnLimit, Cursor};
-use super::super::edit::{self, AutoIndent, BlockEdge, OpenDirection};
+use super::super::edit::{self, ADDED_TEXT_BYTES_MAX, AutoIndent, BlockEdge, OpenDirection};
 use super::super::grapheme;
 use super::super::operator::OperatorRange;
 use super::super::span::{self, LineBreak};
@@ -252,7 +252,7 @@ pub(super) enum InsertAction {
 
 /// The input of one Insert session, in the order that it arrived.
 ///
-/// The buffer byte limit bounds the record: each action counts its text, and
+/// `ADDED_TEXT_BYTES_MAX` bounds the record: each action counts its text, and
 /// each other action counts one byte.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Typed {
@@ -275,7 +275,7 @@ impl Default for Typed {
 
 impl Typed {
     /// Adds one action. `removed` is the text that a delete removed.
-    fn record(&mut self, action: InsertAction, removed: &str, bytes_max: u64) {
+    fn record(&mut self, action: InsertAction, removed: &str) {
         let Self::Actions { actions, bytes } = self else {
             return;
         };
@@ -303,7 +303,7 @@ impl Typed {
                 actions.push(action);
             }
         }
-        if *bytes > bytes_max {
+        if *bytes > ADDED_TEXT_BYTES_MAX {
             *self = Self::TooLarge;
         }
     }
@@ -375,13 +375,13 @@ pub(super) struct InsertSession {
 }
 
 impl InsertSession {
-    /// Reports whether the repeats of the typed input must pass the byte limit
-    /// of the buffer.
+    /// Reports whether the repeats of the typed input must pass
+    /// [`ADDED_TEXT_BYTES_MAX`].
     ///
     /// The growth of one repeat is a lower bound: its typed text, one byte for
     /// each line break, and the line that `o` and `O` open. The product with the
     /// count is checked, so a count of 999,999,999 refuses at once.
-    fn repetition_passes_bound(&self, buffer: &TextBuffer, repetitions: u32) -> bool {
+    fn repetition_passes_bound(&self, repetitions: u32) -> bool {
         let Typed::Actions { actions, .. } = &self.typed else {
             return true;
         };
@@ -393,8 +393,7 @@ impl InsertSession {
                 InsertAction::DeleteBackward | InsertAction::DeleteWordBackward => 0,
             };
         }
-        let added = growth.saturating_mul(u64::from(repetitions - 1));
-        (buffer.len_bytes() as u64).saturating_add(added) > buffer.bytes_max().get()
+        growth.saturating_mul(u64::from(repetitions - 1)) > ADDED_TEXT_BYTES_MAX
     }
 
     pub(super) fn new(change: Change, register: Option<char>) -> Self {
@@ -683,11 +682,10 @@ impl EditingState {
                 InsertAction::Text(_) | InsertAction::DeleteWordBackward => {}
             }
         }
-        if outcome == CommandOutcome::Changed {
-            let bytes_max = context.buffer.bytes_max().get();
-            if let Some(session) = self.session() {
-                session.typed.record(action, &removed, bytes_max);
-            }
+        if outcome == CommandOutcome::Changed
+            && let Some(session) = self.session()
+        {
+            session.typed.record(action, &removed);
         }
         self.settle(context.buffer, window);
         Ok(outcome)
@@ -723,8 +721,8 @@ impl EditingState {
             if self.finish_indent(context, window)? {
                 outcome = CommandOutcome::Changed;
             }
-        } else if session.repetition_passes_bound(context.buffer, repetitions) {
-            // The text of the repeats passes the buffer limit, so the count
+        } else if session.repetition_passes_bound(repetitions) {
+            // The text of the repeats passes the bound of one change, so the count
             // refuses before any repeat runs.
             outcome = CommandOutcome::Rejected;
         } else {

@@ -2,7 +2,7 @@
 //! and the line difference and three-way merge of buffer texts.
 //!
 //! The crate performs no input and no output. A caller reads a file elsewhere
-//! and hands the text and a validated limit to [`TextBuffer::from_text`].
+//! and hands the text to [`TextBuffer::from_text`].
 //!
 //! The crate keeps its parts in private modules and re-exports the public
 //! items from this file. `ropey` is the text storage. The rope stays private, so
@@ -13,11 +13,10 @@
 //!
 //! ```
 //! use kvim_core::{
-//!     BufferBytesMax, CharRange, EditTransaction, TextBuffer, TextChange,
+//!     CharRange, EditTransaction, TextBuffer, TextChange,
 //! };
 //!
-//! let mut buffer = TextBuffer::from_text("let x = 1;\n", BufferBytesMax::default())
-//!     .expect("the text is small");
+//! let mut buffer = TextBuffer::from_text("let x = 1;\n");
 //!
 //! let cursor = buffer.char_position(8).expect("the position exists");
 //! let end = buffer.char_position(9).expect("the position exists");
@@ -47,9 +46,8 @@ mod transaction;
 mod tests;
 
 pub use buffer::{
-    BUFFER_BYTES_MAX, BufferBytesMax, BufferBytesMaxError, BufferGeneration, BufferRevision,
-    BufferVersion, COPIED_TEXT_BYTES_MAX, EditError, LineEnding, LineSplice, LoadError, TextBuffer,
-    TextSplice,
+    BufferGeneration, BufferRevision, BufferVersion, COPIED_TEXT_BYTES_MAX, EditError, LineEnding,
+    LineSplice, TextBuffer, TextSplice,
 };
 pub use coordinates::{
     ByteOffset, CharPosition, CoordinateError, LineIndex, SourceColumn, TerminalColumn,

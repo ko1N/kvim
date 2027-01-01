@@ -73,12 +73,11 @@ impl ThreeWayMerge {
 /// # Examples
 ///
 /// ```
-/// use kvim_core::{BufferBytesMax, TextBuffer, merge_three_way};
+/// use kvim_core::{TextBuffer, merge_three_way};
 ///
-/// let limit = BufferBytesMax::default();
-/// let base = TextBuffer::from_text("a\nb\nc\nd\n", limit).expect("small");
-/// let mut buffer = TextBuffer::from_text("A\nb\nc\nd\n", limit).expect("small");
-/// let file = TextBuffer::from_text("a\nb\nc\nD\n", limit).expect("small");
+/// let base = TextBuffer::from_text("a\nb\nc\nd\n");
+/// let mut buffer = TextBuffer::from_text("A\nb\nc\nd\n");
+/// let file = TextBuffer::from_text("a\nb\nc\nD\n");
 ///
 /// let merge = merge_three_way(&base, &buffer, &file);
 /// assert!(merge.conflicts().is_empty());
@@ -87,7 +86,7 @@ impl ThreeWayMerge {
 /// assert_eq!(buffer.file_content().unwrap(), "A\nb\nc\nD\n");
 ///
 /// // Both change the first line, so the buffer keeps its line.
-/// let file = TextBuffer::from_text("1\nb\nc\nD\n", limit).expect("small");
+/// let file = TextBuffer::from_text("1\nb\nc\nD\n");
 /// let merge = merge_three_way(&base, &buffer, &file);
 /// assert_eq!(merge.conflicts().len(), 1);
 /// assert!(merge.transaction().is_none());

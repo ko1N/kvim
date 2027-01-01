@@ -105,8 +105,8 @@ impl IndentPolicy {
     /// Renders indent text of the wanted width.
     ///
     /// The text uses spaces while the settings expand the tab key. The width
-    /// has no limit of its own (D-022): an indent is part of a line, so the
-    /// buffer bound refuses the edit that would hold a too large one.
+    /// has no limit (D-022): an indent is part of a line, and the text of a
+    /// buffer has none, as in Neovim (`docs/large-files.md`).
     ///
     /// # Examples
     ///
@@ -141,7 +141,7 @@ impl IndentPolicy {
     /// Moves an indent width by one shift step.
     ///
     /// A left shift below zero stops at zero, like Vim. A right shift has no
-    /// limit of its own (D-022); the buffer bound refuses a too large line.
+    /// limit (D-022): the text of a buffer has none (`docs/large-files.md`).
     #[must_use]
     pub fn shift_columns(self, columns: usize, direction: ShiftDirection) -> usize {
         let step = usize::from(self.shift_width.get());

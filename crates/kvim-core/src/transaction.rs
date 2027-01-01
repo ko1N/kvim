@@ -55,10 +55,9 @@ impl CharRange {
     /// # Examples
     ///
     /// ```
-    /// use kvim_core::{BufferBytesMax, CharRange, TextBuffer};
+    /// use kvim_core::{CharRange, TextBuffer};
     ///
-    /// let buffer = TextBuffer::from_text("hello", BufferBytesMax::default())
-    ///     .expect("the text is small");
+    /// let buffer = TextBuffer::from_text("hello");
     /// let start = buffer.char_position(1).expect("the position exists");
     /// let end = buffer.char_position(4).expect("the position exists");
     /// assert_eq!(CharRange::new(start, end).expect("the range ascends").len_chars(), 3);
@@ -159,10 +158,9 @@ impl TextChange {
 /// # Examples
 ///
 /// ```
-/// use kvim_core::{BufferBytesMax, CharRange, EditTransaction, TextBuffer, TextChange};
+/// use kvim_core::{CharRange, EditTransaction, TextBuffer, TextChange};
 ///
-/// let mut buffer = TextBuffer::from_text("hello world\n", BufferBytesMax::default())
-///     .expect("the text is small");
+/// let mut buffer = TextBuffer::from_text("hello world\n");
 /// let cursor = buffer.char_position(0).expect("the position exists");
 /// let start = buffer.char_position(0).expect("the position exists");
 /// let end = buffer.char_position(5).expect("the position exists");
@@ -198,10 +196,9 @@ impl EditTransaction {
     /// # Examples
     ///
     /// ```
-    /// use kvim_core::{BufferBytesMax, CharRange, EditTransaction, TextBuffer};
+    /// use kvim_core::{CharRange, EditTransaction, TextBuffer};
     ///
-    /// let mut buffer = TextBuffer::from_text("one\n", BufferBytesMax::default())
-    ///     .expect("the text is small");
+    /// let mut buffer = TextBuffer::from_text("one\n");
     /// let start = buffer.char_position(0).expect("the position exists");
     /// let end = buffer.char_position(3).expect("the position exists");
     /// let range = CharRange::new(start, end).expect("the range ascends");
@@ -248,19 +245,16 @@ impl EditTransaction {
     /// ascend or when two changes overlap.
     ///
     /// The number of changes has no limit of its own (D-022). The changes are
-    /// disjoint ranges of one buffer, so the buffer bound
-    /// ([`BufferBytesMax`](crate::BufferBytesMax)) covers their count: a
-    /// change that removes text needs one character of the buffer, and
-    /// [`TextBuffer::apply`](crate::TextBuffer::apply) refuses a result
-    /// above the bound.
+    /// disjoint ranges of one buffer, so the text of the buffer covers their
+    /// count: a change that removes text needs one character of the buffer,
+    /// and a change that inserts text holds that text.
     ///
     /// # Examples
     ///
     /// ```
-    /// use kvim_core::{BufferBytesMax, EditTransaction, TextBuffer, TextChange};
+    /// use kvim_core::{EditTransaction, TextBuffer, TextChange};
     ///
-    /// let mut buffer = TextBuffer::from_text("ab\ncd\n", BufferBytesMax::default())
-    ///     .expect("the text is small");
+    /// let mut buffer = TextBuffer::from_text("ab\ncd\n");
     /// let cursor = buffer.char_position(0).expect("the position exists");
     /// let first = buffer.char_position(0).expect("the position exists");
     /// let second = buffer.char_position(3).expect("the position exists");
