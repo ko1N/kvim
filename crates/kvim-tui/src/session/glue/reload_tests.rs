@@ -453,7 +453,9 @@ fn a_file_that_grew_above_the_threshold_opens_again_as_a_large_file() {
     assert!(session.buffer().is_large());
     assert_eq!(external(&session), None);
     assert_eq!(
-        session.buffer().line_text(session.buffer().line_index(0).unwrap()),
+        session
+            .buffer()
+            .line_text(session.buffer().line_index(0).unwrap()),
         Ok("far above the limit".to_owned())
     );
 }

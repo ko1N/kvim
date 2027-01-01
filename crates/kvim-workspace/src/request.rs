@@ -523,7 +523,7 @@ impl ReloadTarget {
                 Ok(match self.read_settled(current, files)? {
                     Settled::Read(file, identity) => ReloadOutcome::Followed(OutsideChange {
                         difference: line_difference(text, &file),
-                        file,
+                        file: *file,
                         identity,
                     }),
                     Settled::Changing => ReloadOutcome::Unsettled,
@@ -538,7 +538,7 @@ impl ReloadTarget {
                 Ok(match self.read_settled(current, files)? {
                     Settled::Read(file, identity) => ReloadOutcome::Merged(MergedChange {
                         merge: merge_three_way(base, text, &file),
-                        file,
+                        file: *file,
                         identity,
                     }),
                     Settled::Changing => ReloadOutcome::Unsettled,
@@ -605,7 +605,7 @@ impl ReloadTarget {
             return Ok(Settled::Changing);
         }
         Ok(Settled::Read(
-            TextBuffer::from_text(&loaded.text),
+            Box::new(TextBuffer::from_text(&loaded.text)),
             loaded.identity,
         ))
     }
@@ -614,7 +614,7 @@ impl ReloadTarget {
 /// What the read of the changed file of a whole buffer found.
 enum Settled {
     /// The text of the file and the state that the read observed.
-    Read(TextBuffer, Option<FileIdentity>),
+    Read(Box<TextBuffer>, Option<FileIdentity>),
     /// A writer still works on the file.
     Changing,
     /// The file is above the large-file threshold now.
