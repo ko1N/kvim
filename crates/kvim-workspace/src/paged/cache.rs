@@ -4,16 +4,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kvim_core::{NotResident, PageIndex, PageNumber, PageSource, TextRead};
+use kvim_settings::LARGE_FILE_BYTES;
 use tokio_util::sync::CancellationToken;
 
 use super::file::{PageReadError, PagedFile};
 
 /// The bytes of the page cache of one buffer.
 ///
-/// Anchor: the large-file threshold of 20 MiB (D-046). kvim holds no more of a
+/// Anchor: equal to `LARGE_FILE_BYTES`, the large-file threshold (D-046). kvim holds no more of a
 /// large file in memory than of the largest whole file. Pinned pages are
 /// outside the bound, because the rows of the windows bound them.
-pub const PAGE_CACHE_BYTES: usize = 20 * 1024 * 1024;
+pub const PAGE_CACHE_BYTES: usize = LARGE_FILE_BYTES as usize;
 
 #[derive(Debug)]
 struct Cached {
