@@ -526,3 +526,36 @@ fn a_render_into_a_used_buffer_leaves_no_row_of_the_frame_before() {
     // The cells outside the area belong to the host.
     assert_eq!(reused[(0, 0)].fg, Color::Red);
 }
+
+#[test]
+fn a_long_line_draws_and_maps_its_visible_part_as_a_short_line_does() {
+    let area = Rect::new(0, 0, 10, 2);
+    let mut settings = EditorSettings::default();
+    settings.display.number = false;
+    settings.display.relative_number = false;
+    settings.display.sidescrolloff_cells = 0;
+    settings.display.scrollbar = false;
+    // The line is above the bound of a long line, so a row reads its part.
+    let line: String = ('a'..='z')
+        .cycle()
+        .take(kvim_core::LONG_LINE_CHARS + 27)
+        .collect();
+    let mut editor =
+        MemoryEditor::open(&format!("{line}\n"), settings, area).expect("the fixture is valid");
+
+    let (rows, cursor) = rendered_rows(&editor, area);
+    assert_eq!(rows[0], "abcdefghij");
+    assert_eq!(cursor, Position::new(0, 0));
+
+    editor.command(Command::MoveLineEnd, None, None).unwrap();
+    let (rows, cursor) = rendered_rows(&editor, area);
+    // The row ends with the last character of the line, under the cursor.
+    let end: String = line.chars().skip(line.len() - 10).collect();
+    assert_eq!(rows[0], end);
+    assert_eq!(cursor, Position::new(9, 0));
+    assert_eq!(editor.window.left_column(), line.len() - 10);
+
+    // A cell of the row names its column in the complete line.
+    let position = CellPosition::new(3, 0);
+    assert_eq!(editor.source_at_cell(position).column, line.len() - 7);
+}

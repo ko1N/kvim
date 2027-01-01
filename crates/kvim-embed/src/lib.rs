@@ -17,6 +17,7 @@ mod composition;
 mod dialog;
 #[cfg(feature = "worktree")]
 mod executor;
+mod shown;
 #[cfg(feature = "worktree")]
 mod worktree;
 
@@ -83,6 +84,7 @@ use kvim_settings::{EditorSettings, SettingsError};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
+use shown::ShownLine;
 use thiserror::Error;
 use unicode_width::UnicodeWidthChar;
 
@@ -724,20 +726,16 @@ impl MemoryEditor {
             .expect("the line is clamped to the buffer");
         let text_x = geometry.text_x();
         let offset = usize::from(position.column().saturating_sub(text_x));
-        let text = self.buffer.line_text(line_index).held();
+        let width = usize::from(geometry.text_width().get());
+        let left = self.window.left_column();
+        let shown = ShownLine::read(&self.buffer, line_index, left..left.saturating_add(width));
         let tab_width = usize::from(self.settings.indent.tab_width.get());
-        let first_cell = terminal_column(&text, tab_width, self.window.left_column());
-        let column = layout_row(
-            &text,
-            tab_width,
-            first_cell,
-            usize::from(geometry.text_width().get()),
-        )
-        .get(offset)
-        .map_or(self.buffer.line_len_chars(line_index).held(), |cell| {
-            cell.column
-        })
-        .min(self.buffer.line_len_chars(line_index).held());
+        let first_cell = terminal_column(&shown.text, tab_width, shown.column(left));
+        let line_len = self.buffer.line_len_chars(line_index).held();
+        let column = layout_row(&shown.text, tab_width, first_cell, width)
+            .get(offset)
+            .map_or(line_len, |cell| cell.column.saturating_add(shown.origin))
+            .min(line_len);
         SourcePosition { line, column }
     }
 
@@ -769,15 +767,24 @@ impl MemoryEditor {
             .reconciled(&self.buffer, &self.settings.display)
             .held();
         let cursor = self.window.cursor();
-        let text = self.buffer.line_text(cursor.line()).held();
-        let left = reconcile_left_column(
-            &text,
-            usize::from(self.settings.indent.tab_width.get()),
-            self.window.left_column(),
-            cursor.column().get(),
+        let (cells, margin) = (
             usize::from(width.get()),
             usize::from(self.settings.display.sidescrolloff_cells),
         );
+        // A column takes one cell at least, so the row starts inside this part.
+        let column = cursor.column().get();
+        let reach = cells.saturating_mul(2).saturating_add(margin);
+        let part = column.saturating_sub(reach)..column.saturating_add(1);
+        let shown = ShownLine::read(&self.buffer, cursor.line(), part);
+        let left = reconcile_left_column(
+            &shown.text,
+            usize::from(self.settings.indent.tab_width.get()),
+            shown.column(self.window.left_column()),
+            shown.column(column),
+            cells,
+            margin,
+        )
+        .saturating_add(shown.origin);
         self.window = self.window.with_left_column(left);
     }
 }
@@ -960,10 +967,11 @@ impl MemoryEditor {
                 .buffer
                 .line_index(line_number)
                 .expect("the render loop bounds the line index");
-            let text = self.buffer.line_text(line).held();
+            let left = viewport.left_column();
+            let shown = ShownLine::read(&self.buffer, line, left..left.saturating_add(text_width));
             let tab_width = usize::from(self.settings.indent.tab_width.get());
-            let first_cell = terminal_column(&text, tab_width, viewport.left_column());
-            let row = layout_row(&text, tab_width, first_cell, text_width);
+            let first_cell = terminal_column(&shown.text, tab_width, shown.column(left));
+            let row = layout_row(&shown.text, tab_width, first_cell, text_width);
             let mut scratch = String::new();
             for (offset, cell) in row.into_iter().enumerate() {
                 let symbol = match cell.symbol {
@@ -994,10 +1002,12 @@ impl MemoryEditor {
         let cursor_y = area.y
             + u16::try_from(cursor.line().get().saturating_sub(viewport.first_line()))
                 .unwrap_or(u16::MAX);
-        let cursor_text = self.buffer.line_text(cursor.line()).held();
+        let (left, column) = (viewport.left_column(), cursor.column().get());
+        let part = left.min(column)..column.saturating_add(1);
+        let shown = ShownLine::read(&self.buffer, cursor.line(), part);
         let tab_width = usize::from(self.settings.indent.tab_width.get());
-        let first_cell = terminal_column(&cursor_text, tab_width, viewport.left_column());
-        let cursor_cell = terminal_column(&cursor_text, tab_width, cursor.column().get());
+        let first_cell = terminal_column(&shown.text, tab_width, shown.column(left));
+        let cursor_cell = terminal_column(&shown.text, tab_width, shown.column(column));
         let cursor_offset = cursor_cell.saturating_sub(first_cell);
         let text_x = geometry.text_x();
         let cursor_x = text_x.saturating_add(u16::try_from(cursor_offset).unwrap_or(u16::MAX));
@@ -1014,7 +1024,7 @@ impl MemoryEditor {
 ///
 /// A memory editor holds its complete text in a rope and pins no line, so each
 /// read reaches its text. See `docs/large-files.md`.
-trait Held<T> {
+pub(crate) trait Held<T> {
     /// Returns the value of the read.
     fn held(self) -> T;
 }
