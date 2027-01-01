@@ -16,6 +16,6 @@ crates/kvim-ui/src/dialog.rs 1467
 crates/kvim-ui/src/sidebar.rs 1369
 crates/kvim-ui/src/which_key.rs 1203
 crates/kvim-ui/src/window.rs 1932
-crates/kvim-workspace/src/file.rs 1456
+crates/kvim-workspace/src/file.rs 1453
 crates/kvim-workspace/src/mutation.rs 1941
 crates/kvim-workspace/src/tree.rs 1279

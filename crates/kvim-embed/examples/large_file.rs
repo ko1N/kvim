@@ -48,10 +48,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let _ = editor.dispatch();
         match editor.buffer_text_state().storage() {
             BufferStorage::Large {
-                load: BufferLoad::Running {
-                    read_bytes,
-                    total_bytes,
-                },
+                load:
+                    BufferLoad::Running {
+                        read_bytes,
+                        total_bytes,
+                    },
                 ..
             } => println!("loading: {read_bytes} of {total_bytes} bytes"),
             BufferStorage::Large {

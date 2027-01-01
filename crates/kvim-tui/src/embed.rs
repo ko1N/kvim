@@ -1734,7 +1734,6 @@ impl EditorDrain {
 mod host_text;
 mod idle;
 mod presentation;
-
 pub use presentation::{EditorPresentation, SurfaceOwnership};
 #[cfg(test)]
 #[path = "embed_tests.rs"]
