@@ -1,7 +1,7 @@
 use std::{error::Error, fs, time::Duration};
 
 use kvim_embed::{
-    SurfaceOwnership, WorktreeEditor, WorktreeEvent, WorktreePresentation,
+    BufferStorage, BufferTextOutcome, BufferTextRange, SourceLineRange, SurfaceOwnership, WorktreeEditor, WorktreeEvent, WorktreePresentation,
     WorktreeRecoveryDecision, WorktreeRecoveryStatus, WorktreeShutdown,
 };
 use kvim_input::Command;
@@ -43,6 +43,17 @@ async fn run(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
         matches!(event, WorktreeEvent::ActiveFileChanged { .. })
     })
     .await?;
+
+    // The file is below the large-file threshold, so its text is in memory.
+    assert_eq!(editor.buffer_text_state().storage(), BufferStorage::Whole);
+    editor.request_buffer_text(BufferTextRange::Lines(SourceLineRange::new(1, 1)?))?;
+    let text = editor.take_buffer_text().expect("a whole buffer answers at once");
+    match text.into_outcome() {
+        BufferTextOutcome::Text(text) => assert_eq!(text, "hello\n"),
+        BufferTextOutcome::TooLong { .. } | BufferTextOutcome::Unreadable => {
+            return Err("the line of a small file reads".into());
+        }
+    }
 
     editor.command(Command::InsertBeforeCursor, None, None, Duration::ZERO)?;
     editor.literal("saved ", Duration::ZERO);

@@ -312,12 +312,19 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
 
 ### Host and closeout
 
-- [ ] Slice 24: Give a host the large-file state
+- [x] Slice 24: Give a host the large-file state
   Goal: `kvim-embed` reports the storage and the load state of a buffer and reads a range. `max_file_bytes` and `TooLarge` end, with a migration note.
   Acceptance: A call that needs the whole text of a large file returns a typed refusal. `report_source_change` works for a large file. One example shows the workflow. The external consumers build.
   Verification: Embed tests, the doctest, the example, and `scripts/check-external-consumer.sh --local-source`.
   Depends on: 16, 19
   Parallel: no - the public interface
+  Done. `WorktreeEditor::buffer_text_state` reports `BufferStorage`, `BufferLoad`, the size, `WholeTextServices`, and the percent of a streamed save.
+  `request_buffer_text` and `take_buffer_text` read a line range or the whole text. A large buffer reads on a worker, in the slot of the page reads.
+  The whole text above the threshold is `BufferTextRefusal::Large`, and a range above it is `BufferTextOutcome::TooLong`.
+  `SourceChangeResult::Reloaded` names a replaced large file. A reported growth takes the label, and the ranges of the host are ignored.
+  `OpenError::TooLarge` is gone: a whole read returns `LoadRefusal::Large`. A whole buffer whose file grew above the threshold opens it again or reports a conflict.
+  The memory editor reads the visible columns of a long line. The example is `large_file.rs`, and the worktree consumer reads a line.
+  The percent of a whole-file open stays in the wait notice, because no buffer exists before the open ends.
 
 - [ ] Slice 25: Close the plan
   Goal: Every deferred check runs once, on Linux and on macOS. The throwaway tests go, and the documents state the final behavior.

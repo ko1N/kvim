@@ -993,6 +993,16 @@ patch release must not intentionally break a documented public facade.
   `kvim_tui::RecoveryRefused::BaselineChanged`. A restore of a large record without its
   file refuses with it. `kvim_workspace::RecoveryBaseline` adds `Large`. A host that
   matches either enum adds the arm (D-046).
+- Slice 24 of the large-file plan gives a host the large-file state (D-046, [`large-files.md`](large-files.md#the-facade)):
+  - `kvim_embed`: `WorktreeEditor::buffer_text_state`, `request_buffer_text`, and `take_buffer_text` are new.
+    Their types are `BufferTextState`, `BufferStorage`, `BufferLoad`, `WholeTextServices`, `BufferTextRange`,
+    `BufferTextRequestId`, `BufferTextRefusal`, `BufferText`, and `BufferTextOutcome`. Each enum is exhaustive (D-040).
+  - `kvim_embed`: `SourceChangeResult` adds `Reloaded`, for a large file that opened again. A host that matches the enum adds the arm.
+  - `kvim_embed`: no open fails for the size of a file. A host that handled a too-large failure drops that branch.
+    It reads `buffer_text_state` to learn that a file is large, and reads line ranges in place of the whole text.
+  - `kvim_workspace`: `OpenError::TooLarge` is removed. `load`, `load_reporting`, `load_named`, and `load_named_reporting`
+    return `LoadRefusal`. `LoadRefusal::Large` names a file above the threshold, and `LoadRefusal::Open` carries the `OpenError`.
+  - `kvim_tui`: `SourceReportResult` adds `Reloaded`.
 
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays

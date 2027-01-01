@@ -307,11 +307,20 @@ Every setting lives in `EditorSettings`. The page size and the cache size are co
 ### The Facade
 
 - `settings.files.max_file_bytes` and the error `TooLarge` end. A host that set the value sets `large_file_bytes` instead.
-- `WorktreeEditor` reports for each buffer whether it is large, and its load state: the read bytes and the total.
-- A host reads a range of a buffer through a new call that returns a typed outcome to take, as other requests do.
+- `WorktreeEditor::buffer_text_state` reports the active buffer: `BufferStorage`, its bytes and lines, and `WholeTextServices`.
+  `BufferStorage::Large` carries `BufferLoad` with the read bytes and the total, and the read-only state.
+  `save_percent` reports the written part of a streamed save.
+- A host reads text with `request_buffer_text` and takes the `BufferText` with `take_buffer_text`.
+  A whole buffer answers at once, and a large buffer answers from a worker through `dispatch` and `apply`.
+  The text is the one of the request. A newer request makes the older one obsolete.
   `MemoryEditor::text` stays, because a memory editor is always a rope.
-- A call that needs the complete text of a large file returns a typed refusal.
+- `BufferTextRange::Whole` of a buffer above `T` returns `BufferTextRefusal::Large`, and `Loading` while the load runs.
+  A line range above `T` bytes ends as `BufferTextOutcome::TooLong`, which is the bound of one text in memory.
 - `report_source_change` works for a large file. Line ranges of the host are ignored there, and the growth rule decides.
+  A replaced large file opens again, and the result is `SourceChangeResult::Reloaded`.
+- The memory editor reads the visible columns of a line above `LONG_LINE_CHARS`, as the renderer does.
+- `kvim_workspace::OpenError::TooLarge` ends. A whole read of a file above `T` returns `LoadRefusal::Large`, and the open uses the paged storage.
+  A whole buffer whose file grew above `T` opens it again when it is clean, and reports a conflict otherwise.
 - The change follows the stability policy of `docs/architecture.md`, with a migration note.
 
 ## Limits And Anchors (D-022)

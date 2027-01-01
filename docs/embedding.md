@@ -437,6 +437,21 @@ Ranges that fit the text after the check replace the computed hunks. Otherwise t
 
 `crates/kvim-embed/examples/report_source_change.rs` names one change and waits for its label.
 
+A file above `files.large_file_bytes` opens as a large file, and the editor never holds its whole text.
+`WorktreeEditor::buffer_text_state` reports the storage of the active buffer, its load state, and its size.
+`BufferStorage::Large` carries a `BufferLoad`, so a host draws its own load indicator from the read bytes.
+`WholeTextServices` tells whether the language server, the formatter, the commit marks, and the merge run.
+A host reads text with `request_buffer_text` and takes the result with `take_buffer_text`.
+A whole buffer answers at once. A large buffer answers after `dispatch` and the completions of its worker.
+`BufferTextRange::Whole` of a buffer above the threshold returns `BufferTextRefusal::Large`.
+A line range above the threshold ends as `BufferTextOutcome::TooLong` and reads no text.
+A reported change of a large file ignores the ranges of the host, because its growth names the new lines.
+A replaced large file opens again, and `take_source_change_result` returns `SourceChangeResult::Reloaded`.
+Each of these enums is exhaustive, because each variant demands a decision from the host (D-040).
+[`large-files.md`](large-files.md#the-facade) owns the behavior (D-046).
+
+`crates/kvim-embed/examples/large_file.rs` opens a large file, follows its load, and reads two lines.
+
 The facade also owns one optional generic source presentation. A presentation names one
 contained path and a bounded, nonempty, ordered annotation list. Each annotation holds a
 bounded message and a one-based inclusive line range. Construction rejects zero, reversed,
@@ -1252,6 +1267,7 @@ The required examples are:
 - `crates/kvim-embed/examples/host_owned_chrome.rs`
 - `crates/kvim-embed/examples/host_sidebar.rs`
 - `crates/kvim-embed/examples/in_memory_editor.rs`
+- `crates/kvim-embed/examples/large_file.rs`
 - `crates/kvim-embed/examples/merged_leader.rs`
 - `crates/kvim-embed/examples/report_source_change.rs`
 - `crates/kvim-embed/examples/source_presentation.rs`

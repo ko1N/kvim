@@ -22,6 +22,10 @@ name = "merged_leader"
 required-features = ["worktree"]
 
 [[example]]
+name = "large_file"
+required-features = ["worktree"]
+
+[[example]]
 name = "report_source_change"
 required-features = ["worktree"]
 
