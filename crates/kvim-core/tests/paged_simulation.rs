@@ -29,9 +29,9 @@ use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::{RngCore, SeedableRng};
 
 use kvim_core::{
-    BufferBytesMax, CharPosition, CharRange, EditError, EditTransaction, LineEnding, MemoryPages,
-    NotResident, PAGE_BYTES, PageIndex, PageNumber, PageSource, PagedEditError, PagedText,
-    TextBuffer, TextChange, TextRead,
+    CharPosition, CharRange, EditError, EditTransaction, LineEnding, MemoryPages, NotResident,
+    PAGE_BYTES, PageIndex, PageNumber, PageSource, PagedEditError, PagedText, TextBuffer,
+    TextChange, TextRead,
 };
 
 /// The seeds of one run of the suite. A seed that once failed stays here. The
@@ -498,8 +498,7 @@ impl Simulation {
     }
 
     fn fresh_rope(&self) -> TextBuffer {
-        TextBuffer::from_text(&self.model_text(), BufferBytesMax::default())
-            .expect("the simulated text is small")
+        TextBuffer::from_text(&self.model_text())
     }
 
     /// Loads the next page, or ends the load behind the last page.

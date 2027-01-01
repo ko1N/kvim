@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-use crate::{BufferBytesMax, MemoryPages, PAGE_BYTES, TextBuffer, TextChange};
+use crate::{MemoryPages, PAGE_BYTES, TextBuffer, TextChange};
 
 /// A source that holds no page.
 #[derive(Debug)]
@@ -43,7 +43,7 @@ fn edit(start: usize, end: usize, text: &str) -> EditTransaction {
 /// Compares every conversion of the positions around each page edge, and of
 /// each line, with the rope of the same text.
 fn assert_agrees(paged: &PagedText, text: &str) {
-    let rope = TextBuffer::from_text(text, BufferBytesMax::default()).unwrap();
+    let rope = TextBuffer::from_text(text);
     assert_eq!(paged.text().unwrap(), rope.to_string());
     assert_eq!(paged.len_bytes(), rope.len_bytes());
     assert_eq!(paged.len_chars(), rope.len_chars());
@@ -121,7 +121,7 @@ fn a_page_that_splits_a_character_or_a_line_ending_reads_as_the_rope_does() {
 fn edits_at_the_page_edges_agree_with_the_rope_and_undo_restores_each_state() {
     let text = text_with_split_pages();
     let mut paged = loaded(&text);
-    let mut rope = TextBuffer::from_text(&text, BufferBytesMax::default()).unwrap();
+    let mut rope = TextBuffer::from_text(&text);
     let edge = rope
         .byte_to_char(rope.byte_offset(PAGE_BYTES - 1).unwrap().unwrap())
         .unwrap()
@@ -157,7 +157,7 @@ fn edits_at_the_page_edges_agree_with_the_rope_and_undo_restores_each_state() {
 #[test]
 fn one_transaction_of_several_changes_is_one_undo_step() {
     let mut paged = loaded("one two three\n");
-    let mut rope = TextBuffer::from_text("one two three\n", BufferBytesMax::default()).unwrap();
+    let mut rope = TextBuffer::from_text("one two three\n");
     let change = |start: usize, end: usize, text: &str| {
         let range = CharRange::new(
             CharPosition::from_validated(start),
