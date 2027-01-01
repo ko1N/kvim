@@ -7,9 +7,9 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    OutputBound, OutputOverflow, OutputStream, ProcessOutput, ProcessPurpose, ProcessRequest,
-    PublicationGate, RequestSlot, Runtime, RuntimeError, RuntimeLimits, SaturatedResource,
-    SubmitError, WorkKind, parallelism,
+    OutputBound, OutputOverflow, OutputStream, ProcessInput, ProcessOutput, ProcessPurpose,
+    ProcessRequest, PublicationGate, RequestSlot, Runtime, RuntimeError, RuntimeLimits,
+    SaturatedResource, SubmitError, WorkKind, parallelism,
 };
 
 /// The stream bound of a test command, far above what each script writes.
@@ -822,6 +822,30 @@ async fn a_command_that_ends_before_it_reads_its_input_reports_its_status() {
 
     assert_eq!(output.status_code, Some(2));
     assert_eq!(output.stderr, b"config error\n");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_built_input_reaches_the_command() {
+    let mut process = shell("cat");
+    process.stdin = b"ignored".to_vec();
+    process.stdin_source = Some(ProcessInput::new(|| Some(b"built".to_vec())));
+
+    let output = run(process).await.expect("the command reads its input");
+
+    assert_eq!(output.stdout, b"built");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_input_that_cannot_be_built_starts_no_command() {
+    let directory = ScratchDirectory::new("unbuilt-input");
+    let mut process = shell("touch \"$0\"");
+    process.args.push(directory.0.join("started").into());
+    process.stdin_source = Some(ProcessInput::new(|| None));
+
+    let result = run(process).await;
+
+    assert!(matches!(result, Err(RuntimeError::ProcessWrite(_))));
+    assert!(!directory.0.join("started").exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

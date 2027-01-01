@@ -22,9 +22,10 @@ use kvim_core::{
     BufferRevision, BufferVersion, CharPosition, CharRange, EditTransaction, LineEnding,
     TextBuffer, TextChange,
 };
-use kvim_runtime::{OutputBound, ProcessOutput, ProcessRequest, RuntimeError};
+use kvim_runtime::{OutputBound, ProcessInput, ProcessOutput, ProcessRequest, RuntimeError};
 use kvim_settings::LARGE_FILE_BYTES;
 
+use crate::DocumentText;
 use crate::server::LanguageServerDeclaration;
 
 /// The captured output of one formatter run, in bytes, for each stream.
@@ -185,6 +186,7 @@ impl FormatterFailure {
 ///
 /// use kvim_core::TextBuffer;
 /// use kvim_language::{FormatterArgument, FormatterDeclaration, FormatterRequest};
+/// use kvim_runtime::ProcessInput;
 ///
 /// static DECLARATION: FormatterDeclaration = FormatterDeclaration {
 ///     program: "formatter",
@@ -199,7 +201,9 @@ impl FormatterFailure {
 /// );
 /// let command = request.command();
 /// assert_eq!(command.program, "formatter");
-/// assert_eq!(command.stdin, b"text\n");
+/// // A worker of the process service builds the input.
+/// let input = command.stdin_source.as_ref().and_then(ProcessInput::build);
+/// assert_eq!(input.as_deref(), Some(&b"text\n"[..]));
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FormatterRequest {
@@ -209,8 +213,9 @@ pub struct FormatterRequest {
     path: PathBuf,
     /// The buffer revision that produced the content below.
     revision: BufferRevision,
-    /// The exact buffer text of that version.
-    content: String,
+    /// The exact buffer text of that version, which the process service
+    /// builds on a worker.
+    content: DocumentText,
     /// The directory that the program runs in, or `None` for the directory
     /// of this process.
     directory: Option<PathBuf>,
@@ -220,20 +225,22 @@ impl FormatterRequest {
     /// Creates one run of the declared formatter over one buffer version.
     ///
     /// `content` is the exact text of `version`, because the answer replaces
-    /// that text. The caller reads both from the same buffer.
+    /// that text. The caller reads both from the same buffer. A
+    /// [`DocumentText::snapshot`] lets the process service build the text, so
+    /// the caller never scans it.
     #[must_use]
     pub fn new(
         declaration: &'static FormatterDeclaration,
         path: PathBuf,
         revision: impl Into<BufferRevision>,
-        content: String,
+        content: impl Into<DocumentText>,
     ) -> Self {
         debug_assert!(declaration.is_valid(), "an adapter declares a program");
         Self {
             declaration,
             path,
             revision: revision.into(),
-            content,
+            content: content.into(),
             directory: None,
         }
     }
@@ -316,7 +323,10 @@ impl FormatterRequest {
                 FormatterArgument::DocumentPath => self.path.clone().into_os_string(),
             })
             .collect();
-        request.stdin = self.content.clone().into_bytes();
+        let content = self.content.clone();
+        request.stdin_source = Some(ProcessInput::new(move || {
+            content.build().map(|text| text.as_bytes().to_vec())
+        }));
         request.current_dir.clone_from(&self.directory);
         // The user ends a slow formatter with `Ctrl-C` (D-023).
         request.deadline = None;
@@ -347,9 +357,16 @@ impl FormatterRequest {
         }
         let formatted = str::from_utf8(&output.stdout)
             .map_err(|_| FormatterFailure::Failed(FormatterFault::NotUtf8))?;
+        // The process service built the input before the program started, so
+        // this reads the same build. It runs on that service, not on the loop.
+        let content = self
+            .content
+            .build()
+            .ok_or(FormatterFailure::Failed(FormatterFault::ProcessIo))?;
+        let content = &*content;
         // A program that writes nothing formatted nothing, so its answer would
         // empty a buffer that the user still holds.
-        if formatted.is_empty() && !self.content.is_empty() {
+        if formatted.is_empty() && !content.is_empty() {
             return Err(FormatterFailure::Failed(FormatterFault::EmptyOutput));
         }
         // The formatted document is one text in memory, which holds at most
@@ -359,8 +376,8 @@ impl FormatterRequest {
         }
         // The answer is new text, so it follows a buffer that ends every line
         // with CRLF. A buffer with mixed endings takes the answer as it is.
-        let ending = LineEnding::detect(&self.content);
-        let uniform = ending.ending_lines(&self.content) == self.content;
+        let ending = LineEnding::detect(content);
+        let uniform = ending.ending_lines(content) == content;
         let mut formatted = if uniform {
             ending.ending_lines(formatted).into_owned()
         } else {
@@ -369,7 +386,7 @@ impl FormatterRequest {
         if !formatted.is_empty() && !formatted.ends_with('\n') {
             formatted.push_str(ending.as_str());
         }
-        if formatted == self.content {
+        if formatted == content {
             return Ok(None);
         }
         Ok(Some(FormattedDocument {

@@ -71,8 +71,16 @@ impl LanguageRegistry {
 }
 
 #[cfg(feature = "editor-services")]
+mod document_text;
+#[cfg(feature = "editor-services")]
 mod editor;
 #[cfg(feature = "editor-services")]
+mod whole_text;
+#[cfg(feature = "editor-services")]
+pub use document_text::DocumentText;
+#[cfg(feature = "editor-services")]
 pub use editor::*;
+#[cfg(feature = "editor-services")]
+pub use whole_text::{LargeTextCause, LargeTextRefusal, WholeTextService, whole_text_service};
 #[cfg(all(test, feature = "editor-services", feature = "all-grammars"))]
 mod tests;

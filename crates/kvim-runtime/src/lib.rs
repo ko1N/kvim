@@ -51,7 +51,8 @@ mod tests;
 mod sim_tests;
 
 pub use process::{
-    OutputBound, OutputOverflow, OutputStream, ProcessOutput, ProcessPurpose, ProcessRequest,
+    OutputBound, OutputOverflow, OutputStream, ProcessInput, ProcessOutput, ProcessPurpose,
+    ProcessRequest,
 };
 pub use process_stream::{PartDemand, ProcessPart};
 pub use result_queue::EventReceiver;

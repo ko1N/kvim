@@ -4,6 +4,7 @@
 //! See `docs/responsiveness.md` for the bounds of each stream.
 
 use rustix::io;
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt;
 use std::io as std_io;
@@ -11,11 +12,13 @@ use std::io::ErrorKind;
 use std::os::fd;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::OwnedSemaphorePermit;
+use tokio::task;
 use tokio_util::sync::CancellationToken;
 
 use super::{RequestHandle, RuntimeError, RuntimeEvent, WorkKind, expired, publish, result_queue};
@@ -165,6 +168,12 @@ pub struct ProcessRequest {
     /// The input has no bound of its own, because the caller already holds
     /// these bytes.
     pub stdin: Vec<u8>,
+    /// The input that a worker builds before the command starts, instead of
+    /// [`ProcessRequest::stdin`].
+    ///
+    /// A caller names it when the bytes cost a scan of a long text, so the
+    /// event loop never builds them (`docs/large-files.md`).
+    pub stdin_source: Option<ProcessInput>,
     /// The bound of the captured standard output.
     pub stdout_bound: OutputBound,
     /// The bound of the captured standard error.
@@ -194,6 +203,7 @@ impl ProcessRequest {
             dropped_variables: Vec::new(),
             child_variables: Vec::new(),
             stdin: Vec::new(),
+            stdin_source: None,
             stdout_bound,
             stderr_bound,
             output_overflow: OutputOverflow::Fail,
@@ -201,6 +211,61 @@ impl ProcessRequest {
             purpose: ProcessPurpose::Answer,
         }
     }
+}
+
+/// The standard input of one command that a worker builds.
+///
+/// The runtime calls the builder on a blocking thread before the command
+/// starts. A builder that returns `None`, for example after a cancelled read,
+/// ends the request with [`RuntimeError::ProcessWrite`], and no command starts.
+///
+/// # Examples
+///
+/// ```
+/// use kvim_runtime::{OutputBound, ProcessInput, ProcessRequest};
+///
+/// let mut request = ProcessRequest::new("cat", OutputBound::Bytes(64), OutputBound::Bytes(64));
+/// request.stdin_source = Some(ProcessInput::new(|| Some(b"text".to_vec())));
+/// assert!(request.stdin.is_empty());
+/// let input = request.stdin_source.as_ref().and_then(ProcessInput::build);
+/// assert_eq!(input.as_deref(), Some(&b"text"[..]));
+/// ```
+#[derive(Clone)]
+pub struct ProcessInput(Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>);
+
+impl ProcessInput {
+    /// Creates the input from its builder.
+    #[must_use]
+    pub fn new(build: impl Fn() -> Option<Vec<u8>> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(build))
+    }
+
+    /// Builds the bytes. The call can block, so only a worker calls it.
+    #[must_use]
+    pub fn build(&self) -> Option<Vec<u8>> {
+        (self.0)()
+    }
+}
+
+impl fmt::Debug for ProcessInput {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ProcessInput")
+    }
+}
+
+/// Returns the standard input of `process`, built on a blocking thread when
+/// the request names a builder.
+pub(crate) async fn input_bytes(process: &ProcessRequest) -> Result<Cow<'_, [u8]>, RuntimeError> {
+    let Some(source) = process.stdin_source.clone() else {
+        return Ok(Cow::Borrowed(&process.stdin));
+    };
+    task::spawn_blocking(move || source.build())
+        .await
+        .map_err(RuntimeError::WorkerFailure)?
+        .map(Cow::Owned)
+        .ok_or_else(|| {
+            RuntimeError::ProcessWrite(std_io::Error::other("the input could not be built"))
+        })
 }
 
 /// One captured process result.
@@ -275,6 +340,7 @@ pub(crate) async fn run_process<T, F>(
 }
 
 async fn execute_process(process: ProcessRequest) -> Result<ProcessOutput, RuntimeError> {
+    let input = input_bytes(&process).await?;
     let mut child = spawn(&process)?;
     let stdin = child
         .stdin
@@ -291,7 +357,7 @@ async fn execute_process(process: ProcessRequest) -> Result<ProcessOutput, Runti
     // The end of the command ends the work on its streams. A process that the
     // command left behind can hold them open for as long as it lives.
     let exited = CancellationToken::new();
-    let write_input = write_input(stdin, &process.stdin, &exited);
+    let write_input = write_input(stdin, &input, &exited);
     let read_output = async {
         // Each stream has its own bound, so a noisy standard error takes no
         // byte from the answer.

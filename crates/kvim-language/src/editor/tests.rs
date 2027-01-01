@@ -13,7 +13,7 @@ use crate::{
 use kvim_core::{EditTransaction, TextBuffer, TextChange};
 use kvim_lsp::{CompletionPolicy, DocumentPosition, SourceSpan, TextEdit};
 use kvim_runtime::{
-    OutputBound, ProcessOutput, PublicationGate, RequestSlot, Runtime, RuntimeLimits,
+    OutputBound, ProcessInput, ProcessOutput, PublicationGate, RequestSlot, Runtime, RuntimeLimits,
 };
 use kvim_settings::LanguageSettings;
 
@@ -2307,7 +2307,12 @@ fn the_formatter_command_substitutes_the_document_path() {
         ],
         "prettier selects its parser from the document path"
     );
-    assert_eq!(command.stdin, b"#  Title\n", "the buffer reaches stdin");
+    let input = command.stdin_source.as_ref().and_then(ProcessInput::build);
+    assert_eq!(
+        input.as_deref(),
+        Some(&b"#  Title\n"[..]),
+        "the buffer reaches stdin"
+    );
     assert_eq!(
         command.current_dir, None,
         "a caller that names no directory keeps that of the process"

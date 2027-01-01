@@ -2528,7 +2528,7 @@ async fn a_save_is_written_when_its_document_opens_again() {
     editor
         .harness
         .handle()
-        .open(&path, editor.session.buffer().revision(), text.into())
+        .open(&path, editor.session.buffer().revision(), text)
         .expect("the queue is empty");
 
     editor.publish().await;

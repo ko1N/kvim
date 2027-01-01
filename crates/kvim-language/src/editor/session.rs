@@ -45,6 +45,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{self, Instant};
 use tokio_util::sync::CancellationToken;
 
+use crate::DocumentText;
 use kvim_core::BufferRevision;
 use kvim_lsp::{
     Attempt, AttemptEnd, ContentChange, Diagnostic, DiagnosticsModel, DocumentMapping,
@@ -251,7 +252,7 @@ enum SessionRequest {
     Open {
         path: PathBuf,
         revision: BufferRevision,
-        text: Arc<str>,
+        text: DocumentText,
     },
     /// Synchronize one applied edit transaction.
     Change {
@@ -267,7 +268,7 @@ enum SessionRequest {
     Replace {
         path: PathBuf,
         revision: BufferRevision,
-        text: Arc<str>,
+        text: DocumentText,
     },
     /// Ask one question about one document version.
     Query {
@@ -320,13 +321,12 @@ impl LanguageServerHandle {
         &self,
         path: &Path,
         revision: impl Into<BufferRevision>,
-        text: Arc<str>,
+        text: impl Into<DocumentText>,
     ) -> Result<(), LspError> {
-        let revision = revision.into();
         self.send(SessionRequest::Open {
             path: path.to_path_buf(),
-            revision,
-            text,
+            revision: revision.into(),
+            text: text.into(),
         })
     }
 
@@ -355,8 +355,7 @@ impl LanguageServerHandle {
         })
     }
 
-    /// Replaces the text of one open document with the exact text of one buffer
-    /// version.
+    /// Replaces the text of one open document with the text of one version.
     ///
     /// The session sends one change that names no range, which a server reads
     /// under either synchronization mode. The document stays open, so the server
@@ -370,13 +369,12 @@ impl LanguageServerHandle {
         &self,
         path: &Path,
         revision: impl Into<BufferRevision>,
-        text: Arc<str>,
+        text: impl Into<DocumentText>,
     ) -> Result<(), LspError> {
-        let revision = revision.into();
         self.send(SessionRequest::Replace {
             path: path.to_path_buf(),
-            revision,
-            text,
+            revision: revision.into(),
+            text: text.into(),
         })
     }
 
@@ -1170,11 +1168,9 @@ impl Session<'_> {
         }
     }
 
-    /// Reports the result of one open or change.
-    ///
-    /// A text above the message bound never reaches the server, so the server
-    /// would answer about other text. The session therefore gives the document
-    /// up until the next open, and it keeps serving every other document.
+    /// Reports the result of one open or change. A text above the message
+    /// bound, or one that no read could build, never reaches the server, so
+    /// the session gives the document up until the next open.
     async fn synchronized(
         &mut self,
         path: PathBuf,
@@ -1182,10 +1178,11 @@ impl Session<'_> {
     ) -> Result<(), LspError> {
         if matches!(
             result,
-            Err(LspError::Bounds {
-                measure: LspBound::OutgoingMessageBytes,
-                ..
-            })
+            Err(LspError::Cancelled
+                | LspError::Bounds {
+                    measure: LspBound::OutgoingMessageBytes,
+                    ..
+                })
         ) {
             if self.documents.contains_key(&path) {
                 self.close(&path).await?;
@@ -1211,8 +1208,9 @@ impl Session<'_> {
         &mut self,
         path: PathBuf,
         revision: BufferRevision,
-        text: &str,
+        text: &DocumentText,
     ) -> Result<(), LspError> {
+        let text = text.resolve().await.ok_or(LspError::Cancelled)?;
         let uri = match self.config.definition_targets {
             DefinitionTargets::Workspace => self.config.root.uri(&path)?,
             // The server named this file in an answer, so it also serves it,
@@ -1235,7 +1233,7 @@ impl Session<'_> {
                         "uri": uri,
                         "languageId": self.config.language_id,
                         "version": 1,
-                        "text": text,
+                        "text": &*text,
                     }
                 }),
             )
@@ -1252,7 +1250,7 @@ impl Session<'_> {
                 mapping: DocumentMapping::new(
                     self.encoding,
                     self.synchronization.mirroring(),
-                    text,
+                    &text,
                 ),
                 result_id: None,
                 pushed: Vec::new(),
@@ -1339,8 +1337,9 @@ impl Session<'_> {
         &mut self,
         path: &Path,
         buffer_revision: BufferRevision,
-        text: &str,
+        text: &DocumentText,
     ) -> Result<(), LspError> {
+        let text = text.resolve().await.ok_or(LspError::Cancelled)?;
         let pulls = self.pulls();
         let document = self.documents.get(path).ok_or(LspError::DocumentNotOpen)?;
         // A server that accepts no change notification keeps the text of the
@@ -1355,11 +1354,11 @@ impl Session<'_> {
                 "textDocument/didChange",
                 json!({
                     "textDocument": { "uri": uri, "version": revision },
-                    "contentChanges": [{ "text": text }],
+                    "contentChanges": [{ "text": &*text }],
                 }),
             )
             .await?;
-        let mapping = DocumentMapping::new(self.encoding, self.synchronization.mirroring(), text);
+        let mapping = DocumentMapping::new(self.encoding, self.synchronization.mirroring(), &text);
         let document = self
             .documents
             .get_mut(path)

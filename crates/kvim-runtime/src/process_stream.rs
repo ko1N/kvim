@@ -13,7 +13,7 @@ use tokio::process::ChildStdout;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use super::process::{OutputCapture, PipeEnd, read_bounded, spawn, write_input};
+use super::process::{OutputCapture, PipeEnd, input_bytes, read_bounded, spawn, write_input};
 use super::{
     OutputBound, OutputOverflow, OutputStream, ProcessOutput, ProcessPurpose, ProcessRequest,
     RequestHandle, Runtime, RuntimeError, RuntimeEvent, SaturatedResource, SubmitError, WorkKind,
@@ -237,6 +237,7 @@ where
         credits,
         released: _,
     } = stream;
+    let input = input_bytes(&process).await?;
     let mut child = spawn(&process)?;
     let stdin = child
         .stdin
@@ -255,7 +256,7 @@ where
         overflowed: CancellationToken::new(),
     };
     let exited = CancellationToken::new();
-    let write = write_input(stdin, &process.stdin, &exited);
+    let write = write_input(stdin, &input, &exited);
     let errors = read_bounded(
         stderr,
         (OutputStream::Stderr, process.stderr_bound),
