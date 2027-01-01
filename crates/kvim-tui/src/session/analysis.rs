@@ -5,9 +5,11 @@
 //! version is rejected. See `docs/language-services.md`.
 
 use std::collections::BTreeMap;
+use std::mem;
 use std::ops::Range;
 use std::sync;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
@@ -16,8 +18,10 @@ use kvim_language::{
     Analysis, AnalysisError, AnalysisInput, BufferSyntax, HighlightSpan, LanguageAdapter,
     LanguageRegistry, Publication, SyntaxHighlighter, SyntaxTree,
 };
+use kvim_settings::FileSettings;
 use kvim_workspace::{BufferId, Buffers, PreviewKey};
 
+use super::line_colors::BufferLines;
 use super::messages::MessageLevel;
 use super::out::Sinks;
 use super::types::{JOB_ANALYSIS, JOB_OBSOLETE, Redraw};
@@ -42,6 +46,8 @@ pub(super) struct AnalysisState {
     /// preview each replace the job that they supersede instead of adding a
     /// second one.
     pub(super) pending: Option<AnalysisTarget>,
+    /// The buffer whose line-engine job runs now. One such job runs at a time.
+    pub(super) lines_running: Option<BufferId>,
 }
 
 impl AnalysisState {
@@ -52,6 +58,7 @@ impl AnalysisState {
             highlighter: Arc::new(Mutex::new(SyntaxHighlighter::new())),
             buffers: BTreeMap::new(),
             pending: None,
+            lines_running: None,
         }
     }
 }
@@ -192,12 +199,21 @@ pub(super) struct BufferAnalysis {
     /// The same text fails the same way, so the session asks for no further
     /// job until the revision changes. The buffer renders plain text.
     failed: Option<BufferRevision>,
+    /// The colors of the line engine, which the buffer shows until a
+    /// Tree-sitter analysis exists (`docs/large-files.md`).
+    pub(super) lines: BufferLines,
 }
 
 impl BufferAnalysis {
     /// Returns the highlight spans of the newest accepted result.
+    ///
+    /// A Tree-sitter analysis replaces the colors of the line engine.
     pub(super) fn highlights(&self) -> &[HighlightSpan] {
-        self.syntax.highlights()
+        if self.syntax.analysis().is_some() {
+            self.syntax.highlights()
+        } else {
+            self.lines.spans()
+        }
     }
 }
 
@@ -231,6 +247,10 @@ pub(super) struct AnalysisCx<'a> {
     pub(super) shown: Vec<Range<usize>>,
     /// The open picker, which supplies and receives the preview highlight.
     pub(super) picker: Option<&'a mut PickerState>,
+    /// The elapsed time of the host, for the late first analysis.
+    pub(super) now: Duration,
+    /// The file settings: the threshold and the large-file colors.
+    pub(super) files: FileSettings,
 }
 
 impl AnalysisState {
@@ -338,11 +358,12 @@ impl AnalysisState {
             return None;
         }
         let buffer = cx.active;
-        // A large file has no syntax tree (`docs/large-files.md`).
-        let file = cx
-            .buffers
-            .get(buffer)
-            .filter(|file| !file.text().is_large())?;
+        // A large file has no syntax tree, and a whole file above the
+        // threshold loses it (`docs/large-files.md`).
+        if !self.parses_tree(cx, buffer) {
+            return None;
+        }
+        let file = cx.buffers.get(buffer)?;
         let adapter = self.languages.adapter(file.path()?).ok()?;
         let revision = file.text().revision();
         let target = AnalysisTarget::Buffer { buffer, revision };
@@ -374,6 +395,10 @@ impl AnalysisState {
                 lines,
                 highlighter: Arc::clone(&self.highlighter),
             });
+        }
+        if entry.syntax.analysis().is_none() && entry.lines.first_asked.is_none() {
+            // The line engine colors the view when this first analysis is late.
+            entry.lines.first_asked = Some(cx.now);
         }
         let reuse = entry
             .reuse
@@ -466,6 +491,8 @@ impl AnalysisState {
             .syntax
             .analysis()
             .map(|accepted| (current, accepted.tree().clone()));
+        // The Tree-sitter colors replace the colors of the line engine.
+        entry.lines = BufferLines::default();
         Redraw::Needed
     }
 
@@ -519,6 +546,7 @@ impl AnalysisState {
         let painted = !entry.highlights().is_empty();
         *entry = BufferAnalysis {
             failed: Some(revision),
+            lines: mem::take(&mut entry.lines),
             ..BufferAnalysis::default()
         };
         if painted {

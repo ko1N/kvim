@@ -5,12 +5,13 @@
 use kvim_runtime::{PublicationGate, RequestSlot, Runtime};
 
 use super::super::session::{LargeJob, Redraw, Session};
-use super::slots::{LARGE_INDEX_SLOT, LARGE_PAGE_SLOT};
+use super::slots::{LARGE_INDEX_SLOT, LARGE_PAGE_SLOT, LINE_COLOR_SLOT};
 use super::{EditorWork, WorkResult};
 
 /// Hands the queued jobs of the large buffers to the bounded worker service.
 ///
-/// Both kinds read a file, so neither runs on this loop. Neither has a
+/// The index and the pages read a file, and the line colors parse, so none of
+/// them runs on this loop. Neither has a
 /// deadline: a closed buffer and `Ctrl-C` end a load (D-023). A refused
 /// submission frees the job, and the next pass of the loop asks again.
 pub(super) fn submit_large_work(
@@ -22,6 +23,8 @@ pub(super) fn submit_large_work(
     submit(editor, spawner, gate, LARGE_INDEX_SLOT, index);
     let pages = editor.take_large_pin_job();
     submit(editor, spawner, gate, LARGE_PAGE_SLOT, pages);
+    let colors = editor.take_line_color_job();
+    submit(editor, spawner, gate, LINE_COLOR_SLOT, colors);
     Redraw::Skipped
 }
 
@@ -35,12 +38,12 @@ fn submit(
     let Some(job) = job else {
         return;
     };
-    let index = job.is_index();
+    let kind = job.slot();
     let handle = gate.begin(slot, &spawner.cancellation_root());
     let submitted = spawner.submit_worker(handle, None, move |cancellation| {
         EditorWork(WorkResult::Large(Box::new(job.run(&cancellation))))
     });
     if submitted.is_err() {
-        let _ = editor.abandon_large_job(index);
+        let _ = editor.abandon_large_job(kind);
     }
 }

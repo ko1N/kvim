@@ -53,6 +53,8 @@ worktree = [
   "kvim-workspace/services",
   "dep:tokio",
 ]
+# The `syntect` line engine colors a large file (`docs/large-files.md`).
+engine-syntect = ["worktree", "kvim-language/engine-syntect", "kvim-tui/engine-syntect"]
 grammar-asm = ["worktree", "kvim-language/grammar-asm", "kvim-tui/grammar-asm"]
 grammar-bash = ["worktree", "kvim-language/grammar-bash", "kvim-tui/grammar-bash"]
 grammar-c = ["worktree", "kvim-language/grammar-c", "kvim-tui/grammar-c"]

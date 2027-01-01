@@ -9,7 +9,7 @@ use kvim_workspace::{BufferId, IndexOutcome, LargeFile, page_index_path};
 
 use crate::session::Session;
 use crate::session::large_file::{
-    LARGE_FILE_NOTE, LargeJob, LargeResult, LoadEnd, PinKey, ReadPages,
+    LARGE_FILE_NOTE, LargeJob, LargeResult, LargeSlot, LoadEnd, PinKey, ReadPages,
 };
 use crate::session::messages::MessageLevel;
 use crate::session::residency::EditRequest;
@@ -123,6 +123,7 @@ impl Session {
     pub(crate) fn apply_large_result(&mut self, result: LargeResult) -> Redraw {
         match result {
             LargeResult::Pins { key, pages } => self.apply_pins(key, pages.is_some(), pages),
+            LargeResult::Colors(result) => self.apply_line_colors(*result),
             LargeResult::Index {
                 buffer,
                 generation,
@@ -168,11 +169,11 @@ impl Session {
     }
 
     /// Ends a job of a large buffer whose worker gave no result.
-    pub(crate) fn abandon_large_job(&mut self, index: bool) -> Redraw {
-        if index {
-            self.large.abandon_index_job();
-        } else {
-            self.large.abandon_pin_job();
+    pub(crate) fn abandon_large_job(&mut self, slot: LargeSlot) -> Redraw {
+        match slot {
+            LargeSlot::Index => self.large.abandon_index_job(),
+            LargeSlot::Pages => self.large.abandon_pin_job(),
+            LargeSlot::Colors => self.analysis.abandon_line_request(),
         }
         Redraw::Skipped
     }

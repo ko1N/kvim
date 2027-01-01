@@ -29,6 +29,10 @@ editor = [
   "dep:tokio-util",
   "kvim-workspace/services",
 ]
+# Colors a large file, and a whole file whose first analysis is late, with
+# the `syntect` line engine (`docs/large-files.md`, D-046).
+engine-syntect = ["editor", "kvim-language/engine-syntect"]
+
 # No grammar is bundled by default. Each feature forwards to the grammar of
 # `kvim-language`, and an adapter exists only while its grammar does, so a
 # consumer compiles the languages that it names and nothing else. See

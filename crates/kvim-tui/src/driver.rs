@@ -1381,8 +1381,7 @@ fn abandon(editor: &mut Session, owner: SlotOwner, error: &RuntimeError) -> Redr
         SlotOwner::HostReport => editor.abandon_host_request(host_failure(error)),
         // The command changed nothing, so the user gives it again.
         SlotOwner::FarCommand => editor.abandon_far_command(),
-        SlotOwner::LargeIndex => editor.abandon_large_job(true),
-        SlotOwner::LargePages => editor.abandon_large_job(false),
+        SlotOwner::Large(slot) => editor.abandon_large_job(slot),
         // A walk that fails, times out, or is cancelled leaves the command line
         // without a path list. The user still types the path in full, so the
         // editor keeps nothing to clear and reports nothing. The log names the

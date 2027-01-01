@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 # kvim crates
-kvim-embed = { workspace = true, features = ["worktree", "all-grammars"] }
+kvim-embed = { workspace = true, features = ["worktree", "all-grammars", "engine-syntect"] }
 kvim-input.workspace = true
 kvim-path.workspace = true
 kvim-runtime.workspace = true

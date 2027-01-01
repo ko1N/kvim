@@ -465,6 +465,7 @@ impl Session {
             notifications,
             self.language_wait.deadline(),
             self.language_wait.older_deadline(),
+            self.late_analysis_deadline(),
         ]
         .into_iter()
         .flatten()

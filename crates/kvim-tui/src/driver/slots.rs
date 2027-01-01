@@ -7,6 +7,8 @@
 use kvim_runtime::RequestSlot;
 use kvim_workspace::PickerSlot;
 
+use super::super::session::LargeSlot;
+
 /// The publication slot of every file operation.
 ///
 /// The editor runs one file operation at a time, so one slot holds every open
@@ -98,6 +100,12 @@ pub(super) const LARGE_INDEX_SLOT: RequestSlot = RequestSlot::new(20);
 /// such read.
 pub(super) const LARGE_PAGE_SLOT: RequestSlot = RequestSlot::new(21);
 
+/// The publication slot of the line-engine colors of the visible lines.
+///
+/// One job runs at a time, and the newest view waits behind it, so one slot
+/// holds every such job (`docs/large-files.md`).
+pub(super) const LINE_COLOR_SLOT: RequestSlot = RequestSlot::new(22);
+
 /// The kind of work that owns one publication slot of the main lane.
 ///
 /// A failure names no result, so its slot alone decides which owner takes it.
@@ -117,10 +125,9 @@ pub(super) enum SlotOwner {
     CommitText,
     CommitDifference,
     FarCommand,
-    /// A part of the index pass of a large buffer.
-    LargeIndex,
-    /// A read of the pages that a window of a large buffer shows.
-    LargePages,
+    /// A part of the index pass of a large buffer, a read of the pages that a
+    /// window shows, or a line-engine job.
+    Large(LargeSlot),
 }
 
 impl SlotOwner {
@@ -140,8 +147,9 @@ impl SlotOwner {
             COMMIT_TEXT_SLOT => Some(Self::CommitText),
             COMMIT_DIFFERENCE_SLOT => Some(Self::CommitDifference),
             FAR_COMMAND_SLOT => Some(Self::FarCommand),
-            LARGE_INDEX_SLOT => Some(Self::LargeIndex),
-            LARGE_PAGE_SLOT => Some(Self::LargePages),
+            LARGE_INDEX_SLOT => Some(Self::Large(LargeSlot::Index)),
+            LARGE_PAGE_SLOT => Some(Self::Large(LargeSlot::Pages)),
+            LINE_COLOR_SLOT => Some(Self::Large(LargeSlot::Colors)),
             _ => None,
         }
     }

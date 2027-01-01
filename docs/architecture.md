@@ -1071,7 +1071,9 @@ language-name lookup returns none, fenced markup stays plain, and editor
 service construction starts no language process. The headless registry can
 select and realize diagnostics without enabling syntax or editor code. No lower
 or facade layer may assume that Rust or another grammar adapter exists. The
-`kvim` binary enables `all-grammars`. Private `test-support` features are not
+`kvim` binary enables `all-grammars` and `engine-syntect`.
+`kvim-language`, `kvim-tui`, and `kvim-embed` forward `engine-syntect`, which is off by default.
+Without it no buffer gets the line colors of [`large-files.md`](large-files.md#the-color-engine). Private `test-support` features are not
 external combinations. Record an architectural reason before excluding any
 future combination.
 

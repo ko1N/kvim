@@ -30,6 +30,7 @@ use kvim_workspace::{
     WorkerPages, write_page_index,
 };
 
+use crate::session::line_colors::{LineColorJob, LineColorResult};
 use crate::session::residency::EditRequest;
 
 /// The features that a large file does not have, for the notice of its open.
@@ -212,6 +213,17 @@ pub(crate) struct PinJob {
 pub(crate) enum LargeJob {
     Index(Box<IndexJob>),
     Pins(Box<PinJob>),
+    /// The line-engine colors of the visible lines. A whole file whose first
+    /// analysis is late takes the same job.
+    Colors(Box<LineColorJob>),
+}
+
+/// The slot of one kind of [`LargeJob`]. Each kind runs one job at a time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum LargeSlot {
+    Index,
+    Pages,
+    Colors,
 }
 
 /// The result of one [`LargeJob`].
@@ -227,6 +239,7 @@ pub(crate) enum LargeResult {
         /// The pages, or `None` when a read failed or was cancelled.
         pages: Option<ReadPages>,
     },
+    Colors(Box<LineColorResult>),
 }
 
 impl LargeJob {
@@ -271,12 +284,17 @@ impl LargeJob {
                 let ((), pages) = access.on_worker(&mut text, cancellation, |_| (), |(), _| lines);
                 LargeResult::Pins { key, pages }
             }
+            Self::Colors(job) => LargeResult::Colors(Box::new(job.run(cancellation))),
         }
     }
 
-    /// Reports whether the job is a part of an index pass.
-    pub(crate) const fn is_index(&self) -> bool {
-        matches!(self, Self::Index(_))
+    /// Returns the slot of the job.
+    pub(crate) const fn slot(&self) -> LargeSlot {
+        match self {
+            Self::Index(_) => LargeSlot::Index,
+            Self::Pins(_) => LargeSlot::Pages,
+            Self::Colors(_) => LargeSlot::Colors,
+        }
     }
 }
 
