@@ -29,8 +29,7 @@ const AREA: Rect = Rect {
 
 /// Renders one buffer with highlight spans and returns the cell buffer.
 fn draw(text: &str, highlights: &[HighlightSpan]) -> CellBuffer {
-    let buffer = TextBuffer::from_text(text, kvim_core::BufferBytesMax::default())
-        .expect("the test text is small");
+    let buffer = TextBuffer::from_text(text);
     let settings = EditorSettings::default();
     let view = WindowView {
         buffer: &buffer,
@@ -106,8 +105,7 @@ fn winbar_of(
     area: Rect,
 ) -> String {
     let text: String = (0..lines).map(|index| format!("line{index}\n")).collect();
-    let buffer = TextBuffer::from_text(&text, kvim_core::BufferBytesMax::default())
-        .expect("the test text is small");
+    let buffer = TextBuffer::from_text(&text);
     let settings = EditorSettings::default();
     let view = WindowView {
         buffer: &buffer,
@@ -165,7 +163,7 @@ fn scrollbar_thumb_covers_only_long_buffers() {
 
 #[test]
 fn text_geometry_reserves_only_a_usable_enabled_scrollbar() {
-    let buffer = TextBuffer::from_text("abc\n", kvim_core::BufferBytesMax::default()).unwrap();
+    let buffer = TextBuffer::from_text("abc\n");
     let mut settings = EditorSettings::default();
     let enabled = text_surface_geometry(Rect::new(0, 0, 8, 3), &buffer, &settings.display);
     assert_eq!(enabled.content.width, 7);
@@ -184,8 +182,7 @@ fn text_geometry_reserves_only_a_usable_enabled_scrollbar() {
 
 #[test]
 fn scrollbar_renders_only_the_track_when_the_buffer_fully_fits() {
-    let buffer =
-        TextBuffer::from_text("zero\none\ntwo\n", kvim_core::BufferBytesMax::default()).unwrap();
+    let buffer = TextBuffer::from_text("zero\none\ntwo\n");
     let settings = EditorSettings::default();
     let view = WindowView {
         buffer: &buffer,
@@ -223,7 +220,7 @@ fn scrollbar_renders_only_the_track_when_the_buffer_fully_fits() {
 #[test]
 fn scrollbar_renders_track_and_overflow_thumb_without_changing_the_winbar_width() {
     let text = (0..8).map(|line| format!("{line}\n")).collect::<String>();
-    let buffer = TextBuffer::from_text(&text, kvim_core::BufferBytesMax::default()).unwrap();
+    let buffer = TextBuffer::from_text(&text);
     let settings = EditorSettings::default();
     let view = WindowView {
         buffer: &buffer,
@@ -445,8 +442,7 @@ fn syntax_color(role: SyntaxRole) -> Option<Color> {
 /// Renders one buffer with diagnostics into a window of a chosen width.
 fn draw_marked(text: &str, diagnostics: &[Diagnostic], width: u16) -> CellBuffer {
     let diagnostics: Vec<&Diagnostic> = diagnostics.iter().collect();
-    let buffer = TextBuffer::from_text(text, kvim_core::BufferBytesMax::default())
-        .expect("the test text is small");
+    let buffer = TextBuffer::from_text(text);
     let settings = EditorSettings::default();
     let view = WindowView {
         buffer: &buffer,
@@ -581,7 +577,7 @@ fn a_narrow_window_keeps_the_marker_and_one_text_cell() {
         "the narrow window still marks absent text"
     );
     let gutter = super::gutter_cells(
-        &TextBuffer::from_text("one\n", kvim_core::BufferBytesMax::default()).unwrap(),
+        &TextBuffer::from_text("one\n"),
         &EditorSettings::default().display,
         narrow,
     );
@@ -598,7 +594,7 @@ fn a_highlight_span_styles_the_columns_of_its_role() {
     };
     let target = draw("let value = 1;\n", &[span]);
     let gutter = super::gutter_cells(
-        &TextBuffer::from_text("let value = 1;\n", kvim_core::BufferBytesMax::default()).unwrap(),
+        &TextBuffer::from_text("let value = 1;\n"),
         &EditorSettings::default().display,
         AREA.width,
     );
@@ -631,7 +627,7 @@ fn a_span_over_multibyte_and_wide_characters_keeps_its_cells() {
         role: SyntaxRole::String,
     };
     let target = draw(text, &[span]);
-    let buffer = TextBuffer::from_text(text, kvim_core::BufferBytesMax::default()).unwrap();
+    let buffer = TextBuffer::from_text(text);
     let gutter = super::gutter_cells(&buffer, &EditorSettings::default().display, AREA.width);
 
     // The quote and the three wide characters occupy 1 + 6 + 1 cells.
@@ -654,8 +650,7 @@ fn a_selection_ends_at_the_last_character_of_every_line() {
     // `alpha` holds five characters, the second line holds none, and `beta`
     // holds four.
     let text = "alpha\n\nbeta\n";
-    let buffer = TextBuffer::from_text(text, kvim_core::BufferBytesMax::default())
-        .expect("the test text is small");
+    let buffer = TextBuffer::from_text(text);
     let settings = EditorSettings::default();
     let line = |index: usize| buffer.line_index(index).expect("the test line exists");
     let column = |index: usize| {
@@ -741,8 +736,7 @@ fn each_commit_mark_colors_the_number_of_its_line() {
 
     use super::super::commit_marks::LineMarks;
 
-    let buffer = TextBuffer::from_text("a\nb\nc\n", kvim_core::BufferBytesMax::default())
-        .expect("the test text is small");
+    let buffer = TextBuffer::from_text("a\nb\nc\n");
     let hunks = [
         LineHunk {
             old: LineSpan::new(0, 0),

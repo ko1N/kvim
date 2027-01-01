@@ -104,7 +104,7 @@ impl Session {
         self.hold.push(
             input,
             wait,
-            self.env.settings.files.max_file_bytes,
+            self.env.settings.files.large_file_bytes,
             &mut self.out,
         )
     }

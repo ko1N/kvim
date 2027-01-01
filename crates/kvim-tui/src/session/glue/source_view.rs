@@ -7,7 +7,7 @@ use ratatui::layout::Rect;
 
 use kvim_editor::ColumnLimit;
 use kvim_ui::WindowId;
-use kvim_workspace::{FilePath, FileRequest, OpenRequest};
+use kvim_workspace::{FilePath, FileRequest, LoadProgress, OpenRequest};
 
 use crate::session::Session;
 use crate::session::file_ops::PendingFile;
@@ -79,6 +79,7 @@ impl Session {
                 files,
                 state_directory: self.recovery.state_directory.clone(),
                 recovery: self.recovery_lookup(),
+                progress: LoadProgress::default(),
             }),
             PendingFile::SourcePresentation(presentation),
         );

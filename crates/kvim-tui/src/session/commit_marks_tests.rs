@@ -63,12 +63,12 @@ fn head(repository: &TempRepository) -> GitHead {
 fn file(env: &Env, name: &str) -> FileBuffer {
     let path = WorktreeRelativePath::new(name).expect("the name is relative");
     let loaded = load(&env.root, &path, &env.settings.files).expect("the file loads");
-    let text = TextBuffer::from_text(&loaded.text, bytes_max(env)).expect("the text fits");
+    let text = TextBuffer::from_text(&loaded.text);
     FileBuffer::loaded(text, loaded.target, loaded.identity)
 }
 
-fn bytes_max(env: &Env) -> BufferBytesMax {
-    BufferBytesMax::new(env.settings.files.max_file_bytes).expect("the bound is valid")
+fn text_bytes_max(env: &Env) -> usize {
+    usize::try_from(env.settings.files.large_file_bytes).expect("the threshold fits")
 }
 
 /// Takes the next read with no Git state of any path.
@@ -77,7 +77,7 @@ fn text_job(marks: &mut CommitMarks, env: &Env, buffers: &Buffers) -> Option<Com
         buffers,
         root: &env.root,
         status: &|_| None,
-        bytes_max: bytes_max(env),
+        text_bytes_max: text_bytes_max(env),
     })
 }
 
@@ -210,7 +210,7 @@ fn a_new_file_is_added_as_a_whole_without_a_read() {
         buffers: &buffers,
         root: &env.root,
         status: &|_| Some(GitStatus::Untracked),
-        bytes_max: bytes_max(&env),
+        text_bytes_max: text_bytes_max(&env),
     });
     assert!(job.is_none());
     assert_eq!(marks.marks(buffer), Some(&LineMarks::AllAdded));

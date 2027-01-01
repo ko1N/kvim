@@ -576,6 +576,27 @@ fn the_notice_of_a_wait_appears_after_one_second_and_ends_with_the_wait() {
 }
 
 #[test]
+fn the_notice_of_an_open_shows_how_far_the_load_is() {
+    let (_directory, mut session) = workspace("wait-load-progress", &["a.txt", "b.txt"]);
+    run_command(&mut session, "e b.txt");
+    let running = session.take_file_request().expect("the open runs");
+    let kvim_workspace::FileRequest::Open(open) = &running else {
+        panic!("the command opens a file");
+    };
+
+    // The worker read 148 of 400 bytes when the notice appears.
+    open.progress.record(148, 400);
+    let _ = session.tick(AT_NOTICE);
+    assert_eq!(
+        message(&session),
+        "opening b.txt 37 %; Ctrl-C stops waiting"
+    );
+
+    let _ = session.apply_file_result(running.run());
+    assert_eq!(session.buffer().to_string(), "one\n");
+}
+
+#[test]
 fn a_check_of_the_open_files_shows_a_notice_only_while_the_user_waits() {
     let (directory, mut session) = workspace("wait-check-notice", &["a.txt"]);
     type_an_edit(&mut session);
@@ -1274,7 +1295,7 @@ fn a_close_that_no_save_affects_runs_at_once() {
     let _ = file
         .session
         .apply_command(Command::SplitAdaptive, None, None, NOW);
-    let scratch = kvim_workspace::FileBuffer::scratch(&file.session.env.settings.files);
+    let scratch = kvim_workspace::FileBuffer::scratch();
     let scratch = file.session.buffers.insert(scratch).expect("one free slot");
     let _ = file.session.switch_to(scratch);
 

@@ -29,16 +29,16 @@ use tokio_util::sync::CancellationToken;
 
 use kvim_path::{ResolvedTargetState, WorktreeDirectoryPath, WorktreeRelativePath, WorktreeRoot};
 
-use kvim_settings::FILE_BYTES_MAX;
+use kvim_settings::LARGE_FILE_BYTES;
 
 use super::tree::{EntryKind, Truncation, read_directory};
 use crate::open::open_regular;
 
 /// The largest ignore file that the walk reads, in bytes.
 ///
-/// Temporary, D-022: an ignore file is one text, so the value is the bound of
-/// one file that the editor loads.
-pub const IGNORE_FILE_BYTES_MAX: u64 = FILE_BYTES_MAX;
+/// Anchor: an ignore file is one text in memory, so the value is the
+/// large-file threshold of 20 MiB (D-046).
+pub const IGNORE_FILE_BYTES_MAX: u64 = LARGE_FILE_BYTES;
 
 /// The name of the ignore file that the walk reads.
 const IGNORE_FILE_NAME: &str = ".gitignore";

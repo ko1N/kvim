@@ -10,27 +10,31 @@ use std::fmt;
 use std::num::NonZeroU8;
 use std::time::Duration;
 
-/// The largest file that kvim loads into a buffer, in bytes.
+/// The large-file threshold, in bytes.
 ///
-/// The limit protects the editor against unbounded memory use. ReviewGraph uses
-/// the same bound for analysis sources.
+/// A file at or below the threshold is a whole file: kvim loads it completely
+/// into a rope, with Tree-sitter colors and language servers. A file above it
+/// is a large file. The value also bounds one text in memory, such as one
+/// register value or one formatter output. See `docs/large-files.md`.
 ///
-/// Anchor: temporary until the large-file design (D-026, D-022).
-pub const FILE_BYTES_MAX: u64 = 4 * 1024 * 1024;
+/// Anchor: the large-file threshold of VS Code, 20 MiB, which the user chose
+/// (D-046, D-022). Above `LARGE_FILE_SIZE_THRESHOLD` in its `textModel.ts`, VS
+/// Code stops its normal tokens.
+pub const LARGE_FILE_BYTES: u64 = 20 * 1024 * 1024;
 
 /// The largest recovery record text that kvim stores, in bytes.
 ///
 /// Recovery stores one complete dirty file-backed buffer. The realized recovery
-/// limit cannot exceed the realized file limit.
+/// limit cannot exceed the realized threshold.
 ///
-/// Anchor: equal to `FILE_BYTES_MAX`, temporary with it (D-026, D-022).
-pub const RECOVERY_BYTES_MAX: u64 = FILE_BYTES_MAX;
+/// Anchor: equal to `LARGE_FILE_BYTES` (D-046, D-022).
+pub const RECOVERY_BYTES_MAX: u64 = LARGE_FILE_BYTES;
 
 /// The largest count that the input resolver accepts before one command.
 ///
 /// A larger count runs as this value. Neovim holds counts of this size, and
 /// every consumer of a count stops at its first step that changes nothing,
-/// reduces a cycle, or refuses by the buffer limit before it works.
+/// reduces a cycle, or refuses by the bound of one change before it works.
 pub const COUNT_MAX: u32 = 999_999_999;
 
 /// The default maximum time between two sidebar clicks that activate one row.
@@ -482,10 +486,10 @@ pub struct FileSettings {
     pub recovery_enabled: bool,
     /// The largest recovery record text that kvim writes, in bytes.
     ///
-    /// The realized value cannot exceed [`FileSettings::max_file_bytes`].
+    /// The realized value cannot exceed [`FileSettings::large_file_bytes`].
     pub recovery_max_bytes: u64,
     /// The largest file that kvim loads into a buffer, in bytes.
-    pub max_file_bytes: u64,
+    pub large_file_bytes: u64,
 }
 
 impl Default for FileSettings {
@@ -496,7 +500,7 @@ impl Default for FileSettings {
             atomic_save: true,
             recovery_enabled: true,
             recovery_max_bytes: RECOVERY_BYTES_MAX,
-            max_file_bytes: FILE_BYTES_MAX,
+            large_file_bytes: LARGE_FILE_BYTES,
         }
     }
 }
@@ -673,19 +677,19 @@ impl EditorSettings {
     /// notification, or related numeric bound is zero or exceeds its maximum.
     pub fn realize(self) -> Result<Self, SettingsError> {
         validate_bound(
-            "files.max_file_bytes",
-            self.files.max_file_bytes,
-            FILE_BYTES_MAX,
+            "files.large_file_bytes",
+            self.files.large_file_bytes,
+            LARGE_FILE_BYTES,
         )?;
         validate_bound(
             "files.recovery_max_bytes",
             self.files.recovery_max_bytes,
             RECOVERY_BYTES_MAX,
         )?;
-        if self.files.recovery_max_bytes > self.files.max_file_bytes {
+        if self.files.recovery_max_bytes > self.files.large_file_bytes {
             return Err(SettingsError::InvalidBound {
                 field: "files.recovery_max_bytes",
-                max: self.files.max_file_bytes,
+                max: self.files.large_file_bytes,
                 actual: self.files.recovery_max_bytes,
             });
         }

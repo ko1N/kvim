@@ -389,12 +389,11 @@ impl Session {
 
     /// Empties one buffer whose file holds no content.
     pub(super) fn discard_to_empty(&mut self, buffer: BufferId) -> Redraw {
-        let Some(file) = self.buffers.get(buffer) else {
+        if self.buffers.get(buffer).is_none() {
             debug_assert!(false, "the caller names a loaded buffer");
             return Redraw::Skipped;
-        };
-        let empty = TextBuffer::from_text("", file.text().bytes_max())
-            .expect("an empty text fits every byte limit");
+        }
+        let empty = TextBuffer::from_text("");
         self.replace_buffer_text(
             buffer,
             empty,
@@ -421,7 +420,6 @@ impl Session {
             targets.push(ReloadTarget {
                 buffer,
                 target: target.clone(),
-                bytes_max: file.text().bytes_max(),
                 trigger: ReloadTrigger::Read,
             });
             pending.push(PendingReload {
@@ -533,7 +531,7 @@ impl Session {
         let next = match other {
             Some(next) => next,
             None => {
-                let scratch = FileBuffer::scratch(&self.env.settings.files);
+                let scratch = FileBuffer::scratch();
                 let Some(next) = self.buffers.insert(scratch) else {
                     debug_assert!(false, "one loaded buffer leaves room for a scratch buffer");
                     return Redraw::Skipped;

@@ -29,9 +29,9 @@ time produces no transition because this editor has no timer-driven state. It
 renders plain text, line numbers, and the cursor into a caller-supplied ratatui
 buffer.
 
-`MemoryEditor::open` validates the settings, applies its realized
-`files.max_file_bytes` value as the text byte limit, and validates nonempty
-geometry before it creates state. `MemoryEditor::resize` validates new geometry.
+`MemoryEditor::open` validates the settings and the nonempty geometry before it
+creates state. It holds a text of any size in memory, because the large-file
+threshold applies to files alone. `MemoryEditor::resize` validates new geometry.
 `MemoryEditor::render` validates that the complete accepted rectangle fits the
 cell buffer before it changes a cell. Drop ends the pure in-memory lifecycle;
 there is no explicit close operation because cleanup cannot fail.
@@ -209,7 +209,7 @@ required invariant before implementation changes it.
 |---|---|---|
 | KV-A01 | `responsiveness.md` | A committing operation reports its actual durable outcome after commit begins. |
 | KV-A02 | `text-model.md` | Text-derived requests carry stable buffer identity, generation, and version. |
-| KV-A03 | `text-model.md` | A validated byte limit survives every buffer transition. |
+| KV-A03 | `text-model.md` | The load decides the storage of a buffer, and no later transition changes it. |
 | KV-A04 | `files.md` | Filesystem operations report `Unchanged`, `Committed`, or `Indeterminate` and reconcile uncertainty. |
 | KV-A05 | `embedding.md` | Instance identity is validated in release builds before result application. |
 | KV-A06 | `embedding.md` | High-level editors own bounded execution behind facade-owned values. |

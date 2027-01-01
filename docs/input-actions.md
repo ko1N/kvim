@@ -127,8 +127,9 @@ Neovim.
   and `.` therefore run `Enter`, `Backspace`, and `Ctrl-W` again at the new
   place. A replayed line break takes the indent of the previous line.
 - A count, a block insert, and `.` apply completely as one transaction, or they
-  change nothing. The buffer byte limit bounds them. The record of the input has
-  the same bound, and `.` refuses a change whose input passed it.
+  change nothing. The text that one of them adds holds at most the large-file
+  threshold. The record of the input has the same bound, and `.` refuses a
+  change whose input passed it.
 
 A reload replaces the buffer, so the next input starts a new undo step and a
 pending block insert writes no other row.
@@ -1040,8 +1041,7 @@ remaining `\r` of the block to `\n` before any bound applies. The stored block
 never holds a carriage return. The editor applies that block as one edit
 transaction and one undo unit. It never runs a binding, an auto-indent rule, or
 an abbreviation over pasted text. `PasteText` carries no bound. The target of
-the paste bounds the text. A buffer that would pass its byte limit refuses the
-paste with the buffer-size message. An open question and an open prompt take the
+the paste bounds the text: a register holds at most `COPIED_TEXT_BYTES_MAX`. An open question and an open prompt take the
 block first. An open question ignores it. Normal mode owns no text fallback, so
 a paste there changes no buffer.
 
@@ -1115,7 +1115,7 @@ the host presents make none either.
   request that it produces when it runs later reaches the host as one event
   after the replay (`embedding.md`).
 - At most `HELD_INPUTS_MAX` (16,380) inputs wait, and the held pastes and
-  literals hold at most the byte limit of one file together. A further input is
+  literals hold at most the large-file threshold together. A further input is
   ignored. Behind a paste, the message line shows
   `the clipboard does not answer; kvim ignores further keys until the paste ends`.
   Behind a file operation, it shows
@@ -1439,7 +1439,7 @@ column, as in Neovim.
 
 A register holds at most `COPIED_TEXT_BYTES_MAX` bytes of
 [`clipboard.md`](clipboard.md#bounds). A paste, a delete, a change, or a yank
-whose result would pass it changes nothing and reports the buffer size limit.
+whose register value would pass it changes nothing and reports the limit.
 
 `.` runs the last change again. That covers the command or the operator with its
 motion or text object, the count, the register, and the input of its Insert

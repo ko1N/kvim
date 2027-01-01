@@ -88,12 +88,18 @@ Design: [`003-large-files-design.md`](003-large-files-design.md)
   The text of a loaded buffer holds no pin between commands. So a change that the session builds itself still reads in place: a paste after its clipboard read, a format answer, a restored change, and the end of an Insert session.
   A result for a changed state runs the command once more (`FAR_COMMAND_RUNS_MAX`).
 
-- [ ] Slice 5: Replace the file bound by the threshold
+- [x] Slice 5: Replace the file bound by the threshold
   Goal: `files.large_file_bytes` replaces `files.max_file_bytes`. `BufferBytesMax` ends. Each value that followed the file bound follows the threshold. A whole file up to the threshold loads with progress.
   Acceptance: A file below the threshold opens, edits, and saves. A file above it is still refused with the present message, until slice 11. The relation test covers each derived value.
   Verification: The changed tests of `kvim-settings`, `kvim-core`, and `kvim-workspace`; `source_rules`.
   Depends on: 4
   Parallel: no - constants across crates
+  Done. `LARGE_FILE_BYTES` is 20 MiB, and `files.large_file_bytes` holds the realized threshold.
+  `BufferBytesMax`, `LoadError`, and `EditError::TooLarge` are gone, and `TextBuffer::from_text` takes the text alone.
+  One command adds at most `ADDED_TEXT_BYTES_MAX` to a buffer, which is the register bound.
+  `LSP_DOCUMENT_BYTES_MAX`, `FORMATTER_OUTPUT_BYTES_MAX`, and `IGNORE_FILE_BYTES_MAX` are the threshold, and `UNDO_FILE_BYTES_MAX` is twice it until slice 7.
+  The worker reads a whole file in pages, and the notice of an open shows the percent (`LoadProgress`).
+  `MemoryEditorError::Text` is gone already, because its source type ended. Slice 24 still owns the other facade changes.
 
 - [ ] Slice 6: Store only changes in the recovery record
   Goal: The record holds the baseline and an appended log of transactions. A restart replays the log.

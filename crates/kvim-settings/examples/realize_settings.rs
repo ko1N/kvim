@@ -8,7 +8,7 @@
 
 use std::error::Error;
 
-use kvim_settings::{EditorSettings, FILE_BYTES_MAX};
+use kvim_settings::{EditorSettings, LARGE_FILE_BYTES};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut settings = EditorSettings::default();
@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // A bound above its maximum is refused with the name of the field.
     let mut too_large = EditorSettings::default();
-    too_large.files.max_file_bytes = FILE_BYTES_MAX + 1;
+    too_large.files.large_file_bytes = LARGE_FILE_BYTES + 1;
     let refusal = too_large
         .realize()
         .expect_err("a file limit above the maximum is refused");

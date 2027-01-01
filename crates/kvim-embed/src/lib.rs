@@ -72,7 +72,7 @@ pub use worktree::{
 use std::num::{NonZeroU16, NonZeroU32};
 use std::time::Duration;
 
-use kvim_core::{BufferBytesMax, LoadError, TextBuffer, TextRead};
+use kvim_core::{TextBuffer, TextRead};
 use kvim_editor::{CommandOutcome, EditContext, EditingState, Registers, Viewport, WindowState};
 use kvim_input::{Command, Mode, is_register_name};
 pub use kvim_keymap::{
@@ -180,9 +180,6 @@ fn scrollbar_thumb(track: u16, lines: usize, first_line: usize) -> Option<(u16, 
 /// A failure while creating or resizing an in-memory editor.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum MemoryEditorError {
-    /// The supplied text exceeds its byte limit.
-    #[error(transparent)]
-    Text(#[from] LoadError),
     /// The supplied settings do not satisfy their published bounds.
     #[error(transparent)]
     Settings(#[from] SettingsError),
@@ -306,9 +303,10 @@ pub struct MemoryEditor {
 impl MemoryEditor {
     /// Opens supplied text at one initial geometry.
     ///
-    /// The realized `settings.files.max_file_bytes` value limits the text.
-    /// This constructor validates settings, text size, and geometry before it
-    /// creates visible editor state.
+    /// A memory editor holds its complete text in memory, whatever its size.
+    /// The large-file threshold applies to files alone. This constructor
+    /// validates the settings and the geometry before it creates visible
+    /// editor state.
     pub fn open(
         text: &str,
         settings: EditorSettings,
@@ -316,9 +314,7 @@ impl MemoryEditor {
     ) -> Result<Self, MemoryEditorError> {
         validate_area(area)?;
         let settings = settings.realize()?;
-        let bytes_max = BufferBytesMax::new(settings.files.max_file_bytes)
-            .expect("realized settings validate files.max_file_bytes");
-        let buffer = TextBuffer::from_text(text, bytes_max)?;
+        let buffer = TextBuffer::from_text(text);
         let geometry = text_surface_geometry(area, &buffer, &settings);
         let viewport = Viewport::new(
             NonZeroU16::new(area.height).expect("validated geometry has a nonzero height"),

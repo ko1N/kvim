@@ -7,7 +7,7 @@
 
 #![cfg(feature = "worktree")]
 
-use kvim_core::{BUFFER_BYTES_MAX, COPIED_TEXT_BYTES_MAX};
+use kvim_core::COPIED_TEXT_BYTES_MAX;
 use kvim_editor::REGISTER_BYTES_MAX;
 use kvim_embed::{FILE_SIDEBAR_DEPTH_MAX, FILE_SIDEBAR_ROOT_LABEL_BYTES_MAX};
 use kvim_keymap::SEQUENCE_KEYS_MAX;
@@ -15,7 +15,7 @@ use kvim_language::FORMATTER_OUTPUT_BYTES_MAX;
 use kvim_lsp::{LSP_DOCUMENT_BYTES_MAX, LSP_MESSAGE_BYTES_MAX};
 use kvim_path::{WORKTREE_PATH_BYTES_MAX, WORKTREE_PATH_COMPONENTS_MAX};
 use kvim_runtime::{RuntimeLimits, WATCH_BLOCKING_THREADS, parallelism};
-use kvim_settings::{FILE_BYTES_MAX, PENDING_KEYS_MAX, RECOVERY_BYTES_MAX};
+use kvim_settings::{LARGE_FILE_BYTES, PENDING_KEYS_MAX, RECOVERY_BYTES_MAX};
 use kvim_workspace::{IGNORE_FILE_BYTES_MAX, RECOVERY_RECORD_BYTES_MAX, UNDO_FILE_BYTES_MAX};
 
 /// The bytes that one escaped byte of a document takes in a JSON string, at
@@ -27,20 +27,19 @@ const MESSAGE_ENVELOPE_BYTES: usize = 64 * 1024;
 
 #[test]
 fn one_text_bound_holds_for_every_owner_of_one_text() {
-    // The buffer, the file, the recovery text, the ignore file, and the
-    // document that a server reads all hold the text of one buffer.
-    assert_eq!(FILE_BYTES_MAX, BUFFER_BYTES_MAX);
-    assert_eq!(RECOVERY_BYTES_MAX, FILE_BYTES_MAX);
-    assert_eq!(IGNORE_FILE_BYTES_MAX, FILE_BYTES_MAX);
-    assert_eq!(LSP_DOCUMENT_BYTES_MAX as u64, FILE_BYTES_MAX);
-    // A copy holds a buffer and the two line endings that a CRLF rewrite adds.
-    assert_eq!(COPIED_TEXT_BYTES_MAX as u64, BUFFER_BYTES_MAX + 2);
+    // The recovery text, the ignore file, and the document that a server
+    // reads all hold one text in memory, at most the large-file threshold.
+    assert_eq!(RECOVERY_BYTES_MAX, LARGE_FILE_BYTES);
+    assert_eq!(IGNORE_FILE_BYTES_MAX, LARGE_FILE_BYTES);
+    assert_eq!(LSP_DOCUMENT_BYTES_MAX as u64, LARGE_FILE_BYTES);
+    // A copy holds a whole file and the two bytes of one CRLF line ending.
+    assert_eq!(COPIED_TEXT_BYTES_MAX as u64, LARGE_FILE_BYTES + 2);
     assert_eq!(REGISTER_BYTES_MAX, COPIED_TEXT_BYTES_MAX);
-    // A formatter writes the text of one buffer to each stream, and an undo
-    // file keeps the text of one buffer and its changes.
-    assert!(FORMATTER_OUTPUT_BYTES_MAX as u64 >= FILE_BYTES_MAX);
+    // A formatter writes the text of one whole file to each stream, and an
+    // undo file keeps the text of one whole file and its changes.
+    assert_eq!(FORMATTER_OUTPUT_BYTES_MAX as u64, LARGE_FILE_BYTES);
     const {
-        assert!(UNDO_FILE_BYTES_MAX >= FILE_BYTES_MAX);
+        assert!(UNDO_FILE_BYTES_MAX >= LARGE_FILE_BYTES);
     }
 }
 

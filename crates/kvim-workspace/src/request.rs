@@ -10,8 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kvim_core::{
-    BufferBytesMax, BufferRevision, LineDifference, LoadError, TextBuffer, ThreeWayMerge,
-    line_difference, merge_three_way,
+    BufferRevision, LineDifference, TextBuffer, ThreeWayMerge, line_difference, merge_three_way,
 };
 use kvim_path::{WorktreeConfinementError, WorktreeRelativePath, WorktreeRoot};
 use kvim_settings::FileSettings;
@@ -22,7 +21,7 @@ use super::buffer::BufferId;
 use super::file::{self, FileChange, FileIdentity, FileTarget, OpenError, SaveError};
 use super::recovery::{RecoveryHandle, RecoveryScan};
 use super::undo_file::{self, UndoFileError, UndoRecord};
-use crate::file::{LoadedFile, SaveIntent, WriteNotice};
+use crate::file::{LoadProgress, LoadedFile, SaveIntent, WriteNotice};
 use crate::named::real_path;
 use crate::open::close_state_directory;
 
@@ -73,6 +72,8 @@ pub struct OpenRequest {
     pub state_directory: Option<PathBuf>,
     /// Whether the open takes a recovery record name.
     pub recovery: RecoveryLookup,
+    /// The read bytes of the file, which the owner of the request shows.
+    pub progress: LoadProgress,
 }
 
 /// Whether one load takes part in crash recovery.
@@ -203,8 +204,6 @@ pub struct ReloadTarget {
     pub buffer: BufferId,
     /// The validated canonical target that the buffer holds.
     pub target: FileTarget,
-    /// The persistent byte limit of the live buffer being replaced.
-    pub bytes_max: BufferBytesMax,
     /// What the worker does with the file.
     pub trigger: ReloadTrigger,
 }
@@ -506,13 +505,7 @@ impl ReloadTarget {
             }
             (FileChange::Changed, ReloadTrigger::Read) => {
                 let loaded = self.target.load_target(files)?;
-                let opened = opened(
-                    loaded,
-                    files,
-                    state_directory,
-                    RecoveryLookup::Skip,
-                    self.bytes_max,
-                )?;
+                let opened = opened(loaded, files, state_directory, RecoveryLookup::Skip)?;
                 if opened.target != self.target {
                     return Err(OpenError::Confinement(WorktreeConfinementError::Replaced));
                 }
@@ -539,33 +532,29 @@ impl ReloadTarget {
         if before != loaded.identity || after != loaded.identity {
             return Ok(None);
         }
-        let file =
-            TextBuffer::from_text(&loaded.text, self.bytes_max).map_err(|error| match error {
-                LoadError::TooLarge { bytes, max_bytes } => {
-                    OpenError::TooLarge { bytes, max_bytes }
-                }
-            })?;
-        Ok(Some((file, loaded.identity)))
+        Ok(Some((TextBuffer::from_text(&loaded.text), loaded.identity)))
     }
 }
 
 impl OpenRequest {
     /// Loads one file and restores its persistent undo history.
     fn open(&self) -> Result<OpenedFile, OpenError> {
-        let bytes_max = BufferBytesMax::new(self.files.max_file_bytes)
-            .expect("settings are realized before file requests run");
         let loaded = match &self.path {
-            FilePath::Contained(path) => file::load(&self.root, path, &self.files)?,
-            FilePath::Named(_) => {
-                file::load_named(&self.root, &self.path.absolute(&self.root), &self.files)?
+            FilePath::Contained(path) => {
+                file::load_reporting(&self.root, path, &self.files, &self.progress)?
             }
+            FilePath::Named(_) => file::load_named_reporting(
+                &self.root,
+                &self.path.absolute(&self.root),
+                &self.files,
+                &self.progress,
+            )?,
         };
         opened(
             loaded,
             &self.files,
             self.state_directory.as_deref(),
             self.recovery,
-            bytes_max,
         )
     }
 }
@@ -575,11 +564,8 @@ fn opened(
     files: &FileSettings,
     state_directory: Option<&Path>,
     lookup: RecoveryLookup,
-    bytes_max: BufferBytesMax,
 ) -> Result<OpenedFile, OpenError> {
-    let text = TextBuffer::from_text(&loaded.text, bytes_max).map_err(|error| match error {
-        LoadError::TooLarge { bytes, max_bytes } => OpenError::TooLarge { bytes, max_bytes },
-    })?;
+    let text = TextBuffer::from_text(&loaded.text);
     let text = restore_undo(text, &loaded.text, &loaded.target, files, state_directory);
     // The claim is last, so a rejected open takes no name.
     let recovery = state_directory
@@ -587,7 +573,7 @@ fn opened(
         .map(|state| {
             let handle =
                 RecoveryHandle::new(state.to_path_buf(), loaded.target.as_path().to_path_buf());
-            let text_max = files.recovery_max_bytes.min(files.max_file_bytes);
+            let text_max = files.recovery_max_bytes.min(files.large_file_bytes);
             let scan = handle.claim(text_max);
             Box::new(OpenedRecovery { handle, scan })
         });
@@ -616,7 +602,7 @@ fn restore_undo(
     close_state_directory(state_directory);
     let undo_path = undo_file::undo_file_path(state_directory, target);
     undo_file::read_record(&undo_path, content)
-        .and_then(|record| record.restore(content, &text))
+        .and_then(|record| record.restore(content))
         .unwrap_or(text)
 }
 

@@ -52,7 +52,7 @@ impl Session {
         registry: Registry,
         presentation: EditorPresentation,
     ) -> Self {
-        let (buffers, active) = Buffers::new(FileBuffer::scratch(&settings.files));
+        let (buffers, active) = Buffers::new(FileBuffer::scratch());
         let instance = EditorInstanceId::allocate();
         let mut session = Self {
             out: Sinks::new(instance, presentation.which_key_embedded()),

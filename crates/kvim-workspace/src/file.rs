@@ -14,7 +14,7 @@ use std::ffi;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::{PermissionsExt as _, fchown};
 use std::path::{Path, PathBuf};
 use std::process;
@@ -163,7 +163,7 @@ pub enum OpenError {
     /// The path names a device, a socket, or another special file.
     #[error("the path is not a regular file")]
     UnsupportedKind,
-    /// The file is larger than the configured maximum file size.
+    /// The file is above the large-file threshold, and no paged storage opens it yet.
     #[error(
         "{} is more than the {} that one buffer holds",
         size_text(*.bytes),
@@ -437,12 +437,26 @@ pub fn load(
     path: &WorktreeRelativePath,
     files: &FileSettings,
 ) -> Result<LoadedFile, OpenError> {
+    load_reporting(root, path, files, &LoadProgress::default())
+}
+
+/// Reads one contained file as [`load`] does, and reports the read bytes.
+///
+/// # Errors
+///
+/// Returns the failures of [`load`].
+pub fn load_reporting(
+    root: &Arc<WorktreeRoot>,
+    path: &WorktreeRelativePath,
+    files: &FileSettings,
+    progress: &LoadProgress,
+) -> Result<LoadedFile, OpenError> {
     let resolved = root.resolve(path)?;
     let target = FileTarget::resolved(Arc::clone(root), resolved.path().clone());
     let opened = (root.directory(), resolved.path().as_path());
     let present = resolved.state() == ResolvedTargetState::Existing;
     let content = if present {
-        Some(read_content(opened.0, opened.1, files)?)
+        Some(read_content(opened.0, opened.1, files, progress)?)
     } else {
         None
     };
@@ -464,8 +478,24 @@ pub fn load_named(
     path: &Path,
     files: &FileSettings,
 ) -> Result<LoadedFile, OpenError> {
+    load_named_reporting(root, path, files, &LoadProgress::default())
+}
+
+/// Reads the file of a path as [`load_named`] does, and reports the read bytes.
+///
+/// # Errors
+///
+/// Returns the failures of [`load_named`].
+pub fn load_named_reporting(
+    root: &Arc<WorktreeRoot>,
+    path: &Path,
+    files: &FileSettings,
+    progress: &LoadProgress,
+) -> Result<LoadedFile, OpenError> {
     let target = FileTarget::of_real_path(root, real_path(path)?)?;
-    read_target(target, files, || real_path(path).map_err(OpenError::from))
+    read_target(target, files, progress, || {
+        real_path(path).map_err(OpenError::from)
+    })
 }
 
 impl FileTarget {
@@ -473,7 +503,7 @@ impl FileTarget {
     pub(crate) fn load_target(&self, files: &FileSettings) -> Result<LoadedFile, OpenError> {
         match self.contained() {
             Some((root, relative)) => load(root, relative, files),
-            None => read_target(self.clone(), files, || {
+            None => read_target(self.clone(), files, &LoadProgress::default(), || {
                 real_path(self.as_path()).map_err(OpenError::from)
             }),
         }
@@ -760,6 +790,7 @@ impl FileTarget {
 fn read_target(
     target: FileTarget,
     files: &FileSettings,
+    progress: &LoadProgress,
     resolve_again: impl Fn() -> Result<PathBuf, OpenError>,
 ) -> Result<LoadedFile, OpenError> {
     let outside;
@@ -777,7 +808,7 @@ fn read_target(
     };
     let content = match opened {
         Some((directory, name)) => match directory.symlink_metadata(name) {
-            Ok(_) => Some(read_content(directory, name, files)?),
+            Ok(_) => Some(read_content(directory, name, files, progress)?),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(OpenError::Read(error)),
         },
@@ -794,58 +825,6 @@ fn read_target(
             identity: None,
         }),
     }
-}
-
-/// The bytes of one regular file and the state that they were read in.
-type Content = (Vec<u8>, FileIdentity);
-
-/// Reads the bytes of one existing regular file, inside the size bound.
-fn read_content(
-    directory: &cap_fs::Dir,
-    path: &Path,
-    files: &FileSettings,
-) -> Result<Content, OpenError> {
-    let (mut file, metadata) = open_regular(directory, path, cap_fs::OpenOptions::new().read(true))
-        .map_err(|refusal| match refusal {
-            OpenRefusal::Directory => OpenError::Directory,
-            OpenRefusal::Special => OpenError::UnsupportedKind,
-            // The file was there a moment ago.
-            OpenRefusal::Io(error) if error.kind() == io::ErrorKind::NotFound => {
-                OpenError::Confinement(WorktreeConfinementError::Replaced)
-            }
-            OpenRefusal::Io(error) => OpenError::Read(error),
-        })?;
-    // Reject the size before the read, so an oversized file never enters memory.
-    if metadata.len() > files.max_file_bytes {
-        return Err(OpenError::TooLarge {
-            bytes: metadata.len(),
-            max_bytes: files.max_file_bytes,
-        });
-    }
-
-    let mut bytes = Vec::new();
-    Read::by_ref(&mut file)
-        .take(files.max_file_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(OpenError::Read)?;
-    // The file can grow between the metadata read and the content read.
-    if bytes.len() as u64 > files.max_file_bytes {
-        return Err(OpenError::TooLarge {
-            bytes: file
-                .metadata()
-                .map_err(OpenError::Read)?
-                .len()
-                .max(bytes.len() as u64),
-            max_bytes: files.max_file_bytes,
-        });
-    }
-    let identity = FileIdentity::from_metadata(&metadata);
-    let descriptor_identity =
-        FileIdentity::from_metadata(&file.metadata().map_err(OpenError::Read)?);
-    if descriptor_identity != identity {
-        return Err(OpenError::Confinement(WorktreeConfinementError::Replaced));
-    }
-    Ok((bytes, identity))
 }
 
 /// Confirms that the path still names what was read, and decodes the text.
@@ -1538,6 +1517,11 @@ fn require_expected_identity(
 pub fn render_content(buffer: &TextBuffer) -> TextRead<String> {
     buffer.file_content()
 }
+
+mod read;
+
+pub use read::LoadProgress;
+use read::{Content, read_content};
 
 #[cfg(test)]
 #[path = "file_tests.rs"]

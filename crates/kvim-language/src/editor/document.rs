@@ -329,8 +329,8 @@ fn end_the_last_line(buffer: &TextBuffer, changes: &mut [TextChange]) -> TextRea
 /// The protocol counts a lone carriage return as a line end, and the buffer
 /// does not. This function and [`buffer_position`] convert between the two.
 ///
-/// The buffer bound of `settings` keeps every line index and every byte column
-/// inside the 32-bit protocol range.
+/// The large-file threshold of `settings` keeps every line index and every
+/// byte column of a loaded file inside the 32-bit protocol range.
 ///
 /// # Examples
 ///
@@ -339,7 +339,7 @@ fn end_the_last_line(buffer: &TextBuffer, changes: &mut [TextChange]) -> TextRea
 /// use kvim_language::document_position;
 /// use kvim_settings::FileSettings;
 ///
-/// let buffer = TextBuffer::from_text("let value = 1;\n", kvim_core::BufferBytesMax::default())?;
+/// let buffer = TextBuffer::from_text("let value = 1;\n");
 /// let cursor = buffer.char_position(4).expect("the position exists");
 /// assert_eq!(document_position(&buffer, cursor).unwrap().byte_column, 4);
 /// # Ok::<(), Box<dyn std::error::Error>>(())

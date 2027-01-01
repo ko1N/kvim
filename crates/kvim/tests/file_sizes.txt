@@ -1,5 +1,5 @@
 # The production files above 1,200 lines and their line counts (D-044). A count may only fall.
-crates/kvim-editor/src/state.rs 1942
+crates/kvim-editor/src/state.rs 1939
 crates/kvim-embed/src/worktree.rs 4548
 crates/kvim-keymap/src/resolver.rs 1325
 crates/kvim-language/src/editor.rs 1342
@@ -16,6 +16,6 @@ crates/kvim-ui/src/dialog.rs 1467
 crates/kvim-ui/src/sidebar.rs 1369
 crates/kvim-ui/src/which_key.rs 1203
 crates/kvim-ui/src/window.rs 1932
-crates/kvim-workspace/src/file.rs 1544
+crates/kvim-workspace/src/file.rs 1528
 crates/kvim-workspace/src/mutation.rs 1941
 crates/kvim-workspace/src/tree.rs 1279

@@ -109,27 +109,6 @@ fn geometry_is_validated_before_render_changes_cells() {
 }
 
 #[test]
-fn text_and_insert_bounds_refuse_without_mutation() {
-    let limit = BufferBytesMax::new(5).expect("the limit is valid");
-    let mut settings = EditorSettings::default();
-    settings.files.max_file_bytes = limit.get();
-    settings.files.recovery_max_bytes = limit.get();
-    assert!(matches!(
-        MemoryEditor::open("longer", settings, Rect::new(0, 0, 8, 2)),
-        Err(MemoryEditorError::Text(LoadError::TooLarge { .. }))
-    ));
-
-    // The bound counts the line ending that the text gains.
-    let mut editor =
-        MemoryEditor::open("1234", settings, Rect::new(0, 0, 8, 2)).expect("the text fits exactly");
-    editor
-        .command(Command::InsertAtLineEnd, None, None)
-        .expect("the command has no register");
-    assert_eq!(editor.literal("6"), LiteralOutcome::Rejected);
-    assert_eq!(editor.text(), "1234\n");
-}
-
-#[test]
 fn invalid_register_is_atomic() {
     let mut editor = editor("alpha\n", Rect::new(0, 0, 12, 2));
     let before = editor.text();

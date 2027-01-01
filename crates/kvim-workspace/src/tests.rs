@@ -8,13 +8,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use kvim_core::{BufferBytesMax, CharRange, EditTransaction, TextBuffer, TextChange};
+use kvim_core::{CharRange, EditTransaction, TextBuffer, TextChange};
 use kvim_path::{WorktreeConfinementError, WorktreeRelativePath, WorktreeRoot};
 use kvim_settings::FileSettings;
 
 use super::buffer::{Buffers, FileBuffer};
 use super::durable::{DurableOutcome, FailurePoint, directory_synced, inject_failure};
-use super::file::{self, FileTarget, OpenError, SaveError};
+use super::file::{self, FileTarget, LoadProgress, OpenError, SaveError};
 use super::recovery::{
     RecoveryBaseline, RecoveryRecord, recovery_record_path, write_recovery_record,
 };
@@ -27,7 +27,7 @@ use super::undo_file::{self, UNDO_FILE_STEPS_MAX, UndoFileError, UndoRecord};
 
 /// Returns one buffer with the given text.
 fn buffer(text: &str) -> TextBuffer {
-    TextBuffer::from_text(text, BufferBytesMax::default()).expect("the test text is small")
+    TextBuffer::from_text(text)
 }
 
 fn root(directory: &TempDir) -> Arc<WorktreeRoot> {
@@ -120,7 +120,7 @@ fn a_load_rejects_every_unsupported_file() {
     ));
 
     let small = FileSettings {
-        max_file_bytes: 4,
+        large_file_bytes: 4,
         ..FileSettings::default()
     };
     let large = directory.write("large.rs", "123456");
@@ -516,6 +516,7 @@ fn open_lists_a_recovery_record_without_replacing_disk_text() {
             files: FileSettings::default(),
             state_directory: Some(state),
             recovery: RecoveryLookup::Claim,
+            progress: LoadProgress::default(),
         })
         .run();
         let FileResult::Opened { outcome, .. } = opened else {
@@ -573,6 +574,7 @@ fn open_ignores_malformed_and_configured_oversize_recovery() {
             files: settings,
             state_directory: Some(state.clone()),
             recovery: RecoveryLookup::Claim,
+            progress: LoadProgress::default(),
         })
         .run();
         let FileResult::Opened { outcome, .. } = opened else {
@@ -597,6 +599,7 @@ fn an_open_request_builds_one_buffer_and_a_save_request_writes_it() {
         files: FileSettings::default(),
         state_directory: None,
         recovery: RecoveryLookup::Claim,
+        progress: LoadProgress::default(),
     })
     .run();
     let FileResult::Opened { outcome, .. } = opened else {
@@ -646,6 +649,7 @@ fn the_undo_history_persists_only_under_a_given_state_directory() {
             files: FileSettings::default(),
             state_directory,
             recovery: RecoveryLookup::Claim,
+            progress: LoadProgress::default(),
         })
         .run() else {
             panic!("an open request returns an open result");
@@ -689,7 +693,6 @@ fn the_undo_history_persists_only_under_a_given_state_directory() {
         targets: vec![ReloadTarget {
             buffer: super::BufferId::new(1),
             target,
-            bytes_max: opened.text.bytes_max(),
             trigger: ReloadTrigger::Read,
         }],
         files: FileSettings::default(),
@@ -731,6 +734,7 @@ fn a_save_that_changes_nothing_keeps_every_byte_and_ends_the_last_line() {
             files: FileSettings::default(),
             state_directory: None,
             recovery: RecoveryLookup::Claim,
+            progress: LoadProgress::default(),
         })
         .run();
         let FileResult::Opened { outcome, .. } = opened else {
@@ -774,7 +778,7 @@ fn a_save_that_changes_nothing_keeps_every_byte_and_ends_the_last_line() {
 #[test]
 fn one_path_reaches_one_buffer() {
     let settings = FileSettings::default();
-    let (mut buffers, scratch) = Buffers::new(FileBuffer::scratch(&settings));
+    let (mut buffers, scratch) = Buffers::new(FileBuffer::scratch());
     let directory = TempDir::new("buffer-identity");
     let path = directory.write("kvim-example.rs", "one\n");
     let root = root(&directory);
@@ -815,7 +819,7 @@ fn an_undo_record_restores_the_history_of_the_saved_file() {
     assert_eq!(decoded, record);
 
     let mut restored = decoded
-        .restore(&content, &text)
+        .restore(&content)
         .expect("the replay reproduces the content");
     assert_eq!(restored.to_string(), content);
     assert!(
@@ -896,14 +900,14 @@ fn a_record_that_replays_into_other_text_is_ignored() {
     edit(&mut text, 0, 0, "zero\n");
     let record = UndoRecord::capture(&text);
     assert!(
-        record.restore(&text.to_string(), &text).is_some(),
+        record.restore(&text.to_string()).is_some(),
         "the matching content restores the history"
     );
 
     // A record whose replay reaches other text must not reach a buffer, even
     // when a caller skips the header check.
     assert!(
-        record.restore("zero\none\ntwo\n", &text).is_none(),
+        record.restore("zero\none\ntwo\n").is_none(),
         "the replay must reproduce the file content exactly"
     );
 }
@@ -1248,7 +1252,7 @@ fn an_undo_record_of_a_buffer_without_a_line_restores_it() {
     assert_eq!(content, "");
 
     let mut restored = UndoRecord::capture(&text)
-        .restore(&content, &buffer(&content))
+        .restore(&content)
         .expect("the replay reaches the file content");
     assert_eq!(restored.file_content().unwrap(), "");
     restored.undo();
@@ -1294,6 +1298,7 @@ fn every_state_file_is_closed_to_other_users() {
         files,
         state_directory: Some(state.clone()),
         recovery: RecoveryLookup::Claim,
+        progress: LoadProgress::default(),
     })
     .run();
     let record = RecoveryRecord::new(

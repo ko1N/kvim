@@ -192,8 +192,7 @@ fn a_split_and_a_terminal_resize_keep_the_scroll_offset() {
     // Scroll the window down and right, so both offsets leave the buffer start.
     let line = "x".repeat(400);
     let text = format!("{line}\n").repeat(200);
-    let buffer = TextBuffer::from_text(&text, kvim_core::BufferBytesMax::default())
-        .expect("the text is small");
+    let buffer = TextBuffer::from_text(&text);
     let mut state = tree.state(scrolled).expect("the window exists");
     EditingState::new()
         .move_to(&buffer, &mut state, 120, 300)
@@ -235,8 +234,7 @@ fn a_new_window_opens_at_the_place_of_its_source_window() {
     let source = tree.focused_window();
     let line = "y".repeat(400);
     let text = format!("{line}\n").repeat(200);
-    let buffer = TextBuffer::from_text(&text, kvim_core::BufferBytesMax::default())
-        .expect("the text is small");
+    let buffer = TextBuffer::from_text(&text);
     let mut state = tree.state(source).expect("the window exists");
     EditingState::new()
         .move_to(&buffer, &mut state, 90, 200)

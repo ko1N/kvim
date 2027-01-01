@@ -3,7 +3,7 @@
 
 use std::num::NonZeroU16;
 
-use kvim_core::{BufferBytesMax, NotResident, PAGE_BYTES};
+use kvim_core::{NotResident, PAGE_BYTES};
 use kvim_editor::{SearchDirection, Viewport};
 use kvim_ui::{WindowId, WindowLimits, WindowTree};
 use ratatui::layout::Rect;
@@ -18,7 +18,7 @@ fn far_text() -> TextBuffer {
         text.push_str(&format!("{line:09}\n"));
     }
     text.push_str("needle)\n");
-    TextBuffer::from_text(&text, BufferBytesMax::default()).expect("the test text loads")
+    TextBuffer::from_text(&text)
 }
 
 fn view() -> WindowState {

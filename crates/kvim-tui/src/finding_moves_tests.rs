@@ -3,7 +3,7 @@
 //! leaves the end of an invalid extmark in front of its start after some
 //! replacements. kvim then puts both at the start.
 
-use kvim_core::{BufferBytesMax, CharRange, EditTransaction, TextChange, UndoStepId};
+use kvim_core::{CharRange, EditTransaction, TextChange, UndoStepId};
 use kvim_language::DiagnosticSeverity;
 
 use super::*;
@@ -33,7 +33,7 @@ impl Edited {
             })
             .collect();
         Self {
-            text: TextBuffer::from_text(text, BufferBytesMax::default()).expect("the text fits"),
+            text: TextBuffer::from_text(text),
             findings: MovedFindings::reported(&diagnostics),
             step: None,
         }

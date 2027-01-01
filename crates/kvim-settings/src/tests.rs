@@ -2,8 +2,9 @@ use std::num::NonZeroU8;
 use std::time::Duration;
 
 use super::{
-    COUNT_MAX, EditorSettings, FILE_BYTES_MAX, IndentSettings, IndentWidth, NOTIFICATION_ROWS_MAX,
-    PENDING_KEYS_MAX, RECOVERY_BYTES_MAX, SettingsError, ShiftWidth, SplitRatio,
+    COUNT_MAX, EditorSettings, IndentSettings, IndentWidth, LARGE_FILE_BYTES,
+    NOTIFICATION_ROWS_MAX, PENDING_KEYS_MAX, RECOVERY_BYTES_MAX, SettingsError, ShiftWidth,
+    SplitRatio,
 };
 
 fn cells(value: u8) -> NonZeroU8 {
@@ -63,7 +64,7 @@ fn settings_realization_rejects_invalid_public_numeric_bounds() {
     for settings in [
         EditorSettings {
             files: super::FileSettings {
-                max_file_bytes: FILE_BYTES_MAX + 1,
+                large_file_bytes: LARGE_FILE_BYTES + 1,
                 ..super::FileSettings::default()
             },
             ..EditorSettings::default()
@@ -112,8 +113,8 @@ fn settings_realization_rejects_invalid_recovery_limits() {
             ..super::FileSettings::default()
         },
         super::FileSettings {
-            max_file_bytes: FILE_BYTES_MAX - 1,
-            recovery_max_bytes: FILE_BYTES_MAX,
+            large_file_bytes: LARGE_FILE_BYTES - 1,
+            recovery_max_bytes: LARGE_FILE_BYTES,
             ..super::FileSettings::default()
         },
     ] {

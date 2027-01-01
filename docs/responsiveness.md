@@ -354,9 +354,9 @@ search work, and no bound hides a match.
   first match again, the number of matches is known, and each complete round
   drops out.
 
-The move runs on the event loop, as in Neovim. Its longest case is one pass
-over a text of the file limit. The plan for large files moves that pass to a
-worker, or lets `Ctrl-C` stop it.
+The move reads the resident text on the event loop. A match outside that text
+sends the move to a worker, and `Ctrl-C` stops it
+([`large-files.md`](large-files.md#residency)).
 
 ## Latency Budgets
 

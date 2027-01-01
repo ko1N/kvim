@@ -785,3 +785,21 @@ fn a_missing_language_server_never_replaces_the_report_of_a_save() {
             .contains("no language server serves this buffer")
     );
 }
+
+#[test]
+fn a_file_above_the_earlier_bound_opens_edits_and_saves() {
+    // The earlier file bound was 4 MiB. The threshold is 20 MiB (D-046).
+    let line = "0123456789abcde\n";
+    let text = line.repeat(5 * 1024 * 1024 / line.len());
+    let (directory, path, mut session) = opened_file("save-whole-file", "whole.txt", &text);
+    assert_eq!(session.buffer().logical_len_bytes(), text.len());
+
+    type_an_edit(&mut session);
+    run_command(&mut session, "w");
+    settle_saves(&mut session);
+
+    assert!(!session.buffer().is_modified());
+    let saved = std::fs::read_to_string(&path).expect("the file is readable");
+    assert!(saved == format!("x{text}"));
+    drop(directory);
+}

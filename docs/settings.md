@@ -125,18 +125,17 @@ the icon table.
 |---|---|
 | Persistent undo file | Enabled |
 | Unsaved-edit recovery | Enabled |
-| Maximum recovery record text | 4 MiB |
+| Maximum recovery record text | 20 MiB |
 | Format on save | Enabled |
 | Atomic save | Enabled |
-| Maximum file size | 4 MiB |
+| Large-file threshold (`files.large_file_bytes`) | 20 MiB |
 
-The maximum file size and maximum recovery record text remain raw in
+The threshold and the maximum recovery record text remain raw in
 `FileSettings` so settings overrides can replace them before realization.
-`EditorSettings::realize` validates both values. The recovery value must be
-nonzero, must not exceed 4 MiB, and must not exceed the realized file-size
-limit. A composition boundary gives each file-backed buffer both realized
-limits. Recovery records therefore cannot retain more text than the buffer can
-hold. The recovery setting applies only to file-backed `WorktreeEditor` buffers.
+`EditorSettings::realize` validates both values. Each value must be nonzero
+and must not exceed `LARGE_FILE_BYTES`, which is 20 MiB. The recovery value
+must not exceed the realized threshold. A file above the realized threshold
+does not load as a whole file. The recovery setting applies only to file-backed `WorktreeEditor` buffers.
 It has no effect on `MemoryEditor`.
 
 The persistent undo file and recovery settings have an effect only when the
@@ -255,8 +254,8 @@ A constructor validates each value and establishes its invariant. Public fields
 do not bypass this boundary. Realization rejects these values:
 
 - zero resolver and window bounds
-- file limits outside their supported range
-- a recovery limit above the file limit
+- a large-file threshold or a recovery limit outside its supported range
+- a recovery limit above the large-file threshold
 - malformed linewise values
 - oversized registers and edited-line seeds
 - runtime capacities above their published maximum

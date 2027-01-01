@@ -3,9 +3,8 @@
 ## Ownership
 
 The `core` module owns the text model: coordinates, edit transactions, undo, and
-redo. It performs no input or output. Its `BufferBytesMax` value owns the
-persistent byte-limit invariant. Settings convert their configured primitive
-into this value at composition boundaries.
+redo. It performs no input or output. The text of a buffer has no byte limit.
+The owner of a file decides by the file size which storage holds it.
 
 The `editor` module builds transactions from motions and operators. The `tui`
 module renders text and measures terminal cells. Neither module changes text
@@ -79,9 +78,8 @@ Each successful transaction increases the `BufferVersion` inside the current
 `BufferRevision`. The revision combines a monotonic `BufferGeneration` with that
 edit version. A full reload or replacement retains `BufferId`, increases the
 generation, and starts a new version sequence at zero. `TextBuffer` derives the
-next generation from the live buffer and accepts only a newly loaded replacement
-with the same `BufferBytesMax`. This prevents callers from installing a revision
-from another buffer. Every text-derived background request carries `BufferId`
+next generation from the live buffer and accepts only a newly loaded replacement.
+This prevents callers from installing a revision from another buffer. Every text-derived background request carries `BufferId`
 and the complete revision. A publication gate rejects a result that differs in
 either value. See [`responsiveness.md`](responsiveness.md) for the publication
 check.
@@ -115,8 +113,8 @@ reverses one step. One redo reapplies one reversed step.
 
 The history composes the transactions of one step into one change. The removed
 text is therefore at most the text in front of the step. The inserted text is at
-most the text behind it. So the buffer byte limit bounds an open step without a
-further limit.
+most the text behind it. So an open step holds no more text than the buffer held
+and holds, and it needs no limit of its own.
 
 A step records the cursor position where it started. Undo restores that
 position. A step of one transaction also records the position behind it, which
@@ -222,34 +220,20 @@ last line.
 
 ## Size Limits
 
-[`large-files.md`](large-files.md) owns the target (D-046): a threshold of 20 MiB and a paged storage above it.
-The 4 MiB bound below is temporary and holds until the code has that storage.
+[`large-files.md`](large-files.md) owns the design (D-046): a threshold of 20 MiB and a paged storage above it.
 
-`TextBuffer` owns a validated byte limit. The limit is a persistent buffer
-invariant, not broad editor configuration. Construction, transactions, undo,
-redo, reload transfer, and snapshots preserve it. A staged change above the
-limit returns a typed error before it changes text, generation, version, dirty
-state, or history.
+The threshold is `LARGE_FILE_BYTES`, and the setting `files.large_file_bytes` holds its realized value.
+A file at or below the threshold is a whole file. kvim loads it completely into a rope.
+A file above the threshold is refused before the read, until the paged storage opens it.
+The refusal happens before parsing, highlighting, or rendering, so an oversized file never enters memory.
 
-The limit applies to logical file-content bytes, which are the bytes that a
-save writes. A last line ending that the load added counts. A file that would
-pass the limit after a save is therefore refused at load, so kvim can open every
-file that it saved. A buffer that holds no line counts zero bytes.
+The text of a buffer has no byte limit, as in Neovim. An edit can grow a whole file above the threshold.
+The buffer then keeps its rope, because the load decided the storage.
 
-Each transaction calculates the exact resulting logical UTF-8 byte size from
-the current logical size, removed ranges, and replacement strings. It uses
-checked arithmetic and does not allocate a duplicate buffer for this check.
-Undo and redo can only restore previously valid states and assert that those
-states remain within the persistent limit.
-
-kvim rejects an oversized file before it publishes a buffer. Rejection happens
-before parsing, highlighting, or rendering. `EditorSettings` supplies the
-initial configured limit at the public construction boundary.
-
-The default maximum file size is 4 MiB. ReviewGraph uses the same bound for
-analysis sources. The rope holds a 4 MiB buffer without trouble, so the bound
-stays at 4 MiB. `core` rejects a larger text with a typed error before it builds
-a buffer.
+One text in memory holds at most the threshold. `COPIED_TEXT_BYTES_MAX` bounds a register value and a clipboard transfer.
+It is the threshold and the two bytes of one CRLF line ending, so a yank of a complete whole file fits.
+A command that would add more text than that to a buffer changes nothing and reports the limit.
+A count that repeats typed text is the usual case.
 
 ## Indent Policy
 

@@ -2,7 +2,6 @@
 
 use std::path::Path;
 
-use kvim_core::BufferBytesMax;
 use kvim_workspace::GitHead;
 
 use super::super::commit_marks::{
@@ -27,13 +26,13 @@ impl Session {
         }
         let tree = &self.sidebar.tree;
         let status = |path: &Path| tree.git_state(path);
-        let bytes_max = BufferBytesMax::new(self.env.settings.files.max_file_bytes)
-            .expect("settings are realized");
+        let text_bytes_max =
+            usize::try_from(self.env.settings.files.large_file_bytes).unwrap_or(usize::MAX);
         self.commit.take_text_job(&ScanContext {
             buffers: &self.buffers,
             root: &self.env.root,
             status: &status,
-            bytes_max,
+            text_bytes_max,
         })
     }
 

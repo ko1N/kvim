@@ -251,7 +251,6 @@ fn a_generation_zero_analysis_is_rejected_after_reload_to_generation_one() {
         "fn old() {}\n",
     );
     let buffer = session.active();
-    let bytes_max = session.buffer().bytes_max();
     let old = session
         .take_analysis_request()
         .expect("the generation-zero text needs analysis");
@@ -270,7 +269,6 @@ fn a_generation_zero_analysis_is_rejected_after_reload_to_generation_one() {
     );
     assert_eq!(session.buffer().revision().generation().get(), 1);
     assert_eq!(session.buffer().version().get(), 0);
-    assert_eq!(session.buffer().bytes_max(), bytes_max);
 
     let cancellation = CancellationToken::new();
     assert_eq!(
@@ -437,7 +435,7 @@ fn a_file_that_grew_past_the_size_limit_keeps_its_buffer() {
     let directory = TempDir::new("session-reload-limit");
     let path = directory.write("main.rs", "one\n");
     let mut settings = EditorSettings::default();
-    settings.files.max_file_bytes = 8;
+    settings.files.large_file_bytes = 8;
     let mut session = Session::new(
         Rect::new(0, 0, 80, 24),
         settings,

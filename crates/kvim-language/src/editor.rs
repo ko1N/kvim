@@ -76,8 +76,7 @@
 //!
 //! let adapter = registry.adapter(Path::new("src/main.rs")).expect("the feature bundles Rust");
 //! assert_eq!(adapter.comment().line_token(), Some("//"));
-//! let buffer = TextBuffer::from_text("fn main() {}\n", kvim_core::BufferBytesMax::default())
-//!     .expect("the text is small");
+//! let buffer = TextBuffer::from_text("fn main() {}\n");
 //! let input = AnalysisInput::new(buffer.revision(), Arc::from(buffer.to_string()));
 //! let analysis = adapter
 //!     .analyze(&input, &mut SyntaxHighlighter::new(), &CancellationToken::new())

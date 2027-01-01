@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use kvim_core::{BufferBytesMax, CharRange, EditTransaction, TextBuffer, TextChange};
+use kvim_core::{CharRange, EditTransaction, TextBuffer, TextChange};
 use kvim_path::WorktreeRelativePath;
 use kvim_workspace::temp::TempDir;
 use kvim_workspace::{FileBuffer, FilePath, SaveIntent, load};
@@ -20,11 +20,7 @@ fn open(env: &Env, directory: &Path, name: &str) -> (Buffers, BufferId) {
         &env.settings.files,
     )
     .expect("the file loads");
-    let text = TextBuffer::from_text(
-        &loaded.text,
-        BufferBytesMax::new(env.settings.files.max_file_bytes).expect("the bound is valid"),
-    )
-    .expect("the text fits");
+    let text = TextBuffer::from_text(&loaded.text);
     Buffers::new(FileBuffer::loaded(text, loaded.target, loaded.identity))
 }
 

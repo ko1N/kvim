@@ -74,9 +74,7 @@ fn spans(document: &MarkupDocument, index: usize) -> &[HighlightSpan] {
 /// an open file takes and never the one that a fence takes.
 #[cfg(feature = "grammar-rust")]
 fn buffer_spans(source: &str) -> Vec<HighlightSpan> {
-    let version = TextBuffer::from_text("", kvim_core::BufferBytesMax::default())
-        .expect("the empty text is small")
-        .version();
+    let version = TextBuffer::from_text("").version();
     LanguageRegistry::first_release()
         .adapter(Path::new("hover.rs"))
         .expect("the Rust adapter owns a .rs path")

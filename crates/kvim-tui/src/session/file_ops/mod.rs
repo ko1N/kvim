@@ -10,7 +10,9 @@ use std::path::PathBuf;
 
 use kvim_core::BufferRevision;
 use kvim_ui::WindowId;
-use kvim_workspace::{BufferId, FilePath, FileRequest, Overwrite, SaveIntent, WriteNotice};
+use kvim_workspace::{
+    BufferId, FilePath, FileRequest, LoadProgress, Overwrite, SaveIntent, WriteNotice,
+};
 
 use crate::embed::EventReservation;
 use crate::language::{AfterSave, PendingPosition};
@@ -46,6 +48,8 @@ pub(super) struct FileOps {
     pub(in crate::session) discards: BTreeMap<BufferId, BufferRevision>,
     /// The file that the running open or reload names.
     pub(in crate::session) subject: String,
+    /// The read bytes of the file that the running open loads.
+    pub(in crate::session) load_progress: Option<LoadProgress>,
     /// The saves without a confirmed outcome when the editor ended.
     pub(in crate::session) unconfirmed: Vec<UnconfirmedWrite>,
     /// The paths that the editor opens.
@@ -329,6 +333,10 @@ impl FileOps {
             !self.activity.is_queued(),
             "the event loop takes the queued request before the next command runs"
         );
+        self.load_progress = match &request {
+            FileRequest::Open(open) => Some(open.progress.clone()),
+            _ => None,
+        };
         self.subject = match &request {
             FileRequest::Open(open) => file_name_of(open.path.as_path()),
             FileRequest::Reload(reload) => reload

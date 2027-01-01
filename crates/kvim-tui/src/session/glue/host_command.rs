@@ -63,17 +63,7 @@ impl Session {
         snapshot: &str,
         window: WindowId,
     ) -> Redraw {
-        let text = match TextBuffer::from_text(
-            snapshot,
-            kvim_core::BufferBytesMax::new(self.env.settings.files.max_file_bytes)
-                .expect("settings are realized"),
-        ) {
-            Ok(text) => text,
-            Err(error) => {
-                self.set_message(error.to_string(), MessageLevel::Error);
-                return Redraw::Needed;
-            }
-        };
+        let text = TextBuffer::from_text(snapshot);
         let buffer = FileBuffer::generated(name, text);
         let Some(id) = self.buffers.insert(buffer) else {
             self.report_buffer_limit();

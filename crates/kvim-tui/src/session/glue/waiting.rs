@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use kvim_input::{InputContext, Mode};
-use kvim_workspace::{BufferId, FileTarget};
+use kvim_workspace::{BufferId, FileTarget, LoadProgress};
 
 use crate::session::clipboard_ops::ClipboardActivity;
 use crate::session::close::QuitScope;
@@ -662,7 +662,18 @@ impl Session {
             }
             PendingFile::Open { .. }
             | PendingFile::InitialOpen { .. }
-            | PendingFile::SourcePresentation(_) => format!("opening {}", self.files.subject),
+            | PendingFile::SourcePresentation(_) => {
+                // A whole file loads page by page, and the notice shows how far.
+                let percent = self
+                    .files
+                    .load_progress
+                    .as_ref()
+                    .and_then(LoadProgress::percent);
+                match percent {
+                    Some(percent) => format!("opening {} {percent} %", self.files.subject),
+                    None => format!("opening {}", self.files.subject),
+                }
+            }
         };
         Some(if stops {
             format!("{what}; Ctrl-C stops waiting")

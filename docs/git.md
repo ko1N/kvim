@@ -336,7 +336,7 @@ marks of the last successful read.
 | Output of the tracked and attribute listings | `OutputBound::Unbounded` | none | Both name every tracked file, so their size follows the repository. |
 | Output of one submodule command after the first | `OutputBound::Unbounded` | none | The listing follows the submodule. |
 | Output of the prefix read | `GIT_PREFIX_OUTPUT_BYTES_MAX` | `WORKTREE_PATH_BYTES_MAX` + 1 | The answer is one line: a suffix of the worktree root. |
-| Output of one committed text | `CommittedTextRequest` | `files.max_file_bytes` and one header line | The limit of a buffer. A longer text gives no marks (`docs/changes.md`). |
+| Output of one committed text | `CommittedTextRequest` | `files.large_file_bytes` and one header line | The large-file threshold. A longer text gives no marks (`docs/changes.md`). |
 | Deadline of one status command | none | none | A newer request, `Ctrl-C`, or the exit ends the read (D-023). |
 
 The parser is pure and defensive. It drops a record that names no known type and

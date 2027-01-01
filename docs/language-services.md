@@ -661,8 +661,8 @@ indents a continuation of that list.
 
 ## Analysis Limits
 
-Analysis has no limit of its own (D-022). The buffer bound of
-[`text-model.md`](text-model.md) covers the bytes and the lines of the source,
+Analysis has no limit of its own (D-022). The large-file threshold of
+[`large-files.md`](large-files.md) covers the bytes and the lines of a loaded source,
 and the text bounds the tree and the spans. The indent query climbs the
 ancestors of one position with a loop, so no depth bound applies. A newer
 revision cancels an older analysis. The cancellation signal alone stops a parse
@@ -1297,7 +1297,7 @@ session keeps serving, and each pending request still ends. A publication for a
 file outside the workspace root describes no open document, so the session
 ignores it.
 
-A text can be below the file bound and above the message bound, because the
+A text can be below the large-file threshold and above the message bound, because the
 protocol escapes it. The session refuses that one message before it writes a
 byte. It gives the document up until the next open, and it reports the refusal
 once. A position behind the end of a line means that end, in front of the line
@@ -1927,7 +1927,7 @@ row below must always agree.
 | Frame body | `LSP_MESSAGE_BYTES_MAX` | 2,147,483,647 B | The protocol counts the body length in a signed 32-bit integer (D-022). The reader allocates as the bytes arrive, so a header that names more bytes than the server sends costs nothing, and a complete document that needs JSON escapes fits. A larger body of the server ends the session with a message that names the size. A larger body of kvim is not written and fails alone. |
 | Request identity | `LSP_REQUESTS_MAX` | 2,147,483,647 | The protocol names an integer identifier in 32 bits (D-022). The identity after the last starts at 1 again and skips a pending request. |
 | Result queue | one slot (not a constant) | 1 result | Every send waits for the host to take the result (back-pressure, D-022), so no result is dropped. |
-| Changed document text | `LSP_DOCUMENT_BYTES_MAX` | 4 MiB | The exact text that one changed-file request supplies. The value matches the file bound of [`text-model.md`](text-model.md), so every buffer that the editor holds also reaches a language server. |
+| Changed document text | `LSP_DOCUMENT_BYTES_MAX` | 20 MiB | The exact text that one changed-file request supplies. The value is the large-file threshold of [`large-files.md`](large-files.md), so every whole file also reaches a language server. |
 | Standard error line | `LSP_STDERR_LINE_BYTES_MAX` | 4 KiB | The size of one read of the standard error. A longer line continues in the next entry, and the editor log bounds the entries (D-022). |
 | Diagnostic pull delay | `LSP_DIAGNOSTIC_PULL_DELAY` | 150 ms | The delay after which a change settles and the session pulls again. The value is `debounce_text_changes` of Neovim 0.12, so one burst of edits starts one pull. |
 
@@ -2195,7 +2195,7 @@ the row must always agree.
 
 | Bound | Constant | Value | Rationale |
 |---|---|---|---|
-| Captured output | `FORMATTER_OUTPUT_BYTES_MAX` | 4 MiB for each stream | Standard output and standard error count separately. The formatted text must fit a buffer, so each stream holds the buffer bound (temporary, D-022). |
+| Captured output | `FORMATTER_OUTPUT_BYTES_MAX` | 20 MiB for each stream | Standard output and standard error count separately. The formatted text is one text in memory, so each stream holds the large-file threshold (D-046). |
 
 kvim also rejects a formatted document above the maximum file size of
 [`text-model.md`](text-model.md), because that document would build a buffer

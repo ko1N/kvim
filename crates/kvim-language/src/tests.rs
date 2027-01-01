@@ -115,8 +115,7 @@ impl Simulation {
     async fn new(seed: u64) -> Self {
         let (harness, mut server) = connected();
         server.handshake().await;
-        let text = TextBuffer::from_text("fn main() {}\n", kvim_core::BufferBytesMax::default())
-            .expect("the text is small");
+        let text = TextBuffer::from_text("fn main() {}\n");
         harness
             .handle()
             .open(

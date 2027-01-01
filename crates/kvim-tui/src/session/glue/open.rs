@@ -12,7 +12,7 @@ use kvim_language::{LanguageFormatter, LanguageServerId};
 use kvim_path::WorktreeRelativePath;
 use kvim_ui::WindowId;
 use kvim_workspace::{
-    BufferId, FileBuffer, FilePath, FileRequest, FileTarget, OpenRequest, OpenedFile,
+    BufferId, FileBuffer, FilePath, FileRequest, FileTarget, LoadProgress, OpenRequest, OpenedFile,
     SCRATCH_BUFFER_NAME,
 };
 
@@ -278,6 +278,7 @@ impl Session {
                 files,
                 state_directory: self.recovery.state_directory.clone(),
                 recovery: self.recovery_lookup(),
+                progress: LoadProgress::default(),
             }),
             pending,
         );

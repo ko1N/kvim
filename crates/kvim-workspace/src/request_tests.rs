@@ -22,8 +22,7 @@ fn load_name(directory: &TempDir, name: &str) -> LoadedFile {
 fn refresh(loaded: &LoadedFile, recorded: Option<FileIdentity>) -> ReloadTrigger {
     ReloadTrigger::Refresh {
         recorded,
-        text: TextBuffer::from_text(&loaded.text, BufferBytesMax::default())
-            .expect("the test text is small"),
+        text: TextBuffer::from_text(&loaded.text),
     }
 }
 
@@ -32,8 +31,6 @@ fn checked(loaded: &LoadedFile, trigger: ReloadTrigger) -> ReloadOutcome {
     let target = ReloadTarget {
         buffer: BufferId::new(1),
         target: loaded.target.clone(),
-        bytes_max: BufferBytesMax::new(FileSettings::default().max_file_bytes)
-            .expect("the default bound is valid"),
         trigger,
     };
     target
@@ -124,7 +121,7 @@ fn a_changed_file_of_a_clean_buffer_gives_the_hunks_and_one_transaction() {
     let directory = TempDir::new("reload-follow");
     directory.file("a.rs", "one\ntwo\nthree\n");
     let loaded = load_name(&directory, "a.rs");
-    let mut buffer = TextBuffer::from_text(&loaded.text, BufferBytesMax::default()).expect("small");
+    let mut buffer = TextBuffer::from_text(&loaded.text);
     directory.file("a.rs", "one\n2\nthree\nfour");
 
     let ReloadOutcome::Followed(change) = checked(&loaded, refresh(&loaded, loaded.identity))
@@ -157,9 +154,8 @@ fn a_changed_file_of_a_dirty_buffer_merges_into_its_snapshot() {
     let directory = TempDir::new("reload-merge");
     directory.file("a.rs", "one\ntwo\nthree\n");
     let loaded = load_name(&directory, "a.rs");
-    let limit = BufferBytesMax::default();
-    let base = TextBuffer::from_text(&loaded.text, limit).expect("small");
-    let mut buffer = TextBuffer::from_text("ONE\ntwo\nthree\n", limit).expect("small");
+    let base = TextBuffer::from_text(&loaded.text);
+    let mut buffer = TextBuffer::from_text("ONE\ntwo\nthree\n");
     directory.file("a.rs", "1\ntwo\nthree\nfour\n");
 
     let trigger = ReloadTrigger::Merge {
@@ -202,7 +198,6 @@ fn a_file_whose_identity_differs_from_the_check_gives_no_result() {
     let target = ReloadTarget {
         buffer: BufferId::new(1),
         target: loaded.target.clone(),
-        bytes_max: BufferBytesMax::default(),
         trigger: refresh(&loaded, loaded.identity),
     };
 

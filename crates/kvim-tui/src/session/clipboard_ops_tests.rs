@@ -7,7 +7,7 @@ use ratatui::layout::Rect;
 use kvim_clipboard::{ClipboardFailure, NoClipboard};
 use kvim_editor::{RegisterValue, Viewport};
 use kvim_runtime::OutputBound;
-use kvim_settings::{FileSettings, WindowSettings};
+use kvim_settings::WindowSettings;
 use kvim_workspace::FileBuffer;
 
 use super::*;
@@ -16,7 +16,7 @@ use crate::session::test_unit::{message_of, sinks};
 use crate::window::Windows;
 
 fn buffers() -> (Buffers, BufferId) {
-    Buffers::new(FileBuffer::scratch(&FileSettings::default()))
+    Buffers::new(FileBuffer::scratch())
 }
 
 fn copy_work() -> ClipboardWork {

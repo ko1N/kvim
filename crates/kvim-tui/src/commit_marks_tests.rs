@@ -1,12 +1,11 @@
-use kvim_core::{BufferBytesMax, TextBuffer, line_difference};
+use kvim_core::{TextBuffer, line_difference};
 
 use super::*;
 
 /// Returns the marks of `new` against `old`.
 fn marks(old: &str, new: &str) -> (LineMarks, usize) {
-    let bound = BufferBytesMax::default();
-    let old = TextBuffer::from_text(old, bound).expect("the text loads");
-    let new = TextBuffer::from_text(new, bound).expect("the text loads");
+    let old = TextBuffer::from_text(old);
+    let new = TextBuffer::from_text(new);
     let difference = line_difference(&old, &new);
     let count = new.line_count();
     (LineMarks::from_hunks(difference.hunks(), count), count)

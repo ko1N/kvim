@@ -120,7 +120,7 @@ impl Sinks {
             }
             CommandOutcome::Rejected => {
                 self.message(
-                    "the result would pass the buffer size limit; nothing changed",
+                    "the command would add more text than one change holds; nothing changed",
                     MessageLevel::Error,
                 );
                 Redraw::Needed

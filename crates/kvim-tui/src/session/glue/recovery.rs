@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use kvim_core::{BufferBytesMax, CharRange, EditTransaction, TextBuffer, TextChange};
+use kvim_core::{CharRange, EditTransaction, TextBuffer, TextChange};
 use kvim_input::Mode;
 use kvim_workspace::{BufferId, OpenedRecovery, RecoveryRecord};
 
@@ -257,12 +257,7 @@ impl Session {
             .char_position(file.text().len_chars())
             .expect("the text length is a valid position");
         let range = CharRange::new(start, end).expect("the complete buffer range ascends");
-        let recovered = TextBuffer::from_text(
-            record.text(),
-            BufferBytesMax::new(self.env.settings.files.max_file_bytes)
-                .expect("settings are realized before recovery"),
-        )
-        .expect("the worker listed only text inside this buffer's bound");
+        let recovered = TextBuffer::from_text(record.text());
         // A recovered empty text holds no line, so its save writes no byte.
         let transaction = if recovered.logical_len_bytes() == 0 {
             let last = file

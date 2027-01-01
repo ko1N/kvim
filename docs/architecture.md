@@ -967,6 +967,25 @@ patch release must not intentionally break a documented public facade.
   - `kvim_workspace::identity(&target)` and `kvim_workspace::save(&target, ...)` are the
     methods `FileTarget::identity` and `FileTarget::save`. A caller writes
     `target.identity()` and `target.save(...)` with the remaining arguments.
+- The large-file design changes how a consumer reads text (D-046, [`large-files.md`](large-files.md)):
+  - `kvim_core`: each read of buffer text returns `TextRead`, a result with the error `NotResident`.
+    This covers `line_text`, `line_len_chars`, `line_is_ascii`, `range_text`, `file_content`, and each position conversion.
+    `byte_offset` and `source_column` return the coordinate result inside it. `TextBuffer::text` reads the whole text.
+    A buffer without pins never fails a read, so a consumer that pins nothing unwraps the result.
+    `TextBuffer::pin_lines`, `pin_all`, `is_resident`, and `draft` are new, and `PAGE_BYTES` names the page.
+  - `kvim_core`: `BufferBytesMax`, `BufferBytesMaxError`, `BUFFER_BYTES_MAX`, `LoadError`, `EditError::TooLarge`,
+    and `TextBuffer::bytes_max` are removed. `TextBuffer::from_text` takes the text alone and returns the buffer.
+    The text of a buffer has no byte limit. `COPIED_TEXT_BYTES_MAX` is 20 MiB and two bytes.
+  - `kvim_editor`: `EditingState::apply` and each other function that reads text return `TextRead`.
+    A host runs a command on copies and drops them on `NotResident`, or it pins nothing.
+    `SearchQuery::matches`, `find`, `find_nth`, and `line_matches`, `matching_bracket`, and `TextObject::range` follow.
+  - `kvim_language`: `document_position` and `buffer_span` return `TextRead`.
+    `buffer_position`, `buffer_range`, `content_changes`, and `FormatEdits::transaction` return their result inside it.
+    `SyntaxTree::edited` returns `TextRead`. `FORMATTER_OUTPUT_BYTES_MAX` is 20 MiB.
+  - `kvim_settings`: `files.max_file_bytes` is now `files.large_file_bytes`, and `FILE_BYTES_MAX` is now
+    `LARGE_FILE_BYTES`. The value is 20 MiB. A host that set the old field sets the new one.
+  - `kvim_lsp`: `LSP_DOCUMENT_BYTES_MAX` is 20 MiB.
+  - `kvim_embed`: `MemoryEditorError::Text` is removed. `MemoryEditor::open` takes a text of any size.
 
 A published enum states which of two kinds it holds, and the attribute follows
 from the kind. An enum whose variant demands a decision from a host stays
@@ -1244,8 +1263,7 @@ Both packages are dev-dependencies. No build of an editor holds them.
 ### The Text Model
 
 This dependency runs inside `kvim-core`, because the text storage is the text
-model. `kvim-core` also uses `thiserror`. Buffer construction uses the core-owned
-`BufferBytesMax`. Composition resolves user and language indent settings into a
+model. `kvim-core` also uses `thiserror`. Composition resolves user and language indent settings into a
 core-owned `IndentPolicy`, so `kvim-core` does not depend on `kvim-settings`.
 
 - `ropey` 1.6
@@ -1304,8 +1322,7 @@ and `kvim-core` holds no case table.
 - `icu_casemap` 2.3
   - Replaces: a local Unicode case mapping table and the rules of special
     cases, for example the sharp s and the final sigma.
-  - May run: in `kvim-editor` only, over the text of one case command, which
-    the buffer limit bounds.
+  - May run: in `kvim-editor` only, over the text of one case command.
   - Cost: compile time and the embedded case data of `icu_casemap_data`, which
     its default features add to the binary.
 

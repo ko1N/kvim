@@ -208,8 +208,7 @@ fn rust() -> &'static dyn LanguageAdapter {
 }
 
 fn buffer(text: &str) -> TextBuffer {
-    TextBuffer::from_text(text, kvim_core::BufferBytesMax::default())
-        .expect("the test text is small")
+    TextBuffer::from_text(text)
 }
 
 /// Analyzes one buffer without a previous tree.
@@ -2406,8 +2405,7 @@ fn a_formatted_document_of_an_obsolete_buffer_generation_is_rejected() {
         .publish(&process_output(Some(0), b"{ }\n"))
         .expect("the program reported success")
         .expect("the program changed the document");
-    let replacement = TextBuffer::from_text("{  }\n", text.bytes_max())
-        .expect("the replacement fits the persistent limit");
+    let replacement = TextBuffer::from_text("{  }\n");
     text.advance_replacement(replacement);
     let cursor = text.char_position(0).expect("the position exists");
 

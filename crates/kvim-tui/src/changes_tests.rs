@@ -2,8 +2,6 @@
 
 use std::sync::Arc;
 
-use kvim_core::BufferBytesMax;
-
 use super::*;
 
 const BUFFER: BufferId = BufferId::new(1);
@@ -20,7 +18,7 @@ fn hunk(old: (usize, usize), new: (usize, usize)) -> LineHunk {
 /// Returns a previous text of ten numbered lines without a source.
 fn old() -> PreviousText {
     let text: String = (0..10).map(|line| format!("old {line}\n")).collect();
-    let text = TextBuffer::from_text(&text, BufferBytesMax::default()).expect("the text is small");
+    let text = TextBuffer::from_text(&text);
     PreviousText::new(Arc::new(text), None)
 }
 
@@ -279,8 +277,7 @@ fn a_step_finds_the_next_or_the_previous_start_and_never_wraps() {
 
 /// Applies the transaction that replaces `span` of `text` with `lines`.
 fn replaced(text: &str, span: (usize, usize), lines: &str) -> Option<String> {
-    let mut buffer =
-        TextBuffer::from_text(text, BufferBytesMax::default()).expect("the text is small");
+    let mut buffer = TextBuffer::from_text(text);
     let cursor = buffer.char_position(0).expect("zero is inside every text");
     let transaction =
         replacing_lines(&buffer, cursor, LineSpan::new(span.0, span.1), lines).unwrap()?;
@@ -318,8 +315,7 @@ fn replacing_lines_replaces_inserts_and_deletes_whole_lines() {
 
 #[test]
 fn lines_text_keeps_each_line_ending() {
-    let text =
-        TextBuffer::from_text("a\r\nb\nc", BufferBytesMax::default()).expect("the text is small");
+    let text = TextBuffer::from_text("a\r\nb\nc");
     assert_eq!(
         lines_text(&text, LineSpan::new(0, 2)).unwrap().as_deref(),
         Some("a\r\nb\n")

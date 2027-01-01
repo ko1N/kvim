@@ -1,4 +1,4 @@
-use kvim_core::{BufferBytesMax, TextBuffer};
+use kvim_core::TextBuffer;
 use kvim_settings::DisplaySettings;
 use kvim_terminal::CellPosition;
 use ratatui::layout::Rect;
@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use super::source_at_cell;
 
 fn buffer(text: &str) -> TextBuffer {
-    TextBuffer::from_text(text, BufferBytesMax::default()).expect("the test text fits")
+    TextBuffer::from_text(text)
 }
 
 fn position(text: &str, cell: CellPosition, first_line: usize, left_column: usize) -> usize {

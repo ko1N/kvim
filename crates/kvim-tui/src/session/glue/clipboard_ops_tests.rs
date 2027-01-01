@@ -274,7 +274,7 @@ fn an_oversized_clipboard_value_never_reaches_the_register() {
     let _ = session.apply_clipboard_result(Ok(clipboard_output(&oversized)));
     assert_eq!(
         message(&session),
-        "the system clipboard holds more than 4 MiB; kvim used its own last copy"
+        "the system clipboard holds more than 20 MiB; kvim used its own last copy"
     );
     assert_eq!(
         session.buffer().to_string(),

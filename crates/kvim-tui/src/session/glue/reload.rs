@@ -105,7 +105,6 @@ impl Session {
                 targets: vec![ReloadTarget {
                     buffer,
                     target: target.clone(),
-                    bytes_max: file.text().bytes_max(),
                     trigger: ReloadTrigger::Read,
                 }],
                 files: self.env.settings.files,
@@ -154,7 +153,6 @@ impl Session {
             targets.push(ReloadTarget {
                 buffer: id,
                 target: target.clone(),
-                bytes_max: file.text().bytes_max(),
                 trigger: if let Some(base) = file.base().filter(|_| file.is_modified()) {
                     ReloadTrigger::Merge {
                         recorded: identity,

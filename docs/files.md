@@ -647,9 +647,8 @@ language server receives it as an ordinary change. An obsolete result starts one
 new check.
 
 `:e`, `:e!`, and `:q!` reload. A reload takes the same path as an ordinary open: the
-same UTF-8 rule and the same restore of the persistent undo file. It also carries the live buffer's
-core-owned byte limit into every replacement and restored snapshot. A file that
-grew past that persistent limit therefore reloads no buffer. kvim reports that,
+same UTF-8 rule and the same restore of the persistent undo file. A file that
+grew past the large-file threshold reloads no buffer. kvim reports that,
 marks the buffer as changed, and keeps its text.
 
 Every window that shows a reloaded buffer keeps its own cursor and its own first
@@ -879,7 +878,7 @@ reports one failure without delaying ordinary open or save work.
 
 The realized `recovery_enabled` setting controls scheduling. The realized
 `recovery_max_bytes` setting bounds recovered text and cannot exceed the
-realized file-size limit. The first release uses a 4 MiB maximum for each.
+realized large-file threshold. Both default to 20 MiB.
 
 ### Open And Lifecycle
 
@@ -1866,7 +1865,7 @@ preview have no deadline: a newer key, a newer selection, or `Esc` stops them
 | Bound | Constant | Value | Rationale |
 |---|---|---|---|
 | Characters of one matched line | `PICKER_MATCH_CHARS_MAX` | 65,535 | The widest row that a terminal reports (`u16`). A longer line shows its start and a mark. |
-| Bytes of one ignore file | `IGNORE_FILE_BYTES_MAX` | 4 MiB | The value is `FILE_BYTES_MAX`, the bound of one file that the editor loads. A larger file applies no rule, and the picker message names it. |
+| Bytes of one ignore file | `IGNORE_FILE_BYTES_MAX` | 20 MiB | The value is `LARGE_FILE_BYTES`, the bound of one text in memory (D-046). A larger file applies no rule, and the picker message names it. |
 | Columns of one matched line | `RIPGREP_COLUMNS_MAX` | 65,535 | The value is `PICKER_MATCH_CHARS_MAX`. `rg --max-columns-preview` sends the start of a longer line instead of omitting it. |
 | Part of one search | `RIPGREP_PART_BYTES` | 64 KiB | A buffer size, not a limit: what one full pipe of Linux holds. The output has no bound, because the user asks for each further part. |
 | Characters of one preview line | `PREVIEW_LINE_CHARS_MAX` | 65,535 | The widest row that a terminal reports. The preview reads line by line to the end of the region, which holds the rows of the preview pane that the request carries, and clips each line. |

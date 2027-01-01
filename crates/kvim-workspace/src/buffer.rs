@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 
 use kvim_core::{BufferRevision, EditError, EditTransaction, TextBuffer, ThreeWayMerge};
 use kvim_path::WorktreeRoot;
-use kvim_settings::FileSettings;
 
 use super::file::{FileIdentity, FileTarget, render_content};
 use super::mutation::{BufferPathUpdate, OpenBuffer};
@@ -110,13 +109,8 @@ pub struct FileBuffer {
 impl FileBuffer {
     /// Creates an empty buffer that holds no file.
     #[must_use]
-    pub fn scratch(files: &FileSettings) -> Self {
-        let text = TextBuffer::from_text(
-            "",
-            kvim_core::BufferBytesMax::new(files.max_file_bytes)
-                .expect("settings are realized before buffers are created"),
-        )
-        .expect("an empty text never passes the file size limit");
+    pub fn scratch() -> Self {
+        let text = TextBuffer::from_text("");
         Self::generated(SCRATCH_BUFFER_NAME, text)
     }
 
@@ -130,14 +124,10 @@ impl FileBuffer {
     /// # Examples
     ///
     /// ```
-    /// use kvim_core::{BufferBytesMax, TextBuffer};
-    /// use kvim_settings::FileSettings;
+    /// use kvim_core::TextBuffer;
     /// use kvim_workspace::FileBuffer;
     ///
-    /// let files = FileSettings::default();
-    /// let limit = BufferBytesMax::new(files.max_file_bytes)
-    ///     .expect("the settings limit is validated");
-    /// let text = TextBuffer::from_text("one\n", limit).expect("the text is short");
+    /// let text = TextBuffer::from_text("one\n");
     /// let buffer = FileBuffer::generated("[Logs]", text);
     /// assert_eq!(buffer.name(), "[Logs]");
     /// assert_eq!(buffer.path(), None);
@@ -334,7 +324,7 @@ impl FileBuffer {
             self.history_baseline = HistoryBaseline::Invalidated;
             // The file holds an older text. A text above the limit cannot
             // occur, because the buffer held it, and it merges nothing.
-            self.base = TextBuffer::from_text(saved_content, self.text.bytes_max()).ok();
+            self.base = Some(TextBuffer::from_text(saved_content));
             return SaveApplyOutcome::Stale;
         }
         debug_assert!(
@@ -463,11 +453,9 @@ fn display_name(path: &Path) -> String {
 /// # Examples
 ///
 /// ```
-/// use kvim_settings::FileSettings;
 /// use kvim_workspace::{Buffers, FileBuffer};
 ///
-/// let files = FileSettings::default();
-/// let (mut buffers, scratch) = Buffers::new(FileBuffer::scratch(&files));
+/// let (mut buffers, scratch) = Buffers::new(FileBuffer::scratch());
 /// assert_eq!(buffers.len(), 1);
 /// assert_eq!(buffers.get(scratch).map(FileBuffer::name), Some("[Scratch]"));
 /// ```

@@ -518,7 +518,7 @@ impl RecoveryState {
                 file.text().revision(),
                 content,
                 cx.env.settings.files.recovery_max_bytes,
-                cx.env.settings.files.max_file_bytes,
+                cx.env.settings.files.large_file_bytes,
             ) {
                 Ok(record) => Change::Write(record),
                 Err(error) => {

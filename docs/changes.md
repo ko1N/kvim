@@ -214,7 +214,7 @@ A check that started after the report and found no change ends it.
 | Ranges of one buffer | none | Structure: one range for each line at most. |
 | Jobs for one buffer | one running, one waiting, for each kind | Structure: the newest request replaces the waiting one. |
 | Base texts | one for each loaded buffer | Structure. The rope shares its storage with the buffer. |
-| Committed text of one file | `files.max_file_bytes` | The limit of a buffer. It is temporary until large files work (D-026). |
+| Committed text of one file | `files.large_file_bytes` | The large-file threshold. A large file gets no commit marks (D-046). |
 | Source label of a host | `NAME_MAX`, 255 bytes | OS: the longest file name. A label is a name of that kind. |
 | Window of one burst | 50 ms | The present `WATCH_COALESCE_WINDOW` (D-007). It is a delay, not a limit. |
 | Highlight lifetime, pause, and resume | none | No timer exists. A state of the input or of the cursor decides. |

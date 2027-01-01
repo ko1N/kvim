@@ -96,8 +96,8 @@ pub(super) struct InputHold {
     inputs: VecDeque<HeldInput>,
     /// The sum of the bytes of the held pastes and literals.
     ///
-    /// The sum never passes the byte limit of one file, because more text than
-    /// one buffer holds can never land (D-017).
+    /// The sum never passes the large-file threshold, the bound of one text in
+    /// memory (D-017, D-046).
     pub(super) paste_bytes: u64,
     /// Whether the editor already reported the full queue.
     full_reported: bool,
@@ -141,7 +141,7 @@ impl InputHold {
     /// Holds one input behind the waiting operation.
     ///
     /// `wait` names the operation that the input waits for, and `max_bytes` is
-    /// the byte limit of one file. A full queue ignores the input and reports
+    /// the large-file threshold. A full queue ignores the input and reports
     /// that once on the message line.
     pub(super) fn push(
         &mut self,

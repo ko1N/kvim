@@ -1,13 +1,12 @@
 //! Tests for the analysis unit, built without a session.
 
-use kvim_settings::EditorSettings;
 use kvim_workspace::FileBuffer;
 
 use super::*;
 use crate::session::test_unit::sinks;
 
 fn scratch() -> (Buffers, BufferId) {
-    Buffers::new(FileBuffer::scratch(&EditorSettings::default().files))
+    Buffers::new(FileBuffer::scratch())
 }
 
 #[test]

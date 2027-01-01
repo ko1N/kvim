@@ -6,6 +6,7 @@ use std::sync::Arc;
 use super::*;
 use crate::durable::inject_failure;
 use crate::temp::{TempDir, bounded, make_fifo};
+use kvim_settings::LARGE_FILE_BYTES;
 
 fn load_name(directory: &TempDir, name: &str) -> LoadedFile {
     load(
@@ -84,7 +85,7 @@ fn a_size_reads_in_its_largest_unit_and_rounds_up() {
 fn an_oversized_file_reports_both_sizes() {
     let directory = TempDir::new("too-large");
     fs::File::create(directory.join("big"))
-        .and_then(|file| file.set_len(5 << 20))
+        .and_then(|file| file.set_len(21 << 20))
         .expect("the directory is writable");
     let error = load(
         &root_of(&directory),
@@ -94,8 +95,30 @@ fn an_oversized_file_reports_both_sizes() {
     .expect_err("the file is above the bound");
     assert_eq!(
         error.to_string(),
-        "5 MiB is more than the 4 MiB that one buffer holds"
+        "21 MiB is more than the 20 MiB that one buffer holds"
     );
+}
+
+#[test]
+fn a_whole_file_up_to_the_threshold_loads_with_its_progress() {
+    let directory = TempDir::new("whole-file");
+    // The threshold itself still is a whole file.
+    let line = "0123456789abcde\n";
+    let text = line.repeat(FileSettings::default().large_file_bytes as usize / line.len());
+    directory.write("whole", &text);
+    let progress = LoadProgress::default();
+
+    let loaded = load_reporting(
+        &root_of(&directory),
+        &WorktreeRelativePath::new("whole").expect("the name is relative"),
+        &FileSettings::default(),
+        &progress,
+    )
+    .expect("a file at the threshold loads");
+
+    assert_eq!(loaded.text.len() as u64, LARGE_FILE_BYTES);
+    assert!(loaded.text == text);
+    assert_eq!(progress.percent(), Some(100));
 }
 
 #[test]

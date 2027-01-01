@@ -50,7 +50,7 @@ pub const UNDO_FILE_CHANGE_BYTES_MAX: usize = 1024 * 1024;
 /// change chain above it.
 ///
 /// Anchor: temporary until an undo file that stores edits (D-022).
-pub const UNDO_FILE_BYTES_MAX: u64 = 8 * 1024 * 1024;
+pub const UNDO_FILE_BYTES_MAX: u64 = 40 * 1024 * 1024;
 
 /// The directory name that holds every undo file.
 const UNDO_DIRECTORY: &str = "kvim/undo";
@@ -215,14 +215,14 @@ impl UndoRecord {
     /// exactly. That check protects the buffer against a stale or damaged
     /// record that passed the header check.
     #[must_use]
-    pub fn restore(&self, content: &str, content_buffer: &TextBuffer) -> Option<TextBuffer> {
+    pub fn restore(&self, content: &str) -> Option<TextBuffer> {
         // The buffer detects its line ending from the base text, so a base text
         // with another line ending would save the file with the wrong
         // terminator.
         if LineEnding::detect(&self.base) != LineEnding::detect(content) {
             return None;
         }
-        let mut buffer = TextBuffer::from_text(&self.base, content_buffer.bytes_max()).ok()?;
+        let mut buffer = TextBuffer::from_text(&self.base);
         for step in &self.steps {
             let cursor = buffer.char_position(step.cursor_before).ok()?;
             let start = buffer.char_position(step.start).ok()?;
@@ -233,7 +233,7 @@ impl UndoRecord {
             let change = TextChange::replace(range, step.inserted.clone());
             buffer.apply(EditTransaction::single(cursor, change)).ok()?;
         }
-        let file = TextBuffer::from_text(content, content_buffer.bytes_max()).ok()?;
+        let file = TextBuffer::from_text(content);
         if buffer.to_string() != file.to_string() {
             return None;
         }

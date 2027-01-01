@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use kvim_core::{BufferBytesMax, BufferRevision, TextBuffer, line_difference};
+use kvim_core::{BufferRevision, TextBuffer, line_difference};
 use kvim_path::{WorktreeRelativePath, WorktreeRoot};
 use kvim_runtime::{ProcessOutput, ProcessRequest};
 use kvim_workspace::{BufferId, Buffers, CommittedText, CommittedTextRequest, GitHead, GitStatus};
@@ -61,7 +61,8 @@ pub(super) struct ScanContext<'a> {
     pub(super) root: &'a Arc<WorktreeRoot>,
     /// The Git state of one absolute path in the last status snapshot.
     pub(super) status: &'a dyn Fn(&Path) -> Option<GitStatus>,
-    pub(super) bytes_max: BufferBytesMax,
+    /// The large-file threshold. A longer committed text gives no marks.
+    pub(super) text_bytes_max: usize,
 }
 
 /// The read of the committed text of one buffer.
@@ -69,7 +70,6 @@ pub(crate) struct CommitTextJob {
     buffer: BufferId,
     key: ReadKey,
     request: CommittedTextRequest,
-    bytes_max: BufferBytesMax,
 }
 
 impl CommitTextJob {
@@ -85,9 +85,9 @@ impl CommitTextJob {
     pub(crate) fn publish(self, output: &ProcessOutput) -> CommitTextResult {
         let base = match self.request.publish(output) {
             Ok(CommittedText::File(bytes)) => String::from_utf8(bytes)
-                .ok()
-                .and_then(|text| TextBuffer::from_text(&text, self.bytes_max).ok())
-                .map_or(Base::Unknown, |text| Base::Text(Arc::new(text))),
+                .map_or(Base::Unknown, |text| {
+                    Base::Text(Arc::new(TextBuffer::from_text(&text)))
+                }),
             Ok(CommittedText::Absent) => Base::Absent,
             Ok(CommittedText::NotFile) | Err(_) => Base::Unknown,
         };
@@ -249,7 +249,7 @@ impl CommitMarks {
                 Arc::clone(cx.root),
                 &head,
                 path.clone(),
-                usize::try_from(cx.bytes_max.get()).unwrap_or(usize::MAX),
+                cx.text_bytes_max,
             );
             let Some(request) = request else {
                 self.settle(id, key, Base::Unknown);
@@ -260,7 +260,6 @@ impl CommitMarks {
                 buffer: id,
                 key,
                 request,
-                bytes_max: cx.bytes_max,
             });
         }
         job

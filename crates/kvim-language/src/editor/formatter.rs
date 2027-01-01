@@ -23,18 +23,19 @@ use kvim_core::{
     TextBuffer, TextChange,
 };
 use kvim_runtime::{OutputBound, ProcessOutput, ProcessRequest, RuntimeError};
-use kvim_settings::FILE_BYTES_MAX;
+use kvim_settings::LARGE_FILE_BYTES;
 
 use crate::server::LanguageServerDeclaration;
 
 /// The captured output of one formatter run, in bytes, for each stream.
 ///
 /// The limit counts standard output and standard error separately. The
-/// formatted text must fit a buffer, so each stream holds the buffer bound
-/// (temporary, D-022).
+/// formatted text is one text in memory, so each stream holds the large-file
+/// threshold.
 ///
-/// Anchor: twice the file bound, temporary with it (D-026). The test `limit_relations` keeps it above the file bound.
-pub const FORMATTER_OUTPUT_BYTES_MAX: usize = 8 * 1024 * 1024;
+/// Anchor: equal to the threshold of 20 MiB (D-046), checked by
+/// `limit_relations`.
+pub const FORMATTER_OUTPUT_BYTES_MAX: usize = LARGE_FILE_BYTES as usize;
 
 /// One argument of an external formatter command.
 ///
@@ -129,8 +130,8 @@ pub enum FormatterFault {
     /// The program wrote nothing for a buffer that holds text.
     #[error("the output is empty")]
     EmptyOutput,
-    /// The formatted document is above the file size bound.
-    #[error("the output is above the file size limit")]
+    /// The formatted document is above the large-file threshold.
+    #[error("the output is above the large-file threshold")]
     OutputTooLarge,
     /// The request was cancelled.
     #[error("the run was cancelled")]
@@ -182,15 +183,14 @@ impl FormatterFailure {
 /// ```
 /// use std::path::PathBuf;
 ///
-/// use kvim_core::{BufferBytesMax, TextBuffer};
+/// use kvim_core::TextBuffer;
 /// use kvim_language::{FormatterArgument, FormatterDeclaration, FormatterRequest};
 ///
 /// static DECLARATION: FormatterDeclaration = FormatterDeclaration {
 ///     program: "formatter",
 ///     args: &[FormatterArgument::DocumentPath],
 /// };
-/// let buffer = TextBuffer::from_text("text\n", BufferBytesMax::default())
-///     .expect("the text is small");
+/// let buffer = TextBuffer::from_text("text\n");
 /// let request = FormatterRequest::new(
 ///     &DECLARATION,
 ///     PathBuf::from("/work/document.txt"),
@@ -251,15 +251,14 @@ impl FormatterRequest {
     /// ```
     /// use std::path::{Path, PathBuf};
     ///
-    /// use kvim_core::{BufferBytesMax, TextBuffer};
+    /// use kvim_core::TextBuffer;
     /// use kvim_language::{FormatterDeclaration, FormatterRequest};
     ///
     /// static DECLARATION: FormatterDeclaration = FormatterDeclaration {
     ///     program: "formatter",
     ///     args: &[],
     /// };
-    /// let buffer = TextBuffer::from_text("text\n", BufferBytesMax::default())
-    ///     .expect("the text is small");
+    /// let buffer = TextBuffer::from_text("text\n");
     /// let request = FormatterRequest::new(
     ///     &DECLARATION,
     ///     PathBuf::from("/work/project/document.txt"),
@@ -353,9 +352,9 @@ impl FormatterRequest {
         if formatted.is_empty() && !self.content.is_empty() {
             return Err(FormatterFailure::Failed(FormatterFault::EmptyOutput));
         }
-        // A document above the file bound would build a buffer that kvim
-        // refuses to load. See `docs/text-model.md`.
-        if formatted.len() as u64 > FILE_BYTES_MAX {
+        // The formatted document is one text in memory, which holds at most
+        // the large-file threshold. See `docs/large-files.md`.
+        if formatted.len() as u64 > LARGE_FILE_BYTES {
             return Err(FormatterFailure::Failed(FormatterFault::OutputTooLarge));
         }
         // The answer is new text, so it follows a buffer that ends every line

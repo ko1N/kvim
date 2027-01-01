@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use kvim_core::{BufferBytesMax, LineHunk, MergeConflict, TextBuffer};
+use kvim_core::{LineHunk, MergeConflict, TextBuffer};
 use kvim_runtime::ProcessOutput;
 use kvim_workspace::GitHead;
 use kvim_workspace::temp::TempDir;
@@ -114,8 +114,7 @@ fn a_conflict_takes_the_lines_of_the_file() {
     let (_directory, _path, mut session) =
         opened_file("session-restore-conflict", "main.rs", "a\nmine\nc\n");
     let buffer = session.active();
-    let file = TextBuffer::from_text("a\ntheirs\nc\n", BufferBytesMax::default())
-        .expect("the text is small");
+    let file = TextBuffer::from_text("a\ntheirs\nc\n");
     let conflict = MergeConflict {
         base: LineSpan::new(1, 2),
         buffer: LineSpan::new(1, 2),
