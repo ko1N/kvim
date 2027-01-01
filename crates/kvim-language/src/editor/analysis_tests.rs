@@ -76,9 +76,7 @@ fn a_walk_of_the_shown_lines_equals_those_lines_of_the_complete_walk() {
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     assert_eq!(
-        shown
-            .showing([0..5], &mut highlighter, &cancelled)
-            .err(),
+        shown.showing([0..5], &mut highlighter, &cancelled).err(),
         Some(AnalysisError::Cancelled)
     );
 }
