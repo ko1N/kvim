@@ -49,12 +49,15 @@ use std::time::SystemTime;
 
 use thiserror::Error;
 
+use kvim_core::TextBuffer;
+
+use super::log::{self, LoggedChange};
 use super::{
-    RECOVERY_DIRECTORY, RECOVERY_RECORD_BYTES_MAX, RECOVERY_RECORD_EXTENSION, RecoveryError,
-    RecoveryRecord, delete_recovery_record, write_recovery_record,
+    RECOVERY_DIRECTORY, RECOVERY_RECORD_EXTENSION, RecoveryBaseline, RecoveryError, RecoveryRecord,
+    RecoveryText, delete_recovery_record, write_recovery_bytes, write_recovery_record,
 };
-use crate::durable::{DurableOutcome, FailurePoint, fail_at};
-use crate::hash::content_hash;
+use crate::durable::{DurableOutcome, FailurePoint, Indeterminate, fail_at};
+use crate::hash::{ContentHasher, content_hash};
 use crate::open::{
     PRIVATE_FILE_MODE, close_state_directory, create_private_directories, open_regular_ambient,
     read_bounded,
@@ -266,23 +269,21 @@ fn inspect(
 
 /// Reads the valid record at one name, with its write time and its byte hash.
 ///
-/// The read applies only the bound of the format. A record above a lower
-/// configured bound is still a record that nothing may replace.
+/// A record has no size bound of its own: its log holds the changes since the
+/// last save.
 fn read_name(path: &Path, target: &Path) -> io::Result<Option<(RecoveryRecord, SystemTime, u64)>> {
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    if !metadata.is_file() || metadata.len() > RECOVERY_RECORD_BYTES_MAX {
+    if !metadata.is_file() {
         return Ok(None);
     }
-    let bytes = read_bounded(path, RECOVERY_RECORD_BYTES_MAX)?;
+    let bytes = read_bounded(path, u64::MAX)?;
     let written = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-    Ok(
-        RecoveryRecord::decode_of(&bytes, target, u64::MAX, u64::MAX)
-            .map(|record| (record, written, content_hash(&bytes))),
-    )
+    Ok(RecoveryRecord::decode_of(&bytes, target)
+        .map(|(record, _)| (record, written, content_hash(&bytes))))
 }
 
 /// What one session knows about the record at its name.
@@ -297,12 +298,27 @@ enum Content {
     Written(u64),
 }
 
+/// The record that this session wrote, so the next checkpoint appends only
+/// its change.
+#[derive(Debug)]
+struct Logged {
+    baseline: RecoveryBaseline,
+    /// The text that the record replays to.
+    text: TextBuffer,
+    /// The bytes of the record up to its last complete entry.
+    valid_bytes: u64,
+    /// The hash of those bytes.
+    hash: ContentHasher,
+}
+
 /// The name that one session holds.
 #[derive(Debug)]
 struct OwnName {
     lock: NameLock,
     record: PathBuf,
     content: Content,
+    /// The record of this session, while [`Content::Written`] holds.
+    logged: Option<Box<Logged>>,
 }
 
 impl OwnName {
@@ -312,6 +328,7 @@ impl OwnName {
             lock,
             record,
             content: Content::Nothing,
+            logged: None,
         }
     }
 
@@ -331,10 +348,56 @@ impl OwnName {
         }
     }
 
-    fn write(&mut self, record: &RecoveryRecord) -> DurableOutcome<(), RecoveryError> {
-        let outcome = write_recovery_record(&self.record, record);
+    /// Appends the change of one checkpoint to the record of this session. A
+    /// record of another baseline, or no record, gets a complete new record.
+    fn write(&mut self, text: &RecoveryText) -> DurableOutcome<(), RecoveryError> {
+        let Ok(content) = text.content() else {
+            return DurableOutcome::Unchanged(RecoveryError::NotResident);
+        };
+        if matches!(self.content, Content::Written(_))
+            && let Some(logged) = self
+                .logged
+                .as_mut()
+                .filter(|logged| logged.baseline == *text.baseline())
+        {
+            let Ok(old) = logged.text.file_content() else {
+                return DurableOutcome::Unchanged(RecoveryError::NotResident);
+            };
+            let Some(change) = LoggedChange::between(&old, &content, text.revision()) else {
+                logged.text = text.text.snapshot();
+                return DurableOutcome::Committed(());
+            };
+            let entry = change.encode();
+            return match log::append(&self.record, logged.valid_bytes, &entry) {
+                Ok(()) => {
+                    logged.valid_bytes += entry.len() as u64;
+                    logged.hash.update(&entry);
+                    logged.text = text.text.snapshot();
+                    self.content = Content::Written(logged.hash.finish());
+                    DurableOutcome::Committed(())
+                }
+                // The next append cuts a torn entry away first.
+                Err(source) => DurableOutcome::Indeterminate(Indeterminate::from_operation(
+                    RecoveryError::Write(source),
+                    Vec::new(),
+                    vec![self.record.clone()],
+                )),
+            };
+        }
+        let bytes = text.record(content).encode();
+        let outcome = write_recovery_bytes(&self.record, &bytes);
         if !matches!(outcome, DurableOutcome::Unchanged(_)) {
-            self.content = Content::Written(content_hash(&record.encode()));
+            let mut hash = ContentHasher::new();
+            hash.update(&bytes);
+            self.content = Content::Written(hash.finish());
+            self.logged = matches!(outcome, DurableOutcome::Committed(())).then(|| {
+                Box::new(Logged {
+                    baseline: text.baseline().clone(),
+                    text: text.text.snapshot(),
+                    valid_bytes: bytes.len() as u64,
+                    hash,
+                })
+            });
         }
         outcome
     }
@@ -347,6 +410,7 @@ impl OwnName {
         let outcome = delete_recovery_record(&self.record);
         if matches!(outcome, DurableOutcome::Committed(())) {
             self.content = Content::Nothing;
+            self.logged = None;
         }
         outcome
     }
@@ -474,14 +538,13 @@ impl RecoveryHandle {
 
     /// Takes a free name and lists the undecided records.
     ///
-    /// A record above `text_max_bytes` is kept and not listed. A repeated call
-    /// lists the records again. It keeps the held name and does not report its
+    /// A repeated call lists the records again. It keeps the held name and does not report its
     /// own lock as another editor.
     ///
     /// # Errors
     ///
     /// Returns the error of a lock file that could not be opened.
-    pub fn claim(&self, text_max_bytes: u64) -> io::Result<RecoveryScan> {
+    pub fn claim(&self) -> io::Result<RecoveryScan> {
         let shared = &*self.0;
         close_state_directory(&shared.state);
         let mut owned = self.owned();
@@ -514,13 +577,11 @@ impl RecoveryHandle {
                     own.get_or_insert_with(|| OwnName::new(lock));
                 }
                 NameState::Undecided(_, record, written, _) => {
-                    if record.text().len() as u64 <= text_max_bytes {
-                        scan.undecided.push(UndecidedRecord {
-                            index,
-                            record: *record,
-                            written,
-                        });
-                    }
+                    scan.undecided.push(UndecidedRecord {
+                        index,
+                        record: *record,
+                        written,
+                    });
                 }
                 NameState::Foreign => scan.open_elsewhere = true,
                 NameState::Unusable => {}
@@ -550,8 +611,9 @@ impl RecoveryHandle {
         })
     }
 
-    /// Writes the record of this session.
-    pub fn write(&self, record: &RecoveryRecord) -> DurableOutcome<Protection, RecoveryError> {
+    /// Writes the checkpoint of this session: its change, or a complete
+    /// record when the session holds none of this baseline yet.
+    pub fn write(&self, record: &RecoveryText) -> DurableOutcome<Protection, RecoveryError> {
         let mut owned = self.owned();
         debug_assert_eq!(
             record.target(),
@@ -788,9 +850,7 @@ fn move_record(
 ) -> DurableOutcome<Option<u64>, RecoveryError> {
     let read = fs::metadata(from)
         .and_then(|metadata| metadata.modified())
-        .and_then(|written| {
-            read_bounded(from, RECOVERY_RECORD_BYTES_MAX).map(|bytes| (bytes, written))
-        });
+        .and_then(|written| read_bounded(from, u64::MAX).map(|bytes| (bytes, written)));
     let (bytes, written) = match read {
         Ok(read) => read,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {

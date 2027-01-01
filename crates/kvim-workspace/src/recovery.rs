@@ -1,16 +1,17 @@
-//! Bounded crash-recovery records for dirty file-backed buffers.
+//! Crash-recovery records for dirty file-backed buffers.
 //!
-//! Recovery records are independent from atomic-save temporary files and
-//! persistent undo records. `docs/files.md` owns their persistence contract.
+//! A record holds the text of its first checkpoint and an appended log of the
+//! later changes. Recovery records are independent from atomic-save temporary
+//! files and persistent undo records. `docs/files.md` owns their persistence
+//! contract.
 
 use cap_std::fs as cap_fs;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::str;
 
-use kvim_core::{BufferGeneration, BufferRevision, BufferVersion};
-use kvim_path::WORKTREE_PATH_BYTES_MAX;
-use kvim_settings::RECOVERY_BYTES_MAX;
+use kvim_core::{BufferGeneration, BufferRevision, BufferVersion, TextBuffer, TextRead};
 use thiserror::Error;
 
 use super::durable::{
@@ -21,22 +22,21 @@ use super::file::{FileTarget, StagingMode, create_staging};
 use super::hash::content_hash;
 use crate::open::{create_private_directories, open_directory, read_bounded};
 
+mod log;
 mod slot;
 
 pub use slot::{
     Protection, RECOVERY_NAMES_MAX, RecoveryHandle, RecoveryRefusal, RecoveryScan, UndecidedRecord,
 };
 
-/// The format version in every recovery record header.
-pub const RECOVERY_RECORD_VERSION: u32 = 2;
-
-/// The largest complete recovery record that the reader accepts.
+/// The format version that kvim writes in every recovery record header.
 ///
-/// The record holds the text of one buffer, at most [`RECOVERY_BYTES_MAX`], the
-/// fixed header, and the path of its file, at most [`WORKTREE_PATH_BYTES_MAX`],
-/// so the sum follows from the layout (D-022).
-pub const RECOVERY_RECORD_BYTES_MAX: u64 =
-    RECOVERY_BYTES_MAX + RECOVERY_HEADER_BYTES + WORKTREE_PATH_BYTES_MAX as u64;
+/// Version 3 appends the log of changes. The reader still lists a version 2
+/// record, which holds one complete text, and never removes it on its own.
+pub const RECOVERY_RECORD_VERSION: u32 = 3;
+
+/// The version of a record that holds one complete text and no log.
+const RECOVERY_RECORD_VERSION_TEXT: u32 = 2;
 
 const RECOVERY_RECORD_MAGIC: [u8; 8] = *b"KVIMRECV";
 const RECOVERY_DIRECTORY: &str = "kvim/recovery";
@@ -46,7 +46,7 @@ const RECOVERY_RECORD_EXTENSION: &str = "kvr";
 /// the version, the text length, and the text hash).
 ///
 /// Anchor: arithmetic over the fields of the record layout, not a limit (D-018).
-const RECOVERY_HEADER_BYTES: u64 = 8 + 4 + 8 * 8;
+const RECOVERY_HEADER_BYTES: usize = 8 + 4 + 8 * 8;
 
 /// The disk state that a recovery record expects before restoration.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -127,30 +127,20 @@ pub struct RecoveryRecord {
 }
 
 impl RecoveryRecord {
-    /// Creates a bounded record for one absolute target.
+    /// Creates a record for one absolute target, with an empty log.
     ///
     /// # Errors
     ///
-    /// Returns [`RecoveryError::TooLarge`] when recovered text exceeds either
-    /// configured bound.
+    /// Returns [`RecoveryError::TargetNotUtf8`] when the target path is not
+    /// UTF-8 text.
     pub fn new(
         target: &FileTarget,
         baseline: RecoveryBaseline,
         revision: BufferRevision,
         text: String,
-        recovery_max_bytes: u64,
-        file_max_bytes: u64,
     ) -> Result<Self, RecoveryError> {
         if target.as_path().to_str().is_none() {
             return Err(RecoveryError::TargetNotUtf8);
-        }
-        let text_bytes = text.len() as u64;
-        let max_bytes = recovery_max_bytes.min(file_max_bytes);
-        if text_bytes > max_bytes {
-            return Err(RecoveryError::TooLarge {
-                bytes: text_bytes,
-                max_bytes,
-            });
         }
         Ok(Self {
             target: target.as_path().to_path_buf(),
@@ -190,7 +180,8 @@ impl RecoveryRecord {
         self.baseline.matches_disk(content)
     }
 
-    /// Encodes this record into its versioned persistence format.
+    /// Encodes this record into its versioned persistence format: the header
+    /// and the complete text, with an empty log.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let target = self
@@ -198,9 +189,8 @@ impl RecoveryRecord {
             .to_str()
             .expect("RecoveryRecord::new accepts only UTF-8 target paths")
             .as_bytes();
-        let mut bytes = Vec::with_capacity(
-            RECOVERY_HEADER_BYTES as usize + target.len() + self.text.len() + 24,
-        );
+        let mut bytes =
+            Vec::with_capacity(RECOVERY_HEADER_BYTES + target.len() + self.text.len() + 24);
         bytes.extend_from_slice(&RECOVERY_RECORD_MAGIC);
         bytes.extend_from_slice(&RECOVERY_RECORD_VERSION.to_le_bytes());
         write_bytes(&mut bytes, target);
@@ -217,36 +207,29 @@ impl RecoveryRecord {
         let mut reader = Reader::new(bytes);
         reader.take(RECOVERY_RECORD_MAGIC.len() + 4)?;
         let recorded = PathBuf::from(String::from_utf8(reader.bytes()?.to_vec()).ok()?);
-        let mut record = Self::decode_of(bytes, &recorded, u64::MAX, u64::MAX)?;
+        let mut record = Self::decode_of(bytes, &recorded)?.0;
         target.to_str()?;
         record.target = target.to_path_buf();
         Some(record)
     }
 
-    /// Decodes a record only when it belongs to `target` and satisfies bounds.
+    /// Decodes a record only when it belongs to `target`.
+    ///
+    /// The text replays every valid entry of the log. A damaged entry ends the
+    /// log, and the changes in front of it stay.
     #[must_use]
-    pub fn decode(
-        bytes: &[u8],
-        target: &FileTarget,
-        recovery_max_bytes: u64,
-        file_max_bytes: u64,
-    ) -> Option<Self> {
-        Self::decode_of(bytes, target.as_path(), recovery_max_bytes, file_max_bytes)
+    pub fn decode(bytes: &[u8], target: &FileTarget) -> Option<Self> {
+        Self::decode_of(bytes, target.as_path()).map(|(record, _)| record)
     }
 
-    fn decode_of(
-        bytes: &[u8],
-        target: &Path,
-        recovery_max_bytes: u64,
-        file_max_bytes: u64,
-    ) -> Option<Self> {
-        if bytes.len() as u64 > RECOVERY_RECORD_BYTES_MAX {
+    /// Decodes a record and returns the bytes up to its last valid entry.
+    fn decode_of(bytes: &[u8], target: &Path) -> Option<(Self, usize)> {
+        let mut reader = Reader::new(bytes);
+        if reader.take(RECOVERY_RECORD_MAGIC.len())? != RECOVERY_RECORD_MAGIC {
             return None;
         }
-        let mut reader = Reader::new(bytes);
-        if reader.take(RECOVERY_RECORD_MAGIC.len())? != RECOVERY_RECORD_MAGIC
-            || reader.u32()? != RECOVERY_RECORD_VERSION
-        {
+        let format = reader.u32()?;
+        if format != RECOVERY_RECORD_VERSION && format != RECOVERY_RECORD_VERSION_TEXT {
             return None;
         }
         let recorded_target = PathBuf::from(String::from_utf8(reader.bytes()?.to_vec()).ok()?);
@@ -258,35 +241,119 @@ impl RecoveryRecord {
         let version = BufferVersion::from_number(reader.u64()?);
         let revision = BufferRevision::new(generation, version);
         let text_bytes = reader.bytes()?;
-        let max_bytes = recovery_max_bytes.min(file_max_bytes);
-        if text_bytes.len() as u64 > max_bytes {
-            return None;
-        }
         let recorded_hash = reader.u64()?;
-        if recorded_hash != content_hash(text_bytes) || !reader.is_finished() {
+        if recorded_hash != content_hash(text_bytes) {
             return None;
         }
-        let text = String::from_utf8(text_bytes.to_vec()).ok()?;
-        Some(Self {
-            target: recorded_target,
+        let text = str::from_utf8(text_bytes).ok()?;
+        let replayed = if format == RECOVERY_RECORD_VERSION {
+            log::replay(text, revision, &mut reader)
+        } else if reader.is_finished() {
+            log::Replayed {
+                text: text.to_owned(),
+                revision,
+                valid_bytes: bytes.len(),
+            }
+        } else {
+            return None;
+        };
+        Some((
+            Self {
+                target: recorded_target,
+                baseline,
+                revision: replayed.revision,
+                text: replayed.text,
+            },
+            replayed.valid_bytes,
+        ))
+    }
+}
+
+/// The text of one checkpoint: a cheap snapshot of the buffer text that a
+/// worker turns into a record or into one appended change.
+#[derive(Debug)]
+pub struct RecoveryText {
+    target: PathBuf,
+    baseline: RecoveryBaseline,
+    text: TextBuffer,
+}
+
+impl Clone for RecoveryText {
+    fn clone(&self) -> Self {
+        Self {
+            target: self.target.clone(),
+            baseline: self.baseline.clone(),
+            text: self.text.snapshot(),
+        }
+    }
+}
+
+impl RecoveryText {
+    /// Takes a snapshot of one buffer text for one absolute target.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RecoveryError::TargetNotUtf8`] when the target path is not
+    /// UTF-8 text.
+    pub fn new(
+        target: &FileTarget,
+        baseline: RecoveryBaseline,
+        text: &TextBuffer,
+    ) -> Result<Self, RecoveryError> {
+        if target.as_path().to_str().is_none() {
+            return Err(RecoveryError::TargetNotUtf8);
+        }
+        Ok(Self {
+            target: target.as_path().to_path_buf(),
             baseline,
-            revision,
-            text,
+            text: text.snapshot(),
         })
+    }
+
+    /// Returns the complete canonical target path.
+    #[must_use]
+    pub fn target(&self) -> &Path {
+        &self.target
+    }
+
+    /// Returns the saved disk baseline.
+    #[must_use]
+    pub const fn baseline(&self) -> &RecoveryBaseline {
+        &self.baseline
+    }
+
+    /// Returns the buffer revision of the snapshot.
+    #[must_use]
+    pub fn revision(&self) -> BufferRevision {
+        self.text.revision()
+    }
+
+    /// Returns the text that a save of the snapshot writes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`kvim_core::NotResident`] while a part of the text is not
+    /// resident.
+    pub fn content(&self) -> TextRead<String> {
+        self.text.file_content()
+    }
+
+    fn record(&self, content: String) -> RecoveryRecord {
+        RecoveryRecord {
+            target: self.target.clone(),
+            baseline: self.baseline.clone(),
+            revision: self.revision(),
+            text: content,
+        }
     }
 }
 
 /// A recovery record could not be written.
 #[derive(Debug, Error)]
 pub enum RecoveryError {
-    /// The record text exceeds the configured recovery or file bound.
-    #[error("the recovery text holds {bytes} bytes; the limit is {max_bytes} bytes")]
-    TooLarge {
-        /// The rejected text size.
-        bytes: u64,
-        /// The effective configured maximum.
-        max_bytes: u64,
-    },
+    /// A part of the checkpoint text is not resident.
+    #[error("the recovery text is not resident")]
+    NotResident,
     /// The recovery record target is not UTF-8 text.
     #[error("the recovery record target is not UTF-8 text")]
     TargetNotUtf8,
@@ -318,16 +385,13 @@ pub fn recovery_record_path(state: &Path, target: &FileTarget) -> PathBuf {
 
 /// Reads and validates one recovery record.
 ///
-/// A malformed, interrupted, oversized, or mismatched record is ignored.
+/// A malformed, interrupted, or mismatched record is ignored. The size of a
+/// record has no bound of its own: its log holds the changes since the last
+/// save.
 #[must_use]
-pub fn read_recovery_record(
-    path: &Path,
-    target: &FileTarget,
-    recovery_max_bytes: u64,
-    file_max_bytes: u64,
-) -> Option<RecoveryRecord> {
-    let bytes = read_bounded(path, RECOVERY_RECORD_BYTES_MAX).ok()?;
-    RecoveryRecord::decode(&bytes, target, recovery_max_bytes, file_max_bytes)
+pub fn read_recovery_record(path: &Path, target: &FileTarget) -> Option<RecoveryRecord> {
+    let bytes = read_bounded(path, u64::MAX).ok()?;
+    RecoveryRecord::decode(&bytes, target)
 }
 
 /// Durably deletes one recovery record through an injected record path.
@@ -354,14 +418,12 @@ pub fn write_recovery_record(
     path: &Path,
     record: &RecoveryRecord,
 ) -> DurableOutcome<(), RecoveryError> {
-    let bytes = record.encode();
-    if bytes.len() as u64 > RECOVERY_RECORD_BYTES_MAX {
-        return DurableOutcome::Unchanged(RecoveryError::TooLarge {
-            bytes: bytes.len() as u64,
-            max_bytes: RECOVERY_RECORD_BYTES_MAX,
-        });
-    }
-    match write_recovery_record_inner(path, &bytes) {
+    write_recovery_bytes(path, &record.encode())
+}
+
+/// Durably replaces one record with complete record bytes.
+fn write_recovery_bytes(path: &Path, bytes: &[u8]) -> DurableOutcome<(), RecoveryError> {
+    match write_recovery_record_inner(path, bytes) {
         Ok(()) => DurableOutcome::Committed(()),
         Err(RecoveryWriteFailure::Unchanged(error)) => DurableOutcome::Unchanged(error),
         Err(RecoveryWriteFailure::Indeterminate {
@@ -545,9 +607,6 @@ impl<'a> Reader<'a> {
 
     fn bytes(&mut self) -> Option<&'a [u8]> {
         let len = usize::try_from(self.u64()?).ok()?;
-        if len as u64 > RECOVERY_RECORD_BYTES_MAX {
-            return None;
-        }
         self.take(len)
     }
 }

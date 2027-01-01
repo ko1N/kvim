@@ -573,8 +573,7 @@ fn opened(
         .map(|state| {
             let handle =
                 RecoveryHandle::new(state.to_path_buf(), loaded.target.as_path().to_path_buf());
-            let text_max = files.recovery_max_bytes.min(files.large_file_bytes);
-            let scan = handle.claim(text_max);
+            let scan = handle.claim();
             Box::new(OpenedRecovery { handle, scan })
         });
     Ok(OpenedFile {

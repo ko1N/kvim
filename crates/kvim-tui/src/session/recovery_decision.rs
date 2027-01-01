@@ -154,7 +154,7 @@ impl RecoveryState {
                 Lane::new(RecoveryHandle::new(state_directory.clone(), target.clone()))
             })
             .request(Step {
-                scan: Some(cx.env.settings.files.recovery_max_bytes),
+                scan: true,
                 ..Step::keep(target)
             });
         Redraw::Needed

@@ -22,14 +22,6 @@ use std::time::Duration;
 /// Code stops its normal tokens.
 pub const LARGE_FILE_BYTES: u64 = 20 * 1024 * 1024;
 
-/// The largest recovery record text that kvim stores, in bytes.
-///
-/// Recovery stores one complete dirty file-backed buffer. The realized recovery
-/// limit cannot exceed the realized threshold.
-///
-/// Anchor: equal to `LARGE_FILE_BYTES` (D-046, D-022).
-pub const RECOVERY_BYTES_MAX: u64 = LARGE_FILE_BYTES;
-
 /// The largest count that the input resolver accepts before one command.
 ///
 /// A larger count runs as this value. Neovim holds counts of this size, and
@@ -484,10 +476,6 @@ pub struct FileSettings {
     pub atomic_save: bool,
     /// Write checkpoints for dirty file-backed buffers that can recover after a crash.
     pub recovery_enabled: bool,
-    /// The largest recovery record text that kvim writes, in bytes.
-    ///
-    /// The realized value cannot exceed [`FileSettings::large_file_bytes`].
-    pub recovery_max_bytes: u64,
     /// The largest file that kvim loads into a buffer, in bytes.
     pub large_file_bytes: u64,
 }
@@ -499,7 +487,6 @@ impl Default for FileSettings {
             format_on_save: true,
             atomic_save: true,
             recovery_enabled: true,
-            recovery_max_bytes: RECOVERY_BYTES_MAX,
             large_file_bytes: LARGE_FILE_BYTES,
         }
     }
@@ -681,18 +668,6 @@ impl EditorSettings {
             self.files.large_file_bytes,
             LARGE_FILE_BYTES,
         )?;
-        validate_bound(
-            "files.recovery_max_bytes",
-            self.files.recovery_max_bytes,
-            RECOVERY_BYTES_MAX,
-        )?;
-        if self.files.recovery_max_bytes > self.files.large_file_bytes {
-            return Err(SettingsError::InvalidBound {
-                field: "files.recovery_max_bytes",
-                max: self.files.large_file_bytes,
-                actual: self.files.recovery_max_bytes,
-            });
-        }
         validate_bound(
             "input.count_max",
             u64::from(self.input.count_max),

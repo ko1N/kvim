@@ -3,8 +3,7 @@ use std::time::Duration;
 
 use super::{
     COUNT_MAX, EditorSettings, IndentSettings, IndentWidth, LARGE_FILE_BYTES,
-    NOTIFICATION_ROWS_MAX, PENDING_KEYS_MAX, RECOVERY_BYTES_MAX, SettingsError, ShiftWidth,
-    SplitRatio,
+    NOTIFICATION_ROWS_MAX, PENDING_KEYS_MAX, SettingsError, ShiftWidth, SplitRatio,
 };
 
 fn cells(value: u8) -> NonZeroU8 {
@@ -101,33 +100,6 @@ fn settings_realization_rejects_invalid_public_numeric_bounds() {
         assert!(matches!(
             settings.realize(),
             Err(SettingsError::InvalidBound { .. } | SettingsError::ZeroBound { .. })
-        ));
-    }
-}
-
-#[test]
-fn settings_realization_rejects_invalid_recovery_limits() {
-    for files in [
-        super::FileSettings {
-            recovery_max_bytes: RECOVERY_BYTES_MAX + 1,
-            ..super::FileSettings::default()
-        },
-        super::FileSettings {
-            large_file_bytes: LARGE_FILE_BYTES - 1,
-            recovery_max_bytes: LARGE_FILE_BYTES,
-            ..super::FileSettings::default()
-        },
-    ] {
-        let settings = EditorSettings {
-            files,
-            ..EditorSettings::default()
-        };
-        assert!(matches!(
-            settings.realize(),
-            Err(SettingsError::InvalidBound {
-                field: "files.recovery_max_bytes",
-                ..
-            })
         ));
     }
 }

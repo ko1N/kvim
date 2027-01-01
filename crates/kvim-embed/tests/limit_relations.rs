@@ -15,8 +15,8 @@ use kvim_language::FORMATTER_OUTPUT_BYTES_MAX;
 use kvim_lsp::{LSP_DOCUMENT_BYTES_MAX, LSP_MESSAGE_BYTES_MAX};
 use kvim_path::{WORKTREE_PATH_BYTES_MAX, WORKTREE_PATH_COMPONENTS_MAX};
 use kvim_runtime::{RuntimeLimits, WATCH_BLOCKING_THREADS, parallelism};
-use kvim_settings::{LARGE_FILE_BYTES, PENDING_KEYS_MAX, RECOVERY_BYTES_MAX};
-use kvim_workspace::{IGNORE_FILE_BYTES_MAX, RECOVERY_RECORD_BYTES_MAX};
+use kvim_settings::{LARGE_FILE_BYTES, PENDING_KEYS_MAX};
+use kvim_workspace::IGNORE_FILE_BYTES_MAX;
 
 /// The bytes that one escaped byte of a document takes in a JSON string, at
 /// most: `\u00XX`.
@@ -27,9 +27,8 @@ const MESSAGE_ENVELOPE_BYTES: usize = 64 * 1024;
 
 #[test]
 fn one_text_bound_holds_for_every_owner_of_one_text() {
-    // The recovery text, the ignore file, and the document that a server
-    // reads all hold one text in memory, at most the large-file threshold.
-    assert_eq!(RECOVERY_BYTES_MAX, LARGE_FILE_BYTES);
+    // The ignore file and the document that a server reads hold one text in
+    // memory, at most the large-file threshold.
     assert_eq!(IGNORE_FILE_BYTES_MAX, LARGE_FILE_BYTES);
     assert_eq!(LSP_DOCUMENT_BYTES_MAX as u64, LARGE_FILE_BYTES);
     // A copy holds a whole file and the two bytes of one CRLF line ending.
@@ -37,12 +36,6 @@ fn one_text_bound_holds_for_every_owner_of_one_text() {
     assert_eq!(REGISTER_BYTES_MAX, COPIED_TEXT_BYTES_MAX);
     // A formatter writes the text of one whole file to each stream.
     assert_eq!(FORMATTER_OUTPUT_BYTES_MAX as u64, LARGE_FILE_BYTES);
-}
-
-#[test]
-fn a_recovery_record_holds_the_largest_text_and_the_longest_path() {
-    let path = WORKTREE_PATH_BYTES_MAX as u64;
-    assert!(RECOVERY_RECORD_BYTES_MAX >= RECOVERY_BYTES_MAX + path);
 }
 
 #[test]

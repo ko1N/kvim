@@ -495,8 +495,6 @@ fn open_lists_a_recovery_record_without_replacing_disk_text() {
                 kvim_core::BufferVersion::from_number(2),
             ),
             "recovered\n".to_owned(),
-            1024,
-            1024,
         )
         .expect("the recovery text fits");
         let state = directory.join("state");
@@ -532,7 +530,7 @@ fn open_lists_a_recovery_record_without_replacing_disk_text() {
 }
 
 #[test]
-fn open_ignores_malformed_and_configured_oversize_recovery() {
+fn open_ignores_a_malformed_recovery_record() {
     let directory = TempDir::new("open-invalid-recovery");
     let path = directory.write("main.rs", "disk\n");
     let root = root(&directory);
@@ -545,46 +543,22 @@ fn open_ignores_malformed_and_configured_oversize_recovery() {
         .expect("the recovery directory is writable");
     fs::write(&record_path, b"malformed").expect("the recovery record is writable");
 
-    for maximum in [1024, 4] {
-        if maximum == 4 {
-            let record = RecoveryRecord::new(
-                &loaded.target,
-                RecoveryBaseline::saved("disk\n"),
-                kvim_core::BufferRevision::new(
-                    kvim_core::BufferGeneration::from_number(1),
-                    kvim_core::BufferVersion::from_number(2),
-                ),
-                "recovered\n".to_owned(),
-                1024,
-                1024,
-            )
-            .expect("the recovery text fits its write-time bound");
-            assert!(matches!(
-                write_recovery_record(&record_path, &record),
-                DurableOutcome::Committed(())
-            ));
-        }
-        let settings = FileSettings {
-            recovery_max_bytes: maximum,
-            ..FileSettings::default()
-        };
-        let opened = FileRequest::Open(OpenRequest {
-            root: Arc::clone(&root),
-            path: crate::FilePath::Contained(relative.clone()),
-            files: settings,
-            state_directory: Some(state.clone()),
-            recovery: RecoveryLookup::Claim,
-            progress: LoadProgress::default(),
-        })
-        .run();
-        let FileResult::Opened { outcome, .. } = opened else {
-            panic!("an open request returns an open result");
-        };
-        let opened = outcome.expect("invalid recovery never fails disk open");
-        assert_eq!(opened.text.to_string(), "disk\n");
-        let scan = opened.recovery.expect("the open claims a name").scan;
-        assert!(scan.expect("the lock files open").undecided.is_empty());
-    }
+    let opened = FileRequest::Open(OpenRequest {
+        root: Arc::clone(&root),
+        path: crate::FilePath::Contained(relative),
+        files: FileSettings::default(),
+        state_directory: Some(state),
+        recovery: RecoveryLookup::Claim,
+        progress: LoadProgress::default(),
+    })
+    .run();
+    let FileResult::Opened { outcome, .. } = opened else {
+        panic!("an open request returns an open result");
+    };
+    let opened = outcome.expect("invalid recovery never fails disk open");
+    assert_eq!(opened.text.to_string(), "disk\n");
+    let scan = opened.recovery.expect("the open claims a name").scan;
+    assert!(scan.expect("the lock files open").undecided.is_empty());
 }
 
 #[test]
@@ -1299,8 +1273,6 @@ fn every_state_file_is_closed_to_other_users() {
             kvim_core::BufferVersion::from_number(2),
         ),
         "recovered\n".to_owned(),
-        1024,
-        1024,
     )
     .expect("the recovery text fits");
     let record_path = recovery_record_path(&state, &loaded.target);

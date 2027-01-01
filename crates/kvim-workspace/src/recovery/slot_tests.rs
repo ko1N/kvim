@@ -4,9 +4,9 @@ use std::process::{Command, Stdio};
 use kvim_core::{BufferGeneration, BufferRevision, BufferVersion};
 
 use super::*;
-use crate::RecoveryBaseline;
 use crate::durable::inject_failure;
 use crate::temp::TempDir;
+use crate::{RecoveryBaseline, RecoveryText};
 
 /// Names the state directory for the child process of the process test.
 const CHILD_STATE: &str = "KVIM_TEST_LOCK_STATE";
@@ -28,6 +28,15 @@ fn record(text: &str) -> RecoveryRecord {
     }
 }
 
+/// Returns the checkpoint of one session text.
+fn checkpoint(text: &str) -> RecoveryText {
+    RecoveryText {
+        target: target(),
+        baseline: RecoveryBaseline::Missing,
+        text: TextBuffer::from_text(text),
+    }
+}
+
 /// Writes a record at one name and gives it a distinct write time.
 fn store(state: &Path, index: u16, text: &str) -> PathBuf {
     let path = record_name(state, &target(), index);
@@ -46,7 +55,7 @@ fn store(state: &Path, index: u16, text: &str) -> PathBuf {
 
 fn claimed(state: &Path) -> (RecoveryHandle, RecoveryScan) {
     let handle = RecoveryHandle::new(state.to_path_buf(), target());
-    let scan = handle.claim(u64::MAX).expect("the lock files open");
+    let scan = handle.claim().expect("the lock files open");
     (handle, scan)
 }
 
@@ -84,12 +93,12 @@ fn a_session_takes_a_free_name_and_lists_the_others_newest_first() {
     assert!(!scan.open_elsewhere);
     // A damaged record counts as a free name, so it is the name of the session.
     assert!(matches!(
-        handle.write(&record("own")),
+        handle.write(&checkpoint("own")),
         DurableOutcome::Committed(Protection::Protected)
     ));
     assert_eq!(
         read_name(&damaged, &target()).unwrap().unwrap().0.text(),
-        "own"
+        "own\n"
     );
     assert_eq!(older, record_name(state, &target(), 0));
 
@@ -139,7 +148,7 @@ fn a_file_has_588_names() {
     assert_eq!(scan.protection, Protection::Unprotected);
     assert!(scan.open_elsewhere);
     assert!(matches!(
-        extra.write(&record("lost")),
+        extra.write(&checkpoint("lost")),
         DurableOutcome::Committed(Protection::Unprotected)
     ));
     assert!(!entries(state).iter().any(|name| name.ends_with(".kvr")));
@@ -211,7 +220,7 @@ fn a_file_system_without_locks_deletes_only_what_the_session_wrote() {
 
     assert!(matches!(handle.delete(), DurableOutcome::Committed(())));
     assert!(matches!(
-        handle.write(&record("own")),
+        handle.write(&checkpoint("own")),
         DurableOutcome::Committed(Protection::Protected)
     ));
     assert_eq!(
@@ -219,7 +228,10 @@ fn a_file_system_without_locks_deletes_only_what_the_session_wrote() {
         "other"
     );
     let own = record_name(state, &target(), 1);
-    assert_eq!(read_name(&own, &target()).unwrap().unwrap().0.text(), "own");
+    assert_eq!(
+        read_name(&own, &target()).unwrap().unwrap().0.text(),
+        "own\n"
+    );
 }
 
 /// Claims a session without locks and adopts the crash record at one name.
@@ -247,14 +259,14 @@ fn a_restore_without_locks_keeps_the_name_of_the_record() {
     let handle = adopted_without_locks(state);
 
     assert!(matches!(
-        handle.write(&record("restored")),
+        handle.write(&checkpoint("restored")),
         DurableOutcome::Committed(Protection::Protected)
     ));
     assert_eq!(records(state).len(), 1);
     let path = record_name(state, &target(), 0);
     assert_eq!(
         read_name(&path, &target()).unwrap().unwrap().0.text(),
-        "restored"
+        "restored\n"
     );
 }
 
@@ -282,7 +294,7 @@ fn a_move_keeps_the_order_of_the_records() {
     assert_eq!(pairs.len(), 2);
     assert!(failures.is_empty());
     let reopened = RecoveryHandle::new(state.clone(), moved);
-    let scan = reopened.claim(u64::MAX).expect("the lock files open");
+    let scan = reopened.claim().expect("the lock files open");
     assert_eq!(texts(&scan), ["newer", "older"]);
 }
 
@@ -338,12 +350,12 @@ fn a_repeated_claim_keeps_the_name_and_reports_no_other_editor() {
     let state = &directory.path;
     let (handle, _) = claimed(state);
     assert!(matches!(
-        handle.write(&record("own")),
+        handle.write(&checkpoint("own")),
         DurableOutcome::Committed(Protection::Protected)
     ));
     store(state, 1, "older");
 
-    let scan = handle.claim(u64::MAX).expect("the lock files open");
+    let scan = handle.claim().expect("the lock files open");
 
     assert_eq!(texts(&scan), ["older"]);
     assert!(!scan.open_elsewhere);

@@ -8,12 +8,10 @@ use kvim_path::{WorktreeRelativePath, WorktreeRoot};
 use kvim_settings::FileSettings;
 
 use super::*;
-use crate::DurableOutcome;
 use crate::durable::{FailurePoint, RecoveryAction, inject_failure};
 use crate::file;
 use crate::temp::TempDir;
-
-const MAX_BYTES: u64 = 128;
+use crate::{DurableOutcome, Protection};
 
 fn target(directory: &TempDir, name: &str) -> FileTarget {
     let root = Arc::new(WorktreeRoot::open(&directory.path).expect("the worktree exists"));
@@ -37,8 +35,6 @@ fn record(target: &FileTarget) -> RecoveryRecord {
             BufferVersion::from_number(7),
         ),
         "recovered\n".to_owned(),
-        MAX_BYTES,
-        MAX_BYTES,
     )
     .expect("the recovery text fits")
 }
@@ -50,7 +46,7 @@ fn recovery_record_round_trip_is_complete() {
     let record = record(&target);
 
     assert_eq!(
-        RecoveryRecord::decode(&record.encode(), &target, MAX_BYTES, MAX_BYTES),
+        RecoveryRecord::decode(&record.encode(), &target),
         Some(record)
     );
 }
@@ -62,34 +58,11 @@ fn malformed_and_truncated_records_are_ignored() {
     let record = record(&target);
     let encoded = record.encode();
 
-    assert!(RecoveryRecord::decode(&[], &target, MAX_BYTES, MAX_BYTES).is_none());
-    assert!(
-        RecoveryRecord::decode(&encoded[..encoded.len() - 1], &target, MAX_BYTES, MAX_BYTES)
-            .is_none()
-    );
+    assert!(RecoveryRecord::decode(&[], &target).is_none());
+    assert!(RecoveryRecord::decode(&encoded[..encoded.len() - 1], &target).is_none());
     let mut malformed = encoded;
     malformed[0] = b'X';
-    assert!(RecoveryRecord::decode(&malformed, &target, MAX_BYTES, MAX_BYTES).is_none());
-}
-
-#[test]
-fn oversized_recovered_text_is_rejected() {
-    let directory = TempDir::new("recovery-oversized");
-    let target = target(&directory, "main.rs");
-    assert!(matches!(
-        RecoveryRecord::new(
-            &target,
-            RecoveryBaseline::Missing,
-            BufferRevision::new(
-                BufferGeneration::from_number(0),
-                BufferVersion::from_number(1)
-            ),
-            "x".repeat((MAX_BYTES + 1) as usize),
-            MAX_BYTES,
-            MAX_BYTES,
-        ),
-        Err(RecoveryError::TooLarge { .. })
-    ));
+    assert!(RecoveryRecord::decode(&malformed, &target).is_none());
 }
 
 #[test]
@@ -100,7 +73,7 @@ fn target_mismatch_rejects_a_hash_collision_path() {
     let record = record(&first);
 
     assert!(
-        RecoveryRecord::decode(&record.encode(), &second, MAX_BYTES, MAX_BYTES).is_none(),
+        RecoveryRecord::decode(&record.encode(), &second).is_none(),
         "the complete target prevents a colliding filename from selecting this record"
     );
 }
@@ -117,13 +90,11 @@ fn missing_baseline_round_trips() {
             BufferVersion::from_number(1),
         ),
         "new\n".to_owned(),
-        MAX_BYTES,
-        MAX_BYTES,
     )
     .expect("the text fits");
 
     assert!(matches!(
-        RecoveryRecord::decode(&record.encode(), &target, MAX_BYTES, MAX_BYTES)
+        RecoveryRecord::decode(&record.encode(), &target)
             .expect("the record is valid")
             .baseline(),
         RecoveryBaseline::Missing
@@ -210,8 +181,6 @@ fn interrupted_write_keeps_the_previous_record() {
             BufferVersion::from_number(8),
         ),
         "replacement\n".to_owned(),
-        MAX_BYTES,
-        MAX_BYTES,
     )
     .expect("the replacement fits");
     let temporary = path
@@ -221,7 +190,7 @@ fn interrupted_write_keeps_the_previous_record() {
     fs::write(&temporary, replacement.encode()).expect("the temporary record writes");
 
     assert_eq!(
-        read_recovery_record(&path, &target, MAX_BYTES, MAX_BYTES),
+        read_recovery_record(&path, &target),
         Some(previous),
         "an interrupted temporary write does not replace the current record"
     );
@@ -244,27 +213,136 @@ fn recovery_path_uses_the_injected_state_directory() {
     assert!(path.extension().is_some_and(|extension| extension == "kvr"));
 }
 
-#[test]
-fn the_largest_record_fits_the_record_bound() {
-    // The text at its bound, the longest path, and the baseline with its largest
-    // variant fill every field of the layout.
-    let record = RecoveryRecord {
-        target: PathBuf::from("x".repeat(kvim_path::WORKTREE_PATH_BYTES_MAX)),
-        baseline: RecoveryBaseline::Saved {
-            len_bytes: u64::MAX,
-            content_hash: u64::MAX,
-        },
-        revision: BufferRevision::new(
-            BufferGeneration::from_number(u64::MAX),
-            BufferVersion::from_number(u64::MAX),
-        ),
-        text: "a".repeat(usize::try_from(kvim_settings::RECOVERY_BYTES_MAX).expect("fits")),
-    };
+fn checkpoint(target: &FileTarget, baseline: RecoveryBaseline, text: &str) -> RecoveryText {
+    RecoveryText::new(target, baseline, &kvim_core::TextBuffer::from_text(text))
+        .expect("the target is UTF-8 text")
+}
 
-    assert!(record.encode().len() as u64 <= RECOVERY_RECORD_BYTES_MAX);
-    assert_eq!(
-        record.encode().len() as u64,
-        RECOVERY_RECORD_BYTES_MAX,
-        "the bound is the exact size of the largest record"
+fn committed(outcome: DurableOutcome<Protection, RecoveryError>) {
+    assert!(matches!(
+        outcome,
+        DurableOutcome::Committed(Protection::Protected)
+    ));
+}
+
+fn record_len(path: &Path) -> u64 {
+    fs::metadata(path).expect("the record exists").len()
+}
+
+#[test]
+fn one_edit_of_a_large_text_appends_its_change() {
+    let directory = TempDir::new("recovery-append");
+    let target = target(&directory, "main.rs");
+    let state = directory.join("state");
+    let handle = RecoveryHandle::new(state.clone(), target.as_path().to_path_buf());
+    let path = recovery_record_path(&state, &target);
+    let baseline = RecoveryBaseline::saved("saved\n");
+    let line = "a line of a file at the large-file threshold\n";
+    let text =
+        line.repeat(usize::try_from(kvim_settings::LARGE_FILE_BYTES).expect("fits") / line.len());
+    committed(handle.write(&checkpoint(&target, baseline.clone(), &text)));
+    let first = record_len(&path);
+
+    let mut edited = text.clone();
+    edited.insert_str(text.len() / 2, "an edit\n");
+    committed(handle.write(&checkpoint(&target, baseline.clone(), &edited)));
+    let appended = record_len(&path) - first;
+    assert!(
+        appended < 128,
+        "the record grows by the change, here {appended} bytes, not by the text"
     );
+    let read = read_recovery_record(&path, &target).expect("the record is valid");
+    assert_eq!((read.text(), read.baseline()), (edited.as_str(), &baseline));
+}
+
+#[test]
+fn a_damaged_tail_keeps_the_changes_before_it() {
+    let directory = TempDir::new("recovery-damaged-tail");
+    let target = target(&directory, "main.rs");
+    let state = directory.join("state");
+    let handle = RecoveryHandle::new(state.clone(), target.as_path().to_path_buf());
+    let path = recovery_record_path(&state, &target);
+    let baseline = RecoveryBaseline::saved("saved\n");
+    for text in ["one\n", "one\ntwo\n", "one\ntwo\nthree\n"] {
+        committed(handle.write(&checkpoint(&target, baseline.clone(), text)));
+    }
+    let bytes = fs::read(&path).expect("the record reads");
+    fs::write(&path, &bytes[..bytes.len() - 3]).expect("the record writes");
+    let read = read_recovery_record(&path, &target).expect("the record is valid");
+    assert_eq!(read.text(), "one\ntwo\n");
+}
+
+#[test]
+fn a_failed_append_leaves_the_record_and_the_next_one_succeeds() {
+    let directory = TempDir::new("recovery-failed-append");
+    let target = target(&directory, "main.rs");
+    let state = directory.join("state");
+    let handle = RecoveryHandle::new(state.clone(), target.as_path().to_path_buf());
+    let path = recovery_record_path(&state, &target);
+    let baseline = RecoveryBaseline::saved("saved\n");
+    committed(handle.write(&checkpoint(&target, baseline.clone(), "one\n")));
+
+    inject_failure(FailurePoint::RecoveryWrite);
+    assert!(matches!(
+        handle.write(&checkpoint(&target, baseline.clone(), "one\ntwo\n")),
+        DurableOutcome::Indeterminate(_)
+    ));
+    let read = read_recovery_record(&path, &target).expect("the record is valid");
+    assert_eq!(read.text(), "one\n");
+    committed(handle.write(&checkpoint(&target, baseline, "one\nthree\n")));
+    let read = read_recovery_record(&path, &target).expect("the record is valid");
+    assert_eq!(read.text(), "one\nthree\n");
+}
+
+#[test]
+fn a_changed_baseline_starts_a_complete_record() {
+    let directory = TempDir::new("recovery-changed-baseline");
+    let target = target(&directory, "main.rs");
+    let state = directory.join("state");
+    let handle = RecoveryHandle::new(state.clone(), target.as_path().to_path_buf());
+    let path = recovery_record_path(&state, &target);
+    committed(handle.write(&checkpoint(
+        &target,
+        RecoveryBaseline::saved("a\n"),
+        "a\nb\n",
+    )));
+    committed(handle.write(&checkpoint(
+        &target,
+        RecoveryBaseline::saved("a\n"),
+        "a\nbc\n",
+    )));
+
+    let saved = RecoveryBaseline::saved("a\nbc\n");
+    committed(handle.write(&checkpoint(&target, saved.clone(), "a\nbcd\n")));
+    let read = read_recovery_record(&path, &target).expect("the record is valid");
+    assert_eq!((read.text(), read.baseline()), ("a\nbcd\n", &saved));
+    let complete = RecoveryRecord::new(&target, saved, read.revision(), "a\nbcd\n".to_owned())
+        .expect("the target is UTF-8 text");
+    assert_eq!(
+        fs::read(&path).expect("the record reads"),
+        complete.encode(),
+        "the record holds no change of the old baseline"
+    );
+}
+
+#[test]
+fn a_version_two_record_is_listed_and_kept() {
+    let directory = TempDir::new("recovery-version-two");
+    let target = target(&directory, "main.rs");
+    let state = directory.join("state");
+    let path = recovery_record_path(&state, &target);
+    let old = record(&target);
+    let mut bytes = old.encode();
+    bytes[8..12].copy_from_slice(&2_u32.to_le_bytes());
+    fs::create_dir_all(path.parent().expect("the record has a directory"))
+        .expect("the directory is writable");
+    fs::write(&path, &bytes).expect("the record writes");
+
+    let handle = RecoveryHandle::new(state, target.as_path().to_path_buf());
+    let scan = handle.claim().expect("the lock files open");
+    assert_eq!(scan.undecided.len(), 1);
+    assert_eq!(scan.undecided[0].record(), &old);
+    committed(handle.write(&checkpoint(&target, RecoveryBaseline::Missing, "own\n")));
+    assert!(matches!(handle.delete(), DurableOutcome::Committed(())));
+    assert_eq!(fs::read(&path).expect("the old record stays"), bytes);
 }

@@ -66,7 +66,7 @@ impl Session {
     /// Reports whether a crash-recovery record holds the text of one modified
     /// buffer, once the queued checkpoint work ends.
     pub(in crate::session) fn keeps_recovery_record(&self, buffer: BufferId) -> bool {
-        self.recovery.keeps_record(buffer, &self.env, &self.buffers)
+        self.recovery.keeps_record(buffer, &self.buffers)
     }
 
     pub(crate) fn has_queued_recovery_work(&self) -> bool {

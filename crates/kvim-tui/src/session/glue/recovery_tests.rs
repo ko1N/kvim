@@ -3,7 +3,6 @@
 use ratatui::layout::Rect;
 
 use kvim_input::Command;
-use kvim_settings::EditorSettings;
 use kvim_terminal::{Key, KeyCode, TerminalEvent};
 use kvim_workspace::temp::{DirectorySyncFailure, TempDir, fail_next_save_directory_sync};
 use kvim_workspace::{
@@ -14,7 +13,6 @@ use kvim_workspace::{
 use crate::embed::{EditorEvent, EditorInstanceId};
 use crate::session::confirm::ConfirmedAction;
 use crate::session::recovery::{Change, RecoveryRefused};
-use crate::session::test_root;
 
 use super::*;
 use crate::session::test_support::*;
@@ -245,19 +243,6 @@ fn a_recovery_decision_answers_only_its_own_editor_and_candidate() {
         RecoveryBaseline::saved("disk\n"),
         "recovered\n",
     );
-    let mut settings = EditorSettings::default();
-    settings.files.recovery_max_bytes = 4;
-    let mut bounded = Session::new(
-        Rect::new(0, 0, 80, 24),
-        settings,
-        test_root(directory.path.clone()),
-    )
-    .with_state_directory(directory.join("state"));
-    bounded.open_path(path.clone());
-    run_file_request(&mut bounded);
-    assert!(bounded.pending_recovery().is_none());
-    assert!(record_path.exists());
-    drop(bounded);
 
     let mut session = recovery_session(&directory, &path);
     let identity = session.pending_recovery().expect("the record is listed");
@@ -317,7 +302,10 @@ fn recovery_checkpoints_submit_once_and_coalesce_the_newest_pending_edit() {
         .take_recovery_checkpoint()
         .expect("completion releases the newest pending checkpoint");
     assert!(written(&pending).revision() > first_revision);
-    assert_eq!(written(&pending).text(), "abcone\n");
+    assert_eq!(
+        written(&pending).content().expect("the text is resident"),
+        "abcone\n"
+    );
 }
 
 #[test]
@@ -500,7 +488,10 @@ fn save_keeps_an_active_checkpoint_as_the_barrier_for_a_newer_edit() {
     let newest = session
         .take_recovery_checkpoint()
         .expect("the post-save edit follows the completed checkpoint");
-    assert_eq!(written(&newest).text(), "abone\n");
+    assert_eq!(
+        written(&newest).content().expect("the text is resident"),
+        "abone\n"
+    );
     assert_eq!(
         written(&newest).baseline(),
         &RecoveryBaseline::saved("aone\n"),
@@ -565,7 +556,10 @@ fn path_retarget_keeps_the_active_checkpoint_as_the_new_target_barrier() {
         .take_recovery_checkpoint()
         .expect("the retargeted edit follows the old-target checkpoint");
     assert_eq!(newest.step.target, moved);
-    assert_eq!(written(&newest).text(), "abone\n");
+    assert_eq!(
+        written(&newest).content().expect("the text is resident"),
+        "abone\n"
+    );
 }
 
 #[test]

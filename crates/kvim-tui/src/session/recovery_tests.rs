@@ -257,22 +257,16 @@ fn closing_a_buffer_asks_no_more_and_keeps_the_decisions_that_run() {
 }
 
 #[test]
-fn a_record_is_kept_while_the_text_fits_and_the_lane_did_not_warn() {
+fn a_record_is_kept_while_the_lane_did_not_warn() {
     let directory = TempDir::new("recovery-unit-keeps");
-    let mut env = env(&directory.path);
+    let env = env(&directory.path);
     let (mut buffers, id) = open(&env, &directory.path, "main.rs", "disk\n");
     modify(&mut buffers, id, "edited\n");
     let mut out = sinks();
     let mut state = state(&directory.path);
-    assert!(!state.keeps_record(id, &env, &buffers), "no lane yet");
+    assert!(!state.keeps_record(id, &buffers), "no lane yet");
     queue(&mut state, &env, &buffers, &mut out, id);
-    assert!(state.keeps_record(id, &env, &buffers));
-
-    env.settings.files.recovery_max_bytes = 2;
-    assert!(
-        !state.keeps_record(id, &env, &buffers),
-        "the text passes the record bound"
-    );
+    assert!(state.keeps_record(id, &buffers));
 }
 
 #[test]
@@ -406,7 +400,7 @@ fn a_recover_request_queues_a_scan_and_a_question_needs_a_listing() {
         .pending
         .as_ref()
         .expect("the lane waits to scan");
-    assert!(pending.scan.is_some());
+    assert!(pending.scan);
     assert!(state.next_question(id, &env, &buffers).is_none());
 
     // A view-only editor reads no record.

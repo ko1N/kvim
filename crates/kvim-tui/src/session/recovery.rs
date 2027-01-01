@@ -16,7 +16,7 @@ use kvim_path::FileLocation;
 use kvim_workspace::{
     BufferId, Buffers, DurableOutcome, FileBuffer, OpenedRecovery, Protection, RECOVERY_NAMES_MAX,
     RecoveryBaseline, RecoveryError, RecoveryHandle, RecoveryRecord, RecoveryRefusal, RecoveryScan,
-    UndecidedRecord, render_content,
+    RecoveryText, UndecidedRecord,
 };
 
 use super::effect::{Effects, Step as EffectStep};
@@ -32,7 +32,7 @@ pub(crate) const JOB_RECOVERY: &str = "recovery checkpoint";
 #[derive(Clone, Debug)]
 pub(super) enum Change {
     Keep,
-    Write(RecoveryRecord),
+    Write(Box<RecoveryText>),
     Delete,
 }
 
@@ -98,8 +98,8 @@ pub(super) struct Step {
     pub(super) moved_from: Option<PathBuf>,
     pub(super) decision: Option<Deciding>,
     pub(super) change: Change,
-    /// `:recover` lists the records again, up to this text size.
-    pub(super) scan: Option<u64>,
+    /// `:recover` lists the records again.
+    pub(super) scan: bool,
     /// The buffer is gone, so the job releases the name.
     pub(super) close: bool,
 }
@@ -111,7 +111,7 @@ impl Step {
             moved_from: None,
             decision: None,
             change: Change::Keep,
-            scan: None,
+            scan: false,
             close: false,
         }
     }
@@ -124,7 +124,7 @@ impl Step {
         if !matches!(newer.change, Change::Keep) {
             self.change = newer.change;
         }
-        self.scan = newer.scan.or(self.scan);
+        self.scan |= newer.scan;
         self.close |= newer.close;
         self
     }
@@ -284,7 +284,7 @@ impl RecoveryCheckpoint {
                 },
             };
             result.change_failed = !changed;
-            result.scan = step.scan.map(|max| handle.claim(max));
+            result.scan = step.scan.then(|| handle.claim());
         } else {
             result.change_failed = true;
         }
@@ -507,20 +507,9 @@ impl RecoveryState {
             return;
         };
         let change = if file.is_modified() {
-            // A text that is not resident gets its checkpoint with the next
-            // change that the event loop holds completely.
-            let Ok(content) = render_content(file.text()) else {
-                return;
-            };
-            match RecoveryRecord::new(
-                target,
-                file.recovery_baseline().clone(),
-                file.text().revision(),
-                content,
-                cx.env.settings.files.recovery_max_bytes,
-                cx.env.settings.files.large_file_bytes,
-            ) {
-                Ok(record) => Change::Write(record),
+            // The snapshot shares the text, and the worker finds the change.
+            match RecoveryText::new(target, file.recovery_baseline().clone(), file.text()) {
+                Ok(record) => Change::Write(Box::new(record)),
                 Err(error) => {
                     record_error(cx.out, &error);
                     return;
@@ -634,14 +623,12 @@ impl RecoveryState {
 
     /// Reports whether a crash-recovery record holds the text of one modified
     /// buffer, once the queued checkpoint work ends.
-    pub(super) fn keeps_record(&self, buffer: BufferId, env: &Env, buffers: &Buffers) -> bool {
-        let fits = buffers.get(buffer).is_some_and(|file| {
-            file.text().logical_len_bytes() as u64 <= env.settings.files.recovery_max_bytes
-        });
-        fits && self
-            .lanes
-            .get(&RecoveryLane::Buffer(buffer))
-            .is_some_and(|lane| !lane.warned)
+    pub(super) fn keeps_record(&self, buffer: BufferId, buffers: &Buffers) -> bool {
+        buffers.get(buffer).is_some()
+            && self
+                .lanes
+                .get(&RecoveryLane::Buffer(buffer))
+                .is_some_and(|lane| !lane.warned)
     }
 
     /// Reports whether a lane waits for a worker.
@@ -671,11 +658,11 @@ impl RecoveryState {
         // A decision runs alone. A restore replaces the text, so the change
         // that waits behind it must see that text first.
         if step.decision.is_some()
-            && (step.close || step.scan.is_some() || !matches!(step.change, Change::Keep))
+            && (step.close || step.scan || !matches!(step.change, Change::Keep))
         {
             lane.pending = Some(Step {
                 change: mem::replace(&mut step.change, Change::Keep),
-                scan: step.scan.take(),
+                scan: mem::take(&mut step.scan),
                 close: mem::take(&mut step.close),
                 ..Step::keep(step.target.clone())
             });
@@ -769,7 +756,7 @@ impl RecoveryState {
         let failed = Step {
             moved_from: None,
             decision: None,
-            scan: None,
+            scan: false,
             ..failed
         };
         let runs = lane

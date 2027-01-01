@@ -29,7 +29,8 @@ use kvim_workspace::temp::TempDir;
 use kvim_workspace::{
     BufferId, Candidate, DirectoryIdentity, DirectoryListing, DurableOutcome, ExternalChange,
     FileRequest, LinkKind, PickerRequest, PickerResult, RecoveryBaseline, RecoveryRecord,
-    TreeEntry, Truncation, WorkspaceResult, recovery_record_path, write_recovery_record,
+    RecoveryText, TreeEntry, Truncation, WorkspaceResult, recovery_record_path,
+    write_recovery_record,
 };
 
 use crate::clipboard::SessionClipboard;
@@ -605,9 +606,9 @@ pub(super) fn run_recovery_work(session: &mut Session) {
 }
 
 /// Returns the text that one job writes.
-pub(super) fn written(checkpoint: &RecoveryCheckpoint) -> &RecoveryRecord {
+pub(super) fn written(checkpoint: &RecoveryCheckpoint) -> &RecoveryText {
     match &checkpoint.step.change {
-        Change::Write(record) => record,
+        Change::Write(record) => record.as_ref(),
         Change::Keep | Change::Delete => panic!("the job writes a record"),
     }
 }
@@ -703,8 +704,6 @@ pub(super) fn write_recovery_for_open_file(
             BufferVersion::from_number(7),
         ),
         recovered.to_owned(),
-        1024,
-        1024,
     )
     .expect("the test recovery text fits");
     let path = recovery_record_path(&directory.join("state"), &target);

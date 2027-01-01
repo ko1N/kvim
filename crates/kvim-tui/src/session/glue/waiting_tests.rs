@@ -976,7 +976,7 @@ fn the_report_promises_no_recovery_that_no_record_holds() {
     let directory = TempDir::new("wait-unprotected");
     let path = directory.write("a.txt", "one\n");
     let mut settings = EditorSettings::default();
-    settings.files.recovery_max_bytes = 4;
+    settings.files.recovery_enabled = false;
     let mut session = Session::new(
         Rect::new(0, 0, 80, 24),
         settings,
