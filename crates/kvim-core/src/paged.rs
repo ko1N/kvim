@@ -15,7 +15,6 @@
 //! also sees the growth. When the load ends, a file without a final line ending
 //! gets one behind the tail.
 
-use std::collections::VecDeque;
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
@@ -24,12 +23,12 @@ use thiserror::Error;
 
 use super::buffer::{BufferGeneration, BufferRevision, BufferVersion, EditError, LineEnding};
 use super::coordinates::{ByteOffset, CharPosition, CoordinateError, LineIndex, SourceColumn};
-use super::history::UNDO_HISTORY_ENTRIES_MAX;
 use super::page_index::{FileOffset, PageIndex, PageIndexError, PageNumber, PageSummary};
+use super::paged_edit::Edits;
 use super::piece::{PageSource, Pages, Piece, Sums};
 use super::piece_tree::{self, Tree};
 use super::residency::{NotResident, TextRead};
-use super::transaction::{CharRange, EditTransaction};
+use super::transaction::CharRange;
 
 /// A rejected edit of a large buffer. The buffer is unchanged.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
@@ -60,30 +59,25 @@ pub enum PieceSpan {
 
 /// One text state: the edited part and the start of the tail.
 #[derive(Clone, Debug)]
-struct State {
-    body: Tree,
+pub(super) struct State {
+    pub(super) body: Tree,
     /// The file offset at which the tail starts.
-    tail_start: u64,
+    pub(super) tail_start: u64,
     /// The characters and the line breaks of the file in front of the tail.
-    tail_chars_before: u64,
-    tail_breaks_before: u64,
+    pub(super) tail_chars_before: u64,
+    pub(super) tail_breaks_before: u64,
     /// Whether the byte in front of the tail is a line feed.
-    break_before_tail: bool,
+    pub(super) break_before_tail: bool,
     /// Whether the tail still follows the file. An edit behind the complete
     /// load moves the tail into the body and closes it.
-    open: bool,
-}
-
-#[derive(Clone, Debug)]
-struct Step {
-    before: State,
-    after: State,
-    cursor_before: CharPosition,
-    cursor_after: CharPosition,
+    pub(super) open: bool,
+    /// Whether the buffer holds no line, as after a linewise delete of every
+    /// line. The text is then one line ending, and a save writes no byte.
+    pub(super) no_line: bool,
 }
 
 #[derive(Clone, Copy)]
-enum Measure {
+pub(super) enum Measure {
     Bytes,
     Chars,
     Breaks,
@@ -125,22 +119,18 @@ impl Measure {
 /// ```
 #[derive(Clone)]
 pub struct PagedText {
-    index: PageIndex,
+    pub(super) index: PageIndex,
     source: Arc<dyn PageSource>,
-    state: State,
+    pub(super) state: State,
     /// Whether the index still grows.
-    loading: bool,
+    pub(super) loading: bool,
     line_ending: LineEnding,
     /// The line ending that a file without a final one gets behind the tail.
     ending: Piece,
-    generation: BufferGeneration,
-    version: u64,
-    /// The undo steps, oldest first. The steps in front of `applied` are
-    /// applied. The bound is [`UNDO_HISTORY_ENTRIES_MAX`].
-    history: VecDeque<Step>,
-    applied: usize,
-    /// The number of applied steps at the saved state, while it is reachable.
-    saved: Option<usize>,
+    pub(super) generation: BufferGeneration,
+    pub(super) version: u64,
+    /// The undo history and the ranges of the last change.
+    pub(super) edits: Edits,
 }
 
 impl fmt::Debug for PagedText {
@@ -175,15 +165,14 @@ impl PagedText {
                 tail_breaks_before: 0,
                 break_before_tail: false,
                 open: true,
+                no_line: false,
             },
             loading: true,
             line_ending,
             ending,
             generation: BufferGeneration::default(),
             version: 0,
-            history: VecDeque::new(),
-            applied: 0,
-            saved: Some(0),
+            edits: Edits::new(),
         }
     }
 
@@ -241,10 +230,48 @@ impl PagedText {
             ending: self.ending.clone(),
             generation: self.generation,
             version: self.version,
-            history: VecDeque::new(),
-            applied: 0,
-            saved: None,
+            edits: Edits::detached(),
         }
+    }
+
+    /// Returns a read-only copy of the present text with the same page source.
+    pub(super) fn copy(&self) -> Self {
+        self.snapshot(Arc::clone(&self.source))
+    }
+
+    /// Replaces the page source, and keeps the text and the undo history.
+    ///
+    /// A worker runs a command over the text with a source that waits for each
+    /// page. The event loop then gives the text its own source again.
+    pub fn set_page_source(&mut self, source: Arc<dyn PageSource>) {
+        self.source = source;
+    }
+
+    /// Starts the text as a complete replacement of another one.
+    pub(super) const fn restart(&mut self, generation: BufferGeneration) {
+        self.generation = generation;
+        self.version = 0;
+    }
+
+    /// Returns the line ending that the load added behind the last line.
+    pub(super) fn added_line_ending(&self) -> Option<LineEnding> {
+        (!self.loading && !self.index.ends_with_line_break()).then_some(self.line_ending)
+    }
+
+    /// Returns the length of the text that a save writes, in bytes.
+    #[must_use]
+    pub fn logical_len_bytes(&self) -> usize {
+        if self.state.no_line {
+            0
+        } else {
+            self.len_bytes()
+        }
+    }
+
+    /// Reports whether the buffer holds no line. A save then writes no byte.
+    #[must_use]
+    pub const fn holds_no_line(&self) -> bool {
+        self.state.no_line
     }
 
     /// Returns the text identity of this state.
@@ -262,15 +289,15 @@ impl PagedText {
     /// Reports whether the text differs from the last saved state.
     #[must_use]
     pub fn is_modified(&self) -> bool {
-        self.saved != Some(self.applied)
+        self.edits.is_modified()
     }
 
     /// Records the present state as the saved state.
     pub const fn mark_saved(&mut self) {
-        self.saved = Some(self.applied);
+        self.edits.mark_saved();
     }
 
-    fn pages(&self) -> Pages<'_> {
+    pub(super) fn pages(&self) -> Pages<'_> {
         Pages {
             index: &self.index,
             source: &*self.source,
@@ -279,7 +306,7 @@ impl PagedText {
 
     /// Returns the pieces behind the body of `state`: the file part of the
     /// tail, and the line ending that the load added.
-    fn tail(&self, state: &State) -> [Option<Piece>; 2] {
+    pub(super) fn tail(&self, state: &State) -> [Option<Piece>; 2] {
         if !state.open {
             return [None, None];
         }
@@ -311,8 +338,18 @@ impl PagedText {
     /// Returns the sums of the text in front of one position. The position is
     /// a byte offset, a character, or the end of a line break counted from one.
     fn prefix(&self, measure: Measure, target: u64) -> TextRead<Option<Sums>> {
+        self.prefix_in(&self.state, measure, target)
+    }
+
+    /// Returns the sums in front of one position of `state`.
+    pub(super) fn prefix_in(
+        &self,
+        state: &State,
+        measure: Measure,
+        target: u64,
+    ) -> TextRead<Option<Sums>> {
         let pages = self.pages();
-        let body = &self.state.body;
+        let body = &state.body;
         let mut before = piece_tree::sums(body);
         if target <= measure.of(before) {
             return match measure {
@@ -321,7 +358,7 @@ impl PagedText {
                 Measure::Breaks => piece_tree::prefix_at_break(body, pages, target).map(Some),
             };
         }
-        for piece in self.tail(&self.state).iter().flatten() {
+        for piece in self.tail(state).iter().flatten() {
             let sums = piece.sums();
             if target <= measure.of(before) + measure.of(sums) {
                 let inner = target - measure.of(before);
@@ -337,7 +374,7 @@ impl PagedText {
         Ok(Some(before))
     }
 
-    fn prefix_at_char(&self, chars: usize) -> TextRead<Sums> {
+    pub(super) fn prefix_at_char(&self, chars: usize) -> TextRead<Sums> {
         let prefix = self.prefix(Measure::Chars, chars as u64)?;
         Ok(prefix.expect("a character position splits no character"))
     }
@@ -352,7 +389,7 @@ impl PagedText {
     }
 
     /// Returns the bytes of one byte range of the text.
-    fn read(&self, range: Range<u64>) -> TextRead<Vec<u8>> {
+    pub(super) fn read(&self, range: Range<u64>) -> TextRead<Vec<u8>> {
         let pages = self.pages();
         let mut out = Vec::with_capacity((range.end - range.start) as usize);
         let mut before = piece_tree::sums(&self.state.body).bytes;
@@ -614,6 +651,9 @@ impl PagedText {
     #[must_use]
     pub fn pieces(&self) -> Vec<PieceSpan> {
         let mut spans = Vec::new();
+        if self.state.no_line {
+            return spans;
+        }
         let mut visit = |piece: &Piece| {
             spans.push(match piece {
                 Piece::File { start, sums, .. } => {
@@ -628,157 +668,6 @@ impl PagedText {
         piece_tree::for_each(&self.state.body, &mut visit);
         self.tail(&self.state).iter().flatten().for_each(visit);
         spans
-    }
-
-    /// Applies one transaction as one state change and one undo step.
-    ///
-    /// # Errors
-    ///
-    /// The edit fails with [`NotResident`] when it needs a page that the
-    /// source does not hold. The inner result is a [`PagedEditError`] when a
-    /// range or the cursor falls outside the text, when the result has no
-    /// final line terminator, or when the edit touches the end of a running
-    /// load. The text stays unchanged in each case.
-    pub fn apply(
-        &mut self,
-        transaction: &EditTransaction,
-    ) -> TextRead<Result<BufferVersion, PagedEditError>> {
-        let len_chars = self.len_chars();
-        let cursor_before = transaction.cursor_before();
-        if cursor_before.get() > len_chars {
-            return Ok(Err(EditError::CursorOutOfBounds {
-                position: cursor_before.get(),
-                len_chars,
-            }
-            .into()));
-        }
-        let changes = transaction.changes();
-        let last = changes
-            .last()
-            .expect("a transaction holds at least one change")
-            .range();
-        if last.end().get() > len_chars {
-            return Ok(Err(EditError::RangeOutOfBounds {
-                start: last.start().get(),
-                end: last.end().get(),
-                len_chars,
-            }
-            .into()));
-        }
-        if last.end().get() == len_chars {
-            if self.loading {
-                return Ok(Err(PagedEditError::LoadingEnd));
-            }
-            if !self.keeps_final_terminator(transaction)? {
-                return Ok(Err(EditError::MissingFinalLineTerminator.into()));
-            }
-        }
-
-        // Stage the complete state. A failed page read leaves the text as it is.
-        let mut state = self.state.clone();
-        if last.end().get() as u64 > piece_tree::sums(&state.body).chars {
-            self.take_tail(&mut state);
-        }
-        let pages = self.pages();
-        let mut body = state.body;
-        let mut shift = 0_isize;
-        let mut cursor_after = cursor_before;
-        // The changes run in descending order, so each position stays valid.
-        for change in changes.iter().rev() {
-            let range = change.range();
-            let (head, rest) = piece_tree::split(&body, pages, range.start().get() as u64)?;
-            let (_, tail) = piece_tree::split(&rest, pages, range.len_chars() as u64)?;
-            let added = Piece::added(change.replacement());
-            let inserted: u64 = added.iter().map(|piece| piece.sums().chars).sum();
-            shift += inserted as isize - range.len_chars() as isize;
-            let head = added.into_iter().fold(head, piece_tree::push);
-            body = piece_tree::concat(head, tail);
-        }
-        if let Some(change) = changes.last() {
-            // The end of the last change, moved by every change in front of it.
-            let end = change.range().end().get() as isize + shift;
-            cursor_after = CharPosition::from_validated(end as usize);
-        }
-        state.body = body;
-
-        self.history.truncate(self.applied);
-        if self.saved.is_some_and(|saved| saved > self.applied) {
-            self.saved = None;
-        }
-        self.history.push_back(Step {
-            before: self.state.clone(),
-            after: state.clone(),
-            cursor_before,
-            cursor_after,
-        });
-        self.applied += 1;
-        if self.history.len() > UNDO_HISTORY_ENTRIES_MAX {
-            self.history.pop_front();
-            self.applied -= 1;
-            self.saved = self.saved.and_then(|saved| saved.checked_sub(1));
-        }
-        self.state = state;
-        self.version += 1;
-        Ok(Ok(BufferVersion::from_number(self.version)))
-    }
-
-    /// Reports whether the text still ends with a line feed after a
-    /// transaction whose last change reaches the end of the text.
-    fn keeps_final_terminator(&self, transaction: &EditTransaction) -> TextRead<bool> {
-        let mut end = self.len_chars();
-        for change in transaction.changes().iter().rev() {
-            if change.range().end().get() != end {
-                break;
-            }
-            if !change.replacement().is_empty() {
-                return Ok(change.replacement().ends_with('\n'));
-            }
-            end = change.range().start().get();
-        }
-        if end == 0 {
-            return Ok(false);
-        }
-        let bytes = self.prefix_at_char(end)?.bytes;
-        Ok(self.read(bytes - 1..bytes)? == b"\n")
-    }
-
-    /// Moves the tail of `state` into its body.
-    fn take_tail(&self, state: &mut State) {
-        for piece in self.tail(state).into_iter().flatten() {
-            state.body = piece_tree::push(state.body.take(), piece);
-        }
-        if self.loading {
-            state.tail_start = self.index.text_end().get();
-            state.tail_chars_before = self.index.chars();
-            state.tail_breaks_before = self.index.line_breaks();
-            state.break_before_tail = self.index.ends_with_line_break();
-        } else {
-            state.open = false;
-        }
-    }
-
-    /// Reverses the last applied transaction.
-    ///
-    /// Returns the cursor position in front of that transaction, or `None`
-    /// when the history holds no further step.
-    pub fn undo(&mut self) -> Option<CharPosition> {
-        let step = self.history.get(self.applied.checked_sub(1)?)?;
-        self.state = step.before.clone();
-        self.applied -= 1;
-        self.version += 1;
-        Some(step.cursor_before)
-    }
-
-    /// Applies the transaction above the present history position again.
-    ///
-    /// Returns the cursor position behind that transaction, or `None` when
-    /// the history holds no further step.
-    pub fn redo(&mut self) -> Option<CharPosition> {
-        let step = self.history.get(self.applied)?;
-        self.state = step.after.clone();
-        self.applied += 1;
-        self.version += 1;
-        Some(step.cursor_after)
     }
 }
 

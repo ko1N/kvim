@@ -10,7 +10,7 @@ use ropey::RopeSlice;
 
 use super::buffer::{BufferLines, TextBuffer};
 use super::coordinates::{ByteOffset, CharPosition, CoordinateError, LineIndex, SourceColumn};
-use super::residency::{PAGE_BYTES, Resident, TextRead};
+use super::residency::{NotResident, PAGE_BYTES, Resident, TextRead};
 use super::transaction::CharRange;
 
 impl TextBuffer {
@@ -38,7 +38,12 @@ impl TextBuffer {
     /// // A snapshot reads every line, so a worker repeats the read on it.
     /// assert_eq!(buffer.snapshot().line_text(far).as_deref(), Ok("line"));
     /// ```
+    ///
+    /// A large buffer ignores the call. Its owner pins pages of its page source.
     pub fn pin_lines(&mut self, visible: impl IntoIterator<Item = Range<usize>>) {
+        if self.paged.is_some() {
+            return;
+        }
         let rope = &self.rope;
         let line_count = self.line_count();
         let ranges = visible
@@ -63,8 +68,14 @@ impl TextBuffer {
     }
 
     /// Reports whether a read of each line of `lines` succeeds.
+    ///
+    /// A large buffer cannot know it without a read, so it reports `false` for
+    /// each range that holds a line.
     #[must_use]
     pub fn is_resident(&self, lines: Range<usize>) -> bool {
+        if self.paged.is_some() {
+            return lines.start >= lines.end;
+        }
         self.resident.holds(lines)
     }
 
@@ -77,6 +88,9 @@ impl TextBuffer {
     pub fn draft(&self) -> Self {
         let mut draft = self.snapshot();
         draft.resident.clone_from(&self.resident);
+        if let Some(paged) = &mut draft.paged {
+            paged.start_draft();
+        }
         draft
     }
 
@@ -89,9 +103,10 @@ impl TextBuffer {
     ///
     /// Returns [`NotResident`](crate::NotResident) when a line is not resident.
     pub fn file_content(&self) -> TextRead<String> {
-        match self.lines {
-            BufferLines::NoLine => Ok(String::new()),
-            BufferLines::Held => self.text(),
+        match (&self.paged, self.lines) {
+            (Some(paged), _) if paged.holds_no_line() => Ok(String::new()),
+            (None, BufferLines::NoLine) => Ok(String::new()),
+            _ => self.text(),
         }
     }
 
@@ -101,6 +116,9 @@ impl TextBuffer {
     ///
     /// Returns [`NotResident`](crate::NotResident) when a line is not resident.
     pub fn text(&self) -> TextRead<String> {
+        if let Some(paged) = &self.paged {
+            return paged.text();
+        }
         self.resident.check(0..self.line_count())?;
         Ok(self.rope.chunks().collect())
     }
@@ -114,6 +132,9 @@ impl TextBuffer {
     /// [`CoordinateError::ByteOutOfBounds`] beyond the buffer and
     /// [`CoordinateError::ByteSplitsCharacter`] inside a character.
     pub fn byte_offset(&self, offset: usize) -> TextRead<Result<ByteOffset, CoordinateError>> {
+        if let Some(paged) = &self.paged {
+            return paged.byte_offset(offset);
+        }
         let len_bytes = self.rope.len_bytes();
         if offset > len_bytes {
             return Ok(Err(CoordinateError::ByteOutOfBounds { offset, len_bytes }));
@@ -132,7 +153,7 @@ impl TextBuffer {
     ///
     /// Returns [`CoordinateError::CharOutOfBounds`] beyond the buffer.
     pub fn char_position(&self, position: usize) -> Result<CharPosition, CoordinateError> {
-        let len_chars = self.rope.len_chars();
+        let len_chars = self.len_chars();
         if position > len_chars {
             return Err(CoordinateError::CharOutOfBounds {
                 position,
@@ -190,6 +211,9 @@ impl TextBuffer {
     /// Returns [`NotResident`](crate::NotResident) when the storage needs text
     /// that is not resident.
     pub fn byte_to_char(&self, offset: ByteOffset) -> TextRead<CharPosition> {
+        if let Some(paged) = &self.paged {
+            return paged.byte_to_char(offset);
+        }
         Ok(CharPosition::from_validated(
             self.rope.byte_to_char(offset.get()),
         ))
@@ -202,6 +226,9 @@ impl TextBuffer {
     /// Returns [`NotResident`](crate::NotResident) when the storage needs text
     /// that is not resident.
     pub fn char_to_byte(&self, position: CharPosition) -> TextRead<ByteOffset> {
+        if let Some(paged) = &self.paged {
+            return paged.char_to_byte(position);
+        }
         Ok(ByteOffset::from_validated(
             self.rope.char_to_byte(position.get()),
         ))
@@ -220,6 +247,9 @@ impl TextBuffer {
     /// Returns [`NotResident`](crate::NotResident) when the storage needs text
     /// that is not resident.
     pub fn char_to_line(&self, position: CharPosition) -> TextRead<LineIndex> {
+        if let Some(paged) = &self.paged {
+            return paged.char_to_line(position);
+        }
         Ok(LineIndex::from_validated(
             self.rope.char_to_line(position.get()),
         ))
@@ -232,6 +262,9 @@ impl TextBuffer {
     /// Returns [`NotResident`](crate::NotResident) when the storage needs text
     /// that is not resident.
     pub fn line_start(&self, line: LineIndex) -> TextRead<CharPosition> {
+        if let Some(paged) = &self.paged {
+            return paged.line_start(line);
+        }
         Ok(CharPosition::from_validated(
             self.rope.line_to_char(line.get()),
         ))
@@ -247,6 +280,9 @@ impl TextBuffer {
     /// Returns [`NotResident`](crate::NotResident) when the line is not
     /// resident.
     pub fn char_to_column(&self, position: CharPosition) -> TextRead<SourceColumn> {
+        if let Some(paged) = &self.paged {
+            return paged.char_to_column(position);
+        }
         let line = self.char_to_line(position)?;
         let start = self.line_start(line)?.get();
         let column = position.get() - start;
@@ -284,6 +320,9 @@ impl TextBuffer {
     /// assert_eq!(buffer.line_text(line).as_deref(), Ok("one"));
     /// ```
     pub fn line_text(&self, line: LineIndex) -> TextRead<String> {
+        if let Some(paged) = self.paged_lines(line) {
+            return paged?.line_text(line);
+        }
         Ok(self.line_slice(line)?.into())
     }
 
@@ -294,6 +333,9 @@ impl TextBuffer {
     /// Returns [`NotResident`](crate::NotResident) when the line is not
     /// resident.
     pub fn line_len_chars(&self, line: LineIndex) -> TextRead<usize> {
+        if let Some(paged) = self.paged_lines(line) {
+            return paged?.line_len_chars(line);
+        }
         Ok(self.line_slice(line)?.len_chars())
     }
 
@@ -322,6 +364,9 @@ impl TextBuffer {
     /// assert_eq!(buffer.line_is_ascii(second), Ok(false));
     /// ```
     pub fn line_is_ascii(&self, line: LineIndex) -> TextRead<bool> {
+        if let Some(paged) = self.paged_lines(line) {
+            return Ok(paged?.line_text(line)?.is_ascii());
+        }
         Ok(self.line_slice(line)?.chunks().all(str::is_ascii))
     }
 
@@ -335,6 +380,13 @@ impl TextBuffer {
     /// not resident.
     pub fn range_text(&self, range: CharRange) -> TextRead<String> {
         let (start, end) = (range.start().get(), range.end().get());
+        if let Some(paged) = &self.paged {
+            if start < end && paged.is_loading() {
+                let last = paged.char_position(end - 1).map_err(|_| NotResident)?;
+                let _complete = self.paged_lines(paged.char_to_line(last)?).transpose()?;
+            }
+            return paged.range_text(range);
+        }
         if start < end {
             let first = self.rope.char_to_line(start);
             let last = self.rope.char_to_line(end - 1);

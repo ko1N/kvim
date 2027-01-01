@@ -11,7 +11,10 @@
 use std::mem;
 use std::num::NonZeroU32;
 
-use kvim_core::{BufferRevision, EditTransaction, LineIndex, TextBuffer, TextRead, UndoStepId};
+use kvim_core::{
+    BufferRevision, EditError, EditTransaction, LineIndex, NotResident, TextBuffer, TextRead,
+    UndoStepId,
+};
 use kvim_input::{Command, Mode, PendingOperator};
 
 use super::super::cursor::{ColumnLimit, Cursor};
@@ -939,8 +942,10 @@ impl EditingState {
                 Commits::Staged(open) => open,
                 Commits::Live => step,
             };
-            let Ok(applied) = context.buffer.apply_step(transaction, open) else {
-                return Ok(CommandOutcome::Rejected);
+            let applied = match context.buffer.apply_step(transaction, open) {
+                Ok(applied) => applied,
+                Err(EditError::NotResident | EditError::LoadingEnd) => return Err(NotResident),
+                Err(_) => return Ok(CommandOutcome::Rejected),
             };
             if matches!(state.commits, Commits::Staged(_)) {
                 state.commits = Commits::Staged(Some(applied));

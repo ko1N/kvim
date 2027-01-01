@@ -38,14 +38,17 @@ mod difference;
 mod history;
 mod history_record;
 mod indent;
+mod large;
 mod memory_pages;
 mod merge;
 mod page_index;
 mod paged;
+mod paged_edit;
 mod piece;
 mod piece_tree;
 mod read;
 mod residency;
+mod rope_edit;
 mod transaction;
 
 #[cfg(test)]

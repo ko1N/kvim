@@ -14,14 +14,19 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use ropey::{Rope, RopeSlice};
+use ropey::Rope;
 use thiserror::Error;
 
 use super::coordinates::CharPosition;
 use super::history::{
-    AppliedChange, AppliedTransaction, HistoryMove, HistoryState, Replaced, UndoHistory, UndoStepId,
+    AppliedChange, AppliedTransaction, HistoryMove, HistoryState, UndoHistory, UndoStepId,
 };
-use super::residency::Resident;
+use super::paged::{PagedEditError, PagedText};
+use super::residency::{LoadEnd, Resident};
+use super::rope_edit::{
+    assert_rope_line_ends, ends_with_line_ending, line_splices, lone_carriage_returns_after,
+    lone_carriage_returns_of, replay,
+};
 use super::transaction::{CharRange, EditTransaction, TextChange, TransactionError};
 
 /// The largest text that kvim copies out of a buffer, in bytes.
@@ -61,6 +66,24 @@ pub enum EditError {
     /// The resulting buffer would not end in a line terminator.
     #[error("the edit would remove the final line terminator")]
     MissingFinalLineTerminator,
+    /// The edit of a large buffer needs a page that is not resident.
+    ///
+    /// The owner of the buffer repeats the edit on a worker.
+    #[error("the edit needs text that is not resident")]
+    NotResident,
+    /// The edit touches the end of the loaded part of a large buffer while its
+    /// load runs. The owner waits for the load.
+    #[error("the edit touches the end of the loaded part of the file")]
+    LoadingEnd,
+}
+
+impl From<PagedEditError> for EditError {
+    fn from(error: PagedEditError) -> Self {
+        match error {
+            PagedEditError::Edit(error) => error,
+            PagedEditError::LoadingEnd => Self::LoadingEnd,
+        }
+    }
 }
 
 /// The number of complete text replacements that one loaded buffer applied.
@@ -313,6 +336,11 @@ pub struct TextBuffer {
     text_splices: Vec<TextSplice>,
     /// The lines that a read reaches without a wait. See [`Resident`].
     pub(super) resident: Resident,
+    /// The paged storage of a large file. The rope is then empty, and each
+    /// method reads this storage. See `docs/large-files.md`.
+    pub(super) paged: Option<Box<PagedText>>,
+    /// Whether a read or an edit reached the end of a running load.
+    pub(super) load_end: LoadEnd,
 }
 
 /// One range of the previous text and the range that replaced it.
@@ -328,7 +356,7 @@ pub struct TextSplice {
 }
 
 /// Returns the splices of one history step, or of its reversal.
-fn text_splices(entry: &AppliedTransaction, reversed: bool) -> Vec<TextSplice> {
+pub(super) fn text_splices(changes: &[AppliedChange], reversed: bool) -> Vec<TextSplice> {
     let range = |start: usize, chars: usize| {
         CharRange::new(
             CharPosition::from_validated(start),
@@ -336,8 +364,7 @@ fn text_splices(entry: &AppliedTransaction, reversed: bool) -> Vec<TextSplice> {
         )
         .expect("a range of a start and a length ascends")
     };
-    entry
-        .changes
+    changes
         .iter()
         .map(|change| {
             let old = range(change.start, change.removed_chars);
@@ -411,6 +438,8 @@ impl TextBuffer {
             line_splices: Vec::new(),
             text_splices: Vec::new(),
             resident: Resident::All,
+            paged: None,
+            load_end: LoadEnd::default(),
         }
     }
 
@@ -419,8 +448,11 @@ impl TextBuffer {
     /// A caller that needs the bytes of the loaded file removes this ending
     /// from the [`TextBuffer::file_content`] of the unchanged buffer.
     #[must_use]
-    pub const fn added_line_ending(&self) -> Option<LineEnding> {
-        self.added_line_ending
+    pub fn added_line_ending(&self) -> Option<LineEnding> {
+        match &self.paged {
+            Some(paged) => paged.added_line_ending(),
+            None => self.added_line_ending,
+        }
     }
 
     /// Takes the load state of the buffer that holds the file of this text.
@@ -428,6 +460,10 @@ impl TextBuffer {
     /// A restored undo history and an outside change cannot know what the file
     /// holds. Call this only when both buffers hold the same text.
     pub fn adopt_load_state(&mut self, file: &Self) {
+        if self.paged.is_some() {
+            // The pieces of a large buffer are its load state.
+            return;
+        }
         debug_assert_eq!(self.rope, file.rope, "the caller compared both texts");
         self.line_ending = file.line_ending;
         self.added_line_ending = file.added_line_ending;
@@ -440,22 +476,29 @@ impl TextBuffer {
     /// [`TextBuffer::logical_len_bytes`] for the bounded file-content measure.
     #[must_use]
     pub fn len_bytes(&self) -> usize {
-        self.rope.len_bytes()
+        match &self.paged {
+            Some(paged) => paged.len_bytes(),
+            None => self.rope.len_bytes(),
+        }
     }
 
     /// Returns the length of [`TextBuffer::file_content`], in bytes.
     #[must_use]
     pub fn logical_len_bytes(&self) -> usize {
-        match self.lines {
-            BufferLines::NoLine => 0,
-            BufferLines::Held => self.rope.len_bytes(),
+        match (&self.paged, self.lines) {
+            (Some(paged), _) => paged.logical_len_bytes(),
+            (None, BufferLines::NoLine) => 0,
+            (None, BufferLines::Held) => self.rope.len_bytes(),
         }
     }
 
     /// Returns the buffer length, in characters.
     #[must_use]
     pub fn len_chars(&self) -> usize {
-        self.rope.len_chars()
+        match &self.paged {
+            Some(paged) => paged.len_chars(),
+            None => self.rope.len_chars(),
+        }
     }
 
     /// Returns the number of lines.
@@ -476,6 +519,10 @@ impl TextBuffer {
     /// ```
     #[must_use]
     pub fn line_count(&self) -> usize {
+        if let Some(paged) = &self.paged {
+            // An empty loaded part still holds line zero.
+            return paged.line_count().max(1);
+        }
         // The terminator of the last line is the end of the text, so the rope
         // counts the empty text behind it as one more line.
         self.rope.len_lines() - 1
@@ -483,14 +530,20 @@ impl TextBuffer {
 
     /// Returns the line ending that the buffer gives a new line.
     #[must_use]
-    pub const fn line_ending(&self) -> LineEnding {
-        self.line_ending
+    pub fn line_ending(&self) -> LineEnding {
+        match &self.paged {
+            Some(paged) => paged.line_ending(),
+            None => self.line_ending,
+        }
     }
 
     /// Returns the complete text identity of this loaded buffer state.
     #[must_use]
-    pub const fn revision(&self) -> BufferRevision {
-        BufferRevision::new(self.generation, self.version)
+    pub fn revision(&self) -> BufferRevision {
+        match &self.paged {
+            Some(paged) => paged.revision(),
+            None => BufferRevision::new(self.generation, self.version),
+        }
     }
 
     /// Replaces this text and advances its complete-replacement generation.
@@ -503,11 +556,15 @@ impl TextBuffer {
     /// limit.
     pub fn advance_replacement(&mut self, mut replacement: Self) {
         assert_eq!(
-            replacement.generation,
+            replacement.revision().generation(),
             BufferGeneration::default(),
             "a replacement must be newly loaded and must not carry another buffer generation"
         );
-        replacement.generation = self.generation.next();
+        let generation = self.revision().generation().next();
+        if let Some(paged) = &mut replacement.paged {
+            paged.restart(generation);
+        }
+        replacement.generation = generation;
         replacement.version = BufferVersion::default();
         // No change relates the replacement to the text that it replaces.
         replacement.text_splices = Vec::new();
@@ -516,8 +573,8 @@ impl TextBuffer {
 
     /// Returns the number of state changes that the buffer applied.
     #[must_use]
-    pub const fn version(&self) -> BufferVersion {
-        self.version
+    pub fn version(&self) -> BufferVersion {
+        self.revision().version()
     }
 
     /// Returns a read-only copy of the text of the current version.
@@ -557,24 +614,36 @@ impl TextBuffer {
             line_splices: Vec::new(),
             text_splices: Vec::new(),
             resident: Resident::All,
+            // A large buffer shares its tree and keeps its page source.
+            paged: self.paged.as_ref().map(|paged| Box::new(paged.copy())),
+            load_end: LoadEnd::default(),
         }
     }
 
     /// Reports whether the buffer differs from the last saved state.
     #[must_use]
     pub fn is_modified(&self) -> bool {
-        self.history.is_modified()
+        match &self.paged {
+            Some(paged) => paged.is_modified(),
+            None => self.history.is_modified(),
+        }
     }
 
     /// Records the current state as the saved state.
     pub fn mark_saved(&mut self) {
-        self.history.mark_saved();
+        match &mut self.paged {
+            Some(paged) => paged.mark_saved(),
+            None => self.history.mark_saved(),
+        }
     }
 
     /// Returns the position of each carriage return without a line feed.
     ///
     /// Such a character is text for the buffer. A protocol that counts it as a
     /// line end converts its lines with these positions.
+    ///
+    /// A large buffer reports none. Its text does not fit a list of positions,
+    /// and no protocol reads a large buffer.
     #[must_use]
     pub fn lone_carriage_returns(&self) -> &[CharPosition] {
         &self.lone_carriage_returns
@@ -588,6 +657,9 @@ impl TextBuffer {
     /// the current buffer, or when the result has no final line terminator.
     /// The buffer stays unchanged in each case.
     pub fn apply(&mut self, transaction: EditTransaction) -> Result<BufferVersion, EditError> {
+        if self.paged.is_some() {
+            return self.apply_paged(&transaction);
+        }
         let entry = self.apply_text(transaction)?;
         self.history.push(entry);
         Ok(self.version)
@@ -626,6 +698,9 @@ impl TextBuffer {
         transaction: EditTransaction,
         open: Option<UndoStepId>,
     ) -> Result<UndoStepId, EditError> {
+        if self.paged.is_some() {
+            return self.apply_step_paged(&transaction, open);
+        }
         let generation = self.generation;
         let open = open.filter(|id| id.generation == generation && self.history.is_open(id.serial));
         let mut entry = self.apply_text(transaction)?;
@@ -658,6 +733,9 @@ impl TextBuffer {
     /// Returns a [`TransactionError`] when the combined change is not a valid
     /// transaction. The number of its parts has no limit.
     pub fn applied_transaction(&self) -> Result<Option<EditTransaction>, TransactionError> {
+        if self.paged.is_some() {
+            return self.applied_paged();
+        }
         let Some(entry) = self.history.combined() else {
             return Ok(None);
         };
@@ -759,7 +837,7 @@ impl TextBuffer {
                 .iter()
                 .map(|change| (change.new_start, &*change.removed, &*change.inserted)),
         );
-        self.text_splices = text_splices(&entry, false);
+        self.text_splices = text_splices(&entry.changes, false);
         self.resident.splice(&self.line_splices);
         self.rope = staged_rope;
         self.lines = lines_after;
@@ -777,6 +855,9 @@ impl TextBuffer {
     /// Returns the cursor position that the buffer held before that
     /// transaction, or `None` when the history holds no further step.
     pub fn undo(&mut self) -> Option<CharPosition> {
+        if let Some(paged) = &mut self.paged {
+            return paged.undo();
+        }
         let Self {
             rope,
             lines,
@@ -789,7 +870,7 @@ impl TextBuffer {
             ..
         } = self;
         let entry = history.step_back()?;
-        *replaced = text_splices(entry, true);
+        *replaced = text_splices(&entry.changes, true);
         for change in entry.changes.iter().rev() {
             let start = change.new_start;
             rope.remove(start..start + change.inserted_chars);
@@ -823,6 +904,9 @@ impl TextBuffer {
     /// Returns the cursor position after that transaction, or `None` when the
     /// history holds no further step.
     pub fn redo(&mut self) -> Option<CharPosition> {
+        if let Some(paged) = &mut self.paged {
+            return paged.redo();
+        }
         let Self {
             rope,
             lines,
@@ -835,7 +919,7 @@ impl TextBuffer {
             ..
         } = self;
         let entry = history.step_forward()?;
-        *replaced = text_splices(entry, false);
+        *replaced = text_splices(&entry.changes, false);
         replay(rope, entry);
         *splices = line_splices(
             rope,
@@ -866,7 +950,10 @@ impl TextBuffer {
     /// change relates their lines to the lines of the previous text.
     #[must_use]
     pub fn line_splices(&self) -> &[LineSplice] {
-        &self.line_splices
+        match &self.paged {
+            Some(paged) => paged.line_splices(),
+            None => &self.line_splices,
+        }
     }
 
     /// Returns the ranges that the last transaction, undo, or redo replaced.
@@ -874,7 +961,10 @@ impl TextBuffer {
     /// A newly loaded text, a replacement text, and a snapshot hold none.
     #[must_use]
     pub fn text_splices(&self) -> &[TextSplice] {
-        &self.text_splices
+        match &self.paged {
+            Some(paged) => paged.text_splices(),
+            None => &self.text_splices,
+        }
     }
 
     /// Returns the history states that the last transaction, undo, or redo
@@ -882,8 +972,11 @@ impl TextBuffer {
     ///
     /// A newly loaded text and a snapshot made no move.
     #[must_use]
-    pub const fn history_move(&self) -> Option<HistoryMove> {
-        self.history.crossed()
+    pub fn history_move(&self) -> Option<HistoryMove> {
+        match &self.paged {
+            Some(paged) => paged.history_move(),
+            None => self.history.crossed(),
+        }
     }
 }
 
@@ -892,145 +985,16 @@ impl fmt::Display for TextBuffer {
     ///
     /// The pinned lines do not bound it. Code of the event loop reads through
     /// [`TextBuffer::text`], which reports text that is not resident.
+    ///
+    /// A large buffer writes its text while each page is resident, and nothing
+    /// otherwise. Its owner reads it in ranges.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(paged) = &self.paged {
+            return formatter.write_str(&paged.text().unwrap_or_default());
+        }
         for chunk in self.rope.chunks() {
             formatter.write_str(chunk)?;
         }
         Ok(())
-    }
-}
-
-/// Returns the line splices of changes that `rope` already holds.
-///
-/// Each change names its start in `rope`, the old text, and the new text. The
-/// changes ascend.
-fn line_splices<'a>(
-    rope: &Rope,
-    changes: impl Iterator<Item = (usize, &'a str, &'a str)>,
-) -> Vec<LineSplice> {
-    let breaks = |text: &str| RopeSlice::from(text).len_lines() - 1;
-    let ends_a_line = |text: &str| text.is_empty() || text.ends_with('\n');
-    changes
-        .map(|(start, old, new)| {
-            let line = rope.char_to_line(start);
-            // A change of complete lines starts at its own line. Every other
-            // change keeps the start of its first line, so it starts below it.
-            let whole_lines =
-                rope.line_to_char(line) == start && ends_a_line(old) && ends_a_line(new);
-            LineSplice {
-                first: line + usize::from(!whole_lines),
-                removed: breaks(old),
-                inserted: breaks(new),
-            }
-        })
-        .filter(|splice| splice.removed > 0 || splice.inserted > 0)
-        .collect()
-}
-
-/// Reports whether the text ends with a line ending.
-fn ends_with_line_ending(rope: &Rope) -> bool {
-    let len_chars = rope.len_chars();
-    len_chars > 0 && rope.char(len_chars - 1) == '\n'
-}
-
-/// Asserts that the rope ends lines where this module does.
-///
-/// The `ropey` line features are global to one build. A dependent that enables
-/// `cr_lines` or `unicode_lines` would make the rope count other line ends, so
-/// every line number and every edit would be wrong.
-fn assert_rope_line_ends() {
-    assert_eq!(
-        Rope::from_str("\r\u{b}\u{c}\u{85}\u{2028}\u{2029}").len_lines(),
-        1,
-        "kvim needs ropey without its `cr_lines` and `unicode_lines` features"
-    );
-}
-
-/// Returns the position of each carriage return that no line feed follows.
-///
-/// The function reads the complete text, so only a load calls it.
-fn lone_carriage_returns_of(rope: &Rope) -> Vec<CharPosition> {
-    let mut found = Vec::new();
-    let mut chunk_start = 0;
-    // A CRLF file holds one carriage return on each line. Thus the scan reads
-    // the next byte from the chunk, not with one rope lookup for each one.
-    let mut chunks = rope.chunks().peekable();
-    while let Some(chunk) = chunks.next() {
-        for (index, _) in chunk.match_indices('\r') {
-            let next = chunk.as_bytes().get(index + 1).or_else(|| {
-                chunks
-                    .peek()
-                    .and_then(|following| following.as_bytes().first())
-            });
-            if next != Some(&b'\n') {
-                let at = chunk_start + index;
-                found.push(CharPosition::from_validated(rope.byte_to_char(at)));
-            }
-        }
-        chunk_start += chunk.len();
-    }
-    found
-}
-
-/// Returns the lone carriage returns of the text after one set of changes.
-///
-/// `before` holds the positions in the text before the changes, and `rope`
-/// holds the text after them. The changes ascend. The function reads only the
-/// replacement of each change and the one character in front of it, because a
-/// change can give that character a different successor. It never reads the
-/// rest of the text, so the cost of one edit follows the size of the edit.
-fn lone_carriage_returns_after(
-    before: &[CharPosition],
-    rope: &Rope,
-    changes: impl Iterator<Item = Replaced>,
-) -> Vec<CharPosition> {
-    let mut after: Vec<CharPosition> = Vec::with_capacity(before.len());
-    let mut kept = before.iter().map(|position| position.get()).peekable();
-    // The distance between a position behind the last change and its position
-    // in the text after the changes.
-    let mut grown = 0_usize;
-    let mut shrunk = 0_usize;
-    for change in changes {
-        // The character in front of the change keeps its position, but its
-        // successor can differ, so the scan below decides it again.
-        while let Some(position) = kept.next_if(|position| position + 1 < change.old_start) {
-            after.push(CharPosition::from_validated(position + grown - shrunk));
-        }
-        while kept
-            .next_if(|position| *position < change.old_start + change.old_chars)
-            .is_some()
-        {}
-        let first = change.new_start.saturating_sub(1);
-        let end = change.new_start + change.new_chars;
-        let mut chars = rope.chars_at(first).peekable();
-        for position in first..end {
-            let Some(character) = chars.next() else {
-                break;
-            };
-            let lone = character == '\r' && chars.peek() != Some(&'\n');
-            // Two changes that touch share the character between them.
-            if lone && after.last().is_none_or(|last| last.get() < position) {
-                after.push(CharPosition::from_validated(position));
-            }
-        }
-        grown = end;
-        shrunk = change.old_start + change.old_chars;
-    }
-    after.extend(kept.map(|position| CharPosition::from_validated(position + grown - shrunk)));
-    debug_assert!(
-        after.windows(2).all(|pair| pair[0] < pair[1]),
-        "the kept positions and the scanned ranges both ascend"
-    );
-    after
-}
-
-/// Applies one recorded transaction to the rope.
-///
-/// The changes run in descending order, so the position of every remaining
-/// change stays valid while the rope changes.
-fn replay(rope: &mut Rope, entry: &AppliedTransaction) {
-    for change in entry.changes.iter().rev() {
-        rope.remove(change.start..change.start + change.removed_chars);
-        rope.insert(change.start, &change.inserted);
     }
 }

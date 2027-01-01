@@ -91,6 +91,13 @@ pub struct UndoStepId {
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct HistoryState(u64);
 
+impl HistoryState {
+    /// Names the state that the transaction `number` of one buffer produced.
+    pub(super) const fn numbered(number: u64) -> Self {
+        Self(number)
+    }
+}
+
 /// The states that the last change of a buffer led from and to.
 ///
 /// A transaction and a redo reach a greater state, and an undo reaches a
@@ -240,7 +247,7 @@ impl UndoHistory {
         );
         entry.above = above;
         let below = entry.below;
-        compose(&mut entry.changes, next.changes);
+        compose(&mut entry.changes, next.changes, Kept::Both);
         entry.lines_after = next.lines_after;
         self.enforce_bounds();
         self.cross(above, below);
@@ -251,7 +258,7 @@ impl UndoHistory {
         let mut applied = self.entries.iter().take(self.position);
         let mut combined = AppliedTransaction::clone(applied.next()?);
         for entry in applied {
-            compose(&mut combined.changes, entry.changes.clone());
+            compose(&mut combined.changes, entry.changes.clone(), Kept::Both);
             combined.lines_after = entry.lines_after;
         }
         Some(combined)
@@ -339,15 +346,30 @@ fn chars_of(text: &str, from: usize, to: usize, len: usize) -> &str {
 /// `step` leads from a first text to a second one, and `next` leads from that
 /// second text to a third one. Both lists ascend without overlap. The result
 /// replaces `step` and leads from the first text to the third one.
-fn compose(step: &mut Vec<AppliedChange>, next: Vec<AppliedChange>) {
+pub(super) fn compose(step: &mut Vec<AppliedChange>, next: Vec<AppliedChange>, kept: Kept) {
     // The changes run from the last to the first, so each position still names
     // the second text when its change runs.
     for change in next.into_iter().rev() {
-        compose_one(step, change);
+        compose_one(step, change, kept);
     }
 }
 
-fn compose_one(step: &mut Vec<AppliedChange>, change: AppliedChange) {
+/// The texts that the changes of one composition hold.
+///
+/// The rope keeps both texts of a change. The paged storage keeps the counts,
+/// because its undo step holds pieces, and a draft of it keeps the inserted
+/// text for the one combined transaction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Kept {
+    /// The removed and the inserted text.
+    Both,
+    /// The inserted text alone. The removed text is empty.
+    Inserted,
+    /// The character counts alone. Both texts are empty.
+    Counts,
+}
+
+fn compose_one(step: &mut Vec<AppliedChange>, change: AppliedChange, kept: Kept) {
     let at = change.start;
     let end = at + change.removed_chars;
     let grown = change.inserted_chars;
@@ -382,8 +404,9 @@ fn compose_one(step: &mut Vec<AppliedChange>, change: AppliedChange) {
         };
         let tail_new_start = step[last - 1].new_start;
         let tail_new_end = new_end(&step[last - 1]);
-        let removed_of = |from: usize, to: usize| {
-            chars_of(&change.removed, from - at, to - at, change.removed_chars)
+        let removed_of = |from: usize, to: usize| match kept {
+            Kept::Both => chars_of(&change.removed, from - at, to - at, change.removed_chars),
+            Kept::Inserted | Kept::Counts => "",
         };
 
         // The first text holds the removed text of each touched change and the
@@ -410,7 +433,9 @@ fn compose_one(step: &mut Vec<AppliedChange>, change: AppliedChange) {
         let kept_front = at.saturating_sub(step[first].new_start);
         let kept_back = tail_new_end.saturating_sub(end);
         let back_from = end.saturating_sub(tail_new_start);
-        let inserted = if last - first == 1 {
+        let inserted = if kept == Kept::Counts {
+            String::new()
+        } else if last - first == 1 {
             let mut inserted = mem::take(&mut step[first].inserted);
             let len = step[first].inserted_chars;
             let replaced =

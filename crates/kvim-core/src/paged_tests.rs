@@ -1,7 +1,9 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-use crate::{MemoryPages, PAGE_BYTES, TextBuffer, TextChange};
+use crate::{
+    EditTransaction, MemoryPages, PAGE_BYTES, TextBuffer, TextChange, UNDO_HISTORY_ENTRIES_MAX,
+};
 
 /// A source that holds no page.
 #[derive(Debug)]

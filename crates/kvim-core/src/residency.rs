@@ -7,6 +7,7 @@
 
 use std::mem;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use thiserror::Error;
 
@@ -30,6 +31,29 @@ pub struct NotResident;
 
 /// The result of one read of buffer text.
 pub type TextRead<T> = Result<T, NotResident>;
+
+/// The mark of a read or an edit that reached the end of a running load.
+///
+/// A read takes the buffer by shared reference, so the mark is atomic. A copy
+/// of the buffer starts without it.
+#[derive(Debug, Default)]
+pub(super) struct LoadEnd(AtomicBool);
+
+impl LoadEnd {
+    pub(super) fn set(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn is_set(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl Clone for LoadEnd {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
 
 /// The line ranges that the owner of a buffer pinned.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

@@ -19,8 +19,8 @@
 use std::num::{NonZeroU8, NonZeroU32};
 
 use kvim_core::{
-    CharRange, EditError, EditTransaction, IndentPolicy, ShiftDirection, TextBuffer, TextChange,
-    TextRead, UndoStepId,
+    CharRange, EditError, EditTransaction, IndentPolicy, NotResident, ShiftDirection, TextBuffer,
+    TextChange, TextRead, UndoStepId,
 };
 
 mod insert;
@@ -1732,10 +1732,9 @@ impl EditingState {
     }
 
     /// Applies one transaction and records it in the undo step that it belongs
-    /// to.
-    ///
-    /// Every change of an open Insert session joins the step of that session,
-    /// and every change of a compound command joins one step.
+    /// to. A change of an open Insert session joins the step of that session,
+    /// and a change of a compound command joins one step. A large buffer can
+    /// refuse with a cause that the owner of the buffer waits for.
     fn apply_to_history(
         &mut self,
         buffer: &mut TextBuffer,
@@ -1781,6 +1780,7 @@ impl EditingState {
                     changed = true;
                     self.applied = Some(recorded);
                 }
+                Err(EditError::NotResident | EditError::LoadingEnd) => return Err(NotResident),
                 Err(error) => debug_assert!(
                     false,
                     "the editor builds every range from the current buffer: {error}"
