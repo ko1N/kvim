@@ -555,16 +555,21 @@ impl OpenRequest {
         };
         let loaded = match loaded {
             // A file above the threshold opens with the paged storage. Its
-            // recovery record and its undo file store changes only, which the
-            // state files do not hold yet.
+            // recovery record stores changes only (D-046).
             Err(OpenError::TooLarge { .. }) => {
                 let (target, text, identity, large) =
                     open_large(&self.root, &self.path, self.state_directory.as_deref())?;
+                let recovery = claim_recovery(
+                    &target,
+                    &self.files,
+                    self.state_directory.as_deref(),
+                    self.recovery,
+                );
                 return Ok(OpenedFile {
                     target,
                     text,
                     identity: Some(identity),
-                    recovery: None,
+                    recovery,
                     large: Some(Box::new(large)),
                 });
             }
@@ -588,14 +593,7 @@ fn opened(
     let text = TextBuffer::from_text(&loaded.text);
     let text = restore_undo(text, &loaded.text, &loaded.target, files, state_directory);
     // The claim is last, so a rejected open takes no name.
-    let recovery = state_directory
-        .filter(|_| lookup == RecoveryLookup::Claim && files.recovery_enabled)
-        .map(|state| {
-            let handle =
-                RecoveryHandle::new(state.to_path_buf(), loaded.target.as_path().to_path_buf());
-            let scan = handle.claim();
-            Box::new(OpenedRecovery { handle, scan })
-        });
+    let recovery = claim_recovery(&loaded.target, files, state_directory, lookup);
     Ok(OpenedFile {
         target: loaded.target,
         text,
@@ -603,6 +601,22 @@ fn opened(
         recovery,
         large: None,
     })
+}
+
+/// Claims the recovery name of one opened file and lists its other records.
+fn claim_recovery(
+    target: &FileTarget,
+    files: &FileSettings,
+    state_directory: Option<&Path>,
+    lookup: RecoveryLookup,
+) -> Option<Box<OpenedRecovery>> {
+    state_directory
+        .filter(|_| lookup == RecoveryLookup::Claim && files.recovery_enabled)
+        .map(|state| {
+            let handle = RecoveryHandle::new(state.to_path_buf(), target.as_path().to_path_buf());
+            let scan = handle.claim();
+            Box::new(OpenedRecovery { handle, scan })
+        })
 }
 
 /// Returns the buffer with its persistent undo history, where one is usable.

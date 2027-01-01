@@ -91,7 +91,7 @@ impl LoggedChange {
     }
 
     /// Decodes the next entry, or `None` for a torn or damaged entry.
-    fn decode(reader: &mut Reader<'_>) -> Option<Self> {
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Option<Self> {
         let body = reader.bytes()?;
         if reader.u64()? != content_hash(body) {
             return None;

@@ -118,9 +118,10 @@ pub use picker_request::{
 };
 #[cfg(feature = "services")]
 pub use recovery::{
-    Protection, RECOVERY_NAMES_MAX, RECOVERY_RECORD_VERSION, RecoveryBaseline, RecoveryError,
-    RecoveryHandle, RecoveryRecord, RecoveryRefusal, RecoveryScan, RecoveryText, UndecidedRecord,
-    delete_recovery_record, read_recovery_record, recovery_record_path, write_recovery_record,
+    LargeReplay, Protection, RECOVERY_NAMES_MAX, RECOVERY_RECORD_VERSION, RecoveredChange,
+    RecoveryBaseline, RecoveryError, RecoveryHandle, RecoveryRecord, RecoveryRefusal, RecoveryScan,
+    RecoveryText, UndecidedRecord, delete_recovery_record, read_recovery_record,
+    recovery_record_path, replay_large_changes, write_recovery_record,
 };
 #[cfg(feature = "services")]
 pub use request::{

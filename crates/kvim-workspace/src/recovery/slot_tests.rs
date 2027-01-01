@@ -25,6 +25,7 @@ fn record(text: &str) -> RecoveryRecord {
             BufferVersion::from_number(1),
         ),
         text: text.to_owned(),
+        changes: Vec::new(),
     }
 }
 
@@ -34,6 +35,7 @@ fn checkpoint(text: &str) -> RecoveryText {
         target: target(),
         baseline: RecoveryBaseline::Missing,
         text: TextBuffer::from_text(text),
+        base: None,
     }
 }
 

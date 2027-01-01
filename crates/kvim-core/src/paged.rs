@@ -289,6 +289,13 @@ impl PagedText {
         self.source = source;
     }
 
+    /// Returns the page source of the text, so an older state of it can read
+    /// the pages of this one.
+    #[must_use]
+    pub fn page_source(&self) -> Arc<dyn PageSource> {
+        Arc::clone(&self.source)
+    }
+
     /// Starts the text as a complete replacement of another one.
     pub(super) const fn restart(&mut self, generation: BufferGeneration) {
         self.generation = generation;

@@ -93,6 +93,9 @@ pub struct FileBuffer {
     identity: Option<FileIdentity>,
     history_baseline: HistoryBaseline,
     recovery_baseline: RecoveryBaseline,
+    /// The text of a large file at its baseline. Its recovery record stores the
+    /// changes from it (D-046). The copy shares every piece with the text.
+    recovery_base: Option<TextBuffer>,
     /// What another program did to the file that kvim could not follow.
     external: Option<ExternalChange>,
     /// The text of the last load or save, which a merge starts from.
@@ -143,6 +146,7 @@ impl FileBuffer {
             identity: None,
             history_baseline: HistoryBaseline::Current,
             recovery_baseline: RecoveryBaseline::Missing,
+            recovery_base: None,
             external: None,
             base: None,
             open_conflict: false,
@@ -157,12 +161,17 @@ impl FileBuffer {
     pub fn loaded(text: TextBuffer, target: FileTarget, identity: Option<FileIdentity>) -> Self {
         let path = target.as_path().to_path_buf();
         let name = display_name(&path);
-        // A large buffer has no recovery record and no merge base: both need
-        // the complete text.
-        let whole = identity.filter(|_| !text.is_large());
-        let recovery_baseline = whole.map_or(RecoveryBaseline::Missing, |_| {
-            RecoveryBaseline::saved(&loaded_content(&text))
-        });
+        // A large buffer has no merge base, which needs the complete text. Its
+        // recovery baseline is the identity of the file (D-046).
+        let recovery_baseline = match (identity, text.paged_text()) {
+            (None, _) => RecoveryBaseline::Missing,
+            (Some(identity), Some(paged)) => RecoveryBaseline::large(&identity, paged.index()),
+            (Some(_), None) => RecoveryBaseline::saved(&loaded_content(&text)),
+        };
+        let recovery_base = text
+            .is_large()
+            .then(|| text.snapshot())
+            .filter(|_| identity.is_some());
         let base = (!text.is_large()).then(|| text.snapshot());
         Self {
             text,
@@ -172,6 +181,7 @@ impl FileBuffer {
             identity,
             history_baseline: HistoryBaseline::Current,
             recovery_baseline,
+            recovery_base,
             external: None,
             base,
             open_conflict: false,
@@ -182,6 +192,13 @@ impl FileBuffer {
     #[must_use]
     pub const fn recovery_baseline(&self) -> &RecoveryBaseline {
         &self.recovery_baseline
+    }
+
+    /// Returns the text of a large file at its recovery baseline, or `None`
+    /// for a whole file.
+    #[must_use]
+    pub const fn recovery_base(&self) -> Option<&TextBuffer> {
+        self.recovery_base.as_ref()
     }
 
     /// Returns the text of the buffer.

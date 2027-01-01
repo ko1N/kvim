@@ -51,6 +51,7 @@ use thiserror::Error;
 
 use kvim_core::TextBuffer;
 
+use super::large;
 use super::log::{self, LoggedChange};
 use super::{
     RECOVERY_DIRECTORY, RECOVERY_RECORD_EXTENSION, RecoveryBaseline, RecoveryError, RecoveryRecord,
@@ -351,6 +352,9 @@ impl OwnName {
     /// Appends the change of one checkpoint to the record of this session. A
     /// record of another baseline, or no record, gets a complete new record.
     fn write(&mut self, text: &RecoveryText) -> DurableOutcome<(), RecoveryError> {
+        if let Some(base) = &text.base {
+            return self.write_large(text, base);
+        }
         let Ok(content) = text.content() else {
             return DurableOutcome::Unchanged(RecoveryError::NotResident);
         };
@@ -385,10 +389,63 @@ impl OwnName {
             };
         }
         let bytes = text.record(content).encode();
-        let outcome = write_recovery_bytes(&self.record, &bytes);
+        self.write_whole(text, &bytes)
+    }
+
+    /// Appends the change of one checkpoint of a large file. The first
+    /// checkpoint writes the header and the change since the baseline text.
+    fn write_large(
+        &mut self,
+        text: &RecoveryText,
+        base: &TextBuffer,
+    ) -> DurableOutcome<(), RecoveryError> {
+        let logged = self
+            .logged
+            .as_mut()
+            .filter(|logged| {
+                matches!(self.content, Content::Written(_)) && logged.baseline == *text.baseline()
+            });
+        let older = logged.as_ref().map_or(base, |logged| &logged.text);
+        let Ok(change) = large::change_between(older, &text.text) else {
+            return DurableOutcome::Unchanged(RecoveryError::NotResident);
+        };
+        if let Some(logged) = logged {
+            let Some(change) = change else {
+                logged.text = text.text.snapshot();
+                return DurableOutcome::Committed(());
+            };
+            let entry = change.logged().encode();
+            return match log::append(&self.record, logged.valid_bytes, &entry) {
+                Ok(()) => {
+                    logged.valid_bytes += entry.len() as u64;
+                    logged.hash.update(&entry);
+                    logged.text = text.text.snapshot();
+                    self.content = Content::Written(logged.hash.finish());
+                    DurableOutcome::Committed(())
+                }
+                Err(source) => DurableOutcome::Indeterminate(Indeterminate::from_operation(
+                    RecoveryError::Write(source),
+                    Vec::new(),
+                    vec![self.record.clone()],
+                )),
+            };
+        }
+        let mut record = text.record(String::new());
+        record.changes.extend(change);
+        self.write_whole(text, &record.encode())
+    }
+
+    /// Replaces the record with complete bytes, and keeps the text that they
+    /// replay to for the next append.
+    fn write_whole(
+        &mut self,
+        text: &RecoveryText,
+        bytes: &[u8],
+    ) -> DurableOutcome<(), RecoveryError> {
+        let outcome = write_recovery_bytes(&self.record, bytes);
         if !matches!(outcome, DurableOutcome::Unchanged(_)) {
             let mut hash = ContentHasher::new();
-            hash.update(&bytes);
+            hash.update(bytes);
             self.content = Content::Written(hash.finish());
             self.logged = matches!(outcome, DurableOutcome::Committed(())).then(|| {
                 Box::new(Logged {

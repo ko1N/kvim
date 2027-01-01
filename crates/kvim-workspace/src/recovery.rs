@@ -1,7 +1,8 @@
 //! Crash-recovery records for dirty file-backed buffers.
 //!
 //! A record holds the text of its first checkpoint and an appended log of the
-//! later changes. Recovery records are independent from atomic-save temporary
+//! later changes. A record of a large file holds no text: its log starts at the
+//! file, and each change carries its replaced text (D-046). Recovery records are independent from atomic-save temporary
 //! files and persistent undo records. `docs/files.md` owns their persistence
 //! contract.
 
@@ -11,20 +12,24 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::str;
 
-use kvim_core::{BufferGeneration, BufferRevision, BufferVersion, TextBuffer, TextRead};
+use kvim_core::{
+    BufferGeneration, BufferRevision, BufferVersion, PageIndex, PageNumber, TextBuffer, TextRead,
+};
 use thiserror::Error;
 
 use super::durable::{
     DurableOutcome, FailurePoint, Indeterminate, RecoveryAction, RecoveryFailure, directory_synced,
     fail_at,
 };
-use super::file::{FileTarget, StagingMode, create_staging};
+use super::file::{FileIdentity, FileTarget, StagingMode, create_staging};
 use super::hash::content_hash;
 use crate::open::{create_private_directories, open_directory, read_bounded};
 
+mod large;
 mod log;
 mod slot;
 
+pub use large::{LargeReplay, RecoveredChange, replay_large_changes};
 pub use slot::{
     Protection, RECOVERY_NAMES_MAX, RecoveryHandle, RecoveryRefusal, RecoveryScan, UndecidedRecord,
 };
@@ -60,6 +65,18 @@ pub enum RecoveryBaseline {
         /// The saved file content hash.
         content_hash: u64,
     },
+    /// The target held a large file. Its identity and the checksum of its
+    /// first page name it, because the open reads no other page (D-046).
+    Large {
+        /// The file size in bytes.
+        len_bytes: u64,
+        /// The device that held the file.
+        device: u64,
+        /// The number of the file on that device.
+        inode: u64,
+        /// The checksum of the first page of the file.
+        first_page: u64,
+    },
 }
 
 impl RecoveryBaseline {
@@ -72,12 +89,34 @@ impl RecoveryBaseline {
         }
     }
 
+    /// Captures the baseline of a large file from its identity and the page
+    /// index that its open read.
+    #[must_use]
+    pub fn large(identity: &FileIdentity, index: &PageIndex) -> Self {
+        Self::Large {
+            len_bytes: identity.len_bytes,
+            device: identity.node.device,
+            inode: identity.node.inode,
+            first_page: index
+                .totals(PageNumber::new(0))
+                .map_or(0, |totals| totals.checksum),
+        }
+    }
+
+    /// Reports whether the baseline names a large file, whose record holds
+    /// changes and no text.
+    #[must_use]
+    pub const fn is_large(&self) -> bool {
+        matches!(self, Self::Large { .. })
+    }
+
     /// Returns whether this baseline describes the current disk content.
     #[must_use]
     pub fn matches_disk(&self, content: Option<&str>) -> bool {
         match (self, content) {
             (Self::Missing, None) => true,
-            (Self::Saved { .. }, None) | (Self::Missing, Some(_)) => false,
+            (Self::Saved { .. } | Self::Large { .. }, None)
+            | (Self::Missing | Self::Large { .. }, Some(_)) => false,
             (
                 Self::Saved {
                     len_bytes,
@@ -102,6 +141,16 @@ impl RecoveryBaseline {
                 bytes.extend_from_slice(&len_bytes.to_le_bytes());
                 bytes.extend_from_slice(&content_hash.to_le_bytes());
             }
+            Self::Large {
+                len_bytes,
+                device,
+                inode,
+                first_page,
+            } => {
+                for value in [2, *len_bytes, *device, *inode, *first_page] {
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+            }
         }
     }
 
@@ -111,6 +160,12 @@ impl RecoveryBaseline {
             1 => Some(Self::Saved {
                 len_bytes: reader.u64()?,
                 content_hash: reader.u64()?,
+            }),
+            2 => Some(Self::Large {
+                len_bytes: reader.u64()?,
+                device: reader.u64()?,
+                inode: reader.u64()?,
+                first_page: reader.u64()?,
             }),
             _ => None,
         }
@@ -124,6 +179,8 @@ pub struct RecoveryRecord {
     baseline: RecoveryBaseline,
     revision: BufferRevision,
     text: String,
+    /// The changes of a large file, oldest first. A whole file holds none.
+    changes: Vec<RecoveredChange>,
 }
 
 impl RecoveryRecord {
@@ -147,7 +204,26 @@ impl RecoveryRecord {
             baseline,
             revision,
             text,
+            changes: Vec::new(),
         })
+    }
+
+    /// Creates the record of a large file: its baseline and its changes,
+    /// oldest first, and no text.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RecoveryError::TargetNotUtf8`] when the target path is not
+    /// UTF-8 text.
+    pub fn large(
+        target: &FileTarget,
+        baseline: RecoveryBaseline,
+        revision: BufferRevision,
+        changes: Vec<RecoveredChange>,
+    ) -> Result<Self, RecoveryError> {
+        let mut record = Self::new(target, baseline, revision, String::new())?;
+        record.changes = changes;
+        Ok(record)
     }
 
     /// Returns the complete canonical target path.
@@ -162,13 +238,26 @@ impl RecoveryRecord {
         &self.baseline
     }
 
+    /// Reports whether the record holds the changes of a large file.
+    #[must_use]
+    pub const fn is_large(&self) -> bool {
+        self.baseline.is_large()
+    }
+
+    /// Returns the changes of a large file, oldest first. A record of a whole
+    /// file holds its text and no change.
+    #[must_use]
+    pub fn changes(&self) -> &[RecoveredChange] {
+        &self.changes
+    }
+
     /// Returns the buffer revision that produced this checkpoint.
     #[must_use]
     pub const fn revision(&self) -> BufferRevision {
         self.revision
     }
 
-    /// Returns the recovered dirty text.
+    /// Returns the recovered dirty text. A record of a large file holds none.
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
@@ -181,7 +270,7 @@ impl RecoveryRecord {
     }
 
     /// Encodes this record into its versioned persistence format: the header
-    /// and the complete text, with an empty log.
+    /// and the complete text, then the changes of a large file.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let target = self
@@ -199,6 +288,9 @@ impl RecoveryRecord {
         bytes.extend_from_slice(&self.revision.version().get().to_le_bytes());
         write_bytes(&mut bytes, self.text.as_bytes());
         bytes.extend_from_slice(&content_hash(self.text.as_bytes()).to_le_bytes());
+        for change in &self.changes {
+            bytes.extend_from_slice(&change.logged().encode());
+        }
         bytes
     }
 
@@ -246,6 +338,22 @@ impl RecoveryRecord {
             return None;
         }
         let text = str::from_utf8(text_bytes).ok()?;
+        if baseline.is_large() {
+            if format != RECOVERY_RECORD_VERSION || !text.is_empty() {
+                return None;
+            }
+            let collected = large::collect(revision, &mut reader);
+            return Some((
+                Self {
+                    target: recorded_target,
+                    baseline,
+                    revision: collected.revision,
+                    text: String::new(),
+                    changes: collected.changes,
+                },
+                collected.valid_bytes,
+            ));
+        }
         let replayed = if format == RECOVERY_RECORD_VERSION {
             log::replay(text, revision, &mut reader)
         } else if reader.is_finished() {
@@ -263,6 +371,7 @@ impl RecoveryRecord {
                 baseline,
                 revision: replayed.revision,
                 text: replayed.text,
+                changes: Vec::new(),
             },
             replayed.valid_bytes,
         ))
@@ -276,6 +385,9 @@ pub struct RecoveryText {
     target: PathBuf,
     baseline: RecoveryBaseline,
     text: TextBuffer,
+    /// The text of a large file at its baseline, which the first change of
+    /// its record starts from.
+    base: Option<TextBuffer>,
 }
 
 impl Clone for RecoveryText {
@@ -284,6 +396,7 @@ impl Clone for RecoveryText {
             target: self.target.clone(),
             baseline: self.baseline.clone(),
             text: self.text.snapshot(),
+            base: self.base.as_ref().map(TextBuffer::snapshot),
         }
     }
 }
@@ -307,7 +420,29 @@ impl RecoveryText {
             target: target.as_path().to_path_buf(),
             baseline,
             text: text.snapshot(),
+            base: None,
         })
+    }
+
+    /// Takes a snapshot of the text of a large file and of its text at the
+    /// baseline.
+    ///
+    /// Both read pages through their own page source, so a worker reads the
+    /// pages of the change. The record then stores changes only (D-046).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RecoveryError::TargetNotUtf8`] when the target path is not
+    /// UTF-8 text.
+    pub fn large(
+        target: &FileTarget,
+        baseline: RecoveryBaseline,
+        text: &TextBuffer,
+        base: &TextBuffer,
+    ) -> Result<Self, RecoveryError> {
+        let mut record = Self::new(target, baseline, text)?;
+        record.base = Some(base.snapshot());
+        Ok(record)
     }
 
     /// Returns the complete canonical target path.
@@ -344,6 +479,7 @@ impl RecoveryText {
             baseline: self.baseline.clone(),
             revision: self.revision(),
             text: content,
+            changes: Vec::new(),
         }
     }
 }
