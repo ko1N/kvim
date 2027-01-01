@@ -98,6 +98,45 @@ impl Edits {
         }
     }
 
+    /// Ends the step that takes further changes, and the draft. A save that
+    /// replaced the file calls it: the next change starts a new step.
+    pub(super) fn close_step(&mut self) {
+        if let Some(step) = self.history.back_mut().filter(|step| step.serial.is_some()) {
+            Arc::make_mut(step).serial = None;
+        }
+        if let Some(draft) = &mut self.draft {
+            draft.broken = true;
+        }
+    }
+
+    /// Makes `state` the state between the applied steps and the redo steps.
+    ///
+    /// A save calls it with the state over the new file. The text of both
+    /// states is equal, so a redo and an undo then reach the new file.
+    pub(super) fn replace_state(&mut self, state: &State) {
+        let below = self.applied.checked_sub(1);
+        if let Some(step) = below.and_then(|below| self.history.get_mut(below)) {
+            Arc::make_mut(step).after = state.clone();
+        }
+        if let Some(step) = self.history.get_mut(self.applied) {
+            Arc::make_mut(step).before = state.clone();
+        }
+    }
+
+    /// Drops every undo step. The saved state then has no step in front of it.
+    pub(super) fn clear(&mut self) {
+        self.history.clear();
+        self.applied = 0;
+        self.saved = Some(0);
+    }
+
+    /// Returns the numbers of the files that the states of the steps name.
+    pub(super) fn files(&self) -> impl Iterator<Item = u32> + '_ {
+        self.history
+            .iter()
+            .flat_map(|step| [step.before.file, step.after.file])
+    }
+
     pub(super) fn is_modified(&self) -> bool {
         self.saved != Some(self.applied)
     }
@@ -190,6 +229,7 @@ impl PagedText {
         };
         self.publish(transaction, staged, forward);
         self.edits.push(step);
+        self.release_files();
         Ok(Ok(BufferVersion::from_number(self.version)))
     }
 
@@ -261,6 +301,7 @@ impl PagedText {
                 };
                 self.publish(transaction, staged, forward);
                 self.edits.push(step);
+                self.release_files();
                 serial
             }
         };
@@ -392,7 +433,10 @@ impl PagedText {
         for piece in self.tail(state).into_iter().flatten() {
             state.body = piece_tree::push(state.body.take(), piece);
         }
-        if self.loading {
+        // The tail stays open behind the pages of the index, so a file that
+        // grows later continues the text. A file without a final line ending
+        // got one from the load, which a growth would have to remove.
+        if self.loading || self.index.ends_with_line_break() {
             state.tail_start = self.index.text_end().get();
             state.tail_chars_before = self.index.chars();
             state.tail_breaks_before = self.index.line_breaks();
@@ -475,6 +519,7 @@ impl PagedText {
             draft.broken = true;
         }
         self.state = step.before.clone();
+        self.enter_file();
         self.version += 1;
         Some(step.cursor_before)
     }
@@ -494,6 +539,7 @@ impl PagedText {
             draft.broken = true;
         }
         self.state = step.after.clone();
+        self.enter_file();
         self.version += 1;
         Some(step.cursor_after)
     }

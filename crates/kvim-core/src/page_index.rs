@@ -492,6 +492,29 @@ impl PageIndex {
         self.ends_with_line_break
     }
 
+    /// Returns the summary of one full page that a later page follows.
+    ///
+    /// A save copies such a page of the old file without a read, and the
+    /// index of the new file takes this summary. The summary does not record
+    /// how the page ends, so the caller scans the last page of a file itself.
+    /// Returns `None` for the last page and for a page outside the index.
+    #[must_use]
+    pub fn inner_summary(&self, page: PageNumber) -> Option<PageSummary> {
+        let number = page.get();
+        if number + 1 >= self.pages {
+            return None;
+        }
+        let (before, entry) = (self.totals_before(number), self.entry(number));
+        Some(PageSummary {
+            len: PAGE as u32,
+            line_breaks: (entry.line_breaks - before.line_breaks) as u32,
+            chars: (entry.chars - before.chars) as u32,
+            partial_tail: 0,
+            ends_with_line_break: false,
+            checksum: entry.checksum,
+        })
+    }
+
     /// Returns the running totals and the checksum of one page.
     #[must_use]
     pub fn totals(&self, page: PageNumber) -> Option<PageTotals> {

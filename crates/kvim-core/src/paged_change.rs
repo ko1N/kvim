@@ -24,7 +24,8 @@ pub struct ChangedRange {
 /// Where the bytes of one piece come from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Origin {
-    File,
+    /// The number of the file, as the text counts its files.
+    File(u32),
     /// The address of the added text that the piece shares.
     Added(*const u8),
 }
@@ -39,10 +40,10 @@ struct Span {
 }
 
 impl Span {
-    fn of(piece: &Piece) -> Self {
+    fn of(piece: &Piece, file: u32) -> Self {
         match piece {
             Piece::File { start, sums, .. } => Self {
-                origin: Origin::File,
+                origin: Origin::File(file),
                 start: *start,
                 sums: *sums,
             },
@@ -128,10 +129,12 @@ impl PagedText {
 
     fn spans(&self) -> Vec<Span> {
         let mut spans = Vec::new();
+        let file = self.state.file;
         piece_tree::for_each(&self.state.body, &mut |piece: &Piece| {
-            spans.push(Span::of(piece));
+            spans.push(Span::of(piece, file));
         });
-        spans.extend(self.tail(&self.state).iter().flatten().map(Span::of));
+        let tail = self.tail(&self.state);
+        spans.extend(tail.iter().flatten().map(|piece| Span::of(piece, file)));
         spans
     }
 }

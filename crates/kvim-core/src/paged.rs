@@ -15,6 +15,7 @@
 //! also sees the growth. When the load ends, a file without a final line ending
 //! gets one behind the tail.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
@@ -26,6 +27,7 @@ use super::coordinates::{ByteOffset, CharPosition, CoordinateError, LineIndex, S
 use super::page_index::{FileOffset, PageIndex, PageIndexError, PageNumber, PageSummary};
 use super::page_lines::LineTables;
 use super::paged_edit::Edits;
+use super::paged_files::FileSide;
 use super::piece::{PageSource, Pages, Piece, Sums};
 use super::piece_tree::{self, Tree};
 use super::residency::{NotResident, TextRead};
@@ -75,6 +77,8 @@ pub(super) struct State {
     /// Whether the buffer holds no line, as after a linewise delete of every
     /// line. The text is then one line ending, and a save writes no byte.
     pub(super) no_line: bool,
+    /// The number of the file whose bytes the state names.
+    pub(super) file: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -120,11 +124,19 @@ impl Measure {
 /// ```
 #[derive(Clone)]
 pub struct PagedText {
+    /// The page index, the source, the load mark, and the line tables of the
+    /// file that `state` names. The other files wait in `others`.
     pub(super) index: PageIndex,
-    source: Arc<dyn PageSource>,
+    pub(super) source: Arc<dyn PageSource>,
     pub(super) state: State,
     /// Whether the index still grows.
     pub(super) loading: bool,
+    /// The files of the other text states of the undo history, by number.
+    pub(super) others: BTreeMap<u32, FileSide>,
+    /// The number of the file that the index and the source belong to.
+    pub(super) file: u32,
+    /// The number of the newest file.
+    pub(super) newest: u32,
     line_ending: LineEnding,
     /// The line ending that a file without a final one gets behind the tail.
     ending: Piece,
@@ -136,7 +148,7 @@ pub struct PagedText {
     pub(super) edits: Edits,
     /// The line tables of the pages that the last reads touched. The copies of
     /// the text share them.
-    lines: Arc<LineTables>,
+    pub(super) lines: Arc<LineTables>,
 }
 
 impl fmt::Debug for PagedText {
@@ -172,8 +184,12 @@ impl PagedText {
                 break_before_tail: false,
                 open: true,
                 no_line: false,
+                file: 0,
             },
             loading: true,
+            others: BTreeMap::new(),
+            file: 0,
+            newest: 0,
             line_ending,
             ending,
             generation: BufferGeneration::default(),
@@ -237,8 +253,14 @@ impl PagedText {
             "the index of one load only grows"
         );
         let steps = newer.load_steps.saturating_sub(self.load_steps);
-        self.index = newer.index.clone();
-        self.loading = newer.loading;
+        if let Some(side) = self.others.get_mut(&newer.file) {
+            // The command left the file of the load, which grows in its place.
+            side.index = newer.index.clone();
+            side.loading = newer.loading;
+        } else if self.file == newer.file {
+            self.index = newer.index.clone();
+            self.loading = newer.loading;
+        }
         self.version += steps;
         self.load_steps += steps;
     }
@@ -266,6 +288,9 @@ impl PagedText {
             source,
             state: self.state.clone(),
             loading: self.loading,
+            others: BTreeMap::new(),
+            file: self.file,
+            newest: self.newest,
             line_ending: self.line_ending,
             ending: self.ending.clone(),
             generation: self.generation,

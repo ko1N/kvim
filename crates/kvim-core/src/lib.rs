@@ -46,6 +46,7 @@ mod page_lines;
 mod paged;
 mod paged_change;
 mod paged_edit;
+mod paged_files;
 mod paged_view;
 mod piece;
 mod piece_tree;

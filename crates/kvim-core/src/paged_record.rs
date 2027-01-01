@@ -132,6 +132,8 @@ impl PagedText {
     fn in_state(&self, state: &State) -> Self {
         let mut copy = self.clone();
         copy.state = state.clone();
+        // A step in front of a save names the bytes of an older file.
+        copy.enter_file();
         copy
     }
 
