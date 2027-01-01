@@ -72,7 +72,10 @@ impl Session {
     /// buffer. A buffer without a file has none. A file outside the root has
     /// one only after a definition answer named it.
     pub(in crate::session) fn document_path(&self, buffer: BufferId) -> Option<PathBuf> {
-        let target = self.buffers.get(buffer)?.target()?;
+        let file = self.buffers.get(buffer)?;
+        // A language server needs the complete text in one message, so a
+        // large file has none (`docs/large-files.md`).
+        let target = file.target().filter(|_| !file.text().is_large())?;
         let served =
             target.contained().is_some() || self.language.route_of(target.as_path()).is_some();
         served.then(|| target.as_path().to_path_buf())
@@ -377,6 +380,7 @@ impl Session {
             text,
             identity,
             recovery,
+            large,
         } = file;
         // Two spellings of one path reach the same file, so the completed load
         // returns the buffer that already owns it.
@@ -407,7 +411,9 @@ impl Session {
         // carries its exact text and version.
         self.language.mark_resync(id);
         let recovery_message = self.publish_recovery(id, recovery);
-        if !recovery_message {
+        if let Some(large) = large {
+            self.adopt_large_file(id, &name, *large);
+        } else if !recovery_message {
             self.set_message(format!("\"{name}\" {lines}L, {bytes}B"), MessageLevel::Info);
         }
         self.show_loaded(window, id, position).or(Redraw::Needed)

@@ -18,6 +18,7 @@ mod follow;
 mod held_input;
 mod host_command;
 mod language_wait;
+mod large_file;
 mod open;
 mod pickers;
 mod pointer;

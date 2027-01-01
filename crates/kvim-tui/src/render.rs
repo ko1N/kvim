@@ -170,6 +170,18 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> TextRead<Option<P
                         MarkedText::Removed => removed.push(&finding.diagnostic),
                     }
                 }
+                // The load state of a large file stands in front of the
+                // follow label of the winbar.
+                let follow = view
+                    .follow
+                    .as_ref()
+                    .filter(|(window, _)| *window == region.id)
+                    .map(|(_, label)| label.as_str());
+                let status = match (view.large.percent(id), follow) {
+                    (Some(percent), Some(follow)) => Some(format!("loading {percent} % {follow}")),
+                    (Some(percent), None) => Some(format!("loading {percent} %")),
+                    (None, follow) => follow.map(str::to_owned),
+                };
                 let window = WindowView {
                     buffer: text,
                     name: file.name(),
@@ -190,11 +202,7 @@ fn draw_editor(target: &mut CellBuffer, view: &Visible<'_>) -> TextRead<Option<P
                     removed: &removed,
                     changes: view.incoming.ranges(id, text.revision().generation()),
                     commit_marks: view.commit_marks.marks(id),
-                    follow: view
-                        .follow
-                        .as_ref()
-                        .filter(|(window, _)| *window == region.id)
-                        .map(|(_, label)| label.as_str()),
+                    follow: status.as_deref(),
                     source_presentation: presentation.map(|presentation| {
                         let annotation = presentation.selected();
                         (annotation.first_line(), annotation.last_line())

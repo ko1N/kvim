@@ -26,6 +26,7 @@ use crate::session::confirm::ConfirmedAction;
 use crate::session::file_ops::{
     BlockingFile, FILE_OPERATION_RUNNING_NOTE, PendingFile, WaitingWrite,
 };
+use crate::session::large_file::LARGE_SAVE_NOTE;
 use crate::session::messages::MessageLevel;
 use crate::session::messages::failure_text;
 use crate::session::out::NOT_RESIDENT_NOTE;
@@ -370,7 +371,9 @@ impl Session {
         if self.formats_through_server() || self.language.formats() {
             return false;
         }
-        if self.buffer_formatter(buffer).is_none() {
+        // A formatter reads the complete text, which a large file does not give.
+        let large = |file: &FileBuffer| file.text().is_large();
+        if self.buffer_formatter(buffer).is_none() || self.buffers.get(buffer).is_some_and(large) {
             return false;
         }
         self.format_on_save(buffer) == FormatOnSave::Enabled
@@ -470,6 +473,10 @@ impl Session {
                 self.advance_save_all(run, SaveRun::Kept)
             });
         };
+        if file.text().is_large() {
+            self.set_message(LARGE_SAVE_NOTE, MessageLevel::Error);
+            return self.fail_start(buffer, LARGE_SAVE_NOTE, run, Redraw::Needed);
+        }
         let revision = file.text().revision();
         // Build the complete request before the operation starts, so a rejected
         // save never changes the buffer.

@@ -154,6 +154,8 @@ pub struct Session {
     hold: InputHold,
     /// The command that a worker runs over text that is not resident.
     far: FarCommands,
+    /// The files, the loads, and the pages of the large buffers.
+    large: LargeFiles,
     resolver: Resolver,
     /// The language adapters, the highlighter, and the analysis of every buffer.
     analysis: AnalysisState,
@@ -217,6 +219,7 @@ mod keys;
 mod language_ops;
 mod language_state;
 mod language_wait;
+mod large_file;
 mod messages;
 mod out;
 mod pickers;
@@ -266,6 +269,8 @@ pub(crate) use held_input::HELD_INPUTS_MAX;
 use held_input::{HeldInput, InputHold};
 use host_command::HostCommandLine;
 use language_wait::{LanguageWait, PositionQuestion};
+use large_file::LargeFiles;
+pub(crate) use large_file::{LargeJob, LargeResult};
 pub use messages::{Message, MessageLevel};
 use pickers::PickerSlot;
 use pointer::{PointerScrollTarget, PointerState, SidebarClickState};

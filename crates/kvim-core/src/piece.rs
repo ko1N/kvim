@@ -12,6 +12,7 @@ use super::page_index::{
     PAGE, PageIndex, PageNumber, char_offset, count_breaks, count_chars, is_continuation,
     offset_after_break,
 };
+use super::page_lines::{LineTable, LineTables};
 use super::residency::{NotResident, PAGE_BYTES, TextRead};
 
 /// The reader of the pages of one large file.
@@ -79,6 +80,7 @@ impl Sub for Sums {
 pub(super) struct Pages<'a> {
     pub(super) index: &'a PageIndex,
     pub(super) source: &'a dyn PageSource,
+    pub(super) lines: &'a LineTables,
 }
 
 impl Pages<'_> {
@@ -92,6 +94,13 @@ impl Pages<'_> {
             return Err(NotResident);
         }
         Ok(PageBytes { bytes, len })
+    }
+
+    /// Returns the bytes of one page and its line table.
+    fn page_lines(&self, page: u64) -> TextRead<(PageBytes, Arc<LineTable>)> {
+        let bytes = self.page(page)?;
+        let table = self.lines.table(page, &bytes.bytes, bytes.len);
+        Ok((bytes, table))
     }
 }
 
@@ -181,13 +190,14 @@ impl Piece {
                 let number = chars_before + chars;
                 let page = pages.index.page_of_char(number);
                 let before = pages.index.totals_before(page);
-                let bytes = pages.page(page)?;
-                let bytes = bytes.get();
-                let at = char_offset(bytes, number - before.chars).ok_or(NotResident)?;
+                let (bytes, table) = pages.page_lines(page)?;
+                let at = table
+                    .at_char(bytes.get(), number - before.chars)
+                    .ok_or(NotResident)?;
                 Ok(Sums {
-                    bytes: page * PAGE + at as u64 - start,
+                    bytes: page * PAGE + at.at as u64 - start,
                     chars,
-                    breaks: before.line_breaks + count_breaks(&bytes[..at]) - breaks_before,
+                    breaks: before.line_breaks + at.breaks - breaks_before,
                 })
             }
             Self::Added { text, start, sums } => {
@@ -223,15 +233,16 @@ impl Piece {
                 let page = offset / PAGE;
                 let at = (offset % PAGE) as usize;
                 let before = pages.index.totals_before(page);
-                let text = pages.page(page)?;
+                let (text, table) = pages.page_lines(page)?;
                 let text = text.get();
                 if text.get(at).is_none_or(|byte| is_continuation(*byte)) {
                     return Ok(None);
                 }
+                let at = table.at_byte(text, at);
                 Ok(Some(Sums {
                     bytes,
-                    chars: before.chars + count_chars(&text[..at]) - chars_before,
-                    breaks: before.line_breaks + count_breaks(&text[..at]) - breaks_before,
+                    chars: before.chars + at.chars - chars_before,
+                    breaks: before.line_breaks + at.breaks - breaks_before,
                 }))
             }
             Self::Added { text, start, sums } => {
@@ -261,12 +272,13 @@ impl Piece {
                 let number_in_file = breaks_before + number;
                 let page = pages.index.page_of_break(number_in_file);
                 let before = pages.index.totals_before(page);
-                let bytes = pages.page(page)?;
-                let bytes = bytes.get();
-                let at = after_break(bytes, number_in_file - before.line_breaks)?;
+                let (_, table) = pages.page_lines(page)?;
+                let at = table
+                    .after_break(number_in_file - before.line_breaks)
+                    .ok_or(NotResident)?;
                 Ok(Sums {
-                    bytes: page * PAGE + at as u64 - start,
-                    chars: before.chars + count_chars(&bytes[..at]) - chars_before,
+                    bytes: page * PAGE + at.at as u64 - start,
+                    chars: before.chars + at.chars - chars_before,
                     breaks: number,
                 })
             }

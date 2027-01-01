@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use super::buffer::{BufferVersion, EditError, TextBuffer};
+use super::buffer::{BufferRevision, BufferVersion, EditError, TextBuffer};
 use super::coordinates::LineIndex;
 use super::history::UndoStepId;
 use super::paged::{PagedEditError, PagedText};
@@ -72,6 +72,19 @@ impl TextBuffer {
             paged.set_page_source(source);
         }
         copy
+    }
+
+    /// Returns the revision of the text without the steps of a running load.
+    ///
+    /// A whole file returns [`TextBuffer::revision`]. The load of a large file
+    /// appends text and moves no position, so a result that a worker made for
+    /// an older state of the load still fits while this value is equal.
+    #[must_use]
+    pub fn edit_revision(&self) -> BufferRevision {
+        match &self.paged {
+            Some(paged) => paged.edit_revision(),
+            None => self.revision(),
+        }
     }
 
     /// Reports whether a read or an edit reached the end of a running load.

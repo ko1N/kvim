@@ -76,7 +76,10 @@ fn a_file_above_the_threshold_opens_with_the_paged_storage() {
     assert_eq!(line(&opened.text, 0), "line 0 \u{e9}\u{20ac} text");
     assert!(large.pages.holds(PageNumber::new(1)));
     assert!(!large.pages.holds(PageNumber::new(2)));
-    let last = opened.text.line_index(opened.text.line_count() - 1).unwrap();
+    let last = opened
+        .text
+        .line_index(opened.text.line_count() - 1)
+        .unwrap();
     assert!(opened.text.line_text(last).is_err());
 }
 

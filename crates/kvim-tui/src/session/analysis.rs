@@ -338,7 +338,11 @@ impl AnalysisState {
             return None;
         }
         let buffer = cx.active;
-        let file = cx.buffers.get(buffer)?;
+        // A large file has no syntax tree (`docs/large-files.md`).
+        let file = cx
+            .buffers
+            .get(buffer)
+            .filter(|file| !file.text().is_large())?;
         let adapter = self.languages.adapter(file.path()?).ok()?;
         let revision = file.text().revision();
         let target = AnalysisTarget::Buffer { buffer, revision };

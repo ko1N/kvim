@@ -213,8 +213,10 @@ impl CommitMarks {
             let Some(file) = cx.buffers.get(id) else {
                 continue;
             };
+            // A large file has no line difference, so it has no commit marks.
             let place = file
                 .target()
+                .filter(|_| !file.text().is_large())
                 .and_then(|target| target.relative_path())
                 .zip(file.path());
             let Some((path, absolute)) = place else {

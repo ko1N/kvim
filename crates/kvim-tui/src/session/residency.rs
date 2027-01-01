@@ -13,6 +13,7 @@
 //! [`FarCommands`] owns the one run of the session.
 
 use std::num::{NonZeroU8, NonZeroU32};
+use std::ops::Range;
 
 use tokio_util::sync::CancellationToken;
 
@@ -25,6 +26,8 @@ use kvim_input::Command;
 use kvim_settings::EditorSettings;
 use kvim_ui::WindowId;
 use kvim_workspace::BufferId;
+
+use crate::session::large_file::{LargeAccess, ReadPages};
 
 /// The number of runs that one far command gets on workers.
 ///
@@ -143,6 +146,8 @@ pub(crate) struct FarContext {
     /// The query of the last search, which `n` repeats.
     pub(crate) search: Option<SearchQuery>,
     pub(crate) language_indent_width: Option<NonZeroU8>,
+    /// The file of a large buffer, and the lines of its other windows.
+    pub(crate) large: Option<(LargeAccess, Vec<Range<usize>>)>,
 }
 
 /// The state that one far command starts from.
@@ -183,6 +188,10 @@ pub(crate) struct FarCommandResult {
     /// The state after the command, or `None` for a job that was cancelled
     /// before it started.
     done: Option<(FarState, EditRun)>,
+    /// The pages of the view that the command left, for a large buffer.
+    pages: Option<ReadPages>,
+    /// Whether the command reached the end of a running load.
+    load_end: bool,
 }
 
 impl FarCommandJob {
@@ -199,32 +208,66 @@ impl FarCommandJob {
             context,
             mut state,
         } = self;
+        let large = context.large.clone();
         if cancellation.is_cancelled() {
             return FarCommandResult {
                 identity,
                 done: None,
+                pages: None,
+                load_end: false,
             };
         }
         debug_assert!(
-            state.text.is_resident(0..state.text.line_count()),
+            large.is_some() || state.text.is_resident(0..state.text.line_count()),
             "the text of a worker holds no pin"
         );
-        let run = request.run(
-            &mut state.editing,
-            &mut EditContext {
-                buffer: &mut state.text,
-                settings: &context.settings,
-                search: context.search.as_ref(),
-                language_indent_width: context.language_indent_width,
-                registers: &mut state.registers,
-            },
-            &mut state.view,
-        );
+        let FarState {
+            text,
+            editing,
+            view,
+            registers,
+        } = &mut state;
+        let mut command = |text: &mut TextBuffer| {
+            let run = request.run(
+                editing,
+                &mut EditContext {
+                    buffer: text,
+                    settings: &context.settings,
+                    search: context.search.as_ref(),
+                    language_indent_width: context.language_indent_width,
+                    registers,
+                },
+                view,
+            );
+            (run, text.reached_load_end(), near_lines(view))
+        };
+        let ((run, load_end, _), pages) = match large {
+            // A large buffer reads each page from its file. The pages of the
+            // view behind the command come back with the result, so the loop
+            // pins them before the view changes.
+            Some((access, mut lines)) => access.on_worker(text, cancellation, command, |run, _| {
+                lines.push(run.2.clone());
+                lines
+            }),
+            None => (command(text), None),
+        };
         FarCommandResult {
             identity,
             done: run.ok().map(|run| (state, run)),
+            pages,
+            load_end,
         }
     }
+}
+
+/// Returns the lines that a view can show around its cursor.
+///
+/// The view moves to its cursor behind a command, so these lines hold each
+/// row that it then shows.
+pub(crate) fn near_lines(view: &WindowState) -> Range<usize> {
+    let rows = usize::from(view.viewport().height_rows().get());
+    let line = view.cursor().line().get();
+    line.saturating_sub(rows)..line.saturating_add(rows).saturating_add(1)
 }
 
 /// The far command that the session waits for.
@@ -262,6 +305,10 @@ pub(super) struct FarOutcome {
     pub(super) run: u8,
     /// The state after the command and what the command did.
     pub(super) done: Option<(FarState, EditRun)>,
+    /// The pages of the view behind the command, for a large buffer.
+    pub(super) pages: Option<ReadPages>,
+    /// Whether the command reached the end of a running load.
+    pub(super) load_end: bool,
 }
 
 impl FarCommands {
@@ -295,7 +342,7 @@ impl FarCommands {
         let identity = FarIdentity {
             buffer,
             window,
-            revision: start.text.revision(),
+            revision: start.text.edit_revision(),
             serial: self.serial,
         };
         self.queued = Some(FarCommandJob {
@@ -339,6 +386,8 @@ impl FarCommands {
             start: wait.start,
             run: wait.run,
             done: result.done,
+            pages: result.pages,
+            load_end: result.load_end,
         })
     }
 }

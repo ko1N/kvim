@@ -515,6 +515,7 @@ impl Session {
             commit_marks: &self.commit,
             incoming: &self.incoming,
             follow: self.follow_label(),
+            large: &self.large,
             editing: &self.editing,
             search: self.search.active.as_ref(),
             prompt: self.prompt.line.as_ref(),

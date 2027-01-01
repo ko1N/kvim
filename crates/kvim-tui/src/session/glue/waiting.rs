@@ -132,6 +132,10 @@ impl Session {
             }
             Some(_) => {}
         }
+        // No command waits, so the key stops the load of the shown file.
+        if !holds && self.stops_background_work(holds) && self.stop_active_load() {
+            return Some(Redraw::Needed);
+        }
         holds.then(|| {
             self.drop_held_input();
             Redraw::Needed

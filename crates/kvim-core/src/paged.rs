@@ -24,6 +24,7 @@ use thiserror::Error;
 use super::buffer::{BufferGeneration, BufferRevision, BufferVersion, EditError, LineEnding};
 use super::coordinates::{ByteOffset, CharPosition, CoordinateError, LineIndex, SourceColumn};
 use super::page_index::{FileOffset, PageIndex, PageIndexError, PageNumber, PageSummary};
+use super::page_lines::LineTables;
 use super::paged_edit::Edits;
 use super::piece::{PageSource, Pages, Piece, Sums};
 use super::piece_tree::{self, Tree};
@@ -129,8 +130,13 @@ pub struct PagedText {
     ending: Piece,
     pub(super) generation: BufferGeneration,
     pub(super) version: u64,
+    /// The number of version steps that the load made, and no edit.
+    load_steps: u64,
     /// The undo history and the ranges of the last change.
     pub(super) edits: Edits,
+    /// The line tables of the pages that the last reads touched. The copies of
+    /// the text share them.
+    lines: Arc<LineTables>,
 }
 
 impl fmt::Debug for PagedText {
@@ -172,7 +178,9 @@ impl PagedText {
             ending,
             generation: BufferGeneration::default(),
             version: 0,
+            load_steps: 0,
             edits: Edits::new(),
+            lines: Arc::default(),
         }
     }
 
@@ -192,6 +200,7 @@ impl PagedText {
         self.index.extend(first, summaries)?;
         self.loading = true;
         self.version += 1;
+        self.load_steps += 1;
         Ok(())
     }
 
@@ -200,7 +209,56 @@ impl PagedText {
         if self.loading {
             self.loading = false;
             self.version += 1;
+            self.load_steps += 1;
         }
+    }
+
+    /// Returns the revision of the text without the steps of the load.
+    ///
+    /// The load appends text, and no existing position moves. So a result for
+    /// an older state of the load still fits the text while this value is
+    /// equal.
+    #[must_use]
+    pub const fn edit_revision(&self) -> BufferRevision {
+        BufferRevision::new(
+            self.generation,
+            BufferVersion::from_number(self.version - self.load_steps),
+        )
+    }
+
+    /// Takes the page index and the load state of a newer state of the same
+    /// load.
+    ///
+    /// A worker runs a command on a copy of the text while the load goes on.
+    /// The result then gets the pages that arrived meanwhile.
+    pub fn adopt_load(&mut self, newer: &Self) {
+        debug_assert!(
+            newer.index.page_count() >= self.index.page_count(),
+            "the index of one load only grows"
+        );
+        let steps = newer.load_steps.saturating_sub(self.load_steps);
+        self.index = newer.index.clone();
+        self.loading = newer.loading;
+        self.version += steps;
+        self.load_steps += steps;
+    }
+
+    /// Reads the text of some lines and one page on each side of them.
+    ///
+    /// A page source that records its reads then holds each page that a
+    /// window of these lines pins.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NotResident`] when the source cannot return a page.
+    pub fn read_around(&self, lines: Range<usize>) -> TextRead<()> {
+        let count = self.line_count();
+        let first = lines.start.min(count);
+        let end = lines.end.clamp(first, count);
+        let page = super::residency::PAGE_BYTES as u64;
+        let from = self.prefix_at_line(first)?.bytes.saturating_sub(page);
+        let to = (self.prefix_at_line(end)?.bytes + page).min(self.total().bytes);
+        self.read(from..to).map(drop)
     }
 
     /// Reports whether the index still grows.
@@ -230,7 +288,9 @@ impl PagedText {
             ending: self.ending.clone(),
             generation: self.generation,
             version: self.version,
+            load_steps: self.load_steps,
             edits: Edits::detached(),
+            lines: Arc::clone(&self.lines),
         }
     }
 
@@ -301,6 +361,7 @@ impl PagedText {
         Pages {
             index: &self.index,
             source: &*self.source,
+            lines: &self.lines,
         }
     }
 

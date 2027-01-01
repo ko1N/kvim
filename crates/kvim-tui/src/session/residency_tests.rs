@@ -40,6 +40,7 @@ fn context() -> FarContext {
         settings: EditorSettings::default(),
         search: None,
         language_indent_width: None,
+        large: None,
     }
 }
 

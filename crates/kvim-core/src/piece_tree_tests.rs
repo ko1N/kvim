@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::*;
+use crate::page_lines::LineTables;
 use crate::{MemoryPages, PageIndex};
 
 fn pointers(tree: &Tree, found: &mut BTreeSet<usize>) {
@@ -47,6 +48,7 @@ fn a_split_and_a_join_share_each_unchanged_node() {
     let pages = Pages {
         index: &index,
         source: &source,
+        lines: &LineTables::default(),
     };
     let tree = tree_of(1000);
     let mut before = BTreeSet::new();
@@ -80,6 +82,7 @@ fn a_split_at_each_position_keeps_both_halves() {
     let pages = Pages {
         index: &index,
         source: &source,
+        lines: &LineTables::default(),
     };
     let tree = tree_of(40);
     let total = sums(&tree);

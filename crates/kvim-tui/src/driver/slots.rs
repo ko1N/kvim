@@ -5,6 +5,7 @@
 //! `docs/responsiveness.md`.
 
 use kvim_runtime::RequestSlot;
+use kvim_workspace::PickerSlot;
 
 /// The publication slot of every file operation.
 ///
@@ -84,3 +85,64 @@ pub(super) const COMMIT_DIFFERENCE_SLOT: RequestSlot = RequestSlot::new(12);
 /// Later input waits while such a command runs, so one slot holds every far
 /// command. `Ctrl-C` cancels the slot. See `docs/large-files.md`.
 pub(super) const FAR_COMMAND_SLOT: RequestSlot = RequestSlot::new(14);
+
+/// The publication slot of the index pass of the large buffers.
+///
+/// One part of one pass runs at a time, and the loads of several buffers take
+/// turns, so one slot holds every part. See `docs/large-files.md`.
+pub(super) const LARGE_INDEX_SLOT: RequestSlot = RequestSlot::new(20);
+
+/// The publication slot of the read of the pages that a window shows.
+///
+/// A newer view asks again behind the read that runs, so one slot holds every
+/// such read.
+pub(super) const LARGE_PAGE_SLOT: RequestSlot = RequestSlot::new(21);
+
+/// The kind of work that owns one publication slot of the main lane.
+///
+/// A failure names no result, so its slot alone decides which owner takes it.
+/// The match over this set is exhaustive: a new slot needs its own route, and no
+/// failure of another slot can end the pending file operation.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum SlotOwner {
+    File,
+    Analysis,
+    Workspace,
+    Picker(PickerSlot),
+    Clipboard,
+    Git,
+    Format,
+    Completion,
+    HostReport,
+    CommitText,
+    CommitDifference,
+    FarCommand,
+    /// A part of the index pass of a large buffer.
+    LargeIndex,
+    /// A read of the pages that a window of a large buffer shows.
+    LargePages,
+}
+
+impl SlotOwner {
+    /// Returns the owner of one slot, or `None` for a slot without a route.
+    pub(super) const fn of(slot: RequestSlot) -> Option<Self> {
+        match slot {
+            FILE_SLOT => Some(Self::File),
+            ANALYSIS_SLOT => Some(Self::Analysis),
+            WORKSPACE_SLOT => Some(Self::Workspace),
+            PICKER_SLOT => Some(Self::Picker(PickerSlot::Candidates)),
+            PREVIEW_SLOT => Some(Self::Picker(PickerSlot::Preview)),
+            CLIPBOARD_SLOT => Some(Self::Clipboard),
+            GIT_SLOT => Some(Self::Git),
+            FORMAT_SLOT => Some(Self::Format),
+            COMPLETION_SLOT | COMPLETION_RANK_SLOT => Some(Self::Completion),
+            DIAGNOSTICS_SLOT => Some(Self::HostReport),
+            COMMIT_TEXT_SLOT => Some(Self::CommitText),
+            COMMIT_DIFFERENCE_SLOT => Some(Self::CommitDifference),
+            FAR_COMMAND_SLOT => Some(Self::FarCommand),
+            LARGE_INDEX_SLOT => Some(Self::LargeIndex),
+            LARGE_PAGE_SLOT => Some(Self::LargePages),
+            _ => None,
+        }
+    }
+}

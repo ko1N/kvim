@@ -506,6 +506,10 @@ impl RecoveryState {
         else {
             return;
         };
+        if file.text().is_large() {
+            // The record of a large file stores changes, which it cannot yet.
+            return;
+        }
         let change = if file.is_modified() {
             // The snapshot shares the text, and the worker finds the change.
             match RecoveryText::new(target, file.recovery_baseline().clone(), file.text()) {

@@ -145,7 +145,9 @@ impl Session {
                 debug_assert!(false, "the list answers for every identity that it named");
                 continue;
             };
-            let Some(target) = file.target().cloned() else {
+            // A large file follows its file by the page checksums and the
+            // growth rule, and not by a read of the whole file.
+            let Some(target) = file.target().filter(|_| !file.text().is_large()).cloned() else {
                 // A buffer without a file name has no file to compare.
                 continue;
             };

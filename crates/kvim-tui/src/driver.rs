@@ -38,9 +38,7 @@ use kvim_runtime::{
     Runtime, RuntimeDrain, RuntimeError, RuntimeEvent, RuntimeLimits, SubmitError, WatchBatch,
     parallelism,
 };
-use kvim_workspace::{
-    FileResult, GitStatusFailure, GitStatusRead, PickerResult, PickerSlot, WorkspaceResult,
-};
+use kvim_workspace::{FileResult, GitStatusFailure, GitStatusRead, PickerResult, WorkspaceResult};
 
 use super::clipboard::{command_failure, refused_submission};
 use super::embed::EditorInstanceId;
@@ -48,17 +46,18 @@ use super::language::{LanguageRequest, dispatch_request};
 use super::session::{
     AnalysisResult, CommitDifferenceResult, CommitTextResult, CompletionDone, FarCommandResult,
     FileRequestFailure, HELD_INPUTS_MAX, HostProbeFailure, JOB_ANALYSIS, JOB_OBSOLETE, JOB_REFUSED,
-    JOB_WALK, MessageLevel, RecoveryLane, RecoverySubmissionFailure, Redraw, Session, StoppedWork,
+    JOB_WALK, LargeResult, MessageLevel, RecoveryLane, RecoverySubmissionFailure, Redraw, Session,
+    StoppedWork,
 };
 use git::{git_failure, submit_commit_work, submit_git_work};
+use large::submit_large_work;
 #[cfg(test)]
 use pickers::PICKER_DISPATCH_MAX;
 use pickers::{picker_failure, submit_completion_work, submit_picker_work};
 use residency::submit_far_command;
 use slots::{
-    ANALYSIS_SLOT, CLIPBOARD_SLOT, COMMIT_DIFFERENCE_SLOT, COMMIT_TEXT_SLOT, COMPLETION_RANK_SLOT,
-    COMPLETION_SLOT, DIAGNOSTICS_SLOT, FAR_COMMAND_SLOT, FILE_SLOT, FORMAT_SLOT, GIT_SLOT,
-    PICKER_SLOT, PREVIEW_SLOT, WORKSPACE_SLOT,
+    ANALYSIS_SLOT, CLIPBOARD_SLOT, COMPLETION_SLOT, DIAGNOSTICS_SLOT, FAR_COMMAND_SLOT, FILE_SLOT,
+    FORMAT_SLOT, SlotOwner, WORKSPACE_SLOT,
 };
 
 /// One completed background operation of one editor instance.
@@ -696,49 +695,6 @@ fn recovery_workers() -> usize {
 /// Anchor: slot count (D-022).
 const RECOVERY_PROCESS_CAPACITY: usize = 1;
 
-/// The kind of work that owns one publication slot of the main lane.
-///
-/// A failure names no result, so its slot alone decides which owner takes it.
-/// The match over this set is exhaustive: a new slot needs its own route, and no
-/// failure of another slot can end the pending file operation.
-#[derive(Clone, Copy, Debug)]
-enum SlotOwner {
-    File,
-    Analysis,
-    Workspace,
-    Picker(PickerSlot),
-    Clipboard,
-    Git,
-    Format,
-    Completion,
-    HostReport,
-    CommitText,
-    CommitDifference,
-    FarCommand,
-}
-
-impl SlotOwner {
-    /// Returns the owner of one slot, or `None` for a slot without a route.
-    const fn of(slot: RequestSlot) -> Option<Self> {
-        match slot {
-            FILE_SLOT => Some(Self::File),
-            ANALYSIS_SLOT => Some(Self::Analysis),
-            WORKSPACE_SLOT => Some(Self::Workspace),
-            PICKER_SLOT => Some(Self::Picker(PickerSlot::Candidates)),
-            PREVIEW_SLOT => Some(Self::Picker(PickerSlot::Preview)),
-            CLIPBOARD_SLOT => Some(Self::Clipboard),
-            GIT_SLOT => Some(Self::Git),
-            FORMAT_SLOT => Some(Self::Format),
-            COMPLETION_SLOT | COMPLETION_RANK_SLOT => Some(Self::Completion),
-            DIAGNOSTICS_SLOT => Some(Self::HostReport),
-            COMMIT_TEXT_SLOT => Some(Self::CommitText),
-            COMMIT_DIFFERENCE_SLOT => Some(Self::CommitDifference),
-            FAR_COMMAND_SLOT => Some(Self::FarCommand),
-            _ => None,
-        }
-    }
-}
-
 /// The workspace requests that one loop iteration submits.
 ///
 /// The file tree runs one workspace operation at a time, so one transition
@@ -794,6 +750,8 @@ enum WorkResult {
     HostReport(String),
     /// One command over text that is not resident finished.
     FarCommand(Box<FarCommandResult>),
+    /// One job of a large buffer finished: a part of its index or its pages.
+    Large(Box<LargeResult>),
 }
 
 impl WorkResult {
@@ -813,6 +771,7 @@ impl WorkResult {
             Self::Format(_) => "format",
             Self::HostReport(_) => "host report",
             Self::FarCommand(_) => "far command",
+            Self::Large(_) => "large file",
         }
     }
 }
@@ -1017,6 +976,7 @@ fn submit_background_work(
         .or(submit_format_work(editor, spawner, gate))
         .or(submit_host_work(editor, spawner, gate))
         .or(submit_far_command(editor, spawner, gate))
+        .or(submit_large_work(editor, spawner, gate))
 }
 
 /// Hands the queued formatter run to the bounded process service.
@@ -1366,6 +1326,7 @@ fn publish_result(editor: &mut Session, result: WorkResult) -> Redraw {
         WorkResult::Format(result) => editor.apply_format_result(result),
         WorkResult::HostReport(report) => editor.apply_host_report(&report),
         WorkResult::FarCommand(result) => editor.apply_far_command_result(*result),
+        WorkResult::Large(result) => editor.apply_large_result(*result),
     }
 }
 
@@ -1420,6 +1381,8 @@ fn abandon(editor: &mut Session, owner: SlotOwner, error: &RuntimeError) -> Redr
         SlotOwner::HostReport => editor.abandon_host_request(host_failure(error)),
         // The command changed nothing, so the user gives it again.
         SlotOwner::FarCommand => editor.abandon_far_command(),
+        SlotOwner::LargeIndex => editor.abandon_large_job(true),
+        SlotOwner::LargePages => editor.abandon_large_job(false),
         // A walk that fails, times out, or is cancelled leaves the command line
         // without a path list. The user still types the path in full, so the
         // editor keeps nothing to clear and reports nothing. The log names the
@@ -1457,6 +1420,7 @@ fn complete_recovery(
 
 mod git;
 mod idle;
+mod large;
 mod pickers;
 mod residency;
 mod slots;

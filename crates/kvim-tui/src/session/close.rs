@@ -571,6 +571,7 @@ impl Session {
     pub(super) fn forget_buffer(&mut self, id: BufferId) {
         self.close_recovery(id);
         self.buffers.remove(id);
+        self.forget_large_file(id);
         self.recent.forget(id);
         self.files.discards.remove(&id);
         self.language.forget(id);

@@ -1,6 +1,6 @@
 //! The page cache of one large buffer, and the two page sources.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kvim_core::{NotResident, PageIndex, PageNumber, PageSource, TextRead};
@@ -169,7 +169,16 @@ pub struct WorkerPages {
     resident: Option<Arc<ResidentPages>>,
     cancellation: CancellationToken,
     failure: Mutex<Option<PageReadError>>,
+    /// The pages of the last reads, newest first. A scan reads one page many
+    /// times, once for each line, and this keeps it to one read of the file.
+    recent: Mutex<VecDeque<(u64, Arc<[u8]>)>>,
 }
+
+/// The number of pages that one worker source keeps from its last reads.
+///
+/// Anchor: structure. A read names two positions, and each of them can lie on
+/// the border of two pages.
+const WORKER_RECENT_PAGES: usize = 4;
 
 impl WorkerPages {
     /// Creates the source over the open file and the index of the snapshot.
@@ -188,6 +197,7 @@ impl WorkerPages {
             resident,
             cancellation,
             failure: Mutex::new(None),
+            recent: Mutex::new(VecDeque::new()),
         }
     }
 
@@ -208,13 +218,21 @@ impl WorkerPages {
         {
             return Ok(bytes);
         }
+        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, bytes)) = recent.iter().find(|(number, _)| *number == page.get()) {
+            return Ok(Arc::clone(bytes));
+        }
         let totals = self.index.totals(page).ok_or(PageReadError::ShortRead {
             page: page.get(),
             expected: 0,
             found: 0,
         })?;
-        self.file
-            .read_page(page, self.index.page_len(page), totals.checksum)
+        let bytes = self
+            .file
+            .read_page(page, self.index.page_len(page), totals.checksum)?;
+        recent.truncate(WORKER_RECENT_PAGES - 1);
+        recent.push_front((page.get(), Arc::clone(&bytes)));
+        Ok(bytes)
     }
 }
 

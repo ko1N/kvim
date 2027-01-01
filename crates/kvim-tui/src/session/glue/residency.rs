@@ -10,6 +10,7 @@ use kvim_workspace::BufferId;
 
 use crate::session::Session;
 use crate::session::editing::NO_COMMENT_TOKEN_NOTE;
+use crate::session::large_file::LARGE_READ_ONLY_NOTE;
 use crate::session::messages::MessageLevel;
 use crate::session::residency::{
     EditRequest, FAR_COMMAND_RUNS_MAX, FarCommandJob, FarCommandResult, FarContext, FarOutcome,
@@ -36,7 +37,7 @@ impl Session {
     }
 
     /// Runs one command as its run number `run` and reports its outcome.
-    fn run_request_again(&mut self, request: EditRequest, run: u8) -> Redraw {
+    pub(super) fn run_request_again(&mut self, request: EditRequest, run: u8) -> Redraw {
         match self.edit_request(request.clone(), run) {
             Some(outcome) => self.after_request(&request, outcome),
             None => Redraw::Skipped,
@@ -64,9 +65,9 @@ impl Session {
         // The tree move reads the text as it was before the change. The
         // snapshot shares the rope, so it costs no text memory.
         let before = file.text().snapshot();
-        file.text_mut().pin_lines(pins);
+        file.text_mut().pin_lines(pins.clone());
         let text = file.text_mut();
-        if text.is_resident(0..text.line_count()) {
+        if !text.is_large() && text.is_resident(0..text.line_count()) {
             // The windows show the complete text, so no read can fail and the
             // command needs no copy.
             text.pin_all();
@@ -110,9 +111,22 @@ impl Session {
             &mut copy.view,
         );
         match run {
+            // A buffer whose load ended early keeps its text as it is.
+            Ok(_)
+                if copy.text.revision() != before.revision() && self.large.is_read_only(buffer) =>
+            {
+                self.set_message(LARGE_READ_ONLY_NOTE, MessageLevel::Warning);
+                Some(CommandOutcome::Applied)
+            }
             Ok(run) => {
                 self.adopt(buffer, copy.text, copy.editing, copy.registers);
                 Some(self.finish_edit(buffer, Some(window), &before, copy.view, &run))
+            }
+            // The command reached the end of a running load. It waits for the
+            // load and runs again when the buffer grew.
+            Err(_) if copy.text.reached_load_end() => {
+                self.wait_for_load(buffer, window, request, attempt);
+                None
             }
             Err(_) => {
                 // The copies are half changed, so they go. The worker starts
@@ -127,6 +141,7 @@ impl Session {
                     settings: self.env.settings,
                     search: search.cloned(),
                     language_indent_width,
+                    large: self.large.access(buffer).map(|access| (access, pins)),
                 };
                 self.far
                     .start(buffer, window, request, context, start, attempt);
@@ -214,6 +229,8 @@ impl Session {
             start,
             run: ended,
             done,
+            pages,
+            load_end,
         }) = self.far.finish(result)
         else {
             return Redraw::Skipped;
@@ -224,10 +241,15 @@ impl Session {
             self.set_message(FAR_COMMAND_DROPPED_NOTE, MessageLevel::Warning);
             return Redraw::Needed;
         }
+        if done.is_none() && load_end {
+            // The load can have gone on while the worker ran.
+            self.wait_for_load(buffer, window, request, ended);
+            return self.resume_load_wait(buffer);
+        }
         let unchanged = self
             .buffers
             .get(buffer)
-            .is_some_and(|file| file.text().revision() == identity.revision)
+            .is_some_and(|file| file.text().edit_revision() == identity.revision)
             && self.windows.state(window) == Some(start.view)
             && self.editing == start.editing
             && self.registers == start.registers;
@@ -243,6 +265,18 @@ impl Session {
             debug_assert!(false, "the check above found the buffer");
             return Redraw::Skipped;
         };
+        let mut done = done;
+        if self.large.is_read_only(buffer) && done.text.edit_revision() != identity.revision {
+            self.set_message(LARGE_READ_ONLY_NOTE, MessageLevel::Warning);
+            return Redraw::Needed;
+        }
+        // The index grew while the worker ran, and the result keeps that part.
+        if let (Some(result), Some(live)) = (done.text.paged_text_mut(), before.paged_text()) {
+            result.adopt_load(live);
+        }
+        if let Some(pages) = pages {
+            self.large.pin_pages(buffer, pages);
+        }
         self.adopt(buffer, done.text, done.editing, done.registers);
         let outcome = self.finish_edit(buffer, Some(window), &before, done.view, &run);
         self.reconcile_viewports(None);
@@ -263,6 +297,11 @@ impl Session {
     ///
     /// Reports whether one ran. The input that waited behind it is dropped.
     pub(in crate::session) fn stop_far_command(&mut self) -> bool {
+        if self.large.stop_wait() {
+            self.drop_held_input();
+            self.set_message(FAR_COMMAND_STOPPED_NOTE, MessageLevel::Info);
+            return true;
+        }
         if !self.far.stop() {
             return false;
         }
@@ -274,11 +313,17 @@ impl Session {
 
     /// Reports whether a far command runs.
     pub(in crate::session) const fn far_command_runs(&self) -> bool {
-        self.far.is_active()
+        self.far.is_active() || self.large.waits_for_load()
     }
 
     /// Returns the wait notice of the far command that runs.
     pub(in crate::session) fn far_command_notice(&self) -> Option<String> {
+        if let Some((name, percent)) = self.large.waiting_command() {
+            let loaded = percent.map_or_else(String::new, |percent| format!(" ({percent} %)"));
+            return Some(format!(
+                "{name} waits for the load of the file{loaded}; Ctrl-C stops it"
+            ));
+        }
         self.far
             .name()
             .map(|name| format!("running {name} over text that is not loaded; Ctrl-C stops it"))

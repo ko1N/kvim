@@ -42,6 +42,7 @@ mod large;
 mod memory_pages;
 mod merge;
 mod page_index;
+mod page_lines;
 mod paged;
 mod paged_edit;
 mod piece;

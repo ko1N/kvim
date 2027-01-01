@@ -20,6 +20,7 @@ use kvim_workspace::{BufferId, Buffers, FileTarget};
 use super::analysis::BufferAnalysis;
 use super::confirm::OpenQuestion;
 use super::language_wait::OlderFindings;
+use super::large_file::LargeFiles;
 use super::search::ActiveSearch;
 use super::{Message, PromptLine};
 use crate::embed::{CursorShape, EditorAccess, EditorInstanceId, EditorPresentation};
@@ -274,6 +275,8 @@ pub(crate) struct Visible<'a> {
     pub(crate) incoming: &'a IncomingChanges,
     /// The follow window and its winbar label, while a window follows.
     pub(crate) follow: Option<(WindowId, String)>,
+    /// The load state of each large buffer, for the winbar.
+    pub(crate) large: &'a LargeFiles,
     pub(crate) editing: &'a EditingState,
     pub(crate) search: Option<&'a ActiveSearch>,
     pub(crate) prompt: Option<&'a PromptLine>,
